@@ -631,7 +631,8 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
         self.gate_side()
         self.assertEqual(os.stat(self.cache_path()).st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(self.keyfile).st_mode & 0o777, 0o600)
-        self.assertEqual(len(open(self.keyfile, "rb").read()), 32)
+        with open(self.keyfile, "rb") as f:
+            self.assertEqual(len(f.read()), 32)
 
     def test_a_forged_cache_reruns_the_base_half(self):
         def slow(d):
@@ -1045,6 +1046,206 @@ class CorpusLiveState(unittest.TestCase):  # T-7148: a guard verdict that reads 
         from sampo import selfgate as g
         with mock.patch("sampo.replay.corpus", return_value=[("cat /proc/cpuinfo", "/x")]):
             self.assertEqual(g._corpus(), [("cat /proc/cpuinfo", "/x")])
+
+
+class HoldAtAccept(unittest.TestCase):
+    """T-10487: the self-change hold a lane accept starts in the background keeps its clean verdict per (lane tip, base sha),
+    and the train's own hold reuses it: a 72-lane train spent about an hour judging lanes at its start."""
+    PATH = "plugin/lib/other.py"
+
+    def setUp(self):
+        import os
+        import subprocess
+        import tempfile
+        from types import SimpleNamespace
+        from sampo import selfgate as g
+        self.main, self.env = tempfile.mkdtemp(), dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x",
+                                                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@x")
+        self.subprocess, self.os = subprocess, os
+        self.git("init", "-q", "-b", "main")
+        for rel in ("plugin/lib/fmguard.py", "plugin/lib/sampo/core.py", self.PATH):
+            self.put(rel, "x = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.put(self.PATH, "x = 2\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "lane")
+        self.tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "HEAD~1")
+        self.p, self.b, self.events = SimpleNamespace(dir=tempfile.mkdtemp()), SimpleNamespace(id="T-9"), []
+        self.keyfile = os.path.join(tempfile.mkdtemp(), "selfgate.key")
+        self.slow = {}
+        self.paired = mock.Mock(side_effect=lambda *a: (dict(self.slow), {}, {}))
+        self.tree = mock.Mock(wraps=g._tree)
+        for m in (mock.patch.object(g, "_keyfile", lambda: self.keyfile), mock.patch.object(g, "approved", return_value=False),
+                  mock.patch.object(g, "_corpus", return_value=[]), mock.patch.object(g, "_verdicts", return_value=[]),
+                  mock.patch.object(g, "_footprint", return_value={}), mock.patch("sampo.doctor.grown", return_value=[]),
+                  mock.patch.object(g, "_hook_modules", return_value={"Stop": ["plugin/lib/other.py"]}),
+                  mock.patch.object(g, "_paired", self.paired), mock.patch.object(g, "_tree", self.tree),
+                  mock.patch.object(g.c, "consent_overridden", return_value=False),
+                  mock.patch.object(g.c, "read_meta", return_value={}),
+                  mock.patch.object(g.c, "log_event", side_effect=lambda *a, **k: self.events.append(a[1]))):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def git(self, *a):
+        return self.subprocess.run(["git", "-C", self.main, *a], check=True, capture_output=True, text=True,
+                                   env=self.env).stdout.strip()
+
+    def put(self, rel, text):
+        self.os.makedirs(self.os.path.dirname(self.os.path.join(self.main, rel)), exist_ok=True)
+        with open(self.os.path.join(self.main, rel), "w") as f:
+            f.write(text)
+
+    def gate(self, files=None, timing=True):
+        from sampo import selfgate as g
+        return g.gate(self.p, self.b, self.main, self.tip, files or [self.PATH], timing=timing)
+
+    def kept(self):
+        d = self.os.path.join(self.p.dir, "selfgate-holds")
+        return [self.os.path.join(d, n) for n in self.os.listdir(d)] if self.os.path.isdir(d) else []
+
+    def test_a_hold_computed_at_accept_is_reused_by_the_train_for_the_same_tip_and_base(self):
+        self.assertEqual(self.gate(), [])
+        self.assertEqual((self.tree.call_count, self.paired.call_count), (2, 1), "the accept-time hold judged the lane")
+        self.assertEqual(self.gate(), [])
+        self.assertEqual((self.tree.call_count, self.paired.call_count), (2, 1), "the train's hold built and benched nothing")
+        self.assertIn("self_gate_hold_reused", self.events)
+
+    def test_a_moved_base_recomputes(self):
+        self.gate()
+        self.put("plugin/lib/more.py", "y = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "trunk moved")
+        self.assertEqual(self.gate(), [])
+        self.assertEqual((self.tree.call_count, self.paired.call_count), (4, 2))
+        self.assertEqual(len(self.kept()), 2, "one verdict per (tip, base)")
+
+    def test_a_symlinked_hold_folder_is_refused_and_nothing_outside_it_is_deleted(self):
+        import tempfile
+        outside = tempfile.mkdtemp()
+        old =self.os.path.join(outside, "precious.txt")
+        with open(old, "w") as f:
+            f.write("keep")
+        self.os.utime(old, (1, 1))  # far past the day the prune removes
+        self.os.symlink(outside, self.os.path.join(self.p.dir, "selfgate-holds"))
+        self.assertEqual(self.gate(), [])
+        self.assertEqual(self.os.listdir(outside), ["precious.txt"], "no verdict written through the link, nothing pruned")
+        self.assertEqual(self.gate(), [])
+        self.assertEqual(self.paired.call_count, 2, "nothing was kept, so the train judges again")
+
+    def test_the_prune_removes_only_expired_verdict_files_and_keeps_any_other_name(self):
+        d = self.os.path.join(self.p.dir, "selfgate-holds")
+        self.os.makedirs(d, mode=0o700)
+        stale, other = f"{'a' * 40}-{'b' * 40}.json", "notes.txt"
+        for name in (stale, other, f"{'a' * 40}-{'b' * 40}.json.1.2.tmp"):
+            with open(self.os.path.join(d, name), "w") as f:
+                f.write("{}")
+            self.os.utime(self.os.path.join(d, name), (1, 1))
+        self.gate()
+        self.assertEqual(sorted(self.os.listdir(d)), sorted([other, f"{self.tip}-{self.git('rev-parse', 'HEAD')}.json"]))
+
+    def test_a_refusal_is_not_kept_and_is_judged_again(self):
+        self.slow = {"Stop": "hook Stop p95 10 -> 20 ms"}
+        self.assertTrue(self.gate())
+        self.assertEqual(self.kept(), [])
+        self.assertTrue(self.gate())
+        self.assertEqual(self.paired.call_count, 2)
+
+    def test_a_forged_or_unsigned_verdict_is_judged_again(self):
+        import json
+        for name, forge in (("a tampered field", lambda d: d.update(sha="0" * 40)), ("a missing MAC", lambda d: d.pop("mac")),
+                            ("a bad MAC", lambda d: d.update(mac="0" * 64)), ("another key", lambda d: d.update(key="x"))):
+            with self.subTest(name):
+                self.gate()
+                path, = self.kept()
+                with open(path) as f:
+                    d = json.load(f)
+                forge(d)
+                with open(path, "w") as f:
+                    json.dump(d, f)
+                before = self.paired.call_count
+                self.gate()
+                self.assertEqual(self.paired.call_count, before + 1)
+
+    def test_a_verdict_older_than_a_day_or_for_other_files_is_judged_again(self):
+        import time
+        self.gate()
+        before = self.paired.call_count
+        self.gate(files=[self.PATH, "plugin/lib/sampo/core.py"])
+        self.assertEqual(self.paired.call_count, before + 1, "another changed-file list is another judgement")
+        with mock.patch.object(time, "time", return_value=time.time() + 86500):
+            self.gate(files=[self.PATH, "plugin/lib/sampo/core.py"])
+        self.assertEqual(self.paired.call_count, before + 2)
+
+    def test_a_verdict_without_the_hook_timing_does_not_serve_a_timed_hold(self):
+        self.gate(timing=False)
+        self.assertEqual(self.paired.call_count, 0)
+        self.gate(timing=True)
+        self.assertEqual(self.paired.call_count, 1, "timing was left out the first time: it runs now")
+        self.gate(timing=False)
+        self.assertEqual(self.paired.call_count, 1, "a timed verdict serves a timing-off hold")
+
+    def test_the_push_hold_and_a_recorded_pass_keep_and_read_no_verdict(self):
+        from sampo import selfgate as g
+        g.gate(self.p, self.b, self.main, self.tip, [self.PATH], cache_name="selfgate-push.json")
+        g.gate(self.p, self.b, self.main, self.tip, [self.PATH], passes={})
+        self.assertEqual(self.kept(), [])
+
+    def test_the_lane_train_hold_reuses_it_through_land_holds(self):
+        from sampo import lanes
+        self.gate()
+        guard = mock.Mock(return_value=None)
+        with mock.patch.object(lanes, "private_refusal", return_value=("", "")), \
+                mock.patch.object(lanes, "lane_files", return_value=[self.PATH]), \
+                mock.patch("fmguard.check", guard), mock.patch.object(lanes.c, "read_meta", return_value={}), \
+                mock.patch.object(lanes.c, "consent_allow", return_value=[]), \
+                mock.patch.object(lanes.c, "consent_standing", return_value={}):
+            held = lanes.land_holds(self.p, self.b, self.main, self.tip, review=False)
+        self.assertEqual(held.why if hasattr(held, "why") else str(held), "")
+        self.assertEqual((self.tree.call_count, self.paired.call_count), (2, 1), "the train ran no hold")
+
+    def test_accept_starts_the_hold_once_per_tip_and_base_for_a_lane_that_changes_plugin(self):
+        from sampo import cli, train
+        b = mock.Mock(id="T-9", meta={})
+        with mock.patch.object(train, "_spawn_hold", return_value=4242) as spawn, mock.patch.object(cli, "mutate") as mut, \
+                mock.patch.object(train, "live_mode", return_value=False), \
+                mock.patch("sampo.lanes.lane_files", return_value=[self.PATH]):
+            self.assertEqual(train.hold_at_accept(self.p, b, self.main, self.tip), 4242)
+            spawn.assert_called_once_with(self.p, b, self.main, self.tip)
+            mut.assert_called_once()
+            b.meta = {"hold_started": f"{self.tip}:{self.git('rev-parse', 'HEAD')}"}
+            self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip), "the same tip and base: started once")
+            self.assertEqual(spawn.call_count, 1)
+
+    def test_accept_starts_no_hold_for_a_lane_that_leaves_plugin_alone_or_has_one_kept(self):
+        from sampo import selfgate as g
+        from sampo import train
+        b = mock.Mock(id="T-9", meta={})
+        with mock.patch.object(train, "_spawn_hold", return_value=4242) as spawn, mock.patch.object(train, "live_mode",
+                                                                                                    return_value=False):
+            with mock.patch("sampo.lanes.lane_files", return_value=["docs/a.md"]):
+                self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip))
+            self.gate()
+            with mock.patch("sampo.lanes.lane_files", return_value=[self.PATH]):
+                self.assertTrue(g.hold_cached(self.p, self.tip, self.git("rev-parse", "HEAD"), True, [self.PATH]))
+                self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip), "a clean verdict is already kept")
+        spawn.assert_not_called()
+
+    def test_the_hold_process_judges_the_lane_it_was_started_for_and_nothing_else(self):
+        from sampo import cli, train
+        a = {"project": ["s", "r", self.p.dir, "l"], "main": self.main, "id": "T-9", "tip": self.tip}
+        gate = mock.Mock(return_value=[])
+        with mock.patch.object(train.c, "Project", return_value=self.p), \
+                mock.patch.object(cli, "need_brief", return_value=self.b), mock.patch.object(train, "live_mode", return_value=False), \
+                mock.patch("sampo.lanes.lane_files", return_value=[self.PATH]), mock.patch("sampo.selfgate.gate", gate), \
+                mock.patch.object(train, "_check_turn", mock.MagicMock()):
+            with mock.patch.object(train, "_lane_tip", return_value=self.tip):
+                train._hold_child(a)
+            gate.assert_called_once_with(self.p, self.b, self.main, self.tip, [self.PATH], timing=True)
+            with mock.patch.object(train, "_lane_tip", return_value="f" * 40):
+                train._hold_child(a)
+            self.assertEqual(gate.call_count, 1, "the lane's tip moved: no hold for the old one")
 
 
 if __name__ == "__main__":

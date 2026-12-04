@@ -2647,6 +2647,8 @@ def _main(arg):
         return _ship_child(a["ship"])
     if "accept" in a:  # T-4286: sampo lane accept's detached check of one lane
         return _accept_check_child(a["accept"])
+    if "hold" in a:  # T-10487: sampo lane accept's detached self-change hold of one lane
+        return _hold_child(a["hold"])
     p = c.Project(*a["project"])
     info = {}
     why, seen = _check(p, a["main"], a["base"], cli.need_brief(p, a["id"]), a["tip"], a["tests"],
@@ -7546,6 +7548,74 @@ def _spawn_check(p, b, main, *, tip, since, tries, low=False):
     return proc.pid, log
 
 
+HOLD_ACCEPT_SLOTS = 2  # T-10487: accept-time self-change holds run at most this many at once in a project
+HOLD_ACCEPT_WAIT_S = 1800.0  # T-10487: a hold that has waited this long for a slot gives up (the train judges the lane itself)
+
+
+def _spawn_hold(p, b, main, tip):
+    """T-10487: the detached, niced process that judges the lane's self-change hold (_hold_child) in its own session, its
+    output in the state's check/ID.hold.log; never waited on. pid, or None when FOREMAN_NO_BACKGROUND is set (the tests')
+    or sampo is paused. The one function the tests replace: none starts a real hold."""
+    if os.environ.get("FOREMAN_NO_BACKGROUND") or c.panicked():
+        return None
+    d = os.path.join(p.dir, "check")
+    os.makedirs(d, exist_ok=True)
+    arg = json.dumps({"hold": {"project": [p.slug, p.root, p.dir, p.lane], "main": main, "id": b.id, "tip": tip}})
+    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = _scrub_env({**os.environ, "PYTHONPATH": lib + os.pathsep + os.environ.get("PYTHONPATH", "")})
+    env[c.SLOT_PRIORITY] = "0"
+    with open(os.path.join(d, f"{b.id}.hold.log"), "w", encoding="utf-8") as out:
+        proc = c.reap_later(subprocess.Popen(c.nice_argv([sys.executable, "-m", "sampo.train", arg], 19), cwd=main,
+                                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                             start_new_session=True, env=env))
+    return proc.pid
+
+
+def hold_at_accept(p, b, main, tip):
+    """T-10487: a lane accepted with a change under plugin/ starts its self-change hold now, in the background, so the
+    train that lands it reuses the verdict (selfgate keeps a clean one per lane tip and base sha) instead of judging
+    every lane at its start (a 72-lane train spent about an hour in holds). Started once per (tip, base sha): the task's
+    `hold_started` stamp; none when a clean verdict is already kept. Returns the pid, or None when nothing was started.
+    Only a hint: the train's own hold decides the same with or without it, and a start that fails costs nothing."""
+    from sampo import cli
+    from sampo import lanes
+    from sampo import selfgate
+    try:
+        files = lanes.lane_files(main, tip) if tip else None
+        head = _git(main, "rev-parse", "HEAD").stdout.strip()
+        if not files or not head or not any(f.startswith("plugin/") for f in files):
+            return None
+        if selfgate.hold_cached(p, tip, head, not live_mode(p), files) or b.meta.get("hold_started") == f"{tip}:{head}":
+            return None
+        pid = _spawn_hold(p, b, main, tip)
+        if pid:
+            cli.mutate(p, b.id, lambda x: x.meta.__setitem__("hold_started", f"{tip}:{head}"), "hold_started",
+                       {"tip": tip[:12], "base": head[:12], "pid": pid})
+        return pid
+    except (OSError, ValueError, subprocess.SubprocessError, cli.UsageError, c.PolicyError):
+        return None
+
+
+def _hold_child(a):
+    """T-10487: the lane's self-change hold in its own process: wait for a slot (at most HOLD_ACCEPT_SLOTS at once, never
+    longer than HOLD_ACCEPT_WAIT_S), then the same gate the train runs (lanes.land_holds' own call), which keeps a clean
+    verdict for this tip and the base it ran on. A lane whose tip moved meanwhile is judged by none of it; a refusal is
+    kept nowhere (the train judges it again and logs it)."""
+    from sampo import cli
+    from sampo import lanes
+    from sampo import selfgate
+    p = c.Project(*a["project"])
+    b, main, tip = cli.need_brief(p, a["id"]), a["main"], a["tip"]
+    deadline = time.monotonic() + HOLD_ACCEPT_WAIT_S
+    with _check_turn(p, name="hold", n=HOLD_ACCEPT_SLOTS, until=lambda: time.monotonic() > deadline) as slot:
+        if not slot or _lane_tip(main, cli.need_brief(p, b.id)) != tip:
+            return 0
+        files = lanes.lane_files(main, tip)
+        if files:
+            selfgate.gate(p, b, main, tip, files, timing=not live_mode(p))
+    return 0
+
+
 def _affected_state(b, sha, main):
     """T-4286: ('none' | 'stale' | 'fresh', the newest affected run's evidence line): a lane with no run, one whose
     newest run came before its own last commit (a merge of main's branch is not its work), one with a run at its tip.
@@ -8717,6 +8787,7 @@ def accept(p, b, main, args):
         # this stamp (lanes.review_hold), a lane whose tip moves needs a new accept, and an accept that queued nothing
         # (not awaiting a merge) stamps nothing
         cli.mutate(p, b.id, lambda x: x.meta.__setitem__("accepted_tip", tip), "accepted_tip", {"tip": tip[:12]})
+        hold_at_accept(p, cli.need_brief(p, b.id), main, tip)  # T-10487: the self-change hold, ready before the train starts
     if not skip_check and not live_mode(p) and (not clean or _check_hold(b, tip, main)):
         # T-4286: no clean run at its tip, or its check holds it (running, red, cut off: what the land would skip it for):
         # the lane's own check decides, then it queues; a hold is said as "held", never as queued. T-5447: a live

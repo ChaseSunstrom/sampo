@@ -5283,6 +5283,8 @@ class SelfChangeGate(ForemanTestCase):
         # (test_selfgate.BaseCache tests the cache)
         if os.path.exists(os.path.join(self.p.dir, "selfgate-base.json")):
             os.remove(os.path.join(self.p.dir, "selfgate-base.json"))
+        # T-10487: nor the clean verdict an earlier call kept for this same (tip, base sha)
+        shutil.rmtree(os.path.join(self.p.dir, self.g.HOLD_DIR), ignore_errors=True)
         with mock.patch.object(self.g, "_verdicts", verdicts), mock.patch.object(self.g, "_bench", bench), \
                 mock.patch.object(self.g, "_corpus", lambda: []):
             return self.g.gate(self.p, b, self.repo, "foreman/x", files)

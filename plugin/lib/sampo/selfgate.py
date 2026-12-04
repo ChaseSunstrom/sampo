@@ -878,6 +878,85 @@ def timing_due(p, main, base, files):
     return bool(benched) and not (hmap and not needs_timing(files, hmap)), benched
 
 
+HOLD_DIR = "selfgate-holds"  # T-10487: one signed file per (lane tip, base sha) hold that passed, under the state folder
+_SHA = re.compile(r"[0-9a-f]{40,64}")
+_HOLD_FILE = re.compile(r"[0-9a-f]{40,64}-[0-9a-f]{40,64}\.json(\.\d+\.\d+\.tmp)?")  # the only names the prune may remove
+
+
+def _hold_path(p, sha, head):
+    """The file a clean verdict for lane tip `sha` judged on base `head` is kept in, or None for a name that is no full
+    commit id (a ref or a path never reaches the filesystem)."""
+    if not (_SHA.fullmatch(sha or "") and _SHA.fullmatch(head or "")):
+        return None
+    return os.path.join(p.dir, HOLD_DIR, f"{sha}-{head}.json")
+
+
+def _hold_body(sha, head, timing, files, at):
+    """What a kept verdict is true for besides its tip and base: the gate's code and settings (gate_key), the changed-file
+    list the gate judged, whether the hook timing ran, and this host and account (the bench is this machine's)."""
+    return {"sha": sha, "base": head, "key": gate_key(), "timing": bool(timing), "host": _host_tag(), "at": at,
+            "files": hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest()}
+
+
+def hold_cached(p, sha, head, timing, files):
+    """T-10487: whether a signed, unexpired clean verdict for lane tip `sha` on base `head` is kept, from a gate that ran
+    the same files under today's gate_key on this host (a verdict with the timing bench serves a timing-off ask, never
+    the reverse). Only a pass is kept: a refusal is judged again, so its ledger row and the yes it waits for stay the
+    gate's own. Unreadable, forged, expired or another key's: False, and the gate runs."""
+    path, secret = _hold_path(p, sha, head), _secret()
+    if path is None or secret is None or c.consent_overridden():
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        mac = got.pop("mac", None)
+        if not isinstance(mac, str) or not hmac.compare_digest(mac, _mac(secret, got)):
+            return False
+        if not (0 <= time.time() - got["at"] < CACHE_S) or (timing and not got["timing"]):
+            return False
+        return got == _hold_body(sha, head, got["timing"], files, got["at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _hold_store(p, sha, head, timing, files):
+    """T-10487: keep a clean verdict (hold_cached reads it). One file per tip and base, written through a temp file of its
+    own, so concurrent holds never share a write; verdict files (and their temp files) past a day old are removed, and
+    no other name. The folder is opened without following a link and must be the account's own real directory, and every
+    write, rename and removal goes through that open handle: a symlinked `selfgate-holds` (or one swapped in meanwhile)
+    is refused and nothing outside it is written or pruned."""
+    path, secret = _hold_path(p, sha, head), _secret()
+    if path is None or secret is None:
+        return
+    body = _hold_body(sha, head, timing, files, time.time())
+    folder, name = os.path.dirname(path), os.path.basename(path)
+    tmp = f"{name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    dfd = None
+    try:
+        os.makedirs(os.path.dirname(folder), mode=0o700, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(folder, 0o700)
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # a link: ELOOP, an OSError
+        st = os.fstat(dfd)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise OSError(f"{folder} is not the account's own private folder")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(dict(body, mac=_mac(secret, body)), f)
+        os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        for entry in os.listdir(dfd):
+            if _HOLD_FILE.fullmatch(entry) and time.time() - os.stat(entry, dir_fd=dfd, follow_symlinks=False).st_mtime > CACHE_S:
+                with contextlib.suppress(OSError):
+                    os.unlink(entry, dir_fd=dfd)
+    except OSError:
+        if dfd is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=dfd)
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+
+
 def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=False, passes=None):
     """[refusal lines] for a commit that changes Sampo's own plugin/, [] when it holds, isn't one, or the user said yes
     after its last refusal of this same commit. Each refusal is a self_change_refused ledger event with the sha.
@@ -898,11 +977,18 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
         elif passes is not None:
             passes[sha] = ":yes"
         return []
+    # T-10487: the lane train's plain hold (not the push hold's own cache, not a recorded pass) keeps a clean verdict per
+    # (lane tip, base sha): the one lane accept computed in the background is the one the train reuses
+    keep = bool(sha) and cache_name == CACHE_FILE and not record and passes is None
+    head = _git(main, "rev-parse", "HEAD", text=True).stdout.strip() if keep else ""
+    if keep and hold_cached(p, sha, head, timing, files):
+        c.log_event(p, "self_gate_hold_reused", task=b.id, data={"sha": sha, "base": head})
+        return []
     out, tmp = [], tempfile.mkdtemp(prefix="fm-selfgate-")
     try:
         if not sha:
             raise RuntimeError(f"no commit {ref}")
-        head = _git(main, "rev-parse", "HEAD", text=True).stdout.strip()
+        head = head or _git(main, "rev-parse", "HEAD", text=True).stdout.strip()
         judged = _landed(main, head, sha)  # T-3647: judge what the train lands (the lane merged onto the base)
         base, new = _tree(main, head, os.path.join(tmp, "base")), _tree(main, judged, os.path.join(tmp, "branch"))
         for rel in HARNESS:  # the judge is the base's: a branch can't rewrite how it is measured
@@ -972,6 +1058,8 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
         c.log_event(p, "self_change_refused", task=b.id, data={"sha": sha, "rows": out[:20]})
     elif record and sha:  # T-6031: the gate's own pass: the hold skips this commit next time
         _log_pass(p, b, sha)
+    elif keep and head:
+        _hold_store(p, sha, head, timing, files)
     elif passes is not None and sha:
         passes[sha] = ""
     return out
