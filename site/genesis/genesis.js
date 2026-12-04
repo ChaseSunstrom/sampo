@@ -1716,7 +1716,27 @@
     body.appendChild(kel("h3", "", "Väinämöinen's acts"));
     if (A.length) body.appendChild(kActs(A));
     else body.appendChild(kel("p", "empty", "No act yet: Väinämöinen logs each pause, resume and refused steer here."));
+    var R = kRings(K.levels);
+    if (R) { body.appendChild(kel("h3", "", "Levels")); body.appendChild(R); }
     drawCity();
+  }
+  /* T-5337: one ring for each level of the stack (level 1 is the genesis; level k tunes the setup live at k-1): its last round and
+     last choice, or "not enough signal". Nothing is drawn without levels; entries are read defensively, as text, at most 8 */
+  function kRings(L) {
+    if (!Array.isArray(L)) return null;
+    var rows = L.filter(function (x) { return x && typeof x === "object" && !Array.isArray(x) && kint(x.level) >= 2; })
+      .sort(function (a, b) { return kint(a.level) - kint(b.level); }).slice(0, 8);
+    if (!rows.length) return null;
+    var ol = kel("ol", "krings");
+    rows.forEach(function (x) {
+      var pick = typeof x.chosen === "string" && x.chosen ? x.chosen.slice(0, 80) : "", why = typeof x.reason === "string" ? x.reason.slice(0, 200) : "";
+      var li = kel("li", "kring" + (pick ? " kring-won" : ""));
+      kput(li, kput(kel("p", "kring-top"), kel("b", "", "level " + kint(x.level)), kel("span", "", "round " + kint(x.round)), x.at ? kel("small", "", ago(String(x.at).slice(0, 40))) : null),
+        kel("p", "kring-pick", pick || "not enough signal"), why && why !== pick ? kel("p", "kring-why", why) : null,
+        kel("p", "kring-foot", usd(x.spend) + " spent" + (+x.cap > 0 ? " · wall cap " + kint(x.cap) + " s" : "")));
+      ol.appendChild(li);
+    });
+    return ol;
   }
   function kActs(A) {
     var ol = kel("ol", "kacts");

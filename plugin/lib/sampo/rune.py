@@ -1267,8 +1267,15 @@ def _kalevala(p):
         spend = {"spent_today": k.spent_today(), "share": round(k.share(), 2)}
     except (OSError, ValueError, KeyError, TypeError):  # the budget's books, unreadable: the towers still show
         spend = {"spent_today": None, "share": None}
-    return {"towers": towers, "gens": gens, "acts": k.acts(p)[-k.ACTS_SHOWN:], "halted": m.get("halted"),
-            "rounds": m.get("rounds", 0), **spend}
+    out = {"towers": towers, "gens": gens, "acts": k.acts(p)[-k.ACTS_SHOWN:], "halted": m.get("halted"),
+           "rounds": m.get("rounds", 0), **spend}
+    try:  # T-5337: the level stack, one entry per level; absent below depth 2 or when its files don't read
+        from sampo import kalevala_stack as stack
+        if levels := stack.levels_block(p):
+            out["levels"] = levels
+    except bad:
+        pass
+    return out
 
 
 def _shown(nxt):

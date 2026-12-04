@@ -533,6 +533,18 @@ a.kt:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .kacts small{margin-left:10px;font:500 12px/1 var(--mono);color:var(--muted)}
 .kundo{font:500 12.5px/1.5 var(--mono);color:var(--muted)!important}
 .kundo code{color:var(--ink)}
+/* the stack's levels: a ring for each, the chosen setup lit, a level with no signal left dim (every colour a theme token, so both themes follow) */
+.krings{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:14px;margin:0;padding:0;list-style:none}
+.kring{min-width:0;padding:14px 16px;background:var(--plate);border:2px solid var(--rule);border-radius:18px;--st:var(--muted)}
+.kring.kring-won{border-color:var(--green);--st:var(--green)}
+.kring p{margin:0;overflow-wrap:anywhere}
+.kring-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font:500 12px/1.3 var(--mono);letter-spacing:.08em;color:var(--muted)}
+.kring-top b{color:var(--ink);text-transform:uppercase;letter-spacing:.12em}
+.kring-top small{margin-inline-start:auto;font:inherit}
+.kring-pick{margin-top:8px!important;font:italic 500 17px/1.3 var(--display);color:var(--st)}
+.kring-why{margin-top:4px!important;font-size:13.5px;line-height:1.45;color:var(--ash)}
+.kring-foot{margin-top:10px!important;padding-top:8px;border-top:1px solid var(--line);font:500 12px/1.4 var(--mono);color:var(--muted)}
+@media (max-width: 640px){.krings{grid-template-columns:minmax(0,1fr)}.kring{padding:12px 14px}.kring-pick{font-size:16px}}
 
 /* reduced motion: the arrival and every hover settle at once */
 @media (prefers-reduced-motion: reduce){
