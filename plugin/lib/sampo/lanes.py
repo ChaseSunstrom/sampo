@@ -9220,15 +9220,16 @@ def local_run(p, b):
 
 # what a build or test run leaves and rebuilds, never anyone's work (T-0377: python's; T-0408: the test, lint, package
 # and bundler caches builders' runs leave, which JARVIS deleted by hand before each fm lane rm)
-# review (adversary): __pycache__ holds only bytecode, so a file under it counts only as a .pyc/.pyo: a notes.md there is work
+# review (adversary): __pycache__ holds only bytecode, so a file under it counts only as a .pyc/.pyo: a notes.md there is work.
+# T-8710/T-8971: Sampo's own caches there are rebuilt too, by exact name only (a user's data.cpython-314.json is work):
+# py.py's regex-<Event>.<cache_tag>.marshal and recall.py _kept's playbooks/verb-docs.<cache_tag>.json; any interpreter's
+# cache_tag (cpython-314, pypy310, graalpy242-310); the tag and the name are both needed
 # T-9570: a .venv is a recreatable environment (pip or uv rebuilds it), so a lane's ignored one is a cache too; kept out of
 # _REGEN_CACHE (global: removal_left and lane rm use it) so an untracked .venv/notes.md stays work (_VENV_CACHE, build only)
 _VENV_CACHE = re.compile(r"(^|/)\.venv(/|$)")
 _REGEN_CACHE = re.compile(r"(^|/)(\.pytest_cache|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nox|htmlcov)(/|$)|"
-                          r"(^|/)__pycache__(/?$|/[^/]*\.py[co]$)|"
-                          # T-8971: Sampo's own caches beside the bytecode, under the interpreter's cache tag (py.py's
-                          # regex-*.<tag>.marshal, recall's <name>.<tag>.json); the tag and suffix are both needed
-                          r"(^|/)__pycache__/[^/]+\.(cpython|pypy|graalpy)-?\d+\.(marshal|json)$|"
+                          r"(^|/)__pycache__(/?$|/[^/]*\.py[co]$|"
+                          r"/(regex-[A-Za-z0-9]{1,40}\.[a-z][\w-]*\.marshal|(playbooks|verb-docs)\.[a-z][\w-]*\.json)$)|"
                           r"\.py[co]$|(^|/)\.coverage(\.[\w.-]+)?$")
 # T-0833 / T-7834: build output (a lane starts with no ignored files, so these are its own builds). A person or a builder
 # may write an untracked file in one of these folders (build/main.c), so an untracked path there is kept: only what git

@@ -15,6 +15,7 @@ from unittest import mock
 from helpers import ForemanTestCase
 
 import datetime
+from types import SimpleNamespace
 
 from sampo import contract
 from sampo import core as c
@@ -470,6 +471,25 @@ class HeadlessEdit(LaneCase):
         git(self.lane, "add", "plugin/lib/sampo/headless_new.py")
         git(self.lane, "-c", "user.email=x@x", "-c", "user.name=x", "commit", "-qm", "headless edit")
         self.assertIn("plugin/lib/sampo/headless_new.py", git(self.lane, "show", "--name-only", "--format=", "HEAD"))
+
+
+class ParkedLaneCaches(LaneCase):  # T-8710: Sampo's own caches under __pycache__ are no ignored work for the resolver
+    def test_a_conflict_parked_lane_whose_only_ignored_files_are_sampo_caches_gets_the_resolver(self):
+        self.conflict()
+        put(self.lane, "plugin/lib/sampo/__pycache__/regex-PreToolUse.cpython-314.marshal", "x")
+        put(self.lane, "plugin/lib/sampo/__pycache__/playbooks.cpython-314.json", "{}")
+        exclude = os.path.join(self.lane, git(self.lane, "rev-parse", "--git-path", "info/exclude"))
+        with open(exclude, "a", encoding="utf-8") as f:
+            f.write("__pycache__/\n")
+        p = c.find_project(self.repo)
+        b = SimpleNamespace(id="T-9001", status="active", meta={"lane": self.lane, "base": self.base})
+        self.assertEqual(lanes._ignored(self.lane), [], "the caches are not work")
+        with mock.patch.object(lanes, "_stop", return_value=("conflict", 0, "")), \
+                mock.patch.object(lanes, "parked", return_value=True), \
+                mock.patch.object(pilotsig, "_conflict_prompt", return_value="resolve it"):
+            got = pilotsig.plan(p, b)
+        self.assertIsNotNone(got, "a conflict-parked lane with no real ignored work gets its resolver")
+        self.assertEqual(got[2], "merge_conflict")
 
 
 class DriveTaskEnv(LaneCase):  # T-6533 review: a FOREMAN_DRIVE_TASK the pilot's own env carries is not passed to a run with no task

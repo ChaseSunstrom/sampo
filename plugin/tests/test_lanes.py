@@ -6500,7 +6500,8 @@ class LaneRm(ForemanTestCase):
 
     def test_only_tagged_cache_names_count_in_pycache(self):
         # T-8971 edge: the tag and a cache suffix are both needed; an untagged or other-suffix file there is someone's
-        for rel, cache in (("a/__pycache__/regex-Stop.cpython-314.marshal", True), ("__pycache__/x.pypy310.json", True),
+        for rel, cache in (("a/__pycache__/regex-Stop.cpython-314.marshal", True), ("__pycache__/playbooks.pypy310.json", True),
+                           ("__pycache__/x.pypy310.json", False),  # T-8710: Sampo's exact names only
                            ("__pycache__/notes.json", False), ("__pycache__/x.cpython-314.md", False),
                            ("__pycache__/sub/x.cpython-314.json", False), ("cache/x.cpython-314.json", False)):
             self.assertEqual(slanes._cache_name("/nowhere", rel), cache, rel)
@@ -6528,6 +6529,32 @@ class LaneRm(ForemanTestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("build/", r.stderr, "the refusal names the untracked path")
         self.assertTrue(os.path.isfile(os.path.join(path, "build", "main.c")), "the untracked source survives")
+
+    def test_sampo_own_caches_under_pycache_are_not_ignored_work(self):
+        # T-8710: py.py and recall.py write these two names into a package's __pycache__ (regex-<Event>.<tag>.marshal,
+        # <name>.<tag>.json); they are rebuilt on the next run, so a lane holding only them has no ignored work
+        path = self._lane()
+        self._lefts(path, ["__pycache__/regex-PreToolUse.cpython-314.marshal", "__pycache__/playbooks.cpython-314.json"],
+                    ignore=True)
+        self.assertEqual(slanes._ignored(path), [])
+
+    def test_only_sampo_cache_names_count_any_interpreter_tag(self):
+        # T-8710 review (adversary, edge): the exception is Sampo's exact names under any cache_tag; a user's
+        # data.cpython-314.json beside them is work
+        path = self._lane()
+        self._lefts(path, ["__pycache__/regex-Stop.pypy310.marshal", "__pycache__/verb-docs.graalpy242-310.json"],
+                    ignore=True)
+        self.assertEqual(slanes._ignored(path), [])
+        other = self._lane()
+        self._lefts(other, ["__pycache__/playbooks.cpython-314.json", "__pycache__/data.cpython-314.json"], ignore=True)
+        self.assertEqual(slanes._ignored(other), ["__pycache__/"])
+
+    def test_a_notes_file_beside_sampo_caches_is_still_ignored_work(self):
+        # T-8710: the cache names are the exception, not the folder: a notes.md in the same __pycache__ is the user's
+        path = self._lane()
+        self._lefts(path, ["__pycache__/regex-PreToolUse.cpython-314.marshal", "__pycache__/playbooks.cpython-314.json",
+                           "__pycache__/notes.md"], ignore=True)
+        self.assertEqual(slanes._ignored(path), ["__pycache__/"])
 
     def test_a_non_bytecode_file_in_an_untracked_pycache_is_kept(self):
         # review (adversary): __pycache__ names a folder of bytecode only; a notes.md in it is the user's work
