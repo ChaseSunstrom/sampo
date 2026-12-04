@@ -1320,6 +1320,18 @@ def cmd_lane(args):
             raise cli.UsageError("fm lane recover --all takes no task id, and runs from the main checkout")
         return recover_all(p, main, args)
     more = list(getattr(args, "more", None) or [])
+    if args.action == "merge" and getattr(args, "now", False):  # T-10590: the quick land for a stuck pipeline
+        if p.lane:
+            raise c.PolicyError(f"sampo lane merge --now runs from the main checkout ({main}), not from inside a lane")
+        if getattr(args, "all", False):
+            raise cli.UsageError("sampo lane merge --now takes the lanes by id: no --all")
+        from sampo import fastmerge
+        ids = [x for w in [args.id or "", *more] for x in w.replace(",", " ").split() if x]
+        res = fastmerge.merge_now(p, ids, getattr(args, "why", None), main)
+        cli.out(args, res, fastmerge.render(res))
+        if not res["merged"]:
+            raise c.PolicyError("nothing was merged: " + c.joinmore([f"{i}: {w[:200]}" for i, w in res["refused"].items()], 6, "; "))
+        return 0
     if args.action == "merge" and (more or getattr(args, "all", False)):  # T-3119: several lanes, one train
         if p.lane:
             raise c.PolicyError(f"sampo lane merge runs from the main checkout ({main}), not from inside a lane")
@@ -11199,6 +11211,9 @@ def pm_verify(p, main, sha):
     if _pm_semantic(p, main, r, sha, classes, files):  # T-5791: two lanes' clash is no one lane's to revert
         return True
     pm_set(p, sha, state="red", classes=classes, reached_by=files[:20])
+    if r.get("fast_merge"):  # T-10590: a red behind the quick land (sampo lane merge --now) files its urgent fix at once
+        from sampo import fastmerge
+        fastmerge.capture_red(p, r, sha, classes)
     return _pm_revert(p, main, sha) or True
 
 

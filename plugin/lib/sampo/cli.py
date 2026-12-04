@@ -14283,6 +14283,11 @@ def _build_parser(only=None):
                                                            "checks at once, the rest wait as 'check queued' (T-4491)")
     s.add_argument("--bg", action="store_true", help="land: start it detached (log in the state's land.log) and return at "
                                                      "once, never waited on (T-3922)")
+    s.add_argument("--now", action="store_true", help="merge IDS --why REASON: the quick land for a stuck pipeline (needs "
+                                                      "the standing core yes): holds, conflicts and a compile smoke, then only "
+                                                      "the touched classes on trunk and on the merge at once; a class red on "
+                                                      "both is forgiven, one the merge newly turns red leaves its lane out; "
+                                                      "the verify runs behind (T-10590)")
     s.add_argument("--merged", action="store_true", help="land: close the task of every lane already on the trunk (a "
                                                          "hand train landed it, nothing closed it) and remove the lane, "
                                                          "one gate pass for all; a dirty lane or a task that cannot close "
@@ -14332,7 +14337,8 @@ def _build_parser(only=None):
     s.add_argument("--why", metavar="REASON", help="rm: drop the builder's work (its branch is kept, a locked worktree "
                                                    "goes); the next sampo lane brief starts from this (T-1823); brief: start "
                                                    "this builder although more than two trains of finished lanes wait to "
-                                                   "land (T-4938)")
+                                                   "land (T-4938); merge --now: why the pipeline is bypassed (logged, "
+                                                   "required) (T-10590)")
     s.add_argument("--oversize", metavar="REASON", help="brief ID: write the brief although the task's own sections are past "
                    "the 8000-char cap (first-time landing 93%% at 8k or less against 48%% over 16k); the reason is logged. Read "
                    "for one named task only: never for --ready, a race or a big task's children (T-6047)")
