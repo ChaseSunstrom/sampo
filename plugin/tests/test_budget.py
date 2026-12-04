@@ -370,3 +370,99 @@ class Budget(ForemanTestCase):
         bud.note_snapshot(self.week(60, now, 4), now=now)
         self.assertIsNone(bud.subagent_pause(), "one sample has no rate")
         self.assertIsNone(json.loads(self.fm("budget", "--json").stdout)["pace"]["rate"])
+
+
+class Payback(ForemanTestCase):
+    """T-8996: a payback meter weighs each optional feature's 14-day cost (USD and minutes, from the spend ledger) against
+    the outcomes the ledger shows it changed, priced in USD. A feature that costs more than it saved is turned down to its
+    cheapest setting, said by `sampo budget`, and logged; one that pays, or has too few runs, never is."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def spend(self, feature, n, usd, minutes=None, ago=0):
+        day = (datetime.date.today() - datetime.timedelta(days=ago)).isoformat()
+        with open(os.path.join(c.state_dir(), "spend.jsonl"), "a") as f:
+            for _ in range(n):
+                row = {"ts": c.now(), "day": day, "feature": feature, "usd": usd, "runs": 1, "tokens": None, "project": None,
+                       "detail": ""}
+                if minutes is not None:
+                    row["minutes"] = minutes
+                f.write(json.dumps(row) + "\n")
+
+    def caught(self, n, verdict="changes needed"):
+        for i in range(n):
+            c.log_event(self.p, "pilot_lens", task="T-0001", data={"lens": "adversary", "verdict": verdict, "cached": False})
+
+    def test_payback_a_feature_that_costs_more_than_it_saved_is_turned_down_and_named(self):
+        self.spend("audit", 8, 1.0)  # $8 of lens reviews
+        self.caught(2)  # two fixes avoided, worth about $2 each
+        got = bud.refresh(self.p)
+        self.assertLess(got["review_lenses"]["payback_usd"], 0)
+        why = bud.turned_down("review_lenses", self.p)
+        self.assertIn("review_lenses", why)
+        self.assertIn("payback", why)
+        out = self.fm("budget").stdout
+        self.assertIn("turned down", out)
+        self.assertIn("review_lenses", out)
+        self.assertIn("review_lenses", json.loads(self.fm("budget", "--json").stdout)["turned_down"])
+
+    def test_payback_a_feature_that_pays_is_kept(self):
+        self.spend("audit", 8, 0.1)
+        self.caught(3)
+        got = bud.refresh(self.p)
+        self.assertGreater(got["review_lenses"]["payback_usd"], 0)
+        self.assertIsNone(bud.turned_down("review_lenses", self.p))
+        self.assertNotIn("turned down", self.fm("budget").stdout)
+
+    def test_payback_a_feature_with_too_few_runs_is_never_turned_down(self):
+        self.spend("audit", bud.PAYBACK_MIN_RUNS - 1, 9.0)  # a loss, but four runs prove nothing
+        self.caught(1)
+        got = bud.refresh(self.p)
+        self.assertEqual(got["review_lenses"]["state"], "under-sampled")
+        self.assertIsNone(bud.turned_down("review_lenses", self.p))
+
+    def test_payback_a_feature_whose_outcomes_the_ledger_never_logs_is_never_turned_down(self):
+        self.spend("audit", 8, 1.0)  # no pilot_lens event at all: nothing measures the lenses, so nothing says they lose
+        self.assertEqual(bud.refresh(self.p)["review_lenses"]["state"], "unmetered")
+        self.assertIsNone(bud.turned_down("review_lenses", self.p))
+
+    def test_payback_only_the_last_14_days_count(self):
+        self.spend("audit", 8, 5.0, ago=20)  # an old loss
+        self.spend("audit", 6, 0.1)
+        self.caught(2)
+        got = bud.refresh(self.p)
+        self.assertEqual(got["review_lenses"]["runs"], 6)
+        self.assertIsNone(bud.turned_down("review_lenses", self.p))
+
+    def test_payback_minutes_are_priced_in_usd(self):
+        self.spend("audit", 8, 0.1, minutes=30)  # cheap in dollars, 240 minutes of waiting
+        self.caught(1)
+        got = bud.refresh(self.p)["review_lenses"]
+        self.assertEqual(got["spent_minutes"], 240)
+        self.assertLess(got["payback_usd"], 0)
+
+    def test_payback_a_turn_down_is_logged_once_and_lifted_when_the_feature_pays_again(self):
+        self.spend("audit", 8, 1.0)
+        self.caught(1)
+        bud.refresh(self.p)
+        bud.refresh(self.p)
+        events = [e for e in c.ledger_events(self.p, ["feature_turned_down"]) if e["data"].get("feature") == "review_lenses"]
+        self.assertEqual(len(events), 1, "a second refresh does not log it again")
+        self.assertEqual(events[0]["data"]["cheapest"], bud.FEATURES["review_lenses"]["cheapest"])
+        self.caught(10)
+        bud.refresh(self.p)
+        self.assertIsNone(bud.turned_down("review_lenses", self.p))
+
+    def test_payback_an_unknown_feature_is_never_turned_down(self):
+        self.assertIsNone(bud.turned_down("no-such-feature", self.p))
+        self.assertIsNone(bud.turned_down("review_lenses"))  # nothing measured yet, no project: not turned down
+
+    def test_payback_degrade_with_a_feature_names_the_turn_down(self):
+        self.spend("audit", 8, 1.0)
+        self.caught(1)
+        bud.refresh(self.p)
+        self.assertIn("review_lenses", bud.degrade(self.p, feature="review_lenses") or "")
+        self.assertIsNone(bud.degrade(self.p, feature="cards"))

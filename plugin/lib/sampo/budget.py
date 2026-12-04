@@ -162,15 +162,15 @@ def reserve(feature, est, smaller=""):
             _FLIGHT[feature] -= 1
 
 
-def record(feature, usd=None, runs=1, tokens=None, project=None, detail=""):
+def record(feature, usd=None, runs=1, tokens=None, project=None, detail="", minutes=None):
     with _LOCK:
-        return _record(feature, usd, runs, tokens, project, detail)
+        return _record(feature, usd, runs, tokens, project, detail, minutes)
 
 
 RUN = {"usd": 0.0}  # T-2871: what this command has spent so far; one process is one command (no caller is a server)
 
 
-def _record(feature, usd, runs, tokens, project, detail):
+def _record(feature, usd, runs, tokens, project, detail, minutes=None):
     feature = os.environ.get("FOREMAN_SPEND_AS") or feature  # T-3081: a Kalevala tower's job spends under Kalevala's line
     tower = os.environ.get("FOREMAN_SPEND_TOWER")  # T-3082: and its spend names the tower, so watch can read each tower's own
     if tower:
@@ -179,6 +179,8 @@ def _record(feature, usd, runs, tokens, project, detail):
         RUN["usd"] += usd
     e = {"ts": c.now(), "day": _today(), "feature": feature, "usd": round(usd, 4) if usd is not None else None,
          "runs": runs, "tokens": tokens, "project": project, "detail": c.fit(str(detail), 120)}
+    if minutes:  # T-8996: the wall minutes the run took, for the payback meter (a row without it counts none)
+        e["minutes"] = round(minutes, 2)
     os.makedirs(c.state_dir(), exist_ok=True)
     c.append_line(_path("spend.jsonl"), json.dumps(e) + "\n")
     return e
@@ -480,15 +482,156 @@ def subagent_pause(p=None):
     return None
 
 
-def degrade(p=None):
+def degrade(p=None, feature=None):
     """T-0449: why optional work (the drive's side tasks, the friction pass, brainstorm deepening) is dropped, or None:
     the pace subagents wait on, or (T-1080, given a project) its spent risk budget. Never a cap: check() still refuses
-    what's over one, and required gates still run."""
+    what's over one, and required gates still run. T-8996: given `feature` (a FEATURES name), a feature the payback meter
+    turned down names that too, after the pace and the risk budget."""
+    why = _degrade(p)
+    return why or (turned_down(feature, p) if feature else None)
+
+
+def _degrade(p=None):
     pace = None if p is not None and c.read_meta(p).get("pace_drops") is False else subagent_pause(p)  # T-2327
     if pace or p is None:
         return pace
     from sampo import risk
     return risk.slowed(p)
+
+
+# T-8996: the payback meter. Each optional feature that spends model money: where its spend lands in spend.jsonl (the
+# feature names `record` writes), the ledger events that measure it (kind, the outcome one credits, the data fields that
+# credit it) and the cheapest setting it is turned down to. A feature whose events are never logged is "unmetered" and is
+# never turned down: nothing then says it loses.
+PAYBACK_DAYS = 14  # the window the meter reads
+PAYBACK_MIN_RUNS = 5  # fewer recorded runs than this is under-sampled: too little to call a loss
+PAYBACK_TTL = 3600  # seconds a reading stands before turned_down re-reads the ledger (given a project)
+MINUTE_USD = 0.10  # one minute of a lane's wait, in USD
+FIX_ROUND_USD, REVIEW_USD = 0.60, 0.15  # what one fix round / one review costs when the ledger holds no run of it
+# what one outcome is worth: (the spend feature of the stage it saved: its mean run is the USD, the default when none
+# ran, the minutes it saved)
+OUTCOMES = {"fix_rounds_avoided": ("fix", FIX_ROUND_USD, 15.0), "reviews_skipped": ("audit", REVIEW_USD, 3.0),
+            "first_passes_gained": ("fix", FIX_ROUND_USD, 15.0)}
+FEATURES = {
+    "review_lenses": {
+        "spend": ("audit",), "cheapest": "the light lenses (intent, adversary) on haiku",
+        "credits": (("pilot_lens", "fix_rounds_avoided", {"verdict": "changes needed", "cached": False}),
+                    ("pilot_lens", "reviews_skipped", {"cached": True}))},
+    "shadow_lanes": {
+        "spend": ("shadow",), "cheapest": "no shadow builds",
+        "credits": (("local_build_parity", "first_passes_gained", {"tests_pass": True, "claude_pass": True}),)},
+    "cards": {
+        "spend": ("cards_grow", "cards_author", "cards"), "cheapest": "the shipped cards only (no authoring)",
+        "credits": (("card_injected", "first_passes_gained", {}),)},
+    "pre_review": {
+        "spend": ("pre-review",), "cheapest": "the checklist without its model read",
+        "credits": (("pre_review_hit", "fix_rounds_avoided", {}),)},
+    "distinguish": {
+        "spend": ("distinguish",), "cheapest": "the first candidate, no distinguishing step",
+        "credits": (("distinguish_pick", "first_passes_gained", {}),)},
+}
+
+
+def _worth(rows, outcome):
+    """(USD, minutes) one `outcome` is worth: the mean cost of a recorded run of the stage it saved, else its default."""
+    stage, default, minutes = OUTCOMES[outcome]
+    runs = [e for e in rows if e.get("feature") == stage and e.get("usd") and e.get("runs")]
+    n = sum(e["runs"] for e in runs)
+    return (sum(e["usd"] for e in runs) / n if n else default), minutes
+
+
+def _fnum(x):
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else 0.0
+
+
+def payback(rows, events, features=None):
+    """T-8996: {feature: reading} from the spend rows and ledger events already cut to the window. A reading: runs,
+    spent_usd, spent_minutes (the rows' optional minutes), outcomes {name: count}, saved_usd (outcomes priced in USD, their
+    minutes at MINUTE_USD), payback_usd (saved less spent, minutes priced the same) and a state: "under-sampled" (fewer
+    than PAYBACK_MIN_RUNS runs), "unmetered" (none of its events logged), "negative" or "positive". Pure: no clock, no file."""
+    out = {}
+    for name, spec in (FEATURES if features is None else features).items():
+        mine = [e for e in rows if e.get("feature") in spec["spend"]]
+        runs = int(sum(_fnum(e.get("runs")) for e in mine))
+        spent, minutes = sum(_fnum(e.get("usd")) for e in mine), sum(_fnum(e.get("minutes")) for e in mine)
+        kinds = {k for k, _, _ in spec["credits"]}
+        seen = [e for e in events if e.get("event") in kinds]
+        outcomes = {}
+        for kind, outcome, want in spec["credits"]:
+            for e in seen:
+                data = e.get("data") if isinstance(e.get("data"), dict) else {}
+                if e.get("event") == kind and all(data.get(k) == v for k, v in want.items()):
+                    outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        saved = 0.0
+        for outcome, n in outcomes.items():
+            usd, mins = _worth(rows, outcome)
+            saved += n * (usd + mins * MINUTE_USD)
+        pay = round(saved - spent - minutes * MINUTE_USD, 4)
+        state = ("under-sampled" if runs < PAYBACK_MIN_RUNS else "unmetered" if not seen
+                 else "negative" if pay < 0 else "positive")
+        out[name] = {"runs": runs, "spent_usd": round(spent, 4), "spent_minutes": minutes, "outcomes": outcomes,
+                     "saved_usd": round(saved, 4), "payback_usd": pay, "state": state}
+    return out
+
+
+def _payback_file(p):
+    return os.path.join(p.dir, "payback.json")
+
+
+def _turn_down_reason(name, r):
+    return (f"{name} turned down to its cheapest setting ({FEATURES[name]['cheapest']}): payback ${r['payback_usd']:.2f} over "
+            f"{PAYBACK_DAYS} days (${r['spent_usd']:.2f} and {r['spent_minutes']:g} min spent for ${r['saved_usd']:.2f} saved)")
+
+
+def refresh(p):
+    """T-8996: read the last PAYBACK_DAYS of this project's spend and ledger, rate each feature, keep the turned-down ones
+    in the project's payback.json, and log a feature_turned_down event for each one newly turned down (not again while it
+    stays so). A feature that pays again, or has too little data, is lifted. Returns the readings (payback())."""
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=PAYBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [e for e in ledger(PAYBACK_DAYS) if e.get("project") in (None, "", p.slug)]
+    kinds = sorted({k for s in FEATURES.values() for k, _, _ in s["credits"]})
+    events = c.ledger_events(p, kinds, since=since)
+    got = payback(rows, events)
+    try:
+        with open(_payback_file(p)) as f:
+            before = json.load(f).get("off", {})
+    except (OSError, ValueError, AttributeError):
+        before = {}
+    off = {n: {"reason": _turn_down_reason(n, r), "payback_usd": r["payback_usd"], "since": (before.get(n) or {}).get("since") or c.now()}
+           for n, r in got.items() if r["state"] == "negative"}
+    try:
+        c.write_atomic(_payback_file(p), json.dumps({"at": time.time(), "off": off}), durable=False)
+    except OSError:
+        return got  # a reading that cannot be kept turns nothing down, and is read again
+    for n in off:
+        if n not in before:
+            c.log_event(p, "feature_turned_down", data={"feature": n, "payback_usd": got[n]["payback_usd"],
+                                                        "spent_usd": got[n]["spent_usd"], "saved_usd": got[n]["saved_usd"],
+                                                        "cheapest": FEATURES[n]["cheapest"], "days": PAYBACK_DAYS})
+    return got
+
+
+def turned_down(feature, p=None):
+    """T-8996: why this feature runs at its cheapest setting (its payback is negative), or None. Reads the project's kept
+    reading, and re-reads the ledger when it is older than PAYBACK_TTL. A feature not in FEATURES, no project, or a reading
+    that can't be had is None: nothing is turned down on a guess."""
+    if feature not in FEATURES or p is None:
+        return None
+    try:
+        with open(_payback_file(p)) as f:
+            kept = json.load(f)
+        stale = time.time() - float(kept.get("at") or 0) > PAYBACK_TTL
+    except (OSError, ValueError, TypeError, AttributeError):
+        kept, stale = {}, True
+    if stale:
+        try:
+            refresh(p)
+            with open(_payback_file(p)) as f:
+                kept = json.load(f)
+        except Exception:  # a ledger that cannot be read or a lock held: nothing is turned down on a guess
+            return None
+    why = ((kept.get("off") or {}).get(feature) or {}).get("reason") if isinstance(kept, dict) else None
+    return why if isinstance(why, str) and why else None
 
 
 def effective(p=None):
@@ -1075,9 +1218,18 @@ def cmd_budget(args):
              f"usage stop: {stop_percent(p):g}% weekly"]
     lines += [f"  {k}: ${v['usd']:.2f} over {v['runs']} run(s)" + (f", {v['tokens']:,} tokens" if v["tokens"] else "")
               for k, v in sorted(by.items(), key=lambda kv: -kv[1]["usd"] - kv[1]["tokens"] / 1e6)]
+    try:  # T-8996: the payback meter: what each optional feature cost against what it saved, and what it was turned down for
+        pay = refresh(p)
+        off = {n: turned_down(n, p) for n in pay if pay[n]["state"] == "negative"}
+    except Exception:  # a meter that cannot read never breaks the budget report
+        pay, off = {}, {}
+    lines += [f"payback ({PAYBACK_DAYS} days): " + (", ".join(
+        f"{n} {r['payback_usd']:+.2f} USD ({r['state']})" for n, r in pay.items() if r["runs"]) or "no optional feature has run")]
+    lines += [f"  turned down: {why}" for why in off.values() if why]
     cli.out(args, {"today_usd": usd, "today_subagent_tokens": tokens, "caps": cur, "halved": high,
                      "subagents_paused": pause, "by_feature": by, "week": week, "pace": pc,
-                     "horizon": horizon(), "samples": len(samples())},
+                     "horizon": horizon(), "samples": len(samples()), "payback": pay,
+                     "turned_down": {n: w for n, w in off.items() if w}},
               "\n".join(lines))
 
 

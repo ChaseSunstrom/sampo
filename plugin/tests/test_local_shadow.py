@@ -463,6 +463,16 @@ class Launch(unittest.TestCase):
         ev.assert_called_once_with("P", "local_build_skipped", task="T-1",
                                    data={"reason": "skipped: busy", "class": "S/FEATURE"})
 
+    def test_a_shadow_the_payback_meter_turned_down_forks_nothing_and_says_why(self):  # T-8996
+        from unittest import mock
+        why = "shadow_lanes turned down to its cheapest setting (no shadow builds): payback $-1.00 over 14 days"
+        with mock.patch("sampo.budget.turned_down", return_value=why) as td, \
+                mock.patch.object(shadow.c, "log_event") as ev, \
+                mock.patch.object(shadow.os, "fork", side_effect=AssertionError("no watcher")):
+            self.assertEqual(shadow.launch("P", self.lane(), "/main", "abc", server="idle"), why)
+        td.assert_called_once_with("shadow_lanes", "P")
+        ev.assert_called_once_with("P", "local_build_skipped", task="T-1", data={"reason": why, "class": "S/FEATURE"})
+
     def test_the_accepted_lane_reaches_the_launch_with_its_tip(self):
         from unittest import mock
         from sampo import lanepilot

@@ -705,6 +705,9 @@ def launch(p, b, main, tip, server=None):
     else:  # a state the caller probed (tests, the pilot's own probe): the loopback profile
         picked = {"who": LOCAL_MODEL, "url": None, "key_env": None, "loopback": True, "state": server}
     reason = skip_reason(b.tier, verify, picked["state"])
+    if not reason:  # T-8996: a shadow whose payback is negative over the window runs at its cheapest setting: none
+        from sampo import budget as spend
+        reason = spend.turned_down("shadow_lanes", p)
     if reason:
         skip_log(p, b, reason)
         return reason

@@ -983,6 +983,61 @@ class VerdictCache(PilotCase):
         self.assertEqual(self.launches(), n, "the second pilot of an unchanged lane launched nothing")
         self.assertTrue(any("HIGH" in f for f in again["findings"]), again["findings"])
 
+    def lens_launches(self, lens):
+        return sum(1 for x in self.calls() if x.get("lens") == lens)
+
+    def test_verdict_key_context_a_trunk_move_misses_for_the_adversary_alone(self):
+        """T-6094: the review context (touched callee bodies, threat model) comes from trunk, so a cached adversary ok
+        must not survive a trunk change that leaves the lane's own diff unchanged; the other lenses read the diff only."""
+        self.review()
+        self.assertEqual(self.launches(), 2)
+        self.review()
+        self.assertEqual(self.launches(), 2, "nothing moved: both lenses answer from the store")
+        self.git("commit", "--allow-empty", "-qm", "trunk moved on")
+        self.review()
+        self.assertEqual(self.launches(), 3, "only the adversary re-reads: its context changed")
+        self.review()
+        self.assertEqual(self.launches(), 3, "the new context is stored: the next review is all hits")
+
+    def test_verdict_key_context_is_in_the_adversary_key_only(self):
+        b = self.brief()
+        raw = b"diff\n"
+        base = lanepilot.cache_key(b, "adversary", "haiku", raw)
+        self.assertEqual(lanepilot.cache_key(b, "adversary", "haiku", raw, context=""), base, "no context keeps the old key")
+        self.assertNotEqual(lanepilot.cache_key(b, "adversary", "haiku", raw, context="abc"), base)
+        self.assertNotEqual(lanepilot.cache_key(b, "adversary", "haiku", raw, context="abc"),
+                            lanepilot.cache_key(b, "adversary", "haiku", raw, context="abd"))
+
+    def test_verdict_key_context_an_unreadable_trunk_is_never_cached_for_the_adversary(self):
+        with mock.patch.object(lanepilot, "review_context", return_value=None):
+            self.review()
+            self.review()
+        self.assertEqual(self.lens_launches("adversary"), 2, "no context, no cache: the adversary reads twice")
+        self.assertEqual(self.lens_launches("intent"), 1, "the diff-only lens still hits")
+
+    def test_verdict_key_context_an_all_cache_hit_ok_review_passes_accept(self):
+        """T-6094: every lens answered from the store, no reviewer launched: the audits are recorded on the lane's tree
+        and `sampo lane accept` takes the lane."""
+        first = self.pilot()  # reviews at the pilot's own scopes and effort: fills the store, accepts
+        self.assertEqual(first["outcome"], "accepted", first)
+        n = self.launches()
+        self.assertEqual(n, 2)
+        x = self.brief()  # the lane is back as it was before the accept, its audits gone: only the store has them
+        keep = [ln for ln in x.section("Verification evidence").splitlines() if not c._AUDIT_RE.match(ln)]
+        x.set_section("Verification evidence", "\n".join(keep) + ("\n" if keep else ""))
+        for k in ("accepted_at", "pilot_tip", "pilot_inputs", "pilot_code", "pilot_ok", "pilot_outcome", "pilot_reason", "reviewed_tip"):
+            x.meta.pop(k, None)
+        c.save_brief(self.p, x)
+        try:
+            os.remove(lanepilot._aside_path(self.p, x.id))
+        except OSError:
+            pass
+        self.assertEqual((self.audits(), self.accepted()), ([], False))
+        r = self.pilot()
+        self.assertEqual(r["outcome"], "accepted", r)
+        self.assertEqual(self.launches(), n, "the pilot launched no reviewer: every lens came from the store")
+        self.assertTrue(self.accepted())
+
 
 class FixRoundLenses(PilotCase):
     """T-6044: after a fix round a lens that asked for changes reads the whole new diff; a lens that said ok reads only the

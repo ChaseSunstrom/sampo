@@ -1656,9 +1656,35 @@ def _reasoned(profile, messages, tools, max_tokens, timeout, think, budget, bias
 
 
 def complete(profile, messages, tools=None, max_tokens=2048, timeout=120, think=None, think_budget=None, bias=False,
-             schema=None):
+             schema=None, deterministic=False, inputs=(), root=None, harness=""):
     """think (T-2893): True/False overrides the profile's own switch for this call. T-3006: think_budget, bias and
-    schema are the --reason arms' extras (see _reasoned)."""
+    schema are the --reason arms' extras (see _reasoned). T-8996: deterministic=True (and only that) serves an identical
+    call from the response cache (respcache): same harness (default: the profile's kind), profile, model, messages and
+    options, and the same git blob hash for each of `inputs` (paths under `root`). It covers every kind, cli included. A
+    call that raises is never stored; a cache or key error is a plain call."""
+    if not deterministic:
+        return _complete(profile, messages, tools, max_tokens, timeout, think, think_budget, bias, schema)
+    from sampo import respcache
+    refuse_here(profile)  # a cache hit honours the switch too
+    k = None
+    try:
+        extra = {"tools": tools, "max_tokens": max_tokens, "think": think, "think_budget": think_budget, "bias": bias,
+                 "schema": schema}
+        k = respcache.key(harness or profile.get("kind") or "openai", profile.get("name"), profile.get("model"),
+                          messages, inputs, root, extra)
+        hit = respcache.get(k) if k else None
+    except (OSError, ValueError, TypeError):
+        k, hit = None, None
+    if hit is not None:
+        return hit
+    r = _complete(profile, messages, tools, max_tokens, timeout, think, think_budget, bias, schema)
+    if k and isinstance(r, dict):
+        respcache.put(k, r)
+    return r
+
+
+def _complete(profile, messages, tools=None, max_tokens=2048, timeout=120, think=None, think_budget=None, bias=False,
+              schema=None):
     refuse_here(profile)  # T-7781: the switch holds for every reasoning extra too
     if think_budget or bias or schema:
         return _reasoned(profile, messages, tools, max_tokens, timeout, think, think_budget, bias, schema)

@@ -3248,5 +3248,120 @@ class CardNaNAndClaudeDirRefused(Base):
         self.assertIn("'!'", purpose, "the purpose must say what the card refuses")
 
 
+class ResponseCache(SampoTestCase):
+    """T-8996: an exact-match response cache around models.complete, opt-in by deterministic=True only."""
+
+    PROF = {"name": "local", "kind": "openai", "model": "m1", "base_url": "http://127.0.0.1:9/v1"}
+    MSGS = [{"role": "user", "content": "name the file"}]
+
+    def setUp(self):
+        super().setUp()
+        from sampo import models, respcache
+        self.models, self.rc = models, respcache
+        self.root = os.path.join(self.tmp, "work")
+        os.makedirs(self.root)
+        self.path = os.path.join(self.root, "a.txt")
+        self.put_file("one\n")
+        self.sent = []
+
+        def raw(profile, messages, *a, **k):
+            self.sent.append((profile.get("name"), profile.get("model"), messages))
+            return {"text": f"answer {len(self.sent)}", "tool_calls": [], "usage": {"in": 1, "out": 1}, "stop": "end"}
+        p = mock.patch.object(models, "_complete", side_effect=raw)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def put_file(self, text):
+        with open(self.path, "w") as f:
+            f.write(text)
+
+    def ask(self, profile=None, messages=None, **k):
+        k.setdefault("inputs", ["a.txt"])
+        k.setdefault("root", self.root)
+        return self.models.complete(profile or self.PROF, messages or self.MSGS, **k)
+
+    def test_response_cache_hit_returns_the_stored_answer_without_a_second_call(self):
+        first = self.ask(deterministic=True)
+        again = self.ask(deterministic=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(again["text"], first["text"])
+
+    def test_response_cache_misses_when_a_file_blob_hash_changes(self):
+        self.ask(deterministic=True)
+        self.put_file("two\n")
+        r = self.ask(deterministic=True)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(r["text"], "answer 2")
+
+    def test_response_cache_misses_on_a_changed_prompt_or_model_or_harness(self):
+        self.ask(deterministic=True)
+        self.ask(messages=[{"role": "user", "content": "name another"}], deterministic=True)
+        self.ask(profile={**self.PROF, "model": "m2"}, deterministic=True)
+        self.ask(profile={**self.PROF, "name": "other"}, deterministic=True)
+        self.ask(deterministic=True, harness="review")
+        self.assertEqual(len(self.sent), 5)
+
+    def test_response_cache_key_is_the_sha256_of_the_named_parts_and_ignores_the_input_order(self):
+        with open(os.path.join(self.root, "b.txt"), "w") as f:
+            f.write("b\n")
+        k1 = self.rc.key("h", "p", "m", self.MSGS, ["a.txt", "b.txt"], self.root)
+        k2 = self.rc.key("h", "p", "m", self.MSGS, ["b.txt", "a.txt"], self.root)
+        self.assertEqual(k1, k2)
+        self.assertRegex(k1, r"^[0-9a-f]{64}$")
+        self.assertIsNone(self.rc.key("h", "p", "m", self.MSGS, ["gone.txt"], self.root), "an unreadable input is no key")
+
+    def test_response_cache_is_never_used_without_the_flag(self):
+        self.ask()
+        self.ask()
+        self.assertEqual(len(self.sent), 2)
+        self.assertFalse(os.path.isdir(self.rc.cache_dir()) and os.listdir(self.rc.cache_dir()), "nothing was stored")
+
+    def test_response_cache_serves_the_cli_kind_too(self):
+        cli = {"name": "claude", "kind": "cli", "model": "sonnet", "command": "claude"}
+        self.ask(profile=cli, deterministic=True)
+        self.ask(profile=cli, deterministic=True)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_response_cache_a_failed_call_is_not_stored(self):
+        self.models._complete.side_effect = self.models.ModelError("down")
+        with self.assertRaises(self.models.ModelError):
+            self.ask(deterministic=True)
+        self.assertFalse(os.path.isdir(self.rc.cache_dir()) and os.listdir(self.rc.cache_dir()))
+
+    def test_response_cache_prunes_the_oldest_past_the_entry_cap(self):
+        with mock.patch.object(self.rc, "RESP_KEEP", 2):
+            for i, t in enumerate((100, 200, 300)):
+                self.rc.put(f"{i:064x}", {"text": str(i)}, now=t)
+        left = sorted(os.listdir(self.rc.cache_dir()))
+        self.assertEqual(left, [f"{1:064x}.json", f"{2:064x}.json"])
+
+    def test_response_cache_prunes_the_oldest_past_the_byte_cap(self):
+        with mock.patch.object(self.rc, "RESP_BYTES", 400):
+            for i, t in enumerate((100, 200, 300)):
+                self.rc.put(f"{i:064x}", {"text": "x" * 150}, now=t)
+        left = sorted(os.listdir(self.rc.cache_dir()))
+        self.assertNotIn(f"{0:064x}.json", left)
+        self.assertIn(f"{2:064x}.json", left)
+        self.assertLessEqual(sum(os.path.getsize(os.path.join(self.rc.cache_dir(), n)) for n in left), 400)
+
+    def test_response_cache_an_expired_entry_is_a_miss_and_is_removed(self):
+        self.rc.put("a" * 64, {"text": "old"}, now=1000)
+        self.assertEqual(self.rc.get("a" * 64, now=1000 + self.rc.RESP_TTL_S - 1), {"text": "old"})
+        self.assertIsNone(self.rc.get("a" * 64, now=1000 + self.rc.RESP_TTL_S + 1))
+        self.assertFalse(os.path.exists(os.path.join(self.rc.cache_dir(), "a" * 64 + ".json")))
+
+    def test_response_cache_any_read_or_write_error_is_a_miss(self):
+        os.makedirs(self.rc.cache_dir(), exist_ok=True)
+        with open(os.path.join(self.rc.cache_dir(), "b" * 64 + ".json"), "w") as f:
+            f.write("{torn")
+        self.assertIsNone(self.rc.get("b" * 64))
+        with mock.patch.object(self.rc.c, "write_atomic", side_effect=OSError("full")):
+            self.rc.put("c" * 64, {"text": "x"})  # no raise
+        self.assertIsNone(self.rc.get("c" * 64))
+        with mock.patch.object(self.rc, "key", side_effect=OSError("boom")):
+            self.ask(deterministic=True)
+        self.assertEqual(len(self.sent), 1, "a key that cannot be made is a plain call")
+
+
 if __name__ == "__main__":
     unittest.main()

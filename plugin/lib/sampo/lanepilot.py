@@ -372,16 +372,35 @@ def _inputs(p, b):
     return _brief_hash(b, steer.task_steers(p, b.id))
 
 
-def cache_key(b, lens, model, raw, effort="", steers=()):
+CONTEXT_LENSES = ("adversary",)  # T-6094: the lenses whose reading reaches past the diff into trunk's code
+
+
+def review_context(main, tip):
+    """T-6094: what a reviewer reads of trunk beyond the lane's diff (touched callee bodies, the threat model): the
+    merge-base of the trunk and the lane's tip, and the trunk's own head (the checkout `HEAD...tip` is read from). The
+    diff's bytes stay the same when trunk moves on, but what the unchanged lines call does not. None when the head can't
+    be read: the caller then keeps no verdict for the lens (fails closed: a review is paid for, never a stale ok replayed)."""
+    try:
+        head = _git_bytes(main, "rev-parse", "--verify", "-q", "HEAD^{commit}").decode("ascii", "replace").strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not re.fullmatch(r"[0-9a-f]{40,64}", head):
+        return None
+    return f"{trunk_base(main, tip) or '-'}:{head}"
+
+
+def cache_key(b, lens, model, raw, effort="", steers=(), context=""):
     """The verdict cache's key (T-6044): the diff's bytes the lens reads, the lens, the model, the prompt version and the
     brief (with its steers, T-6188), and the effort the reviewer ran at (T-6124; left out when none, so a no-effort
-    review keeps its key). '' (no key, so no caching) for a diff that was not read or a prompt that can't be versioned."""
+    review keeps its key), and the trunk context the lens read (T-6094, review_context; left out when none, so a lens that
+    reads the diff alone keeps its key). '' (no key, so no caching) for a diff that was not read or a prompt that can't be
+    versioned."""
     version = _prompt_version()
     if not raw or not version:
         return ""
     h = hashlib.sha256()
     for part in (hashlib.sha256(raw).hexdigest(), lens, model, version, _brief_hash(b, steers),
-                 *([effort] if effort else [])):
+                 *([effort] if effort else []), *(["context:" + context] if context else [])):
         h.update(hashlib.sha256(part.encode()).digest())
     return h.hexdigest()
 
@@ -586,7 +605,9 @@ def review_cached(p, b, main, before, lenses, model, scopes, note="", effort="",
     tree, found, hits, todo = before[1], {}, {}, []
     from sampo import steer  # T-6188: the steers and decisions logged on the task are part of what a verdict read
     steers = steer.task_steers(p, b.id)
-    keys = {x: cache_key(b, x, model, scopes.get(x, ("", b""))[1], effort, steers) if tree else "" for x in lenses}
+    ctx = review_context(main, before[0]) if tree and any(x in CONTEXT_LENSES for x in lenses) else ""  # T-6094
+    keys = {x: cache_key(b, x, model, scopes.get(x, ("", b""))[1], effort, steers, ctx if x in CONTEXT_LENSES else "")
+            if tree and not (x in CONTEXT_LENSES and ctx is None) else "" for x in lenses}
     stored = _load(p) if any(keys.values()) else {}
     verdicts, findings, whys, unparsed, failed = {}, [], [], [], []
     own = queue is None
