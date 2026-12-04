@@ -4716,7 +4716,91 @@ def brief_size_check(tid, text):
                         "does not lift this cap)")
 
 
-CARD_TASK = re.compile(r"\bcalling cards?\b|\bstack cards?\b|\bhaiku cards?\b|\bsampo card\b", re.I)  # T-5893
+FORESIGHT_MAX = 25  # T-10640: the lane brief's foresight card is at most this many lines, its heading and verb included
+FORESIGHT_RULES_SHOWN = 6  # rules listed on the card, one line each
+FORESIGHT_RED_SHOWN = 6  # base-red classes named on the card
+FORESIGHT_HAZARDS_SHOWN = 2  # top hazard lines (defect_classes' own order: most confirmed first)
+BASE_RED_TITLE = "Base test red on its own:"  # train._base_red_capture's title: its open capture names a class red on the bare base
+_TEST_NAME = re.compile(r"\btest_\w+(?:\.\w+)*")
+# T-10640: the rule index, by hand because a rule is a judgement, with test_foresight_card.RuleIndex reading the tree so a
+# moved class or fix site, or a file a pattern misses, goes red. `paths` is a regex over a scope entry; `classes` are the
+# tests that enforce the rule; `fix_files` are the files its fix lands in (each exists).
+FORESIGHT_RULES = (
+    {"id": "origin-sites", "paths": r"^plugin/lib/sampo/[^/]+\.py$",  # the sweep reads every lib file: a new run_command call anywhere trips it
+     "classes": ("test_run.ClosureReuse",), "fix_files": ("plugin/tests/test_run.py",),
+     "rule": "a function that calls run_command passes origin= or is listed with its reason",
+     "fix": "plugin/tests/test_run.py: the sites and listed tables of ClosureReuse"},
+    {"id": "env-switch", "paths": r"^plugin/(lib|hooks|bin)/",
+     "classes": ("test_run.EnvClassified",), "fix_files": ("plugin/tests/run.py", "plugin/tests/test_run.py"),
+     "rule": "a FOREMAN_ or SAMPO_ name the code reads is an operator switch or a harness name",
+     "fix": "OPERATOR_SWITCHES in plugin/tests/run.py, or HARNESS_ENV in plugin/tests/test_run.py"},
+    {"id": "lib-module", "paths": r"^plugin/lib/",
+     "classes": ("test_docs.PluginFiles", "test_rename_aliases.RenameAliases", "test_left_out.LeftOut"),
+     "fix_files": ("MASTER.md", "docs/map"),
+     "rule": "a new lib module has its fm shim, a MASTER.md bullet and a docs/map line; no silent cut",
+     "fix": "plugin/lib/fm<name>.py, the bullet under '### plugin/lib modules' in MASTER.md, a line in docs/map/files-lib-N.md"},
+    {"id": "fast-mirror", "paths": r"^plugin/(hooks/|native/|lib/sampo/(hooks|fastbuild)\.py$)",
+     "classes": ("test_fast_equiv",), "fix_files": ("plugin/native", "plugin/hooks"),
+     "rule": "the native fast path answers every payload as the Python hook does",
+     "fix": "plugin/native (the Rust mirror) beside plugin/lib/sampo/hooks.py"},
+)
+
+
+def _base_red_classes(briefs):
+    """T-10640: the test classes the open base-red captures name (a class red on the bare base, no lane's), in order."""
+    out = []
+    for x in briefs or ():
+        title = " ".join(str(getattr(x, "title", "") or "").split())
+        if not title.startswith(BASE_RED_TITLE) or getattr(x, "status", "") in c.CLOSED:
+            continue
+        out += [n for n in _TEST_NAME.findall(title) if n not in out]
+    return out
+
+
+def foresight_card(p, b, briefs, hazards=()):
+    """T-10640: the foresight card a lane brief carries: {"lines", "rules", "classes"}, lines [] when the scope names no
+    plugin file and no rule fits. One deterministic block, at most FORESIGHT_MAX lines, no model call: the rules the scope's
+    files touch with each fix site, the shape classes they reach and the all-modules line, the base-red classes, the top
+    hazards (`hazards`: defect_classes' lines), the graph blast with its co-change partners, and the verb to run. Each
+    source that has nothing, or fails, leaves its line out; the card never fails a brief."""
+    scope = [s.rstrip("/") for s in b.meta.get("scope") or [] if str(s).rstrip("/")]
+    hit = [r for r in FORESIGHT_RULES if any(re.search(r["paths"], s) for s in scope)]
+    if not hit and not any(s.startswith("plugin/") for s in scope):
+        return {"lines": [], "rules": [], "classes": []}
+    classes = []
+    for r in hit:
+        classes += [k for k in r["classes"] if k not in classes]
+    verb = "python3 plugin/tests/run.py " + (" ".join(classes) if classes else " ".join(c.repo_shape_modules()))
+    lines = ["## Foresight (T-10640): what your scope reaches, from the repo's own rules"]
+    if hit:
+        lines += ["Rules your files touch (rule; fix site):"]
+        lines += [c.fit(f"- {r['id']} ({', '.join(r['classes'])}): {r['rule']}. Fix: {r['fix']}", 300)
+                  for r in hit[:FORESIGHT_RULES_SHOWN]]
+    if classes:
+        lines += [c.fit("Shape classes reached: " + ", ".join(classes), 300)]
+    lines += [c.fit("All shape modules (the train runs them whole): python3 plugin/tests/run.py "
+                    + " ".join(c.repo_shape_modules()), 300)]
+    red = _base_red_classes(briefs)
+    if red:
+        lines += [c.fit("Red on the bare base already (not yours; a red there is not your lane's): "
+                        + c.joinmore(red, FORESIGHT_RED_SHOWN, ", "), 300)]
+    top = [_safe(x) for x in list(hazards or ())[:FORESIGHT_HAZARDS_SHOWN]]
+    if top:
+        lines += ["Top hazards on these files (reviewers confirmed):", *[c.fit(x, 220) for x in top]]
+    try:  # the graph's co-change partners and past FIXes of the scope files: silence when it is unbuilt or stale
+        from sampo import graph
+        blast = graph.blast_line(p, _concrete_scope(b))
+    except Exception:  # noqa: BLE001 — a hint: it never costs the brief
+        blast = ""
+    if blast:
+        lines += [c.fit(_safe(blast), 400)]
+    lines += [c.fit(f"Run (the classes above; sampo lane accept runs all shape modules): {verb}", 300)]
+    if len(lines) > FORESIGHT_MAX:  # the verb is the last line and always stays
+        lines = lines[:FORESIGHT_MAX - 1] + lines[-1:]
+    return {"lines": lines, "rules": [r["id"] for r in hit], "classes": classes}
+
+
+CARD_TASK =re.compile(r"\bcalling cards?\b|\bstack cards?\b|\bhaiku cards?\b|\bsampo card\b", re.I)  # T-5893
 EXAM_GRADE_CITED = re.compile(r"\bexam grade\b", re.I)  # T-7258: a brief that cites the grading command's flags
 CARD_BATCH = 10  # T-5893: the planning batch a card-writing builder is sent, at most this many requests
 
@@ -8579,6 +8663,14 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     if keeps:
         parts += ["## Defects this project keeps shipping", "Reviewers confirmed these on your scope files in the last 30 "
                   "days; check your diff for each before you report:", *keeps, ""]
+    try:  # T-10640: the foresight card: the rules, shape classes, base reds and blast the scope reaches; never costs the brief
+        card = foresight_card(p, b, briefs, hazards=keeps[:keeps.index("")] if "" in keeps else keeps)
+        if card["lines"]:
+            parts += [*card["lines"], ""]
+            c.log_event(p, "foresight_shown", task=b.id, data={"rules": card["rules"], "classes": card["classes"],
+                                                               "lines": len(card["lines"])})
+    except Exception:  # noqa: BLE001
+        pass
     try:  # T-3672: the builder starts knowing the user too (profile.DIGEST_MAX bytes; none without a profile)
         from sampo import profile
         who = profile.digest()

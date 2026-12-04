@@ -1179,5 +1179,23 @@ class LaneFiles(ForemanTestCase):
         return subprocess.run(G + list(a), cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
+class ForesightPlace(ForemanTestCase):
+    """T-10640: the foresight card sits after the defects section and before the report block, within its line cap,
+    and a brief for a task with a plugin scope carries it."""
+
+    def test_the_card_sits_before_the_report_block_within_the_cap(self):
+        self.fm("init")
+        args = ["task", "new", "Touch the quick land", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                "--step", "s", "--scope", "plugin/lib/sampo/fastmerge.py", "--scope", "plugin/lib/sampo/lanes.py", "--json"]
+        tid = json.loads(self.fm(*args).stdout)["id"]
+        self.fm("lane", "brief", tid)
+        text = read_text(os.path.join(c.find_project(self.repo).dir, "audits", f"{tid}.builder.md"))
+        at = text.index("## Foresight")
+        self.assertLess(at, text.index("## Your report"))
+        block = text[at:].split("\n## ", 1)[0].rstrip("\n").split("\n")
+        self.assertLessEqual(len(block), lanes.FORESIGHT_MAX, block)
+        self.assertIn("ClosureReuse", "\n".join(block))
+
+
 if __name__ == "__main__":
     unittest.main()
