@@ -454,7 +454,9 @@ KNOWN_ROUTED = {("sync.py", "export"), ("repeats.py", "file"), ("repeats.py", "d
 KNOWN_ROUTERS = {("sync.py", "_outgoing"), ("profile.py", "scrub"), ("release.py", "shown")}
 
 
-UNCLASSIFIED_MAX = 236  # T-9287: 236 once custompanels' _edit and cmd_board are routed and panelmotion.frame, panels.sheet and
+UNCLASSIFIED_MAX = 228  # T-9978: 228 after merging trunk (the merged trunk work adds one write the walk cannot place); 227 once moonscale's store folder is spelt from p.dir (its grow, store and misses writes
+# are placed), cli's _write_pid takes the project (p.dir) and serve's unit_dir is a home path (STATE_CALLS). Was 236 (T-9287):
+# 236 once custompanels' _edit and cmd_board are routed and panelmotion.frame, panels.sheet and
 # smith.put_back are reviewed (REVIEWED_UNROUTED); a helper returns a local path only when every return is one (_local_return).
 # T-8795: 240 once cpu's state writes (_state, _state_path, _save_app: the state folder) are placed
 # and custompanels' _edit and cmd_board are reviewed. Was 242 (T-7903: still 242 after wardhead's exports and readme's shots.json were routed through redact_local by

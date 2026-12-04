@@ -3082,7 +3082,8 @@ def _lane_root(p):
 
 
 def _write_pid(p, pid):
-    """T-9933: the running sentinel's pid and its start stamp (core.proc_ticks) beside it; a pid file alone is no proof."""
+    """T-9933: the running sentinel's pid and its start stamp (core.proc_ticks) beside it in the state folder; a pid file
+    alone is no proof. Takes the project, not its folder: the write's path is p.dir's, which the privacy walk can place."""
     c.write_atomic(os.path.join(p.dir, "sentinel.pid"), str(pid))
     start = c.proc_ticks(pid)
     if start:

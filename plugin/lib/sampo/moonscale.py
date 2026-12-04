@@ -99,7 +99,7 @@ SYSTEM = ("You invent moonshots for the people who use a coding harness: ideas t
 
 
 def _dir(p):
-    return os.path.join(rune.root(p), "moons")
+    return os.path.join(p.dir, "research", "genesis", "moons")  # rune.root(p) + "moons", spelt out: the privacy walk places it
 
 
 class Busy(Exception):
