@@ -1815,7 +1815,88 @@ def _names_red(k, names):
     return any(n == k or n.startswith(k + ".") for n in (x.strip() for x in (names or "").split(",")) if n)
 
 
-def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=None, own=()):
+JUST_MERGED_S = 3 * 3600  # T-10409: how long a merged lane's new test file counts as just merged (the tests of the last trains)
+
+
+def _just_merged_tests(main, base, window=JUST_MERGED_S):
+    """T-10409: the modules of the test files lanes added to `base`'s history in the last `window` seconds (a lane's merge
+    commit's diff against its first parent: what that lane brought; a plain commit on trunk is no lane's merge and
+    counts none). A class red in one of them is that merged lane's, not a later lane's: it stays the base's red until its
+    own FIX closes. A base git cannot read gives none (nothing is known)."""
+    r = _git(main, "log", base, "--first-parent", "--merges", "-m", "--diff-filter=A", "--name-only", "--format=", f"--since={int(window)} seconds ago")
+    if r.returncode:
+        return set()
+    return {_stem(f) for f in r.stdout.splitlines() if os.path.basename(f).startswith("test_") and f.endswith(".py")}
+
+
+def _fix_classes(p):
+    """T-10409: the classes the open trunk-red FIXes name (meta trunk_red, filed by _trunk_red_capture and the lanes' own
+    pm_inherited), as _fix_open reads them: a closed FIX names no class any more."""
+    out = set()
+    for b in c.load_briefs(p):
+        red = b.meta.get("trunk_red")
+        if isinstance(red, list) and b.status not in c.CLOSED:
+            out.update(x for x in red if isinstance(x, str))
+    return out
+
+
+def _flaky_classes(p):
+    """T-10409: the red names the flake ledger (flakes.json, the one flake source read) holds as known flakes: KNOWN_FAILS
+    fails or more and one inside KNOWN_DAYS days (flake_forecast.classify's rule). {} when the ledger is not there."""
+    from sampo import flake_forecast as ff
+    flaky = ff.history(p.dir)
+    known, _new = ff.classify(flaky, sorted(flaky), None) if flaky else ([], [])
+    return {k["name"] for k in known}
+
+
+def _known_shape(p, main, base, classes, own=(), merged_tests=True):
+    """T-10409: {class: why it is no lane's} for the red `classes` that are known red before any lane is blamed: red on the
+    base's cached shape run, named by an open trunk-red FIX that run.py's records still show red on trunk's tree (a stale FIX
+    excuses nothing), a known flake, or a module a lane merged in the last JUST_MERGED_S seconds added as a test. A class in a
+    module a lane of this batch changed or names in its criterion (`own`, c.own_test_modules) is the lane's, known or not;
+    `own` None (unknown) knows nothing: fails closed. `merged_tests` False skips the just-merged source (the gate's blame).
+    A class no source names is not in the answer."""
+    names = [k for k in dict.fromkeys(classes) if not c.is_own_test(k, own)]
+    if not names:
+        return {}
+    out = {}
+    cached = set(_base_shape_cached(p, base) or ())
+    out.update({k: "red on the base" for k in names if k in cached})
+    fixes = _fix_classes(p) & set(names)
+    if fixes := {k for k in fixes if k not in out}:
+        out.update({k: "trunk red" for k in _known_red(main, fixes)})
+    merged = _just_merged_tests(main, base) if merged_tests else set()  # the gate's blame skips it: a git log cannot tell a lane's own new test from a merged one's
+    out.update({k: "a just-merged lane's new test" for k in names if k not in out and c.test_module(k) in merged})
+    flaky = _flaky_classes(p)
+    out.update({k: "a known flake" for k in names if k not in out and k in flaky})
+    return out
+
+
+def _live_shape_known(wt, p=None, main=None, base=None, classes=None, files=None, own=(), known=None):
+    """T-10409: _live_shape's verdict less the classes `known` (_known_shape's closure) says are already red on trunk, a
+    known flake or a just-merged lane's new test (_drop_known): a train whose only reds are those lands with nothing to
+    split. The base's own judgment stays _live_shape's."""
+    got = _live_shape(wt, p, main, base, classes, files, own)
+    return _drop_known(got, known) if known else got
+
+
+def _drop_known(v, known):
+    """T-10409: the ShapeVerdict `v` less the red classes `known(classes)` says are no lane's (its repo_reds likewise); green
+    when none is left. A verdict that is not red, or names no class, is returned as it is."""
+    if v.verdict != "red":
+        return v
+    names = [n for n in re.split(r"[,\s]+", v.names or "") if n]
+    kn = known(names) if names else {}
+    if not kn:
+        return v
+    left = [n for n in names if n not in kn]
+    if not left:
+        return ShapeVerdict("green", "", v.secs)
+    reds = [n for n in re.split(r"[,\s]+", v.repo_reds or "") if n and n not in kn]
+    return v._replace(names=", ".join(left), repo_reds=", ".join(reds))
+
+
+def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=None, own=(), known=None):
     """T-5806: {lane id: (why, its classes)} the lanes to park so the rest of `ids` (merge order) is green on the repo-shape
     classes, from `shape(ids subset, fresh=False) -> ShapeVerdict` (the caller merges that subset on a fresh tree and
     caches a verdict per tree; `fresh` skips the cache).
@@ -1834,7 +1915,17 @@ def _shape_cull(ids, shape, suspects=(), budget=None, base_rerun=None, notes=Non
     test_fast_equiv.Passthrough: no lane is to blame for it). A cut rerun raises when every lane is parked (nothing to keep
     the parks on); on a partial park it parks as before, the class staying the parked lanes' red.
     T-5982 `own` (None: unknown): a class whose module a lane changed or names in its criterion is never dropped as no
-    lane's: it stays the parked lanes' red."""
+    lane's: it stays the parked lanes' red.
+    T-10409 `known(classes) -> {class: why}` (_known_shape): the classes a verdict names that are already red on trunk, a
+    known flake or a just-merged lane's new test are dropped from every verdict before the search reads it, so no lane is
+    parked for them (nor a fresh second spent searching for them, nor a base rerun asked); a red verdict left with none is
+    green. A cut is never touched."""
+    if known:
+        judged = shape
+
+        def shape(sel, fresh=False):
+            v = judged(sel, fresh=True) if fresh else judged(sel)
+            return _drop_known(v, known)
     parked, spent = {}, [0.0]
     cap = SHAPE_CULL_WALLS * shape_batch_wall() if budget is None else budget
     order = {i: n for n, i in enumerate(ids)}
@@ -2956,6 +3047,23 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             got += owned_of(i)
         return got
 
+    kept_known = {}
+
+    def known_of(classes, merged_tests=True):
+        """T-10409: {class: why} of the red `classes` that no lane of the train is to blame for (_known_shape: red on the
+        base, an open trunk-red FIX run.py confirms, a known flake, a just-merged lane's new test (the shape cull only:
+        `merged_tests` False at the gate's blame); never a class of a lane's own tests, and none when a diff could not be
+        listed), each judged once per train."""
+        new = [k for k in classes if (k, merged_tests) not in kept_known]
+        if new:
+            try:
+                got = _known_shape(p, main, base, new, own_tests(), merged_tests)
+            except Exception as e:  # noqa: BLE001: a source that cannot be read knows nothing: the lane is judged as before
+                c.log_event(p, "lane_train_known_failed", data={"error": c.fit(str(e), 200)})
+                return {}
+            kept_known.update({(k, merged_tests): got.get(k) for k in new})
+        return {k: kept_known[k, merged_tests] for k in classes if kept_known.get((k, merged_tests))}
+
     def unlisted():
         """T-5982: the lanes still in whose diff could not be listed: no red of the tree can be proven theirs or not."""
         return _unlisted([b.id for b, _ in merged], owned_of)
@@ -3345,7 +3453,8 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             sus = {i for i in ids_m if mods & ({_stem(f) for f in diff(i)} | {_stem(t) for t in reach(i)})}
             notes = []  # T-5880: (class, base rerun verdict, lanes) for a class red in every lane's subset tree
             parked = _shape_cull(ids_m, shape, sus, base_rerun=lambda k: _base_shape_rerun(p, main, base, k), notes=notes,
-                                 own=own_tests())  # T-5982: a class whose module a lane changed is never dropped as no lane's
+                                 own=own_tests(),  # T-5982: a class whose module a lane changed is never dropped as no lane's
+                                 known=known_of)  # T-10409: nor is one already red on trunk, a flake, a merged lane's new test
             for k, verdict, n in notes:
                 print(f"sampo lane land: repo-shape class {c.fit(c.plain(k), 100)} red in all {n} subset trees: base rerun "
                       f"{verdict}, no lane parked for it", file=sys.stderr, flush=True)
@@ -3356,7 +3465,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
             if not kept or _git(wt, "rev-parse", "HEAD^{tree}").stdout.strip() == tree0:
                 return parked, kept, ShapeVerdict("green"), len(seen)
             trunk_watch()
-            return parked, kept, _live_shape(wt, p, main, base, files=tfiles, own=own_tests), len(seen)  # the one whole run of the kept build
+            return parked, kept, _live_shape_known(wt, p, main, base, files=tfiles, own=own_tests, known=known_of), len(seen)  # the one whole run of the kept build
 
         ids_m, pool, parked, trees, classes = [b.id for b, _ in merged], merged, {}, 0, []
         for rnd in (1, 2):
@@ -3402,7 +3511,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         if live and merged and (smoke := _live_smoke(wt)):  # T-5444: the one front check: the merged tree compiles
             raise c.PolicyError(f"the merged tree does not compile, nothing landed: {smoke}")
         phases["smoke"], t_ph = time.monotonic() - t_ph, time.monotonic()
-        if live and merged and (shape := _live_shape(wt, p, main, base, files=tfiles, own=own_tests)).verdict != "green":  # T-5590, T-5805: the batch's new repo-shape reds, once
+        if live and merged and (shape := _live_shape_known(wt, p, main, base, files=tfiles, own=own_tests, known=known_of)).verdict != "green":  # T-5590, T-5805, T-10409: the batch's new repo-shape reds, once
             merged = shape_split(shape)  # T-5806: a red parks the lane(s) that bring it and the rest land; a cut stops the land
         phases["shape"], t_ph = time.monotonic() - t_ph, time.monotonic()
         if live and merged and (slow := _live_timing(p, main, wt, base, tfiles)):  # T-5446: the hooks timed once per batch
@@ -3539,6 +3648,16 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
                     notes.append(("gate", f"red on the bare base too, so not any lane's: {c.joinmore(based, 6)}"
                                           + (f" (captured {made})" if made else "")))
                     c.log_event(p, "lane_train_base_red_kept", data={"base": base[:9], "classes": based, "lanes_judged_on": rest})
+            if names and (kn := known_of(names, merged_tests=False)):  # T-10409: red on the base cache or trunk, or a known flake: no lane's
+                c.log_event(p, "lane_train_known_red", data={"base": base[:9], "classes": sorted(kn)[:20], "why": sorted(set(kn.values())),
+                                                             "lanes_judged_on": [n for n in names if n not in kn][:20]})
+                if not (rest := [n for n in names if n not in kn]):
+                    raise c.PolicyError("every red class of the gate is already red on trunk or a known flake, so "
+                                        f"no lane is blamed for it: {c.joinmore([f'{n} ({w})' for n, w in kn.items()], 4)}; nothing "
+                                        "landed and no lane dropped; the train runs again when they are fixed")
+                names, cls = rest, [n for n in cls if n in rest]
+                shown = dict(shown, failing=[f for f in shown.get("failing") or () if not any(_same(f, n) for n in kn)])
+                notes.append(("gate", f"already red, so not any lane's: {c.joinmore([f'{n} ({w})' for n, w in kn.items()], 6)}"))
             need[g] = (need.get(g) or set()) | set(names) | set(flaky) if names and not owed else None  # the suite's other tests passed here (T-4889: not the cut ones)
             ids = [b.id for b, _ in merged]
             explained, who = set(), {}

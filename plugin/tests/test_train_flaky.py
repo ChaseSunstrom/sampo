@@ -150,6 +150,24 @@ class Flaky_(Gate):
         self.assertFalse(self.landed("test_strong.py"))
         self.assertEqual([e["classes"] for e in self.events("lane_train_flaky")], [["test_flaky.Flaky"]])
 
+    def test_a_gate_whose_every_red_class_is_a_known_flake_blames_no_lane_and_lands_nothing(self):
+        """T-10409: the flake ledger holds the one red class as a known flake and no lane owns its module: the gate's blame
+        finds no lane to drop and says so (a PolicyError), instead of leaving a lane out for another's flake."""
+        from sampo import core as c
+        self.green_env()
+        self.base("plugin/tests/test_xk.py", XCLASS.replace("b.txt", "a.txt").replace("'b' +", "'a' +").replace("class X(", "class K("))
+        with open(os.path.join(self.p.dir, "flakes.json"), "w") as f:
+            json.dump({"flaky": {"test_xk.K": {"fails": 3, "passes": 1, "last": c.now()}}}, f)
+        a = self.lane(1, "a.txt")
+        r = self.train(a, check=False)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("every red class of the gate is already red on trunk or a known flake", out)
+        self.assertIn("test_xk.K", out)
+        self.assertNotIn(f"left out {a}", out)
+        self.assertFalse(self.landed("a.txt"), "nothing landed")
+        self.assertEqual([e["classes"] for e in self.events("lane_train_known_red")], [["test_xk.K"]])
+
     def test_a_lane_whose_pollution_passes_alone_is_not_called_flaky_when_the_whole_gate_is_red_again(self):
         """T-4289 review: a class red in the whole gate that passes alone could be a lane's shared state: before anything
         lands the whole gate runs again, uncached, and a class red again is no flake: the lane is left out, no flake is

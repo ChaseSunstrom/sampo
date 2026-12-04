@@ -321,6 +321,24 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {bad}: .*test_bx")
         self.assertNotRegex(out, rf"left out ({a}|{c3})")
 
+    def test_live_shape_a_class_red_on_the_merged_tree_that_the_flake_ledger_knows_culls_no_lane(self):
+        # T-10409: the same red as the test above, but flakes.json holds it as a known flake (the one flake source read):
+        # no lane is parked for it, all three land through the gate
+        self.scan_trunk()
+        p = c.find_project(self.repo)
+        with open(os.path.join(p.dir, "flakes.json"), "w") as f:
+            json.dump({"flaky": {"test_bx.New": {"fails": 3, "passes": 1, "last": c.now()}}}, f)
+        env = {"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"}
+        a = self.lane(1, os.path.join("plugin", "lib", "sampo", "y.py"), "y\n")
+        flaky = self.lane(2, os.path.join("plugin", "lib", "sampo", "x.py"), "x\n")
+        self.add_to_lane(2, "RED-test_bx.New")
+        c3 = self.lane(3, "c.txt")
+        r = self.train(a, flaky, c3, env=env)
+        out = r.stdout + r.stderr
+        self.assertNotRegex(out, r"left out T-")
+        for name in ("c.txt", os.path.join("plugin", "lib", "sampo", "x.py"), "RED-test_bx.New"):
+            self.assertTrue(os.path.exists(os.path.join(self.repo, name)), f"{name} landed: {out}")
+
     def test_live_shape_extra_run_is_one_parallel_call_and_names_what_its_cap_leaves_unrun(self):
         # T-10104: the extra names run as ONE run.py call (its -j workers run them in parallel), not serial LIVE_EXTRA_CHUNK
         # chunks; a cut run keeps the classes its record shows red and names the rest unrun; a spent wall runs none

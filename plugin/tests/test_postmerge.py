@@ -434,6 +434,14 @@ class PmSemanticRed(PmCase):
         self.assertEqual([f.id for f in self.fixes()], [fix.id], "one FIX for the one red")
         self.assertEqual([b.id for b in c.load_briefs(self.p) if b.type == "FIX" and b.id != fix.id], [])
 
+    def test_semantic_red_a_class_in_the_lanes_own_test_module_is_never_spared_the_revert(self):  # T-10409
+        self.green_alone(self.a, self.b)
+        sa, _ = self.meet()
+        with unittest.mock.patch.object(slanes, "_pm_own_mods", return_value=["m"]):  # A's criteria name module m
+            slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(sa)["state"], "reverted", "m.B is a class of a module the lane owns: the lane's to answer for")
+        self.assertEqual(self.fixes(), [])
+
     def test_semantic_red_a_merge_with_no_lane_landed_since_its_base_is_reverted_as_before(self):
         self.green_alone(self.a)
         self.lane("a.txt")

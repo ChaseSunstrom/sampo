@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -329,6 +330,132 @@ class ShapeKnownRed(unittest.TestCase):
             got = train._shape_cull(["a", "b"], shape, base_rerun=lambda k: asked.append(k) or train.ShapeVerdict("red", k, 1.0),
                                     own=own)
             self.assertEqual((len(got), bool(asked)), (parked, parked == 0), own)
+
+
+class ShapeCullKnownRed(unittest.TestCase):
+    """T-10409: the shape cull and the gate's blame never park a lane for a class already red on trunk (the base cache, an
+    open trunk-red FIX that run.py's records confirm), a flake on record, or a new test a lane merged a moment ago added: the
+    train read none of them, so 365 train reds across 263 lanes parked lanes for what none of them broke (a merged lane's new
+    test alone parked 8 for 22.5 h). A lane's own tests are never excused, and an unknown own set excuses nothing."""
+
+    def source(self, cached=(), fixes=(), merged=(), flaky=None, confirmed=None):
+        """Every source of _known_shape stubbed; `confirmed` the classes run.py's records show red (default: the fixes')."""
+        sure = {k: 5 for k in (fixes if confirmed is None else confirmed)}
+        return [mock.patch.object(train, "_base_shape_cached", return_value=list(cached)),
+                mock.patch.object(train, "_fix_classes", return_value=set(fixes)),
+                mock.patch.object(train, "_known_red", return_value=sure),
+                mock.patch.object(train, "_just_merged_tests", return_value=set(merged)),
+                mock.patch.object(train, "_flaky_classes", return_value=set(flaky or ()))]
+
+    def known(self, classes, own=(), **src):
+        with contextlib.ExitStack() as st:
+            for m in self.source(**src):
+                st.enter_context(m)
+            return train._known_shape(object(), "main", "base", classes, own)
+
+    def test_each_source_names_its_classes_and_what_no_source_knows_stays_the_batchs(self):
+        got = self.known(["test_a.A", "test_b.B", "test_c.C", "test_d.D", "test_e.E"], cached=["test_a.A"], fixes=["test_b.B"],
+                         merged=["test_c"], flaky=["test_d.D"])
+        self.assertEqual(sorted(got), ["test_a.A", "test_b.B", "test_c.C", "test_d.D"])
+        self.assertEqual(len(set(got.values())), 4, "each says which source knew it")
+
+    def test_a_fix_class_run_py_does_not_show_red_now_is_stale_and_excuses_nothing(self):
+        self.assertEqual(self.known(["test_b.B"], fixes=["test_b.B"], confirmed=[]), {})
+
+    def test_a_lanes_own_class_is_never_known_and_an_unknown_own_set_knows_nothing(self):
+        src = dict(cached=["test_a.A"], fixes=["test_b.B"], merged=["test_c"], flaky=["test_d.D"])
+        names = ["test_a.A", "test_b.B", "test_c.C", "test_d.D"]
+        self.assertEqual(self.known(names, own=["test_a", "test_c"], **src).keys(), {"test_b.B", "test_d.D"})
+        self.assertEqual(self.known(names, own=None, **src), {})
+
+    def test_the_gates_blame_skips_the_just_merged_source_but_keeps_the_rest(self):
+        names = ["test_a.A", "test_c.C", "test_d.D"]
+        with contextlib.ExitStack() as st:
+            for m in self.source(cached=["test_a.A"], merged=["test_c"], flaky=["test_d.D"]):
+                st.enter_context(m)
+            got = train._known_shape(object(), "main", "base", names, (), merged_tests=False)
+        self.assertEqual(sorted(got), ["test_a.A", "test_d.D"], "a git log cannot tell a merged lane's test from this lane's own")
+
+    def test_the_cull_parks_no_lane_for_a_known_class_and_still_parks_one_for_its_own(self):
+        shape = CullAllRed.shape({"b": "test_y.M"})
+        asked = []
+        got = train._shape_cull(["a", "b", "c"], shape, known=lambda ks: {k: "trunk red" for k in ks if k == "test_x.K"},
+                                base_rerun=lambda k: asked.append(k) or train.ShapeVerdict("green", "", 1.0))
+        self.assertEqual((list(got), got["b"][1]), (["b"], "test_y.M"))
+        self.assertNotIn("test_x.K", asked, "a known class needs no base rerun")
+        none = train._shape_cull(["a", "b", "c"], CullAllRed.shape(), known=lambda ks: {k: "base red" for k in ks})
+        self.assertEqual(none, {})
+        self.assertEqual(sorted(train._shape_cull(["a", "b", "c"], CullAllRed.shape(), known=lambda ks: {})), ["a", "b", "c"])
+
+    def test_the_cull_spends_no_fresh_second_searching_for_a_known_class(self):
+        runs = []
+
+        def shape(sel, fresh=False):
+            runs.append(sel)
+            return train.ShapeVerdict("red", "test_x.K", 1.0)
+        self.assertEqual(train._shape_cull(["a", "b", "c", "d"], shape, known=lambda ks: {k: "flaky" for k in ks}), {})
+        self.assertEqual(len(runs), 1, "the batch's one run is green once the known class is out of it: no bisect")
+
+    def test_a_cut_verdict_is_never_read_as_known_green(self):
+        with self.assertRaises(c.PolicyError):
+            train._shape_cull(["a", "b"], lambda sel, fresh=False: train.ShapeVerdict("cut", "no verdict", 1.0),
+                              known=lambda ks: {k: "base red" for k in ks})
+
+    def test_the_live_gate_drops_known_classes_from_its_red_and_is_green_when_they_were_all_of_it(self):
+        def live(known, merged="test_x.K, test_y.M"):
+            with mock.patch.object(train, "_shape_tree", return_value=True), \
+                    mock.patch.object(train, "_shape_run", return_value=("red", merged)), \
+                    mock.patch.object(train, "_base_shape_red", return_value=[]):
+                return train._live_shape_known("wt", object(), "main", "base", own=[], known=known)
+        got = live(lambda ks: {"test_x.K": "flaky"})
+        self.assertEqual((got.verdict, got.names), ("red", "test_y.M"))
+        self.assertEqual(live(lambda ks: {k: "flaky" for k in ks}).verdict, "green")
+        self.assertEqual(live(None).names, "test_x.K, test_y.M", "no known source given: as before")
+
+    def test_just_merged_tests_are_the_test_files_added_inside_the_window_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a, when=None):
+                env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                           GIT_COMMITTER_EMAIL="t@t", **({"GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when} if when else {}))
+                subprocess.run(["git", *a], cwd=d, env=env, check=True, capture_output=True)
+
+            def add(rel, text="x\n", when=None):
+                os.makedirs(os.path.dirname(os.path.join(d, rel)) or d, exist_ok=True)
+                with open(os.path.join(d, rel), "w") as f:
+                    f.write(text)
+                git("add", rel)
+                git("commit", "-qm", rel, when=when)
+            git("init", "-q", "-b", "main")
+            add("plugin/tests/test_old.py", when="2020-01-01T00:00:00Z")
+            add("plugin/tests/test_old2.py", when="2020-01-01T00:00:00Z")
+            git("checkout", "-q", "-b", "lane")
+            add("plugin/tests/test_new.py")
+            add("plugin/tests/test_old2.py", "changed\n")  # an edit is no new test
+            add("plugin/lib/mod.py")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge lane", "lane")
+            add("plugin/tests/test_plain.py")  # a plain commit on trunk is no lane's merge: its new test is not just merged
+            sha =subprocess.run(["git", "rev-parse", "HEAD"], cwd=d, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(train._just_merged_tests(d, sha), {"test_new"})
+            self.assertEqual(train._just_merged_tests(d, "no-such-ref"), set(), "a base git cannot read knows nothing")
+
+    def test_fix_classes_are_the_classes_of_the_open_trunk_red_briefs_only(self):
+        def brief(tid, red, status):
+            return types.SimpleNamespace(id=tid, status=status, meta={"trunk_red": red} if red is not None else {})
+        briefs = [brief("T-1", ["test_a.A", "test_b.B"], "planned"), brief("T-2", ["test_z.Z"], "done"),
+                  brief("T-3", None, "planned"), brief("T-4", "not a list", "planned")]
+        with mock.patch.object(train.c, "load_briefs", return_value=briefs):
+            self.assertEqual(train._fix_classes(object()), {"test_a.A", "test_b.B"})
+
+    def test_a_flake_on_record_is_known_only_with_enough_recent_fails(self):
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        flaky = {"test_a.A": {"fails": 3, "passes": 1, "last": now}, "test_b.B": {"fails": 1, "passes": 0, "last": now},
+                 "test_c.C": {"fails": 5, "passes": 2, "last": "2001-01-01T00:00:00Z"}}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "flakes.json"), "w") as f:
+                json.dump({"flaky": flaky}, f)
+            self.assertEqual(train._flaky_classes(types.SimpleNamespace(dir=d)), {"test_a.A"})
+            self.assertEqual(train._flaky_classes(types.SimpleNamespace(dir=os.path.join(d, "none"))), set())
 
 
 class ShapeExtraRed(unittest.TestCase):

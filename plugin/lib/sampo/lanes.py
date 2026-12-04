@@ -10961,7 +10961,11 @@ def _pm_semantic(p, main, r, sha, classes, files):
     tip = lambda s: _git(main, "rev-parse", "--verify", "-q", f"{s}^2").stdout.strip()  # noqa: E731: the lane tip merged
     if not classes or not all(_pm_shape_class(k) for k in classes) or not _pm_green_alone(p, r["task"], tip(sha)):
         return False
-    base = _git(main, "merge-base", f"{sha}^1", f"{sha}^2").stdout.strip()
+    # T-10409: a class of a module the lane owns (its criteria's, its diff's) is the lane's to answer for: never spared
+    own = sorted({*_pm_own_mods(p, [r["task"]]), *(c.own_test_modules(_pm_files(main, sha)) or ())})
+    if any(c.is_own_test(k, own) for k in classes):
+        return False
+    base =_git(main, "merge-base", f"{sha}^1", f"{sha}^2").stdout.strip()
     if not base:
         return False
     landed = _git(main, "log", "--first-parent", "--merges", "--format=%H", f"{base}..{sha}^1").stdout.split()
