@@ -1157,8 +1157,9 @@ class CorpusLiveState(unittest.TestCase):  # T-7148: a guard verdict that reads 
 
 
 class HoldAtAccept(unittest.TestCase):
-    """T-10487: the self-change hold a lane accept starts in the background keeps its clean verdict per (lane tip, base sha),
-    and the train's own hold reuses it: a 72-lane train spent about an hour judging lanes at its start."""
+    """T-10487: the self-change hold a lane accept starts in the background keeps its clean verdict per (lane tip, hold_basis:
+    the digest of the trunk files the hold reads, T-10723), and the train's own hold reuses it: a 72-lane train spent
+    about an hour judging lanes at its start."""
     PATH = "plugin/lib/other.py"
 
     def setUp(self):
@@ -1229,6 +1230,82 @@ class HoldAtAccept(unittest.TestCase):
         self.assertEqual((self.tree.call_count, self.paired.call_count), (4, 2))
         self.assertEqual(len(self.kept()), 2, "one verdict per (tip, base)")
 
+    def trunk_moves(self, rel, text="y = 1\n"):
+        self.put(rel, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", f"trunk moved {rel}")
+
+    def test_trunk_moving_only_in_files_the_hold_does_not_read_keeps_the_verdict(self):
+        """T-10723: tests, docs and a plugin/web page are not read by the hold: the land reuses the verdict, builds and
+        benches nothing, and stores no second file."""
+        self.assertEqual(self.gate(), [])
+        for rel in ("docs/guide.md", "plugin/tests/test_new.py", "plugin/web/page.js", "plugin/lib/notes.md",
+                    "plugin/skills/x/reference.md"):
+            with self.subTest(rel):
+                self.trunk_moves(rel)
+                self.events.clear()
+                self.assertEqual(self.gate(), [])
+                self.assertEqual((self.tree.call_count, self.paired.call_count), (2, 1), "nothing built or benched")
+                self.assertEqual(self.events, ["self_gate_hold_reused"])
+                self.assertEqual(len(self.kept()), 1)
+
+    def test_trunk_changing_a_file_the_hold_reads_reruns_that_lane_and_stores_under_the_new_digest(self):
+        """T-10723: a plugin/lib module, a hook, a guard-case fixture, the replay harness, the changelog or a footprint page
+        is read by the hold: the kept verdict misses, the hold reruns, and a new file is stored beside the old."""
+        from sampo import selfgate as g
+        self.assertEqual(self.gate(), [])
+        kept = 1
+        for rel in ("plugin/lib/more.py", "plugin/hooks/h.py", "plugin/tests/fixtures/guard_cases.jsonl",
+                    "plugin/tests/fixtures/guard_allow.jsonl", "plugin/tests/bench_hooks.py", "plugin/lib/sampo/replay.py",
+                    "plugin/tests/fixtures/hook_payloads.json", "CHANGELOG.md", "plugin/skills/x/SKILL.md",
+                    "plugin/agents/a.md", "plugin/rules/sampo.md", "plugin/settings.json"):
+            with self.subTest(rel):
+                before = self.git("rev-parse", "HEAD")
+                self.trunk_moves(rel)
+                self.assertNotEqual(g.hold_basis(self.main, before), g.hold_basis(self.main, self.git("rev-parse", "HEAD")))
+                runs = self.paired.call_count
+                self.assertEqual(self.gate(), [])
+                self.assertEqual(self.paired.call_count, runs + 1, "that lane's hold reran")
+                kept += 1
+                self.assertEqual(len(self.kept()), kept, "stored under the new digest, the old file untouched")
+                self.assertEqual(self.gate(), [])
+                self.assertEqual(self.paired.call_count, runs + 1, "and the new verdict is reused")
+
+    def test_a_trunk_move_that_reverts_to_the_same_read_set_serves_the_old_verdict(self):
+        self.gate()
+        self.trunk_moves("plugin/lib/more.py")
+        self.git("rm", "-q", "plugin/lib/more.py")
+        self.git("commit", "-q", "-m", "gone again")
+        runs = self.paired.call_count
+        self.gate()
+        self.assertEqual(self.paired.call_count, runs, "the digest of what the hold reads is the one it was kept under")
+
+    def test_an_unreadable_digest_keeps_and_reuses_nothing(self):
+        from sampo import selfgate as g
+        self.assertEqual(g.hold_basis(self.main, "0" * 40), "", "a commit git can't list gives no digest")
+        self.assertEqual(g.hold_basis(self.main + "-missing", self.git("rev-parse", "HEAD")), "")
+        with mock.patch.object(g, "hold_basis", return_value=""):
+            self.assertEqual(self.gate(), [])
+            self.assertEqual(self.kept(), [], "no digest: nothing stored")
+            self.assertEqual(self.gate(), [])
+            self.assertEqual(self.paired.call_count, 2, "and nothing reused")
+        self.assertFalse(g.hold_cached(self.p, self.tip, "", True, [self.PATH]))
+
+    def test_a_failed_digest_is_not_remembered(self):
+        from sampo import selfgate as g
+        head = self.git("rev-parse", "HEAD")
+        with mock.patch.object(g, "_git", return_value=mock.Mock(returncode=128, stdout=b"")):
+            self.assertEqual(g.hold_basis(self.main, head), "")
+        self.assertEqual(len(g.hold_basis(self.main, head)), 64, "the next ask reads git again")
+
+    def test_the_digest_is_read_from_git_once_per_head(self):
+        from sampo import selfgate as g
+        head = self.git("rev-parse", "HEAD")
+        calls = mock.Mock(wraps=g._git)
+        with mock.patch.object(g, "_git", calls):
+            self.assertEqual(g.hold_basis(self.main, head), g.hold_basis(self.main, head))
+        self.assertEqual(calls.call_count, 1)
+
     def test_a_symlinked_hold_folder_is_refused_and_nothing_outside_it_is_deleted(self):
         import tempfile
         outside = tempfile.mkdtemp()
@@ -1251,7 +1328,9 @@ class HoldAtAccept(unittest.TestCase):
                 f.write("{}")
             self.os.utime(self.os.path.join(d, name), (1, 1))
         self.gate()
-        self.assertEqual(sorted(self.os.listdir(d)), sorted([other, f"{self.tip}-{self.git('rev-parse', 'HEAD')}.json"]))
+        from sampo import selfgate as g
+        self.assertEqual(sorted(self.os.listdir(d)),
+                         sorted([other, f"{self.tip}-{g.hold_basis(self.main, self.git('rev-parse', 'HEAD'))}.json"]))
 
     def test_a_refusal_is_not_kept_and_is_judged_again(self):
         self.slow = {"Stop": "hook Stop p95 10 -> 20 ms"}
@@ -1322,9 +1401,25 @@ class HoldAtAccept(unittest.TestCase):
             self.assertEqual(train.hold_at_accept(self.p, b, self.main, self.tip), 4242)
             spawn.assert_called_once_with(self.p, b, self.main, self.tip)
             mut.assert_called_once()
-            b.meta = {"hold_started": f"{self.tip}:{self.git('rev-parse', 'HEAD')}"}
-            self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip), "the same tip and base: started once")
+            from sampo import selfgate as g
+            basis = g.hold_basis(self.main, self.git("rev-parse", "HEAD"))
+            self.assertEqual(mut.call_args.args[2](b) or b.meta["hold_started"], f"{self.tip}:{basis}")
+            self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip), "the same tip and digest: started once")
             self.assertEqual(spawn.call_count, 1)
+            self.trunk_moves("docs/guide.md")
+            self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip),
+                              "trunk moved outside what the hold reads: the same digest, so no second start")
+            self.assertEqual(spawn.call_count, 1)
+            self.trunk_moves("plugin/lib/more.py")
+            self.assertEqual(train.hold_at_accept(self.p, b, self.main, self.tip), 4242, "what the hold reads moved: it reruns")
+            self.assertEqual(spawn.call_count, 2)
+        with mock.patch.object(train, "_spawn_hold", return_value=4242) as spawn, mock.patch.object(train, "live_mode",
+                                                                                                    return_value=False), \
+                mock.patch("sampo.lanes.lane_files", return_value=[self.PATH]), \
+                mock.patch.object(g, "hold_basis", return_value=""):
+            self.assertIsNone(train.hold_at_accept(self.p, mock.Mock(id="T-9", meta={}), self.main, self.tip),
+                              "an unreadable digest keeps nothing: a hold started for it could never be reused")
+            spawn.assert_not_called()
 
     def test_accept_starts_no_hold_for_a_lane_that_leaves_plugin_alone_or_has_one_kept(self):
         from sampo import selfgate as g
@@ -1336,7 +1431,8 @@ class HoldAtAccept(unittest.TestCase):
                 self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip))
             self.gate()
             with mock.patch("sampo.lanes.lane_files", return_value=[self.PATH]):
-                self.assertTrue(g.hold_cached(self.p, self.tip, self.git("rev-parse", "HEAD"), True, [self.PATH]))
+                self.assertTrue(g.hold_cached(self.p, self.tip, g.hold_basis(self.main, self.git("rev-parse", "HEAD")), True,
+                                              [self.PATH]))
                 self.assertIsNone(train.hold_at_accept(self.p, b, self.main, self.tip), "a clean verdict is already kept")
         spawn.assert_not_called()
 

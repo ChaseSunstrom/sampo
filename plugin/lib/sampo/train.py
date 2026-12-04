@@ -8415,10 +8415,12 @@ def _spawn_hold(p, b, main, tip):
 
 def hold_at_accept(p, b, main, tip):
     """T-10487: a lane accepted with a change under plugin/ starts its self-change hold now, in the background, so the
-    train that lands it reuses the verdict (selfgate keeps a clean one per lane tip and base sha) instead of judging
-    every lane at its start (a 72-lane train spent about an hour in holds). Started once per (tip, base sha): the task's
-    `hold_started` stamp; none when a clean verdict is already kept. Returns the pid, or None when nothing was started.
-    Only a hint: the train's own hold decides the same with or without it, and a start that fails costs nothing."""
+    train that lands it reuses the verdict (selfgate keeps a clean one per lane tip and hold_basis: the digest of the trunk
+    files a hold reads, T-10723) instead of judging every lane at its start (a 72-lane train spent about an hour in
+    holds). Started once per (tip, digest): the task's `hold_started` stamp is `tip:digest`; none when a clean verdict is
+    already kept, or when trunk's digest can't be read (a verdict could be kept under none). Returns the pid, or None when
+    nothing was started. Only a hint: the train's own hold decides the same with or without it, and a start that fails
+    costs nothing."""
     from sampo import cli
     from sampo import lanes
     from sampo import selfgate
@@ -8427,12 +8429,14 @@ def hold_at_accept(p, b, main, tip):
         head = _git(main, "rev-parse", "HEAD").stdout.strip()
         if not files or not head or not any(f.startswith("plugin/") for f in files):
             return None
-        if selfgate.hold_cached(p, tip, head, not live_mode(p), files) or b.meta.get("hold_started") == f"{tip}:{head}":
+        basis = selfgate.hold_basis(main, head)
+        if not basis or selfgate.hold_cached(p, tip, basis, not live_mode(p), files) \
+                or b.meta.get("hold_started") == f"{tip}:{basis}":
             return None
         pid = _spawn_hold(p, b, main, tip)
         if pid:
-            cli.mutate(p, b.id, lambda x: x.meta.__setitem__("hold_started", f"{tip}:{head}"), "hold_started",
-                       {"tip": tip[:12], "base": head[:12], "pid": pid})
+            cli.mutate(p, b.id, lambda x: x.meta.__setitem__("hold_started", f"{tip}:{basis}"), "hold_started",
+                       {"tip": tip[:12], "base": head[:12], "basis": basis[:12], "pid": pid})
         return pid
     except (OSError, ValueError, subprocess.SubprocessError, cli.UsageError, c.PolicyError):
         return None

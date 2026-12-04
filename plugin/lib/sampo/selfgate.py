@@ -936,32 +936,74 @@ def timing_due(p, main, base, files):
     return bool(benched) and not (hmap and not needs_timing(files, hmap)), benched
 
 
-HOLD_DIR = "selfgate-holds"  # T-10487: one signed file per (lane tip, base sha) hold that passed, under the state folder
+HOLD_DIR = "selfgate-holds"  # T-10487: one signed file per (lane tip, hold_basis) hold that passed, under the state folder
 _SHA = re.compile(r"[0-9a-f]{40,64}")
 _HOLD_FILE = re.compile(r"[0-9a-f]{40,64}-[0-9a-f]{40,64}\.json(\.\d+\.\d+\.tmp)?")  # the only names the prune may remove
+_FOOTPRINT_PAGE = re.compile(r"plugin/(skills/[^/]+/SKILL|agents/[^/]+|commands/[^/]+|rules/[^/]+)\.md")  # doctor.footprint reads
+_BASIS, _BASIS_LOCK = {}, threading.Lock()  # (main, head) -> digest: holds run in threads (train._holds)
 
 
-def _hold_path(p, sha, head):
-    """The file a clean verdict for lane tip `sha` judged on base `head` is kept in, or None for a name that is no full
-    commit id (a ref or a path never reaches the filesystem)."""
-    if not (_SHA.fullmatch(sha or "") and _SHA.fullmatch(head or "")):
+def _read_by_hold(f):
+    """T-10723: whether the hold reads base file `f` (repo-relative): what a hook can run or read (_benched, a plugin/web
+    page aside: no hook loads one, as needs_timing knows), the pages the footprint counts, the guard cases and the
+    harness. Tests, notes and docs outside those are read by no hold. A superset only misses; it never serves a stale pass."""
+    return (_benched(f) and not f.startswith("plugin/web/")) or bool(_FOOTPRINT_PAGE.fullmatch(f)) or f in CASES or f in [
+        f"plugin/{h}" for h in HARNESS]
+
+
+def hold_basis(main, head):
+    """T-10723: the digest of what a hold reads of trunk's commit `head`: the sha256 of the sorted `ls-tree -r` lines (mode,
+    blob id, path) of _read_by_hold's files. A trunk move outside that set leaves it as it was, so a verdict kept under it
+    is reused; a move inside it changes it, and the lane's hold runs again. One git call per (main, head), kept (a commit's
+    tree never changes). '' when git can't list the commit: no verdict is then kept under it or read from it."""
+    key = (main, head)
+    with _BASIS_LOCK:
+        if key in _BASIS:
+            return _BASIS[key]
+    if not _SHA.fullmatch(head or ""):  # a ref or an option never reaches git
+        return ""
+    try:
+        ls = _git(main, "ls-tree", "-r", "-z", "--full-tree", head, "--", "plugin", "CHANGELOG.md")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if ls.returncode:
+        return ""
+    lines = []
+    for rec in filter(None, ls.stdout.split(b"\0")):
+        _, _, path = rec.partition(b"\t")
+        if _read_by_hold(path.decode("utf-8", "surrogateescape")):
+            lines.append(rec)
+    digest = hashlib.sha256(b"\0".join(sorted(lines))).hexdigest()
+    with _BASIS_LOCK:
+        if len(_BASIS) > 256:
+            _BASIS.clear()
+        _BASIS[key] = digest
+    return digest
+
+
+def _hold_path(p, sha, basis):
+    """The file a clean verdict for lane tip `sha` judged on trunk reading `basis` (hold_basis) is kept in, or None for a
+    name that is no full commit id or digest (a ref, a path or an unreadable digest never reaches the filesystem)."""
+    if not (_SHA.fullmatch(sha or "") and _SHA.fullmatch(basis or "")):
         return None
-    return os.path.join(p.dir, HOLD_DIR, f"{sha}-{head}.json")
+    return os.path.join(p.dir, HOLD_DIR, f"{sha}-{basis}.json")
 
 
-def _hold_body(sha, head, timing, files, at):
-    """What a kept verdict is true for besides its tip and base: the gate's code and settings (gate_key), the changed-file
-    list the gate judged, whether the hook timing ran, and this host and account (the bench is this machine's)."""
-    return {"sha": sha, "base": head, "key": gate_key(), "timing": bool(timing), "host": _host_tag(), "at": at,
+def _hold_body(sha, basis, timing, files, at):
+    """What a kept verdict is true for besides its tip and the trunk files it read (basis): the gate's code and settings
+    (gate_key), the changed-file list the gate judged, whether the hook timing ran, and this host and account (the bench is
+    this machine's)."""
+    return {"sha": sha, "base": basis, "key": gate_key(), "timing": bool(timing), "host": _host_tag(), "at": at,
             "files": hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest()}
 
 
-def hold_cached(p, sha, head, timing, files):
-    """T-10487: whether a signed, unexpired clean verdict for lane tip `sha` on base `head` is kept, from a gate that ran
-    the same files under today's gate_key on this host (a verdict with the timing bench serves a timing-off ask, never
-    the reverse). Only a pass is kept: a refusal is judged again, so its ledger row and the yes it waits for stay the
-    gate's own. Unreadable, forged, expired or another key's: False, and the gate runs."""
-    path, secret = _hold_path(p, sha, head), _secret()
+def hold_cached(p, sha, basis, timing, files):
+    """T-10487, T-10723: whether a signed, unexpired clean verdict for lane tip `sha` under `basis` (hold_basis: the digest
+    of what trunk holds that the hold reads) is kept, from a gate that ran the same files under today's gate_key on this
+    host (a verdict with the timing bench serves a timing-off ask, never the reverse). Only a pass is kept: a refusal is
+    judged again, so its ledger row and the yes it waits for stay the gate's own. Unreadable, forged, expired or another
+    key's: False, and the gate runs."""
+    path, secret = _hold_path(p, sha, basis), _secret()
     if path is None or secret is None or c.consent_overridden():
         return False
     try:
@@ -972,21 +1014,21 @@ def hold_cached(p, sha, head, timing, files):
             return False
         if not (0 <= time.time() - got["at"] < CACHE_S) or (timing and not got["timing"]):
             return False
-        return got == _hold_body(sha, head, got["timing"], files, got["at"])
+        return got == _hold_body(sha, basis, got["timing"], files, got["at"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
-def _hold_store(p, sha, head, timing, files):
-    """T-10487: keep a clean verdict (hold_cached reads it). One file per tip and base, written through a temp file of its
+def _hold_store(p, sha, basis, timing, files):
+    """T-10487: keep a clean verdict (hold_cached reads it). One file per tip and digest, written through a temp file of its
     own, so concurrent holds never share a write; verdict files (and their temp files) past a day old are removed, and
     no other name. The folder is opened without following a link and must be the account's own real directory, and every
     write, rename and removal goes through that open handle: a symlinked `selfgate-holds` (or one swapped in meanwhile)
     is refused and nothing outside it is written or pruned."""
-    path, secret = _hold_path(p, sha, head), _secret()
+    path, secret = _hold_path(p, sha, basis), _secret()
     if path is None or secret is None:
         return
-    body = _hold_body(sha, head, timing, files, time.time())
+    body = _hold_body(sha, basis, timing, files, time.time())
     folder, name = os.path.dirname(path), os.path.basename(path)
     tmp = f"{name}.{os.getpid()}.{threading.get_ident()}.tmp"
     dfd = None
@@ -1036,11 +1078,13 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
             passes[sha] = ":yes"
         return []
     # T-10487: the lane train's plain hold (not the push hold's own cache, not a recorded pass) keeps a clean verdict per
-    # (lane tip, base sha): the one lane accept computed in the background is the one the train reuses
+    # (lane tip, hold_basis): the one lane accept computed in the background is the one the train reuses, unless trunk
+    # changed a file the hold reads (T-10723: trunk's other moves leave the digest, and so the verdict, as it was)
     keep = bool(sha) and cache_name == CACHE_FILE and not record and passes is None
     head = _git(main, "rev-parse", "HEAD", text=True).stdout.strip() if keep else ""
-    if keep and hold_cached(p, sha, head, timing, files):
-        c.log_event(p, "self_gate_hold_reused", task=b.id, data={"sha": sha, "base": head})
+    basis = hold_basis(main, head) if keep and head else ""
+    if keep and basis and hold_cached(p, sha, basis, timing, files):
+        c.log_event(p, "self_gate_hold_reused", task=b.id, data={"sha": sha, "base": head, "basis": basis})
         return []
     out, tmp = [], tempfile.mkdtemp(prefix="fm-selfgate-")
     try:
@@ -1114,8 +1158,8 @@ def gate(p, b, main, ref, files, cache_name=CACHE_FILE, timing=True, record=Fals
         c.log_event(p, "self_change_refused", task=b.id, data={"sha": sha, "rows": out[:20]})
     elif record and sha:  # T-6031: the gate's own pass: the hold skips this commit next time
         _log_pass(p, b, sha)
-    elif keep and head:
-        _hold_store(p, sha, head, timing, files)
+    elif keep and basis:
+        _hold_store(p, sha, basis, timing, files)
     elif passes is not None and sha:
         passes[sha] = ""
     return out
