@@ -579,6 +579,8 @@ def _merged_read(p, queue):
 
 def _next_runnable(p, skip, told, fit=False):
     every = c.load_briefs(p)
+    if _plan_ladder_captures(p, every):  # T-9628: planned here, so the queue below holds them
+        every = c.load_briefs(p)
     briefs = c.lane_view(every, p.lane)  # T-0134: never another lane's task
     meta = c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)  # T-1061
@@ -587,7 +589,8 @@ def _next_runnable(p, skip, told, fit=False):
     on_trunk = _merged_queued(p, queue)  # T-9304
     if fit:  # T-0732: small first, so more finish before a limit; a task waiting on an open one keeps waiting (T-8848)
         by_id = {x.id: x for x in every}
-        queue = sorted((x for x in queue if not c.open_deps(x, by_id)), key=lambda x: c.tier_rank(x.tier))
+        queue = sorted((x for x in queue if not c.open_deps(x, by_id)),  # T-9628: urgent (a parked lane's FIX) stays first
+                       key=lambda x: (x.priority != "urgent", c.tier_rank(x.tier)))
     try:  # T-2139: a standing goal's next item's task goes first among what this picker already accepts, never added to it
         from sampo import mandate
         g = mandate.progress(p, briefs)
@@ -2263,6 +2266,41 @@ def _ladder(p, b, why):
     except c.LockTimeout:
         return None
     return new.id
+
+
+_LADDER_STUCK = re.compile(r"(?m)^(?:> ?)?lane stuck: (T-\d+)\s*$")  # the raw request quotes its lines with "> "
+
+
+def _plan_ladder_captures(p, briefs):
+    """T-9628: a FIX _ladder filed for a parked lane is the unblock of that lane, so it is planned and ranked urgent at
+    once. The queue reads planned work only, so a captured one never ran: about 134 parked lanes waited behind them.
+    Only one whose stuck task is still open is planned (a moot capture stays a capture). Returns the ids planned."""
+    from sampo import cli, triggers
+    if triggers.row(p, "lane-stuck")["route"] == "muted":  # the user muted this trigger: its captures stay captures
+        return []
+    done = []
+    for b in briefs:
+        if b.status != "captured" or b.meta.get("trigger") != "lane-stuck":
+            continue
+        m = _LADDER_STUCK.search(b.section("Raw request"))
+        stuck = c.find_brief(p, m[1]) if m else None
+        if stuck is None or stuck.status in c.CLOSED:
+            continue
+        changed = []
+
+        def plan(x):
+            if x.status == "captured":
+                x.meta["status"] = "planned"
+                x.meta["priority"] = "urgent"
+                x.append_log(f"planned by the runner: the unblock of {m[1]}'s parked lane")
+                changed.append(x.id)
+        try:
+            cli.mutate(p, b.id, plan, "ladder_planned", {"stuck": m[1]}, wait=0)
+        except (c.LockTimeout, cli.UsageError):
+            continue  # a busy project lock or a capture that just went away: the next pick looks again
+        if changed:  # a racing session that planned it first is not ours to report
+            done.append(b.id)
+    return done
 
 
 def _set_resume(p, tid, why):

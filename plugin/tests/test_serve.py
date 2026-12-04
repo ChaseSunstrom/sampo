@@ -4509,3 +4509,62 @@ class PlanRetrySpan(unittest.TestCase):  # T-10009: FOREMAN_PLAN_RETRY parses or
         self.assertEqual(sserve._retry_span(59), "59 s")
         self.assertEqual(sserve._retry_span(60), "1 min")
         self.assertEqual(sserve._retry_span(1800), "30 min")
+
+
+class LadderCaptureRuns(LaneResume):  # T-9628: the FIX the ladder files for a parked lane is picked before ordinary work
+    def park_stuck(self):
+        stuck, path = self.lane("stuck")
+        self.mark(stuck, path, status="blocked")
+        return stuck, c.find_project(self.repo)
+
+    def test_LadderCaptureRuns_a_new_ladder_capture_is_planned_and_picked_before_ordinary_planned_work(self):
+        self.task("ordinary one")  # planned and older: the queue's order without the ladder's FIX
+        self.task("ordinary two")
+        stuck, p = self.park_stuck()
+        cap = sserve._ladder(p, c.find_brief(p, stuck), "the land parked it")
+        self.assertTrue(cap)
+        head = sserve._next_runnable(p, set(), set())
+        self.assertEqual(head.id, cap, "the ladder's FIX is the runner's next pick, ahead of ordinary work")
+        self.assertEqual(c.find_brief(p, cap).status, "planned", "and it is planned, so the planning pass can take it")
+
+    def test_LadderCaptureRuns_a_capture_filed_before_the_fix_is_planned_by_the_next_pick(self):
+        from sampo import eco
+        self.task("ordinary one")
+        stuck, p = self.park_stuck()
+        text = f"FIX: {stuck}'s lane stopped for good, and the runner won't resume it\nlane stuck: {stuck}\n"
+        cap, new = eco.capture_once(p, text, "FIX", "discovered", key=f"lane stuck: {stuck}", trigger="lane-stuck",
+                                    open_only=True)
+        self.assertTrue(new)
+        self.assertEqual(c.find_brief(p, cap.id).status, "captured", "the capture as it stood before this fix")
+        self.assertEqual(sserve._next_runnable(p, set(), set()).id, cap.id)
+        self.assertEqual(c.find_brief(p, cap.id).status, "planned")
+
+    def test_LadderCaptureRuns_a_capture_for_a_closed_stuck_task_is_not_picked(self):
+        from sampo import eco
+        self.task("ordinary one")
+        stuck, p = self.park_stuck()
+        text = f"FIX: {stuck}'s lane stopped for good\nlane stuck: {stuck}\n"
+        cap, _ = eco.capture_once(p, text, "FIX", "discovered", key=f"lane stuck: {stuck}", trigger="lane-stuck",
+                                  open_only=True)
+        self.mark(stuck, c.find_brief(p, stuck).meta["lane"], status="dropped", dead=False)
+        head = sserve._next_runnable(p, set(), set())
+        self.assertFalse(head and head.id == cap.id, "a moot capture stays a capture")
+        self.assertEqual(c.find_brief(p, cap.id).status, "captured")
+
+    def test_LadderCaptureRuns_under_a_slowed_budget_the_ladder_fix_still_comes_first(self):
+        self.task("ordinary one")  # a small planned task: the tier sort alone would pick it first under fit
+        stuck, p = self.park_stuck()
+        cap = sserve._ladder(p, c.find_brief(p, stuck), "the land parked it")
+        head = sserve._next_runnable(p, set(), set(), fit=True)
+        self.assertEqual(head.id, cap, "fit keeps urgent ahead of a smaller ordinary task")
+
+    def test_LadderCaptureRuns_a_muted_lane_stuck_trigger_leaves_the_capture_a_capture(self):
+        from sampo import triggers
+        stuck, p = self.park_stuck()
+        cap = sserve._ladder(p, c.find_brief(p, stuck), "the land parked it")
+        self.assertTrue(cap)
+        with open(os.path.join(p.dir, "trigger-table.json"), "w", encoding="utf-8") as f:
+            json.dump({"lane-stuck": {"route": "muted"}}, f)
+        self.assertEqual(triggers.row(p, "lane-stuck")["route"], "muted")
+        sserve._next_runnable(p, set(), set())
+        self.assertEqual(c.find_brief(p, cap).status, "captured", "a muted trigger's capture is not planned")
