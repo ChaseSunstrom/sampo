@@ -544,6 +544,15 @@ class Checks(_TmpDir):
         self.assertLessEqual(d._fm_verbs_of(PLUGIN), set(d._fm_commands()), "every add(...) of the real cli.py is a verb")
         self.assertGreater(len(d._fm_verbs_of(PLUGIN)), 50)
 
+    def test_a_lanes_new_verb_passes_the_help_tier_check_with_the_tier_its_add_gives_it(self):
+        """2026-12-04: T-8991 (adds select) was refused at accept by "fm help's tiers lack select": the tiers came from
+        trunk's cli. A verb a lane registers with add(..., tier=...) carries its tier."""
+        home = os.path.join(self.t, "lt")
+        self.write("lt/plugin/lib/sampo/cli.py", "def _build_parser(only=None):\n    add('newverb', None, tier=('x', 1))\n")
+        with unittest.mock.patch.object(d, "map_shape", return_value=[]):
+            r = d.check_self_docs(home, os.path.join(home, "plugin"))
+        self.assertNotIn("tiers lack newverb", r.detail)
+
     def test_a_tree_whose_cli_cannot_be_read_adds_no_verb(self):
         self.write("broken/plugin/lib/sampo/cli.py", "def _build_parser(:\n")
         self.assertEqual(d._fm_commands(os.path.join(self.t, "broken", "plugin")), d._fm_commands())

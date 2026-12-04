@@ -2222,6 +2222,8 @@ def check_self_docs(home=None, plugin=PLUGIN):
     bad += map_shape(home)  # T-2915
     from sampo import cli  # T-1011: fm help's tiers name every command once (a new verb with none passed every check but the suite)
     tiered = [w for _, names in cli.HELP_TIERS for w in names.split()]
+    if plugin and os.path.realpath(plugin) != os.path.realpath(PLUGIN):  # T-10652: a lane's new verb is registered by
+        tiered += sorted(_fm_verbs_of(plugin) - set(tiered))  # add(name, fn, *, tier=...): its tier comes with it
     if [n for n in sorted(cmds) if n not in tiered]:
         bad.append("fm help's tiers lack " + ", ".join(n for n in sorted(cmds) if n not in tiered))
     bad += [f"fm help's tiers list {n} twice" for n in sorted({w for w in tiered if tiered.count(w) > 1})]
