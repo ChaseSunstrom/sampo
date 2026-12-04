@@ -1287,6 +1287,7 @@ class ClosureReuse(unittest.TestCase):
                  ("fastmerge.py", "_run"): "probe",  # T-10590: the quick land's side-by-side runs of the touched classes
                  ("lanes.py", "pm_verify"): "verify", ("lanes.py", "_pm_green_at"): "verify",
                  ("lanes.py", "_pm_cmd_green_at"): "verify", ("lanes.py", "_pm_judge"): "verify",
+                 ("lanes.py", "_pm_failed_at"): "verify",  # T-9594: a first parent's red classes alone, named
                  ("release.py", "_rerun_red"): "ship", ("release.py", "_affected_first"): "ship",
                  ("release.py", "_red_first"): "ship"}  # T-7502: a red trunk's last red classes run alone before the suite
         found, bad = {}, []

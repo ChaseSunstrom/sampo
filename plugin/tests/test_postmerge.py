@@ -934,3 +934,158 @@ class PmDropGone(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(out, "b")), "outside the checkout: left")
         self.assertTrue(os.path.islink(os.path.join(main, "a")))
         self.assertFalse(os.path.exists(os.path.join(main, "m")), "the file and the folders it left empty go")
+
+
+# T-9594 review: a class in a test module the merge itself changed is its own, red on the parent too
+OWN_SUITE = "[ -f base_red.txt ] && { echo 'FAIL: t (test_m.A.t)'; exit 1; }; exit 0"
+
+
+class RequeuedHeadCover(PmCase):
+    """T-9594: a requeued merge (after_reverts) is judged on HEAD, whose tree holds every revert. A class HEAD fails that
+    the oldest pending merge's first parent fails too is trunk's, so one HEAD pass covers every pending record with no
+    per-merge verify (609 of 686 pending went one full suite each, oldest first, when this fell back to pm_verify). A class
+    red at HEAD only is still narrowed: the plain records by their first red, the requeued ones left to their own verify."""
+    SUITE = ("[ -f base_red.txt ] && { echo 'FAIL: t (m.A.t)'; exit 1; }; "
+             "[ -f bad.txt ] && { echo 'FAIL: t (m.B.t)'; exit 1; }; exit 0")
+
+    def setUp(self):
+        super().setUp()
+        # the full suite and the narrowed rerun (the RERUN) each note themselves in the mark file: a per-record narrowed run shows
+        self.env(FM_POSTMERGE_CMD=f"echo full >> {self.mark}; {self.SUITE}",
+                 FM_POSTMERGE_RERUN=f"echo rerun >> {self.mark}; {self.SUITE}")
+
+    def merge(self, name, tid):
+        self.lane(name)  # the lane's branch first: a merge recorded pending like the land does
+        return super().merge(name, tid)
+
+    def requeued(self, name, after):
+        sha = self.merge(name, self.tid)
+        slanes.pm_set(self.p, sha, after_reverts=[after])
+        return sha
+
+    def verify(self, result=False):
+        """pm_verify is stood in for: each call is noted, and it returns `result` (False ends the pass there)."""
+        calls = []
+        patch = unittest.mock.patch.object(slanes, "pm_verify",
+                                           side_effect=lambda p, main, sha: calls.append(sha) or result)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
+
+    def test_requeued_and_plain_pending_red_only_before_the_oldest_are_one_pass_with_no_verify(self):
+        self.tid = self.task()
+        base = self.merge("base_red.txt", self.tid)  # trunk red in m.A before any pending merge, and it stays there
+        slanes.pm_set(self.p, base, state="green")
+        rev = self.merge("rev.txt", self.tid)  # what the requeued merge's revert takes back: no red of its own
+        slanes.pm_set(self.p, rev, state="green")
+        r1 = self.requeued("other.txt", rev)
+        p1 = self.merge("plain.txt", self.tid)
+        calls = self.verify()
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(calls, [], "no merge's own verify ran")
+        # HEAD's own full run, its red classes alone at HEAD, then one narrowed run on each pending record's first parent (two
+        # records): none is a per-merge full suite
+        self.assertEqual(self.ran(), ["full", "rerun", "rerun", "rerun"], "one full suite, narrowed runs only")
+        self.assertEqual((self.rec(r1)["state"], self.rec(p1)["state"]), ("green", "green"))
+        self.assertTrue(self.rec(r1).get("covered_by"), "covered by HEAD")
+
+    def test_requeued_flake_at_head_covers_every_pending_record_with_no_verify(self):
+        self.tid = self.task()
+        self.env(FM_POSTMERGE_RERUN="exit 0")  # HEAD's red classes are green alone: a flake, for requeued records too
+        base = self.merge("base_red.txt", self.tid)
+        slanes.pm_set(self.p, base, state="green")
+        r1 = self.requeued("other.txt", base)
+        p1 = self.merge("plain.txt", self.tid)  # two pending: the HEAD probe runs for a backlog only
+        calls = self.verify()
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(calls, [])
+        self.assertEqual((self.rec(r1)["state"], self.rec(p1)["state"]), ("green", "green"))
+
+    def test_a_class_red_at_head_only_narrows_the_plain_records_and_leaves_the_requeued_to_their_own_verify(self):
+        self.tid = self.task()
+        p1 = self.merge("plain1.txt", self.tid)  # green on its own tree
+        p2 = self.merge("bad.txt", self.tid)  # the first merge that fails m.B
+        r1 = self.requeued("other.txt", p2)
+        calls = self.verify(result=False)
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(p1)["state"], "green", "the plain record before the first red one is covered by its narrowing")
+        self.assertEqual(calls, [p2], "the first red plain record is judged by its own verify, not the requeued one")
+        self.assertEqual(self.rec(r1)["state"], "pending", "a requeued record is never covered by a narrowing")
+
+
+    def test_a_class_in_a_test_module_the_merge_changed_is_its_own_not_the_parents_inheritance(self):
+        self.tid = self.task()
+        self.env(FM_POSTMERGE_CMD=OWN_SUITE, FM_POSTMERGE_RERUN=OWN_SUITE)
+        base = self.merge("base_red.txt", self.tid)  # test_m.A red from here on, the parent of the merge below
+        slanes.pm_set(self.p, base, state="green")
+        m1 = self.merge("test_m.py", self.tid)  # the merge changes test_m: its red is the merge's own
+        self.requeued("other.txt", m1)  # a requeued record makes the HEAD pass the one that judges it
+        calls = self.verify()
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(calls, [m1], "the merge changing test_m is judged on its own verify, not excused as trunk's")
+
+    def test_a_first_parent_judged_once_is_not_run_again_for_the_same_classes(self):
+        self.tid = self.task()
+        base = self.merge("base_red.txt", self.tid)
+        slanes.pm_set(self.p, base, state="green")
+        rev = self.merge("rev.txt", self.tid)  # what the revert takes back: no red of its own
+        slanes.pm_set(self.p, rev, state="green")
+        r1 = self.requeued("other.txt", rev)
+        again =slanes.pm_rerun_cmd(self.repo, ["m.A"])
+        for memo in ({}, None):
+            open(self.mark, "w").close()
+            for _ in range(2):
+                got = slanes._pm_excused(self.p, self.repo, self.rec(r1), r1, ["m.A"], again, memo)
+                self.assertEqual(got, {"m.A"})
+            self.assertEqual(self.ran().count("rerun"), 1 if memo is not None else 2,
+                             "a memo keeps a repeated probe from running the same parent again")
+
+    def edit(self, name, path, delete=False, text="x\n"):
+        """A merge of a lane that writes path (or deletes it) on a branch off the trunk: a fix or a re-break of trunk's red.
+        A rewrite must change the file's content, or the commit is empty and the merge adds nothing."""
+        self.git("checkout", "-qb", f"b-{name}")
+        if delete:
+            self.git("rm", "-q", path)
+        else:
+            with open(os.path.join(self.repo, path), "w") as f:
+                f.write(text)
+            self.git("add", "-A")
+        self.git("commit", "-qm", name)
+        self.git("checkout", "-q", self.trunk)
+        return super().merge(name, self.tid)
+
+    def test_a_class_the_oldest_merges_parent_fails_is_not_excused_for_a_later_merge_that_breaks_it_again(self):
+        self.tid = self.task()
+        base = self.merge("base_red.txt", self.tid)  # m.A red from here on
+        slanes.pm_set(self.p, base, state="green")
+        p0 = self.edit("fix", "base_red.txt", delete=True)  # fixes m.A: the oldest pending merge's first parent fails it
+        p1 = self.edit("again", "base_red.txt")  # breaks m.A again: its own red, not trunk's
+        r1 = self.requeued("other.txt", p1)
+        calls = self.verify()
+        slanes.pm_run(self.p, self.repo)
+        self.assertIn(p1, calls, "the merge that breaks m.A again is judged on its own verify, not covered by HEAD")
+        self.assertNotEqual(self.rec(r1)["state"], "green", "the requeued record is not covered by a red excused for the others")
+
+    def test_a_requeued_records_first_parent_is_judged_with_its_reverts_applied_so_its_red_is_its_own(self):
+        self.tid = self.task()
+        x = self.merge("base_red.txt", self.tid)  # X breaks m.A; trunk reverted it, so s is requeued after X
+        slanes.pm_set(self.p, x, state="green")
+        s = self.edit("again", "base_red.txt", text="y\n")  # s breaks m.A on its own: its parent holds X's red only until X's revert
+        slanes.pm_set(self.p, s, after_reverts=[x])
+        self.merge("plain.txt", self.tid)  # a second pending merge: the HEAD probe runs for a backlog only
+        calls = self.verify()
+        slanes.pm_run(self.p, self.repo)
+        self.assertIn(s, calls, "s's red is its own: X reverted, its parent is green for m.A, so no class is excused")
+        self.assertNotEqual(self.rec(s)["state"], "green")
+
+    def test_a_requeued_record_changing_a_test_module_keeps_that_class_its_own_when_the_oldest_merge_does_not(self):
+        self.tid = self.task()
+        self.env(FM_POSTMERGE_CMD=OWN_SUITE, FM_POSTMERGE_RERUN=OWN_SUITE)
+        base = self.merge("base_red.txt", self.tid)  # test_m.A red from here on
+        slanes.pm_set(self.p, base, state="green")
+        p0 = self.merge("other0.txt", self.tid)  # the oldest pending merge changes no test module
+        r1 = self.requeued("test_m.py", p0)  # the requeued merge changes test_m: its red is its own
+        calls = self.verify()
+        slanes.pm_run(self.p, self.repo)
+        self.assertNotEqual(self.rec(r1)["state"], "green", "test_m.A is the requeued merge's own red, not trunk's")
+        self.assertFalse(self.rec(r1).get("covered_by"), "no cover of the requeued merge by a HEAD red it owns")

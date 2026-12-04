@@ -11673,7 +11673,7 @@ def _pm_pass(p, main):
     stuck = stuck_revert(p, main)  # T-7750: first, before any import of main's code: a revert left half done holds it all
     if stuck:
         _pm_unstick(p, main, stuck)
-    probed = set()
+    probed, memo = set(), {}  # T-9594: memo: what the red classes alone did on a first parent, kept while this pass runs
     from sampo import release
     patience = release.ship_life()  # T-4718: all the waiting for a project's ships this pass does, together (T-5985: a ship's whole life)
     from sampo import measure, train
@@ -11707,6 +11707,7 @@ def _pm_pass(p, main):
             probed.add((newest, head))
             if _pm_claim(p, todo[0]):  # holds the queue (other runners stop at the oldest) while HEAD runs
                 reds, cut, short, upto, part, ended = [], None, [], 0, [], False
+                narrow, inherited, how_green = reds, [], None  # T-9594: the classes the cut is judged by; the trunk's ones; a green HEAD's wording
                 try:
                     # T-5936: the heads' own affected classes, unless a sweep is due (a requeued merge: the whole suite)
                     green = _pm_green_at(p, main, head, reds, short, part=part, heads=len(todo),
@@ -11731,6 +11732,38 @@ def _pm_pass(p, main):
                             c.log_event(p, "postmerge_flaky", data={"sha": head, "classes": reds, "covers": len(todo)})
                         else:
                             cut = _pm_first_red(main, todo, again)
+                    elif again and not short:
+                        # T-9594: a requeued merge is judged on HEAD (its tree holds every revert), so HEAD's red is told
+                        # apart for the pass too: no full suite per merge (609 of 686 pending went one each, oldest first)
+                        if _pm_cmd_green_at(main, head, again):  # green alone: a flake, as for a plain record
+                            green = True
+                            c.log_event(p, "postmerge_flaky", data={"sha": head, "classes": reds, "covers": len(todo)})
+                        else:
+                            # a class the oldest pending merge's first parent fails too is trunk's (as a merge's own verify
+                            # excuses it, _pm_judge); none left: HEAD covers every pending record. Else the plain records
+                            # are narrowed by the classes still red, and the requeued ones keep their own verify
+                            # T-9594: a class is excused only when EVERY pending record's first parent fails it (a later
+                            # merge that breaks it again is its own red), and it is no test module that record changes
+                            excused = set(reds)
+                            for s in todo:  # T-9594: one narrowed run per first parent, kept for the pass (a revert's next probe)
+                                excused &= _pm_excused(p, main, recs[s], s, reds, again, memo)
+                                if not excused:
+                                    break
+                            inherited = [k for k in reds if k in excused]
+                            narrow = [k for k in reds if k not in excused]
+                            if not narrow:
+                                green = True
+                                how_green = f"{', '.join(inherited)} already fail on the first parent of each pending merge"
+                            else:
+                                lead = []  # the plain records before the first requeued one, oldest first
+                                for s in todo:
+                                    if recs[s].get("after_reverts"):
+                                        break
+                                    lead.append(s)
+                                again_narrow = pm_rerun_cmd(main, narrow)
+                                if lead and again_narrow:
+                                    first = _pm_first_red(main, lead, again_narrow)
+                                    cut = (len(lead) if first is None else first) or None  # 0: the oldest fails, its own verify
                 except _PmEnded:  # T-6032: a ship took the slot: nothing judged; no PolicyError leaves the pass
                     ended = True
                 finally:
@@ -11739,14 +11772,20 @@ def _pm_pass(p, main):
                     _pm_ended_record(p, todo[0])
                     return
                 if green:
-                    _pm_cover(p, main, todo, head, partial=bool(part))
+                    _pm_cover(p, main, todo, head, how=how_green, partial=bool(part))
+                    if inherited:  # T-9594: filed only once the cover is taken, so a fall-through files nothing
+                        _pm_trunk_red(p, recs[todo[0]].get("task"), todo[0], inherited)
                     continue
                 if upto:  # the full suite ran on todo[upto - 1]: green there, the same as the suite on that merge itself
                     _pm_cover(p, main, todo[:upto], todo[upto - 1])
                     continue
                 if cut:  # the merges before the first red one passed those classes and the rest of HEAD's suite
-                    _pm_cover(p, main, todo[:cut], todo[cut - 1], how=f"{', '.join(reds)} green there, the rest of "
-                                                                      f"the suite green on {head[:9]}", partial=bool(part))
+                    rest = f"the rest of the suite green on {head[:9]}" + (
+                        f", {', '.join(inherited)} already fail on each first parent" if inherited else "")  # T-9594
+                    _pm_cover(p, main, todo[:cut], todo[cut - 1], how=f"{', '.join(narrow)} green there, {rest}",
+                              partial=bool(part))
+                    if inherited:  # T-9594: as above, once the cover is taken
+                        _pm_trunk_red(p, recs[todo[0]].get("task"), todo[0], inherited)
                     continue
         if not todo or not pm_verify(p, main, todo[0]):  # a red newest: oldest first finds whose red it is
             return
@@ -11846,6 +11885,56 @@ def _pm_first_red(main, todo, cmd):
         mid = (lo + hi) // 2
         lo, hi = (mid, hi) if _pm_cmd_green_at(main, todo[mid], cmd) else (lo, mid)
     return hi
+
+
+def _pm_excused(p, main, rec, sha, reds, again, memo=None):
+    """T-9594: the red classes sha's first parent fails too, as _pm_judge excuses them: not a test module sha changes
+    (T-5982, its own), and none named when the parent's run did not finish (no excuse without a verdict). `memo` (a dict
+    kept for one pass) holds a finished run's verdict by (merge, command, reverts): a probe after a revert asks the same
+    parents again, and each is a worktree and a test run."""
+    gone = tuple(rec.get("after_reverts") or ())
+    key = (sha, again, gone)
+    if memo is not None and key in memo:
+        failed = memo[key]
+    else:
+        failed = _pm_failed_at(main, f"{sha}^1", again, gone=gone)
+        if memo is not None and failed is not None:
+            memo[key] = failed
+        failed = failed or set()
+    if not failed:
+        return set()
+    own = c.own_test_modules(_pm_files(main, sha))
+    own = None if own is None else sorted({*own, *_pm_own_mods(p, [t for t in [rec.get("task")] if t])})
+    return {k for k in reds if k in failed and not c.is_own_test(k, own)}
+
+
+def _pm_failed_at(main, sha, cmd, limit=900, gone=()):
+    """T-9594: the classes `cmd` (the red classes alone) names as failing on sha's tree, as _pm_judge names them (module.Class).
+    `gone` (a requeued merge's after_reverts) are reverted on that tree first, as the merge is judged: a red those reverts
+    take back is the merge's own, not trunk's. A finished run gives its classes (empty when it passes or names none); None
+    when no verdict came (no worktree, reverts that do not apply, a run cut short): no class is excused as trunk's then,
+    and the caller keeps no memory of it."""
+    tmp = c.scratch_tree("fm-verify-", main)  # T-4735: the owned scratch root, locked while this lives
+    wt = os.path.join(tmp, "wt")
+    try:
+        if _git(main, "worktree", "add", "--detach", wt, sha).returncode:
+            return None
+        if gone and _git(wt, "revert", "-m", "1", "--no-commit", "--no-edit", *reversed(gone)).returncode:
+            return None
+        c.wait_for_load(f"lane verify {sha[:9]}")
+        code, out = c.run_command(wt, cmd, c.load_scaled(limit), niced=True, low=True, origin="verify")
+        if _tree_lost(wt):  # T-4728: a removed folder's 127 is no class's failure
+            raise c.PolicyError(f"{VERIFY_GONE} ({sha[:9]}); nothing judged, the next pass runs it again")
+        _pm_ended_check(code, out, sha)  # T-6032: an ended run excuses no class
+        if not code:
+            return set()
+        if _timed_out(code, out):
+            return None
+        return {m.rpartition(".")[0] or m for m in _FAILED.findall(out or "")}
+    finally:
+        _git(main, "worktree", "remove", "--force", wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+        c.scratch_release(tmp)
 
 
 _CUT_RUN = re.compile(r"(?m)^(?:INCOMPLETE \(|not run \(|  not run class: |run\.py: stopped at its deadline)")  # run.py's closing words for a cut run
