@@ -115,13 +115,12 @@ class TiersUnchanged(ForemanTestCase):
             self.assertEqual(bool(c.needs_approval(b, "standard")), approval, tier)
             self.assertFalse(c.needs_approval(b, "full"), tier)
 
-    def test_unchanged_l_still_stays_in_the_main_thread(self):
+    def test_l_is_no_longer_refused_as_a_main_thread_task(self):  # T-10304: an L briefs to a Claude builder
         import json
         tid = json.loads(self.fm("task", "new", "An L", "--type", "FEATURE", "--tier", "L",
                                  "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
         r = self.fm("lane", "brief", tid, check=False)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("an L task stays in the main thread", r.stdout + r.stderr)
+        self.assertNotIn("stays in the main thread", r.stdout + r.stderr)
 
     def test_unchanged_no_bare_tier_literal_left(self):
         # every tier list reads core.TIERS (or a rank); core.py alone defines the names

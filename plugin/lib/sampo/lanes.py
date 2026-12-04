@@ -6305,6 +6305,30 @@ def art_purpose(b):
     return k if any(_SCREEN_FILE.search(p) for p in paths) else ""
 
 
+LARGE_SCOPE_FOLDERS = 4  # T-10304: an L task whose scope names this many folders or more briefs to opus, cross-cutting
+
+
+def scope_folders(b):
+    """T-10304: the distinct folders an L task's scope names: a path::symbol entry counts its file's folder, and a folder
+    entry (trailing slash) counts itself."""
+    out = set()
+    for s in b.meta.get("scope") or []:
+        path = str(s).split("::", 1)[0].strip()
+        if path:
+            out.add(path.rstrip("/") if path.endswith("/") else (os.path.dirname(path) or "."))
+    return out
+
+
+def l_builder(b):
+    """T-10304: (model, purpose) for an L task's Claude builder: opus for a SECURITY task or a scope over
+    LARGE_SCOPE_FOLDERS folders (the purpose is its Agent stamp), else sonnet with no purpose."""
+    if str(b.type).upper() == "SECURITY":
+        return "opus", "security"
+    if len(scope_folders(b)) >= LARGE_SCOPE_FOLDERS:
+        return "opus", "cross-cutting"
+    return "sonnet", ""
+
+
 def failed_rounds(p, tid):
     """T-6101: the review rounds task `tid` has failed: each run of 'reported' findings that a builder's return (a
     fm-builder subagent row) answers. Read from the ledger's last 5000 lines, so an older round can fall out of it."""
@@ -6912,8 +6936,10 @@ def brief_ready(p, args):
     def not_ready(b):  # None when ready, else the reason it is not
         if c.is_big(b):
             return c.big_refusal(b)
-        if b.tier not in ("S", "M"):
-            return "an L task stays in the main thread"
+        if not c.canonical_tier(b.tier):  # past is_big only S, M and L are left
+            return f"its tier ({b.tier or 'unset'}) is not S, M or L"
+        if b.tier == "L" and b.meta.get("race_sides"):  # T-10304: an L race parent is the main thread's design race
+            return "an L task that races stays in the main thread"
         if b.meta.get("lane") or c.held_elsewhere(b):
             return f"has an open lane{' ' + b.meta['lane'] if b.meta.get('lane') else ''}"
         if b.meta.get("builder") and not _stale_stamp(b, landed):
@@ -8200,11 +8226,13 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     lost.refuse_held(p, b.id)
     if getattr(args, "model", None) == LOCAL and b.tier != "S":  # T-5884: the small-model run is for small tasks only
         raise c.PolicyError(f"{b.id} is {b.tier}: a local builder takes an S task only (sampo lane brief {b.id} for a "
-                            "Claude builder; an L task stays in the main thread)")
+                            "Claude builder)")
     if c.is_big(b):
         raise c.PolicyError(c.big_refusal(b))
-    if b.tier not in ("S", "M"):
-        raise c.PolicyError(f"{b.id} is {b.tier}: a builder takes an S or M task; an L task stays in the main thread")
+    if not c.canonical_tier(b.tier):  # past is_big only S, M and L are left
+        raise c.PolicyError(f"{b.id} is {b.tier or 'unset'}: a builder takes an S, M or L task")
+    if b.tier == "L" and b.meta.get("race_sides"):  # T-10304: an L race parent is the main thread's design race
+        raise c.PolicyError(f"{b.id} is L and races: an L task that races stays in the main thread")
     if b.status in c.CLOSED or b.status in ("active", "verifying") or c.held_elsewhere(b):
         where = f" in {b.meta['lane']}" if b.meta.get("lane") else ""
         raise c.PolicyError(f"{b.id} is {b.status}{where}: a builder takes a task nobody is working on")
@@ -8593,7 +8621,12 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     light = plan_model(b)  # T-5714: a trivial or small change by its scope: haiku, unless --model says
     effort, mapped, lift_why = builder_effort(p, b, light)  # T-6124: the effort follows the step, lifted by failed rounds
     purpose = art_purpose(b)  # T-6101: an art or UI brief is the one that may take opus; every other route answers haiku
-    if light:  # a light lane skips the route: it promotes no model and fills no probe window
+    l_task = b.tier == "L"  # T-10304: an L task briefs to a Claude builder: sonnet, opus for security or a cross-cutting scope
+    if l_task:
+        chosen, l_why = l_builder(b)
+        route, probe = f"L task: {chosen}{' (' + l_why + ')' if l_why else ''} at {effort} effort (T-10304)", False
+        purpose = l_why or purpose
+    elif light:  # a light lane skips the route: it promotes no model and fills no probe window
         chosen, route, probe = light[0], f"{light[2]}: {light[0]} at {effort} effort", False
     else:
         chosen, route, probe = _route(p, b.tier, tid=b.id, racing=bool(racing), art=bool(purpose))
@@ -8633,7 +8666,8 @@ def builder_brief(p, b, args, resume_branch=None, after="", stacked=None, check=
     c.log_event(p, "lane_effort", task=b.id, data={"role": "builder", "effort": effort, "base": mapped,
                                                   "class": effort_class(b)})  # T-6124: fm cost --by-effort reads these
     marks = (f"escalated: sonnet ({escalated}). " if escalated else "") + \
-        (f"purpose: {purpose}. " if chosen == "opus" and purpose else "")  # the Agent hook lets these two through
+        ("escalated: sonnet (an L task, T-10304). " if l_task and chosen == "sonnet" else "") + \
+        (f"purpose: {purpose}. " if chosen == "opus" and purpose else "")  # the Agent hook lets these through
     cli.mutate(p, b.id, mark, "lane_builder", {"path": path, "chars": len(text)})  # T-2368: fm lane stats
     if ws:  # T-6062: the explorer's own record, apart from the builder's: its model, tokens, files and what fell or dropped
         c.log_event(p, "lane_workset", task=b.id, data={k: ws[k] for k in (

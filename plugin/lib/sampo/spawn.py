@@ -138,6 +138,7 @@ def fill(tool_input):
 HAIKU = "haiku"  # T-6101: the default model; a sonnet or opus launch is rewritten to it in the haiku mode
 ESCALATED = re.compile(r"escalated:\s*sonnet\b", re.I)  # the stamp a brief writes for a sonnet builder after two failed rounds
 PURPOSE = re.compile(r"purpose:\s*\"?(ui|design|panels)\b", re.I)  # the stamp for an opus builder on an art or UI brief
+LARGE_PURPOSE = re.compile(r"purpose:\s*\"?(security|cross-cutting)\b", re.I)  # T-10304: the stamp for an opus L builder
 
 
 def names_model(model):
@@ -196,7 +197,8 @@ def haiku(tool_input, mode):
     if not fam:
         return tool_input
     prompt = tool_input.get("prompt") if isinstance(tool_input.get("prompt"), str) else ""
-    if (fam == "sonnet" and ESCALATED.search(prompt)) or (fam == "opus" and PURPOSE.search(prompt)):
+    opus_stamp = PURPOSE.search(prompt) or LARGE_PURPOSE.search(prompt)  # T-10304: an L's security or cross-cutting stamp too
+    if (fam == "sonnet" and ESCALATED.search(prompt)) or (fam == "opus" and opus_stamp):
         return tool_input
     return {**tool_input, "model": HAIKU}
 

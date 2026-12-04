@@ -1846,11 +1846,11 @@ class Lanes(ForemanTestCase):
         mk = lambda t, tier: first(self.fm("task", "new", t, "--type", "FEATURE", "--tier", tier, "--ac", "ok :: true",  # noqa: E731
                                            "--step", "s", "--json").stdout)["id"]
         ready = mk("Cap ready", "S")
-        for i in range(17):  # an L task stays in the main thread: one skip each
-            mk(f"Cap long {i}", "L")
+        for i in range(17):  # a big task runs through its children: one skip each (T-10304: an L briefs)
+            mk(f"Cap long {i}", "XL")
         text = self.fm("lane", "brief", "--ready").stdout
         self.assertRegex(text, rf"(?m)^  {ready}: Agent ")
-        self.assertEqual(len(re.findall(r"(?m)^  T-\d+: an L task stays", text)), 15)
+        self.assertEqual(len(re.findall(r"(?m)^  T-\d+: .*a big task runs", text)), 15)
         self.assertIn("and 2 more", text)
 
     def test_lane_stats_rates_landing_by_brief_size(self):  # T-2368
@@ -5053,7 +5053,9 @@ class DesignRace(RaceBase):
         self.assertEqual(l.meta["race_sides"], spikes)
         r = self.fm("lane", "brief", tid, check=False)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("L task stays in the main thread", r.stderr + r.stdout)
+        self.assertIn("an L task that races stays in the main thread", r.stderr + r.stdout)  # T-10304
+        ready = json.loads(self.fm("lane", "brief", "--ready", "--json", check=False).stdout)
+        self.assertIn(tid, [x["id"] for x in ready["skipped"]], "the batch skips an L race parent")
 
     def test_a_spike_is_refused_at_merge(self):
         tid, spikes = self.spikes()
@@ -8422,6 +8424,88 @@ class LocalBuilder(ForemanTestCase):
 
 
 import test_code as tcode  # noqa: E402  (T-6090: its stub model server and case class, not its tests, are the base here)
+
+
+class LTaskBrief(ForemanTestCase):
+    """T-10304: an L task briefs to a Claude builder (Sonnet; Opus for a SECURITY task or a scope over four folders)
+    instead of staying in the main thread. XL, HUGE and GIANT still go through their children, and a local builder
+    still takes an S task only."""
+
+    PLAN = ["--interpretation", "Reading 1: a. Reading 2: b.", "--approach",
+            "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a"]
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("lane", "max", "20")
+        self.fm("autonomy", "full")  # an L waits on the user's approval in standard autonomy; full self-approves it
+        self.p = c.find_project(self.repo)
+
+    def task(self, tier="L", type_="FEATURE", scope=("plugin/lib/sampo/x.py",)):
+        args = ["task", "new", f"Make it {tier}", "--type", type_, "--tier", tier, "--ac", "made :: test -f made.txt",
+                "--step", "s", *self.PLAN]
+        for s in scope:
+            args += ["--scope", s]
+        tid = first(self.fm(*args, "--json").stdout)["id"]
+        self.fm("task", "set", tid, "--section", "Risks and rollback", "--text", "fails: x; undo: revert")
+        self.fm("task", "set", tid, "approved=true", check=False)
+        return tid
+
+    def brief(self, tid):
+        return json.loads(self.fm("lane", "brief", tid, "--json").stdout)
+
+    def test_an_l_task_briefs_for_a_sonnet_builder(self):
+        tid = self.task()
+        out = self.brief(tid)
+        self.assertEqual(out["model"], "sonnet")
+        self.assertIn('model: "sonnet"', out["agent"], "the usual Claude builder's launch, not the main thread")
+        self.assertIn("escalated: sonnet", out["agent"], "the stamp the Agent hook reads so Sonnet is not rewritten to Haiku")
+        self.assertNotIn("stays in the main thread", out["agent"])
+        self.assertEqual(c.find_brief(self.p, tid).meta["builder_model"], "sonnet")
+
+    def test_a_security_l_task_briefs_for_opus_with_its_purpose_stamp(self):
+        tid = self.task(type_="SECURITY")
+        out = self.brief(tid)
+        self.assertEqual(out["model"], "opus")
+        self.assertIn('model: "opus"', out["agent"])
+        self.assertIn("purpose: security", out["agent"], "the stamp the Agent hook reads so Opus is not rewritten to Haiku")
+        self.assertEqual(c.find_brief(self.p, tid).meta["builder_model"], "opus")
+
+    def test_an_l_task_whose_scope_spans_four_folders_briefs_for_opus(self):
+        tid = self.task(scope=("a/x.py", "b/x.py", "c/x.py", "d/x.py"))
+        out = self.brief(tid)
+        self.assertEqual(out["model"], "opus")
+        self.assertIn("purpose: cross-cutting", out["agent"])
+
+    def test_an_l_task_whose_scope_spans_three_folders_stays_on_sonnet(self):
+        tid = self.task(scope=("a/x.py", "b/x.py", "c/x.py", "c/y.py"))
+        self.assertEqual(self.brief(tid)["model"], "sonnet")
+
+    def test_brief_ready_includes_an_l_task(self):
+        tid = self.task()
+        ready = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertIn(tid, [x["id"] for x in ready["briefed"]], ready)
+        self.assertNotIn(tid, [x["id"] for x in ready["skipped"]], ready)
+
+    def test_xl_huge_and_giant_still_go_through_their_children(self):
+        big = []
+        for tier in ("XL", "HUGE", "GIANT"):
+            tid = self.task(tier)
+            big.append(tid)
+            r = self.fm("lane", "brief", tid, check=False)
+            self.assertNotEqual(r.returncode, 0, tier)
+            self.assertIn("a big task runs through its children", r.stderr + r.stdout, tier)
+            self.assertFalse(c.find_brief(self.p, tid).meta.get("builder"), "refused: no slot taken")
+        ready = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
+        self.assertFalse({x["id"] for x in ready["briefed"]} & set(big), ready)
+
+    def test_a_local_builder_still_takes_an_s_task_only(self):
+        tid = self.task()
+        with self.assertRaises(c.PolicyError) as e:
+            slanes.builder_brief(self.p, c.find_brief(self.p, tid), argparse.Namespace(model="local", json=True))
+        self.assertIn("local builder", str(e.exception))
+        self.assertIn("S task", str(e.exception))
+        self.assertFalse(c.find_brief(self.p, tid).meta.get("builder"), "refused: no slot taken")
 
 
 class LocalBuilderTime(ForemanTestCase):

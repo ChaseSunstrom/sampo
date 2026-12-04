@@ -222,8 +222,8 @@ class Brief(_Tasks):
         for tid in (small, mid):
             self.assertIn('model: "haiku"', json.loads(self.fm("lane", "brief", tid, "--json").stdout)["agent"])
 
-    def test_l_tasks_held_tasks_and_a_third_builder_are_refused(self):
-        big = self.task("Rewrite the engine", tier="L")
+    def test_xl_tasks_held_tasks_and_a_third_builder_are_refused(self):  # T-10304: an L briefs; an XL goes through its children
+        big = self.task("Rewrite the engine", tier="XL")
         self.assertNotEqual(self.fm("lane", "brief", big, check=False).returncode, 0)
         busy = self.task("Busy")
         self.fm("focus", busy)
