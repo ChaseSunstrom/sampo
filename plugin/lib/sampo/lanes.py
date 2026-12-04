@@ -9932,6 +9932,17 @@ def _passes(rec, tree):
     return list(seen.get("cmds") or []) if tree and isinstance(seen, dict) and seen.get("tree") == tree else []
 
 
+_FAIL_LINE = re.compile(r"^(?:FAIL|ERROR): \S+ \(([\w.]+)\)", re.M)  # unittest's red line: test (module.Class.test)
+_FAILED_CLASS = re.compile(r"^  failed class: (\S+)", re.M)  # run.py's red class, one per line
+
+
+def _failing_names(out):
+    """T-3644: the test classes a red run names (unittest's FAIL/ERROR lines, run.py's failed class lines), each once,
+    in the order they appear; [] when the output names none."""
+    names = [w.rsplit(".", 1)[0] if "." in w else w for w in _FAIL_LINE.findall(out or "")] + _FAILED_CLASS.findall(out or "")
+    return list(dict.fromkeys(n for n in names if n))
+
+
 class CriterionRed(c.PolicyError):
     """T-3629: a criterion's verify command exited red in the lane (not a timeout or a missing worktree); n is its number."""
 
@@ -9940,7 +9951,7 @@ class CriterionRed(c.PolicyError):
         self.n = n
 
 
-def _verify(b, p=None, only=None, skip=(), runs=None):
+def _verify(b, p=None, only=None, skip=(), runs=None, where=None):
     """T-3629: only=N re-runs that criterion alone (the train's single rerun of a red one). T-3809: `skip` (criterion
     numbers) are left to the train's gate, which runs their modules on the merged tree: not run here.
     T-0948: re-run each criterion's verify command in the lane's worktree (the runner and timeout fm task evidence
@@ -9955,13 +9966,16 @@ def _verify(b, p=None, only=None, skip=(), runs=None):
     if not allcmds:
         raise cli.UsageError(f"{b.id} has no criterion with a verify command, so there is nothing to re-run: plan "
                                f"verify commands first (fm task ac {b.id} add \"…\" --verify \"<cmd>\")")
-    wt = b.meta.get("lane")
-    if not wt or not os.path.isdir(wt):
-        raise cli.UsageError(f"{b.id}: its lane worktree is gone, so its criteria can't be re-run there: fm lane "
-                               f"new {b.id} re-attaches its kept branch {b.meta.get('lane_branch') or ''}, or fm lane "
-                               f"merge {b.id} --unverified \"<why>\" merges it as it stands (logged)")
     branch = b.meta.get("lane_branch") or f"foreman/{b.id}"
-    tree = _lane_tree(wt, branch)
+    if where is not None:  # T-4257: a trial merge's tree: its own tree, never a cached pass of the lane's
+        wt, tree = where, None
+    else:
+        wt = b.meta.get("lane")
+        if not wt or not os.path.isdir(wt):
+            raise cli.UsageError(f"{b.id}: its lane worktree is gone, so its criteria can't be re-run there: fm lane "
+                                   f"new {b.id} re-attaches its kept branch {b.meta.get('lane_branch') or ''}, or fm lane "
+                                   f"merge {b.id} --unverified \"<why>\" merges it as it stands (logged)")
+        tree = _lane_tree(wt, branch)
     passed = _passes(b.meta.get("lane_passed"), tree)
     if only is None and any(cmd not in passed for _, cmd in cmds):  # a single rerun skips the wait it already had
         c.wait_for_load(f"fm lane merge {b.id}")  # T-2797: a gate that can only time out waits; then a longer one
@@ -9981,9 +9995,11 @@ def _verify(b, p=None, only=None, skip=(), runs=None):
                                 f"{b.id} --unverified \"<reason>\" waives it, logged)")
         if code:
             first = c.first_error_line(out)  # T-3411
+            names = _failing_names(out)  # T-3644: the classes the red run names, on the line the left-out reason shows
             if runs is not None:  # T-6158: the red run too: precheck records its covered step as ✗
                 runs.append((n, cmd, c.run_result(code, out, cmd)))
-            raise CriterionRed(f"{b.id}: criterion {n} is red in {wt}: `{cmd}` → exit {code}"
+            raise CriterionRed(f"{b.id}: criterion {n} is red in {wt if where is None else 'the trial merge with trunk ' + wt}: `{cmd}` → exit {code}"
+                               + (f"; failing: {c.joinmore(names, 8)}" if names else "")
                                + (f"\nfirst error: {first}" if first else "") + "\n"
                                + "\n".join(out.rstrip().splitlines()[-15:]) + f"\nFix it on the branch, then merge "
                                f"(fm lane merge {b.id} --unverified \"<reason>\" waives it, logged)", n)
@@ -10734,6 +10750,53 @@ def _lease_clashes(p, b, files, funcs):
     return sorted(set(out))
 
 
+def _verify_once(b, p, **where):
+    """T-3634: a criterion red once and green on its rerun is a load flake; the criterion alone is rerun, then the ones
+    after it (the ones before it passed). `where` is the tree to run in (a trial merge's), as _verify takes it."""
+    try:
+        _verify(b, p, **where)
+    except CriterionRed as e:  # T-3634: red once, green on a rerun is a load flake, as the train's _check treats it
+        _verify(b, p, only=e.n, **where)  # that criterion alone: the ones before it passed (their passes are recorded)
+        _verify(b, p, skip={k for k, _ in b.verify_cmds() if k <= e.n}, **where)  # T-6673: the ones after it never ran
+        print(f"sampo: flaky (red once, green on a rerun): {str(e).splitlines()[0][:160]}", file=sys.stderr)
+
+
+def _trial_verify(b, p, main, tip, files):
+    """T-4257: a lane based behind trunk, where trunk moved in a file the lane changes, re-runs its criteria on the trial
+    merge (trunk's HEAD with the branch merged in, in a scratch worktree) before it is accepted. Its own base was green;
+    a criterion green there and red merged is refused here, not found by a train later. A merge that conflicts is left
+    to the merge itself, which refuses it. Returns the trunk HEAD the trial ran on (the merge checks it has not moved
+    under the lock), or None when no trial ran. No scratch worktree = refused: nothing is merged untried."""
+    from sampo import bisecthunk
+    def read(*args):  # a git read that failed (a timeout is 124) is no "nothing moved": the lane is refused, not passed
+        r = _git(main, *args)
+        if r.returncode and not (args[0] == "merge-base" and r.returncode == 1):  # merge-base's 1: no common ancestor
+            raise c.PolicyError(f"{b.id}: git {args[0]} failed (exit {r.returncode}: {(r.stderr or '').strip()[:120]}), so "
+                                f"whether trunk moved under the lane could not be judged: nothing was merged; merge again")
+        return r.stdout
+    base = read("merge-base", "HEAD", tip).strip()
+    head = read("rev-parse", "HEAD").strip()
+    if not base or not head or base == head:
+        return None
+    # -z and --no-renames: a rename's old name is a changed file too, and a non-ASCII name is not quoted
+    moved = set(read("diff", "--name-only", "-z", "--no-renames", base, head).split("\0"))
+    if not moved & set(files):
+        return None
+    with bisecthunk.scratch_worktree(main, head, "sampo-trial-") as wt:
+        if wt is None:
+            raise c.PolicyError(f"{b.id}: trunk changed files this lane changes, and no scratch worktree could be made "
+                                f"to re-run its criteria on the trial merge: nothing was merged; merge again (or name "
+                                f"--unverified when the cause stays)")
+        if _git(wt, "merge", "--no-ff", "--no-commit", "-q", tip).returncode:
+            # T-6950: a note-only conflict (both sides edited ANDON.md) is settled to trunk's side, as the merge settles it
+            files_u = [f for f in _git(wt, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
+            if files_u != [ANDON] or andon_resolved(wt, files_u):
+                _git(wt, "merge", "--abort")
+                return None
+        _verify_once(b, p, where=wt)
+    return head
+
+
 def merge(p, b, main, unverified=None):
     """T-0377: merge a reviewed builder branch into the main checkout (--no-ff) through fm. On Sampo's own repo the
     guard refuses `git merge` (a tree write over core); here every file the branch changes must pass the guard as a
@@ -10810,11 +10873,13 @@ def merge(p, b, main, unverified=None):
         raise c.PolicyError(f"{b.id}: {branch} changes {c.joinmore(clashes, 5)}, which another lane's builder leases "
                             f"(a lease is taken by the task that edits it): wait for that lane to land or return, "
                             f"or coordinate its lease, then merge again")
+    trial = None  # T-6673: the trunk HEAD a trial merge ran on, when one did
     if unverified is not None:  # T-0948: the waiver is on the ledger before the merge it allows
         c.log_event(p, "lane_unverified", task=b.id, data={"reason": unverified.strip(), "branch": branch})
     else:
         try:
-            _verify(b, p)
+            _verify_once(b, p)
+            trial = _trial_verify(b, p, main, tip, files)  # T-4257: the criteria on the trial merge with trunk
         except (c.PolicyError, cli.UsageError) as e:  # T-0949: a refusal is an enforce event fm doctor counts
             c.log_event(p, "enforce", task=b.id, data={"kind": "merge_refused", "reason": str(e)[:300], "branch": branch})
             stop_mark(p, b.id, "refused")
@@ -10839,7 +10904,10 @@ def merge(p, b, main, unverified=None):
     from sampo import mapmerge
     mapmerge.ensure(main)  # T-5472: the key-aware map driver .gitattributes names, before a train has written it
     with c.lock(_pm_dir(p)):  # T-3141: checked again right before git merge, and no record turns red between
-        _pm_check(p, main, [b.id])
+        _pm_check(p, main, [b.id])  # T-9079: this lane's own red record is excused, not the trunk's
+        if trial and c.git_head(main) != trial:  # T-6673: the trial ran on another trunk: its green is not this merge's
+            raise cli.UsageError(f"{b.id}: trunk moved while {branch}'s criteria ran on the trial merge: nothing was "
+                                 f"merged; merge again")
         msg = _merge_msg(b)
         r = _git(main, "merge", "--no-ff", "-m", msg, tip)
         settled = bool(r.returncode) and andon_settled(main, msg=msg)  # T-6950: a conflict on the lane's ANDON.md alone

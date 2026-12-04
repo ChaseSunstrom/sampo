@@ -10318,14 +10318,15 @@ def _check_affected(p, args):
                "deleted_tests": gone, **held},
         f"{'✗' if code else '✓'} affected tests only ({len(tests)}): {cmd} → {c.run_result(code, output)}"
         + (f"\n  {_venv_note(venv)}" if venv else "")
-        + "".join("\n" + l for l in c.class_lines(c.failed_classes(output))) * bool(code)  # T-3397: every one
-        + "".join("\n" + l for l in named)
         + "".join(f"\n  hub {f}: " + (f"{len(i['tests'])} test(s) by {', '.join((i['symbols'] or [])[:6]) or 'its path'}"
                                       if i["tests"] is not None else f"all {i['linked']} linked (change not mappable)")
-                  for f, i in hubs.items())
+                  for f, i in hubs.items())  # T-4203: the hub lines come before the failing names, which end the output
         + (f"\n! {_left_out(skip)}" if skip else "") + note + _gate_text(gates, gates_error) + sd_fail
-        + (f"\n! {stop}" if stop else "")
-        + "\n(the full gates still decide before commit and done: sampo check)")
+        + (f"\n! {stop}" + ("; the classes it never started (NOT_STARTED) are not counted as failures"
+                             if cut and code not in (130, 143) else "") if stop else "")  # T-3774
+        + "\n(the full gates still decide before commit and done: sampo check)"
+        + "".join("\n" + l for l in named)
+        + "".join("\n" + l for l in c.class_lines(c.failed_classes(output))) * bool(code))  # T-3774, T-4203: last
     return 1 if exit_code else 0
 
 

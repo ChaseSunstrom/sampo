@@ -295,12 +295,23 @@ def _with_first(names, firsts, n=6, per=2):
     return c.joinmore(out, n)
 
 
+def _failing_test_line(out):
+    """T-6673: the first FAIL:/ERROR: line of a red run's output, or the first "✗ name" line `claude plugin test` prints
+    (the failing test's name), or ''. first_error_line gives the exception line under it, which names no test."""
+    return next((ln.strip() for ln in (out or "").splitlines() if re.match(r"\s*(FAIL:|ERROR:|✗ )", ln)), "")
+
+
 def _why_red(r, blame="", tail=None):
     """T-3544: a red gate run as a reason: the gate (on how many affected modules), the classes it names failing (T-5047:
     each with its failing tests and first exception lines, when the row carries `firsts`), what blamed the lane (T-3602)
     and the last 15 lines (`tail`: the blamed class's), so nobody reruns a suite to learn them."""
     s = r["cmd"] + (f" on {len(r['affected'])} affected test module(s)" if r.get("affected") else "")
     s += f", failing {_with_first(r['failing'], r.get('firsts'), 8)}" if r.get("failing") else ""
+    if not r.get("failing") and r.get("out"):  # T-4703: a red run no parser reads (claude plugin test) names its first error
+        first = c.first_error_line(r["out"])
+        name = _failing_test_line(r["out"])  # T-6673: the failing test's name, even when the exception line is above the tail
+        shown = " | ".join(dict.fromkeys(x[:200] for x in (name, first) if x))
+        s += f"; first error: {shown}" if shown else ""
     s += f"; blamed: {blame}" if blame else ""
     return s + "".join("\n    " + ln for ln in (r.get("tail") if tail is None else tail) or ())
 
@@ -2905,10 +2916,13 @@ def _check(p, main, base, b, tip, probe_tests, judged=False, info=None, stack=()
                          for n, v in sorted(skip.items())]
                 _verify(b, skip=set(skip))
         except CriterionRed as e:  # T-3629: red once, green on a rerun is a load flake, as _probe treats it
-            _verify(b, only=e.n)  # that criterion alone: the others passed
+            _verify(b, only=e.n)  # that criterion alone; the ones before it passed, the ones after it never ran (T-6673)
+            _verify(b, skip=set(skip) | {k for k, _ in b.verify_cmds() if k <= e.n})
             seen.append((b.id, f"flaky (red once, green on a rerun): {str(e).splitlines()[0][:160]}"))
     except (c.PolicyError, cli.UsageError) as e:
         info["s"] = time.monotonic() - t0
+        if isinstance(e, CriterionRed):  # T-3644: the failing classes and the output's last lines stay in the reason
+            return str(e).replace("\n", "\n    "), seen
         return str(e).splitlines()[0], seen
     info["s"] = time.monotonic() - t0
     return _probe(p, main, base, b, tip, seen, probe_tests, stack), seen

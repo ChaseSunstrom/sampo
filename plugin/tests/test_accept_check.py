@@ -755,6 +755,25 @@ class Review(AcceptCase):
         self.assertEqual((got["exit"], got["cut_off"], got["failed"]), (0, False, []))
 
 
+class CheckAffectedTail(AcceptCase):
+    """T-3774, T-4203: check --affected's text ends with the failing classes, after the hub lines, so a red run's names
+    are the last lines a builder reads (the output used to end on the footer, with the names above the hubs)."""
+
+    def test_check_affected_tail_ends_with_its_failing_class_names_after_the_hub_lines(self):  # output
+        self.fm("check", "affected", "python3 -m unittest {tests}")
+        with open(os.path.join(self.repo, "test_red.py"), "w") as f:
+            f.write("import unittest\n\n\nclass Red(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(False)\n")
+        r = self.fm("check", "--affected", "--since", "HEAD", check=False)
+        lines = r.stdout.rstrip().splitlines()
+        self.assertIn("test_red.Red", lines[-1], r.stdout)
+        self.assertNotIn("sampo check", lines[-1], "the footer comes before the names")
+        # T-4203: the hub lines, the notes and the footer come before the failing names: everything after the footer names one
+        footer = max(i for i, line in enumerate(lines) if "the full gates still decide" in line)
+        self.assertLess(footer, len(lines) - 1, r.stdout)
+        for line in lines[footer + 1:]:
+            self.assertIn("test_red", line, r.stdout)
+
+
 class Result(AcceptCase):
     """T-4418: the check's result is read in the form the real check prints it. From T-4286's landing every accept
     check (10 of 10 on 2026-11-11) ended 'cut off 2x at its deadline' after running its suite twice: sampo check

@@ -72,6 +72,22 @@ class Map(ForemanTestCase):
         self.assertIn("tests/test_count.py", smap.tests_for(m, ["src/report.py"]))
         self.assertNotIn("tests/test_count.py", smap.tests_for(m, ["src/cli.py"]))
 
+    def test_a_family_test_is_linked_by_the_built_map_to_the_module_that_heads_it(self):
+        """T-4448 (T-6673 review): a smith.py change selects every test_smith_* module, through build() itself (not only
+        the _family helper): a land's affected gate passed a smith.py merge while test_smith_cards was red."""
+        files = {"src/smith.py": "x = 1\n", "tests/test_smith_cards.py": "y = 1\n", "tests/test_smith_hooks.py": "z = 1\n"}
+        for rel, text in files.items():
+            os.makedirs(os.path.join(self.repo, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write(text)
+        self.commit("smith")
+        from sampo import map as smap
+        m = smap.load(c.find_project(self.repo, create=False), rebuild=True)
+        picked = smap.tests_for(m, ["src/smith.py"])
+        self.assertIn("tests/test_smith_cards.py", picked)
+        self.assertIn("tests/test_smith_hooks.py", picked)
+        self.assertNotIn("tests/test_smith_cards.py", smap.tests_for(m, ["src/report.py"]), "only the head's own change selects")
+
     def test_a_test_naming_a_mostly_non_code_folder_beside_its_own_runs_when_a_file_in_it_changes(self):
         # T-2267: here every folder sits under plugin/, so test_doctor naming "rules" linked nothing and a rules edit
         # ran no budget test at close; a mostly-code sibling (lib) still links by file name only

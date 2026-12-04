@@ -26,6 +26,16 @@ from helpers import ForemanTestCase
 from test_accept_check import AcceptCase, stub
 from test_express_lane import ExpressBase
 from test_lane_train import AffectedBase, TrainCase
+
+
+class RedReasonNamesTheTest(unittest.TestCase):
+    def test_the_failing_test_name_is_kept_when_the_exception_line_is_above_the_tail(self):  # T-6673 (T-4703)
+        from sampo import train as strain
+        out = ("DeprecationError: noise above the test\nFAIL: test_exam (mod.Exam.test_exam)\n"
+               "AssertionError: 1 != 2\n" + "  filler\n" * 30)
+        why = strain._why_red({"cmd": "python3 -m unittest mod", "out": out, "failing": None, "tail": []})
+        self.assertIn("FAIL: test_exam (mod.Exam.test_exam)", why)
+        self.assertIn("DeprecationError: noise above the test", why)
 from test_land_ship import ShipCase
 from test_postmerge import PmCase
 
@@ -2098,16 +2108,21 @@ class StandingShip(AcceptCase):
         ship hands a task's grant's ship neither."""
         from sampo import core, release
         both = {core.LAND_SHIP_ENV: "land", "SAMPO_" + core.LAND_SHIP_ENV.partition("_")[2]: "land"}
+        # T-8835: release._land_marker pops the FOREMAN_ name only, because core.mirror_env (run at import) moves a SAMPO_
+        # name to it; the test runs that mirror on the same environment the process would have had
         with mock.patch.dict(os.environ, both):
+            core.mirror_env(os.environ)
             self.assertTrue(release._land_marker())
             self.assertFalse([k for k in both if k in os.environ], "both spellings are gone from the ship's own env")
             self.assertFalse(release._land_marker())
         with mock.patch.dict(os.environ, {"SAMPO_" + core.LAND_SHIP_ENV.partition("_")[2]: "land"}):
+            core.mirror_env(os.environ)
             self.assertTrue(release._land_marker(), "the SAMPO_ spelling alone is the marker too")
         b = self.brief(self.a_lane(1))
         b.meta["allow"] = ["publish"]
         core.save_brief(self.p, b)
         with mock.patch.dict(os.environ, both):
+            core.mirror_env(os.environ)  # T-8835: the import-time mirror, as in a real process
             got, ran = self.run_ship(keep=False)
         self.assertEqual(got[0], b.id)
         sent = ran.call_args.kwargs.get("env") or {}
@@ -3454,6 +3469,7 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("pr.py", "_retest"): "a scratch worktree testing a PR head, nothing reaches a trunk",
         ("lanes.py", "_start"): "fast-forwards the lane's own new branch to its base (T-7053 moved it from start to _start)",
         ("lanes.py", "_held_stalls"): "the andon reads review_hold to count finished lanes held past a land; it moves no commit",
+        ("lanes.py", "_trial_verify"): "T-4257: a trial merge of the lane with trunk in a scratch worktree (bisecthunk.scratch_worktree), nothing reaches a trunk",
         ("lanes.py", "_review_held"): "T-10336: builder_brief reads review_hold to leave review-held lanes out of its caps; it moves no commit",
         # T-5748: merges trunk INTO the changes-asked lane's own branch (its tip moves, no trunk does); the land re-merges it
         # T-8869: and commits a dead builder's uncommitted files there as WIP first (the same branch)

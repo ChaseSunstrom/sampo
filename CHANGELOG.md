@@ -58,6 +58,7 @@
 - Kill sites go through the guarded helper, secrets in ledger and board lines are redacted before they are cut, and the state-write, shadow and map tests pass again (T-7833).
 - Share-tier tests now cover the 63/64/255/256 KB boundaries and check the next task is batched at zero holders; stale SHARE_BYTES comments updated to SHARE_TIERS (T-9625).
 - SessionStart keeps the standing goal or mandate line whole, and the healed-file, reboot and resume notes inside their cap; a card's json-set-key refuses NaN and out-of-range numbers, git-ignore-add refuses a leading '!' pattern, and cards never write Claude's own config (.claude, CLAUDE.md, CLAUDE.local.md, .mcp.json); a close writes its close_cpu event when it is refused or reuses every run (T-8369).
+- A lane merge or train that retries a flaky criterion now runs the criteria after it, so a later red one refuses the merge (T-6673).
 - FIX: lanes.speed_blocks rule 1 blocks a moved spawn: it counts added child-process lines… (T-8156).
 - Lane work is safer: a merge refuses a symbol another lane still leases, a trunk commit waits for a running land train, a lane's edits are credited to its own task, and an uncommitted dependency is no longer a met dependency (T-6620).
 - sampo task auto: one call records a step's evidence, then finishes the task (twice with --commit), stopping on the first refused call (T-7934).

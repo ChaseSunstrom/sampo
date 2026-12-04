@@ -23,6 +23,31 @@ from sampo import cli, lanes, pilotsig, train
 first = lambda text: json.JSONDecoder().raw_decode(text)[0]  # noqa: E731
 
 
+# T-3644: the red run prints its failing class and an error line; its command text names neither (so only its output does)
+RED_OUT = ('python3 -c "import sys; print(\'FAIL: test_it (test_red.\' + \'Red.test_it)\'); '
+           'print(\'Assertion\' + \'Error: bo\' + \'om\'); sys.exit(1)"')
+class PluginTestReason(ForemanTestCase):
+    """T-4703: a train's left-out line for a red `claude plugin test` gate names the gate only: its output names no class
+    _red reads, and the first error sat above the last 15 lines the reason keeps."""
+
+    def test_plugin_test_reason_names_the_first_error_above_the_tail(self):
+        out = "running hooks\n  ✗ hooks.test_guard\n    AssertionError: guard said no\n" + "  ok line\n" * 20
+        row = {"cmd": "claude plugin test mods/x", "exit": 1, "affected": [], "failing": [], "out": out,
+               "tail": out.rstrip().splitlines()[-15:]}
+        why = train._why_red(row, "the lane")
+        self.assertIn("AssertionError: guard said no", why)
+        self.assertIn("claude plugin test mods/x", why)
+
+    def test_plugin_test_reason_names_the_failing_test_of_a_cross_mark_line(self):
+        """T-4703 (T-6673 review): `claude plugin test` prints "✗ name", no FAIL:/ERROR: line: the name is kept too."""
+        out = "running hooks\n  ✗ hooks.test_guard\n    AssertionError: guard said no\n" + "  ok line\n" * 20
+        row = {"cmd": "claude plugin test mods/x", "exit": 1, "affected": [], "failing": [], "out": out,
+               "tail": out.rstrip().splitlines()[-15:]}
+        why = train._why_red(row, "the lane")
+        self.assertIn("hooks.test_guard", why)
+        self.assertIn("AssertionError: guard said no", why)
+
+
 class TrainCase(ForemanTestCase):
     """The fixtures: an initialised repo with one gate that counts its runs and fails when BREAK exists."""
     def setUp(self):
@@ -1680,6 +1705,15 @@ class Train(TrainCase):
         self.assertEqual(len(open(first).read().split()), 1, "criterion 1 ran once")
         self.assertEqual(len(open(count).read().split()), 2, "criterion 2 ran, then once more")
 
+    def test_a_red_criterion_left_out_names_its_failing_class_and_the_output_tail(self):  # T-3644
+        """T-3644: a red criterion that doesn't reproduce can't be diagnosed from its left-out line: the reason keeps the
+        red run's failing class names and the last lines of its output (the train log, the report)."""
+        a, b = self.lane(1, "a.txt"), self.lane(2, "b.txt", ac=RED_OUT)
+        r = self.train(a, b)
+        self.assertIn(f"left out {b}", r.stdout)
+        self.assertIn("test_red.Red", r.stdout, "the failing class is named in the left-out reason")
+        self.assertIn("AssertionError: boom", r.stdout, "the output's last lines are kept")
+
     def test_probes_run_three_at_once_and_leave_out_what_a_serial_run_does(self):
         """T-3531: up to 3 probes at once, each in its own scratch tree (a barrier only 3 concurrent runs pass); the
         left-out list stays in candidate order, as a serial run (a host over 2x its CPUs) gives it, though the first
@@ -1912,6 +1946,45 @@ class OneId(TrainCase):
         self.assertIn("train of one", r.stdout)
         self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), self.meta(tid))
         self.assertIn("fm lane rm", r.stdout, "the single-lane next steps stay")
+
+    def test_lane_merge_flake_a_criterion_red_once_and_green_on_a_rerun_merges_the_lane(self):
+        """T-3634: `lane merge` gives a red criterion the train's one rerun of that criterion alone (T-3629): a load flake
+        is a note, not a refused merge."""
+        count = os.path.join(self.tmp, "merge-ac-runs")
+        tid = self.lane(1, "a.txt", ac=f"echo x >> {count}; test $(wc -c < {count}) -gt 2")
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertIn("flaky (red once, green on a rerun)", r.stdout + r.stderr)
+        self.assertTrue(self.merged("a.txt"), r.stdout + r.stderr)
+        self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), self.meta(tid))
+
+    def test_lane_merge_flake_a_flaky_criterion_does_not_excuse_a_red_one_after_it(self):
+        """T-6673: a flaky-red criterion's green rerun stands for itself only; the criteria after it never ran, so a red
+        one among them refuses the merge instead of landing unverified."""
+        count = os.path.join(self.tmp, "merge-ac-runs-after")
+        tid = self.lane(1, "a.txt", ac=f"echo x >> {count}; test $(wc -c < {count}) -gt 2")
+        self.fm("task", "ac", tid, "add", "a later criterion that is red", "--verify", "false")
+        r = self.fm("lane", "merge", tid, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("criterion 2 is red", r.stdout + r.stderr)  # the later one ran; without the fix it never did
+        self.assertFalse(self.merged("a.txt"), r.stdout + r.stderr)
+
+    def test_big_tier_lane_base_behind_a_landed_change_is_verified_on_the_trial_merge(self):
+        """T-4257: a lane whose criterion is green on its own base and red on trunk with its own change merged is refused
+        at merge, not later in a train: the lane's files moved on trunk, so its criteria re-run on the trial merge."""
+        base = "def g():\n    return 1\n\n\ndef k():\n    return 0\n\n\ndef tail():\n    return 0\n"
+        with open(os.path.join(self.repo, "mod.py"), "w") as f:
+            f.write(base)
+        self.git("add", "mod.py")
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True, capture_output=True)
+        behind = self.lane(1, "mod.py", text=base + "\n\ndef h():\n    return g()\n",
+                           ac='python3 -c "import mod; assert mod.h() == 1"')  # green on its own base
+        landed = self.lane(2, "mod.py", text=base.replace("return 1", "return 2"))
+        self.assertTrue(self.fm("lane", "merge", landed).returncode == 0)
+        r = self.fm("lane", "merge", behind, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("trial merge", r.stdout + r.stderr)
+        self.assertNotIn("def h", open(os.path.join(self.repo, "mod.py")).read(), "the trunk did not take the lane")
+        self.assertFalse(self.meta(behind).get("lane_stop", "").startswith("merged"))
 
     def test_an_unverified_waiver_does_not_waive_the_gate(self):
         tid = self.lane(1, "BREAK", ac="false")
@@ -3826,6 +3899,83 @@ class AndonNeverLands(ForemanTestCase):
         self.assertEqual((self.git(self.repo, "show", "HEAD:ANDON.md").stdout,
                           self.git(self.repo, "log", "-1", "--format=%s").stdout.startswith(f"Merge {tid}: "),
                           "b.py" in self.git(self.repo, "ls-files").stdout.split()), ("trunk's, newer\n", True, True))
+
+
+class TrialMerge(ForemanTestCase):
+    """T-4257 (T-6673 review): the trial merge `lane merge` runs when trunk moved a file the lane changes, through
+    _trial_verify directly on a scratch repo (the criteria themselves are stubbed: only where and whether they run)."""
+    IDENT, git, write, scratch, new_lane = (AndonNeverLands.IDENT, AndonNeverLands.git, AndonNeverLands.write,
+                                            AndonNeverLands.scratch, AndonNeverLands.new_lane)  # the same fixtures
+    BASE ="".join(f"line {i}\n" for i in range(1, 9))
+
+    def repo_moved(self, lane_andon="lane's\n", main_andon="main's\n"):
+        """base: f.py (8 lines), ANDON.md; the lane edits f.py's first line and the note; trunk edits its last line (so f.py
+        moved on trunk, and merges clean) and the note."""
+        wt = self.scratch({"f.py": self.BASE, "ANDON.md": "base\n"},
+                          lane={"f.py": self.BASE.replace("line 1\n", "lane 1\n"), "ANDON.md": lane_andon},
+                          main={"f.py": self.BASE.replace("line 8\n", "main 8\n"), "ANDON.md": main_andon})
+        return wt, self.git(wt, "rev-parse", "lane").stdout.strip()
+
+    def trial(self, wt, tip):
+        ran = []
+        with mock.patch.object(lanes, "_verify_once", side_effect=lambda b, p, **w: ran.append(
+                {k: open(os.path.join(w["where"], k)).read() for k in ("f.py", "ANDON.md")})):
+            got = lanes._trial_verify(types.SimpleNamespace(id="T-1"), None, wt, tip, ["f.py", "ANDON.md"])
+        return got, ran
+
+    def test_the_criteria_run_on_the_merged_tree(self):
+        wt, tip = self.repo_moved(lane_andon="base\n")  # the note unchanged by the lane: no conflict at all
+        got, ran = self.trial(wt, tip)
+        self.assertEqual(got, self.git(wt, "rev-parse", "HEAD").stdout.strip())
+        self.assertEqual(len(ran), 1)
+        self.assertIn("lane 1\n", ran[0]["f.py"])
+        self.assertIn("main 8\n", ran[0]["f.py"])
+
+    def test_a_conflict_on_the_note_alone_still_runs_the_criteria_with_trunks_note(self):
+        """trunk and the lane both edit ANDON.md and trunk moved f.py too: the merge settles the note to trunk's side (the
+        lane's never lands), so the criteria run on the merged tree, not skipped."""
+        wt, tip = self.repo_moved()
+        got, ran = self.trial(wt, tip)
+        self.assertEqual(got, self.git(wt, "rev-parse", "HEAD").stdout.strip(), "a trial ran")
+        self.assertEqual(len(ran), 1, "the criteria ran on the trial tree")
+        self.assertEqual(ran[0]["ANDON.md"], "main's\n")
+        self.assertIn("lane 1\n", ran[0]["f.py"])
+
+    def test_a_real_conflict_is_left_to_the_merge_and_runs_no_criterion(self):
+        wt = self.scratch({"f.py": "base\n"}, lane={"f.py": "lane\n"}, main={"f.py": "main\n"})
+        got, ran = self.trial(wt, self.git(wt, "rev-parse", "lane").stdout.strip())
+        self.assertEqual((got, ran), (None, []))
+
+    def test_a_git_failure_reading_the_trial_refuses_instead_of_passing(self):
+        """A timed-out or failed git read is not "nothing moved": the lane is refused (nothing is merged untried)."""
+        wt, tip = self.repo_moved()
+        real = lanes._git
+        for sub in ("merge-base", "rev-parse", "diff"):
+            def flaky(root, *a, _sub=sub, **k):
+                if a[:1] == (_sub,) and root == wt:
+                    return subprocess.CompletedProcess(["git", *a], 124, "", "timed out")
+                return real(root, *a, **k)
+            with self.subTest(sub), mock.patch.object(lanes, "_git", flaky), mock.patch.object(lanes, "_verify_once") as ran:
+                with self.assertRaises(c.PolicyError) as ctx:
+                    lanes._trial_verify(types.SimpleNamespace(id="T-1"), None, wt, tip, ["f.py"])
+                self.assertIn(sub, str(ctx.exception))
+                ran.assert_not_called()
+
+    def test_a_merge_whose_trial_ran_on_an_older_trunk_is_refused_untouched(self):
+        """lane merge: the trial's green is for the trunk HEAD it ran on; trunk moved under the lock = nothing merged."""
+        tid, lane = self.new_lane()
+        self.write(lane, "b.py", "b = 1\n")
+        self.git(lane, "add", "b.py")
+        self.git(lane, "commit", "-qm", "lane work")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["accepted_tip"] = self.git(lane, "rev-parse", "HEAD").stdout.strip()  # reviewed at this tip (T-5968)
+        c.save_brief(p, b)
+        with mock.patch.object(lanes, "_trial_verify", return_value="0" * 40), mock.patch.object(lanes, "_verify_once"):
+            with self.assertRaises(cli.UsageError) as ctx:
+                lanes.merge(p, c.find_brief(p, tid), self.repo)
+        self.assertIn("trunk moved", str(ctx.exception))
+        self.assertNotIn("b.py", self.git(self.repo, "ls-files").stdout.split(), "nothing was merged")
 
 
 class StallRoot(ForemanTestCase):

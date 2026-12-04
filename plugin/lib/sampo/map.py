@@ -25,6 +25,14 @@ def _name_stem(path):
     return re.sub(r"^test_|_test$", "", base)
 
 
+def _family(test, sources, ext):
+    """T-4448: a test named for a family (test_smith_cards) guards the module that heads it (smith.py), so a change to
+    smith.py runs every test_smith_* module. Name equality and suffix only linked test_smith.py: a land's affected gate
+    passed a smith.py merge while test_smith_cards was red."""
+    stem = _name_stem(test)
+    return [s for s in sources if s.endswith(ext) and len(_name_stem(s)) >= 4 and stem.startswith(_name_stem(s) + "_")]
+
+
 def _gates(root, files, checks):
     found = list(checks)
     names = set(files)
@@ -91,6 +99,7 @@ def build(p):
         # T-0709: a short name links when only a short prefix comes before it (test_bus.py → fmbus.py)
         srcs = [s for s in sources if s.endswith(ext) and (_name_stem(s) == stem or (_name_stem(s).endswith(stem) and (
             len(stem) >= 4 or len(_name_stem(s)) - len(stem) <= 2)))]
+        srcs += [s for s in _family(t, sources, ext) if s not in srcs]  # T-4448: test_smith_cards → smith.py
         srcs += _folders(root, t, tops, prose)
         srcs += [s for s in _marked(root, t) if s in tracked and s not in srcs]
         if srcs:
@@ -254,7 +263,7 @@ def _source(root, rel):
         return ""
 
 
-VERSION = 14  # bump when build() changes, so older maps are rebuilt (14: the map names its repo root, T-6341)
+VERSION = 15  # bump when build() changes, so older maps are rebuilt (15: a family test links the module that heads it, T-4448)
 
 
 def load(p, rebuild=False):

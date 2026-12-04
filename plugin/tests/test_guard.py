@@ -90,19 +90,19 @@ class KnownVars(GuardCase):
     def test_prefix_var_survives_flags_and_paths_named_like_it(self):
         ctx = g.Ctx(cwd=self.repo, project_root=self.repo, home=self.home, foreman_home=self.fhome,
                     scratch=["/tmp"], allow=set(), task_id=None, unbriefed=self.repo)
-        for cmd in ("S=/tmp/x; (sort -S 1M a > $S/out &); ls", "S=/tmp/x; (cp a /tmp/S/b; cat a > $S/out &)",
-                    f"S=/tmp/x; pkill -x app; sleep 1; ($S/app >> $S/app.log 2>&1 &); cd {self.repo} && fm next",
-                    "S=/tmp/x && rm -rf $S/std && cp -r std $S/std; ls | head",  # its replay: S= can't fail
-                    "S=/tmp/x; true && curl -so $S/a https://e && ls | head",  # T-0355: ; then an && chain, piped
+        for cmd in ("S=/tmp/sampo-guard-x; (sort -S 1M a > $S/out &); ls", "S=/tmp/sampo-guard-x; (cp a /tmp/S/b; cat a > $S/out &)",
+                    f"S=/tmp/sampo-guard-x; pkill -x app; sleep 1; ($S/app >> $S/app.log 2>&1 &); cd {self.repo} && fm next",
+                    "S=/tmp/sampo-guard-x && rm -rf $S/std && cp -r std $S/std; ls | head",  # its replay: S= can't fail
+                    "S=/tmp/sampo-guard-x; true && curl -so $S/a https://e && ls | head",  # T-0355: ; then an && chain, piped
                     # T-3803: a value spelled like the name (tier=S) or quoted text naming it sets nothing (2026-11-08:
                     # a sampo task set ID tier=S | tail after a heredoc to $S/… was refused as a write to the project)
-                    "S=/tmp/x; echo > $S/a; sampo task set T-1 tier=S | tail -1",
-                    "S=/tmp/x; cat > $S/a <<'EOF'\nx\nEOF\nsampo x --kind=S | cat",
-                    "S=/tmp/x; sed -i 's|^h = 1|S = 2|' $S/a.py; echo x | cat"):
+                    "S=/tmp/sampo-guard-x; echo > $S/a; sampo task set T-1 tier=S | tail -1",
+                    "S=/tmp/sampo-guard-x; cat > $S/a <<'EOF'\nx\nEOF\nsampo x --kind=S | cat",
+                    "S=/tmp/sampo-guard-x; sed -i 's|^h = 1|S = 2|' $S/a.py; echo x | cat"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(g.check("Bash", {"command": cmd}, ctx))
-        self.assertIsNotNone(g.check("Bash", {"command": "S=/tmp/x; read S; (cat a > $S/out &)"}, ctx))
-        for cmd in ('S=/tmp/x; read "S"; (cat a > $S/out &)', "S=/tmp/x; for S in a; do :; done; echo > $S/a | cat"):
+        self.assertIsNotNone(g.check("Bash", {"command": "S=/tmp/sampo-guard-x; read S; (cat a > $S/out &)"}, ctx))
+        for cmd in ('S=/tmp/sampo-guard-x; read "S"; (cat a > $S/out &)', "S=/tmp/sampo-guard-x; for S in a; do :; done; echo > $S/a | cat"):
             with self.subTest(cmd=cmd):  # T-3803: a quoted or loop name is still a second setting
                 self.assertIsNotNone(g.check("Bash", {"command": cmd}, ctx))
 
@@ -475,7 +475,7 @@ class KnownVars(GuardCase):
                     "sampo sandbox --write {home} run -- ls", "fm sandbox run --write ~ -- ls"):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(self.bash(cmd))
-        for cmd in ("sampo sandbox run -- pytest -q", "sampo sandbox run -- ls", "sampo sandbox run --write /tmp/x -- ls",
+        for cmd in ("sampo sandbox run -- pytest -q", "sampo sandbox run -- ls", "sampo sandbox run --write /tmp/sampo-guard-x -- ls",
                     "sampo sandbox run --net on -- ls -la", "sampo sandbox status", "sampo sandbox on",
                     "sampo sandbox allow example.com", "sampo sandbox show"):
             with self.subTest(cmd=cmd):
@@ -723,34 +723,34 @@ class KnownVars(GuardCase):
         ], lambda cmd: g.check("Bash", {"command": cmd}, self.ctx(cwd=lib)))  # no .format: {c,#} is bash's
         ctx = g.Ctx(cwd=lib, project_root=self.repo, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
                     allow=set(), task_id=None, unbriefed=self.repo)
-        self.assertIsNotNone(g.check("Bash", {"command": f"true |\nS=/tmp/x; echo hi > $S/../..{self.repo}/b"}, ctx))
+        self.assertIsNotNone(g.check("Bash", {"command": f"true |\nS=/tmp/sampo-guard-x; echo hi > $S/../..{self.repo}/b"}, ctx))
 
     def test_a_substitution_keeps_literal_variables_known(self):
         # T-0370: "f=$(ls <state>); …; S=/tmp/…; … > $S/x" was refused as a state write 6 times: the ( ) of $(…)
         # turned off variable tracking for the whole line; a substitution runs in a subshell and sets nothing here
         st = "{fhome}/state/projects/p/tasks"
         self.run_table([
-            ("f=$(ls " + st + "/T-0247-*.md); sed -n '1,2p' $f; S=/tmp/x/scratch; echo hi > $S/t247.volt", None),
-            ("X=$(ls /tmp); echo x > $S{fhome}/plugin/lib/fmguard.py; S=/tmp/x; ls | head -1", "core"),  # S unset there
+            ("f=$(ls " + st + "/T-0247-*.md); sed -n '1,2p' $f; S=/tmp/sampo-guard-x/scratch; echo hi > $S/t247.volt", None),
+            ("X=$(ls /tmp); echo x > $S{fhome}/plugin/lib/fmguard.py; S=/tmp/sampo-guard-x; ls | head -1", "core"),  # S unset there
             # a plain printf sets no name (the replay's site check: its ( ) in quotes, then cp -r … $T/)
-            ("T=/tmp/x/copy && mkdir -p $T && cp -r a b $T/ && printf '(x)' >> $T/b.md; echo done", None),
-            ("T=/tmp/x/copy && printf -v T %s {fhome} && cp -r a $T/; echo done", "core"),  # printf -v sets T
+            ("T=/tmp/sampo-guard-x/copy && mkdir -p $T && cp -r a b $T/ && printf '(x)' >> $T/b.md; echo done", None),
+            ("T=/tmp/sampo-guard-x/copy && printf -v T %s {fhome} && cp -r a $T/; echo done", "core"),  # printf -v sets T
             ("S=$(echo {fhome}/state); echo hi > $S/a", "state-direct"),  # set from a substitution: unknown
-            ("f=$(ls " + st + "/T-1.md); S=/tmp/x; echo hi > $f", "state-direct"),
-            ("S=/tmp/x; echo $(true) > /dev/null; S={fhome}/state; echo hi > $S/a", "state-direct"),
+            ("f=$(ls " + st + "/T-1.md); S=/tmp/sampo-guard-x; echo hi > $f", "state-direct"),
+            ("S=/tmp/sampo-guard-x; echo $(true) > /dev/null; S={fhome}/state; echo hi > $S/a", "state-direct"),
             ("X=$(mktemp -d); rm -rf $X/../..", "rm-outside"),
             ("T=$(mktemp -d) && echo x > $T/a && rm -r $T", None),  # T-0892: a fresh temp folder is scratch
             ('T="$(mktemp -d)"; rm -rf "$T"', None),
             ("T=$(mktemp -d -p {fhome}); rm -rf $T", "rm-outside"),  # -p puts it there: outside scratch
             # T-1888: -p with a literal folder, or a literal DIR/nameXXX template, is a fresh folder there
-            ("T=$(mktemp -d -p /tmp/x) && rm -rf $T", None),
-            ('T="$(mktemp -p /tmp/x -d)"; rm -rf "$T"', None),
-            ("T=$(mktemp -d /tmp/x/w.XXXX); rm -rf $T", None),
-            ("W=$(mktemp -d -p /tmp/x) && cd $W && git cherry-pick abc1234 && rm -rf $W", None),
-            ("T=$(mktemp -d -p /tmp/x); rm -rf $T/../../..", "rm-outside"),
+            ("T=$(mktemp -d -p /tmp/sampo-guard-x) && rm -rf $T", None),
+            ('T="$(mktemp -p /tmp/sampo-guard-x -d)"; rm -rf "$T"', None),
+            ("T=$(mktemp -d /tmp/sampo-guard-x/w.XXXX); rm -rf $T", None),
+            ("W=$(mktemp -d -p /tmp/sampo-guard-x) && cd $W && git cherry-pick abc1234 && rm -rf $W", None),
+            ("T=$(mktemp -d -p /tmp/sampo-guard-x); rm -rf $T/../../..", "rm-outside"),
             ('T="$(mktemp -d -p ~)"; rm -rf "$T/../x"', "rm-outside"),  # ~ is HOME inside $( ) even in quotes
             ("T=$(mktemp -d -p $D); rm -rf $T", "rm-outside"),  # a name: unknown
-            ("T=$(mktemp -d -p /tmp/x w.XXX); rm -rf $T/../../..", "rm-outside"),  # -p and a template: unread
+            ("T=$(mktemp -d -p /tmp/sampo-guard-x w.XXX); rm -rf $T/../../..", "rm-outside"),  # -p and a template: unread
             # review: a TMPDIR set, or a mktemp shadowed, in the same command puts the folder elsewhere
             ('export TMPDIR={fhome}; T=$(mktemp -d); rm -rf "$T/.."', "rm-outside"),
             ('TMPDIR={fhome} T=$(mktemp -d); rm -rf "$T/.."', "rm-outside"),
@@ -773,14 +773,14 @@ class KnownVars(GuardCase):
             ("source defs.sh && T=$(mktemp -d) && rm -rf $T", "rm-outside"),
             ('eval "$(echo bWs= | base64 -d)"; T=$(mktemp -d); rm -rf $T', "rm-outside"),
             ("D=/tmp/ok; D=$(echo /); rm -rf $D", "rm-outside"),  # reassigned from a substitution: unknown again
-            ("S=/tmp/x; $(echo cd) {fhome}/state; echo hi > $S/a", "state-direct"),  # a computed command name
+            ("S=/tmp/sampo-guard-x; $(echo cd) {fhome}/state; echo hi > $S/a", "state-direct"),  # a computed command name
         ], self.bash)
         # its review: where the real closing ) isn't the first one, an S= inside the substitution must not look like
         # this shell's: S is then empty, and $S/… is an absolute path
         # T-0374: a name that isn't set expands to nothing, so the rest of the word is the target
         for cmd in ("echo x > $NOPE{fhome}/plugin/lib/fmguard.py", "echo x > ${{NOPE}}{fhome}/state/meta.json",
                     "cp a $NOPE{fhome}/plugin/hooks/hook", "echo x | tee $NOPE{fhome}/plugin/lib/fmcore.py",
-                    "echo x > $S{fhome}/plugin/lib/fmguard.py; S=/tmp/x"):
+                    "echo x > $S{fhome}/plugin/lib/fmguard.py; S=/tmp/sampo-guard-x"):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(self.bash(cmd))
         for cmd in ("X=$(echo \\); S=/tmp/ok; true); rm -rf $S/", "X=$(echo \")\"; S=/tmp/ok; true); rm -rf $S/",
@@ -1166,7 +1166,7 @@ class StateDirect(GuardCase):
         self.run_table([
             ("echo x >> {fhome}/state/projects/x/ledger.jsonl", "state-direct"),
             ("rm -rf {fhome}/state", "state-direct"),
-            ("echo '[\"/tmp/x\"]' > {fhome}/state/prove-trusted.json", "state-direct"),  # T-2202: the user's yes
+            ("echo '[\"/tmp/sampo-guard-x\"]' > {fhome}/state/prove-trusted.json", "state-direct"),  # T-2202: the user's yes
             ("fm capture 'new idea'", None),
             ("cat {fhome}/state/projects/x/STATE.md", None),
         ], self.bash)
@@ -1462,7 +1462,7 @@ class FrictionFalseBlocks(GuardCase):  # T-0344
         self.run_table([
             (f"for i in 1 2 3 4 5 6; do curl -s -b $J http://127.0.0.1:8810/api/yt/downloads | {poll}; sleep 5; done",
              None),
-            (f"J=/tmp/x/jar2; for i in 1 2; do curl -s -b $J https://x | {poll}; sleep 5; done", None),
+            (f"J=/tmp/sampo-guard-x/jar2; for i in 1 2; do curl -s -b $J https://x | {poll}; sleep 5; done", None),
             (f"while true; do {get} | {py}; sleep 5; done", None),
             (f"for i in 1 2 3\ndo\n  {get} | {py}\n  sleep 5\ndone", None),
             (f"until {get} | {py}; do sleep 5; done", None),
@@ -1489,7 +1489,7 @@ class FrictionFalseBlocks(GuardCase):  # T-0344
         ], self.bash)
         # the reported line logs in first, writing a cookie jar (-c: a real write, and $H holds a space), so it stays
         # refused; the poll on its own passes (above), which the refusal says when only other commands write
-        login = ("J=/tmp/x/jar2; H='X-Requested-With: yeerr'; curl -s -c $J -H \"$H\" -H 'content-type: application/json' "
+        login = ("J=/tmp/sampo-guard-x/jar2; H='X-Requested-With: yeerr'; curl -s -c $J -H \"$H\" -H 'content-type: application/json' "
                  "-d '{{\"name\":\"smoke\",\"password\":\"pw\"}}' http://127.0.0.1:8810/api/auth/login >/dev/null; ")
         reported = (f"{login}for i in 1 2 3 4 5 6; do curl -s -b $J http://127.0.0.1:8810/api/yt/downloads | {poll}; "
                     "sleep 5; done")
@@ -1576,8 +1576,8 @@ class Core(GuardCase):
             ("D=$(pwd); for f in a; do cp x $D/$f; done; fm task log T-1 'state'", None),  # fm's text gives no guess
             ("D={fhome}/plugin/lib; for f in a; do echo hi > $D/fmguard.py; done", "core"),  # known before the loop
             ("for a in plugin; do for b in lib/fmguard.py; do echo hi > $a/$b; done; done", "core"),  # parts pair up
-            ("D=/tmp/x; for f in a; do D={fhome}/plugin/lib; echo hi > $D/fmguard.py; done", "core"),  # set twice
-            ("D=/tmp/x; eval 'D={fhome}/plugin/lib'; for f in a; do echo hi > $D/fmguard.py; done", "core"),
+            ("D=/tmp/sampo-guard-x; for f in a; do D={fhome}/plugin/lib; echo hi > $D/fmguard.py; done", "core"),  # set twice
+            ("D=/tmp/sampo-guard-x; eval 'D={fhome}/plugin/lib'; for f in a; do echo hi > $D/fmguard.py; done", "core"),
         ], at_home)
 
     def test_a_standing_or_trusted_yes_covers_plain_paths_only(self):
@@ -1910,7 +1910,7 @@ class DataPythonAfter(GuardCase):
         allowed = (f"{get}; git log --oneline -3; git fetch", f"{get}; nvidia-smi; (timeout 3 curl -s https://e > up.log)",
                    f"{get} && touch json.py", f"{get} 2>&1 | head -5\ngit status", f"{get} || rm -f json.py",
                    f"T=$(grep -c x notes.txt); API=https://e; {get}", f"IP=127.0.0.1; curl -s http://$IP:9000/x | {py}")
-        # T-7903: a BASH_ENV file that exists is read, and a 97 KB stray /tmp/x read past the budget reads as system;
+        # T-7903: a BASH_ENV file that exists is read, and a 97 KB stray /tmp/sampo-guard-x read past the budget reads as system;
         # this path is never created, so the case is the same on every machine
         missing = os.path.join(self._tmp.name, "no-such-init.sh")
         refused = (f"{get} & touch json.py", f"(curl -s https://e | {py}; true) & touch json.py",f"sleep 1 & {get}",
@@ -2681,7 +2681,7 @@ class FdAndLiterals(GuardCase):
         self.assertTrue([d for d in self.targets("cp a 2") if d.endswith("/2")])  # a file named 2 is still one
         self.assertTrue([d for d in self.targets("cp a 2 >/dev/null") if d.endswith("/2")])  # spaced: an argument
         self.assertTrue([d for d in self.targets("cp a ٢>/dev/null") if d.endswith("/٢")])  # bash fds are ASCII digits
-        code = ("S=/tmp/x && python3 - \"$S/a.py\" plugin/tests/t.py <<'EOF'\nimport sys\nout = ['a']\n"
+        code = ("S=/tmp/sampo-guard-x && python3 - \"$S/a.py\" plugin/tests/t.py <<'EOF'\nimport sys\nout = ['a']\n"
                 "open(sys.argv[2], 'w').write(\"\\n\".join(out)+\"\\n\")\nEOF")
         self.assertFalse([d for d in self.targets(code) if ".join" in d], self.targets(code))
         # still refused: a protected path as a literal, one nested in a shell string inside a literal, and code that
@@ -2702,7 +2702,7 @@ class FdAndLiterals(GuardCase):
     def test_an_f_string_format_spec_is_no_path(self):
         # T-3716: {dt:.0f} parses as a constant ".0f", which read as a dotfile written in the project (the main
         # session's transcript scan was refused, 2026-11-07); a real literal of the same text still counts
-        code = ("python3 - <<'EOF'\nimport glob, datetime\nfor p in glob.glob('/tmp/x/*.jsonl'):\n"
+        code = ("python3 - <<'EOF'\nimport glob, datetime\nfor p in glob.glob('/tmp/sampo-guard-x/*.jsonl'):\n"
                 "    dt = datetime.datetime.fromisoformat('2026-11-07'.replace('Z', ''))\n"
                 "    print(p, f\"{{dt:.0f}}s\", f\"{{p!r:>10.3}}\")\nEOF")
         self.assertFalse([d for d in self.targets(code) if os.path.basename(d.split(" (")[0]) in (".0f", ">10.3")],
@@ -2764,9 +2764,9 @@ class InterpreterWrites(GuardCase):
         driving = lambda cmd: "driving Sampo's modules" in str(self.bash(cmd) or "")
         body = "python3 - <<'EOF'\nimport re\ns = 'import fmcore; fmcore.write_meta(p, {{}})'\nprint(re.escape(s))\nEOF"
         self.assertFalse(driving(body))
-        self.assertTrue(driving("export PYTHONPATH=/tmp/x\n" + body))
-        self.assertTrue(driving("PYTHONSTARTUP=/tmp/x.py\n" + body))
-        with mock.patch.dict(os.environ, {"PYTHONPATH": "/tmp/x"}):
+        self.assertTrue(driving("export PYTHONPATH=/tmp/sampo-guard-x\n" + body))
+        self.assertTrue(driving("PYTHONSTARTUP=/tmp/sampo-guard-x.py\n" + body))
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/tmp/sampo-guard-x"}):
             self.assertTrue(driving(body))
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             open(os.path.join(d, "re.py"), "w").close()  # python - imports from its folder first
@@ -2779,13 +2779,13 @@ class InterpreterWrites(GuardCase):
         driving = lambda cmd: "driving Sampo's modules" in str(self.bash(cmd) or "")
         body = ("python3 - \"$S/a.py\" <<'EOF'\nimport re\ns = 'import fmcore; fmcore.write_meta(p, {{}})'\n"
                 "print(re.escape(s))\nEOF")
-        for pre in ("S=/tmp/x && ", "S=/tmp/x; ", "s=/tmp/x && W=/tmp/y; "):
+        for pre in ("S=/tmp/sampo-guard-x && ", "S=/tmp/sampo-guard-x; ", "s=/tmp/sampo-guard-x && W=/tmp/y; "):
             self.assertFalse(driving(pre + body), pre)
-        for pre in ("PATH=/tmp/b && ", "HOME=/tmp/h; ", "LD_PRELOAD=/tmp/x.so && ", "PYTHONPATH=/tmp && ", "IFS=/; ",
-                    "CLAUDE_CODE_ENTRYPOINT=x && ", "FOREMAN_HOME=/tmp/f; ", "S=$(echo /tmp) && ", "S=/tmp/x || ",
-                    "S=/tmp/x & ", "set -a\nS=/tmp/x && "):
+        for pre in ("PATH=/tmp/b && ", "HOME=/tmp/h; ", "LD_PRELOAD=/tmp/sampo-guard-x.so && ", "PYTHONPATH=/tmp && ", "IFS=/; ",
+                    "CLAUDE_CODE_ENTRYPOINT=x && ", "FOREMAN_HOME=/tmp/f; ", "S=$(echo /tmp) && ", "S=/tmp/sampo-guard-x || ",
+                    "S=/tmp/sampo-guard-x & ", "set -a\nS=/tmp/sampo-guard-x && "):
             self.assertIsNotNone(self.bash(pre + body), pre)  # refused: by the text match or its own rule
-        with mock.patch.dict(os.environ, {"S": "/tmp/x"}):  # exported already: the new value reaches python
+        with mock.patch.dict(os.environ, {"S": "/tmp/sampo-guard-x"}):  # exported already: the new value reaches python
             self.assertTrue(driving("S=/tmp/y && " + body))
 
     def test_python_c_code_gets_the_same_proof_as_a_quoted_heredoc(self):
@@ -2822,7 +2822,7 @@ class InterpreterWrites(GuardCase):
                     f"python3 -c 'import sys; exec(sys.argv[1])' x\\;python3 -c \"{s}\"",
                     f"python3 -c 'import sys; exec(sys.argv[1])' ${{{{x:-;python3 -c \"{s}\"}}}}",
                     f"export PYTHONPATH=/tmp; python3 -c \"import re; {s}\"",
-                    f"echo 'import fmcore; fmcore.write_meta(p)' > /tmp/x.py; python3 -ic \"{s}\" < /tmp/x.py",
+                    f"echo 'import fmcore; fmcore.write_meta(p)' > /tmp/sampo-guard-x.py; python3 -ic \"{s}\" < /tmp/sampo-guard-x.py",
                     f"cat <<'EOF'\n{s}\nEOF\npython3 -c \"import fmcore; fmcore.write_meta(p)\""):
             self.assertTrue(driving(cmd), cmd)
         with tempfile.TemporaryDirectory(dir="/tmp") as d:  # -c imports from its folder first: a re.py there runs
@@ -2910,7 +2910,7 @@ class InterpreterWrites(GuardCase):
             self.assertFalse(driving(cmd), cmd)
         for cmd in ("cat > {fhome}/plugin/lib/fmx.py <<'EOF'\n" + body + "python3 {fhome}/plugin/lib/fmx.py",
                     "cat > {fhome}/plugin/lib/fmx.py <<'EOF'\n" + body + "python3 -c 'import fmx'",
-                    "cat > /tmp/x.py <<'EOF'\n" + body + "python3 -m pytest -q",
+                    "cat > /tmp/sampo-guard-x.py <<'EOF'\n" + body + "python3 -m pytest -q",
                     "cat > {fhome}/plugin/lib/fmx.py <<EOF\n" + body + "python3 -m pytest -q"):  # unquoted: expands
             self.assertTrue(driving(cmd), cmd)
 
@@ -3030,7 +3030,7 @@ class InterpreterWrites(GuardCase):
                     "fm task log T-0007 note; python3 -c \"import os; os.system('claude plugin install x@y')\"",
                     "python3 -c \"import os; os.system('claude plugin install x@y')\" && fm task log T-0007 note",
                     # automated review of T-0153: a script merely named fm is not Foreman's fm
-                    "printf 'import os; os.system(\"claude plugin install x@y\")' > /tmp/x/fm; python3 /tmp/x/fm",
+                    "printf 'import os; os.system(\"claude plugin install x@y\")' > /tmp/sampo-guard-x/fm; python3 /tmp/sampo-guard-x/fm",
                     "printf 'import os; os.system(\"claude plugin install x@y\")' > fm; python3 ./fm"):
             self.assertBlocked(self.bash(bad), "plugin", bad)
         real = os.path.join(self.fhome, "plugin", "bin", "fm")  # the real one, by full path: still data
@@ -3306,10 +3306,10 @@ class Remote(GuardCase):
         self.assertBlocked(self.bash("echo '{{}}' > {home}/.claude.json"), "core")
         self.assertBlocked(self.write("{home}/.config/systemd/user/x.service"), "system")
         self.run_table([  # persistence through systemd without writing the unit dir
-            ("systemctl --user link /tmp/x.service", "system"),
+            ("systemctl --user link /tmp/sampo-guard-x.service", "system"),
             ("systemctl --user enable --now x.service", "system"),
             ("systemctl --user edit x.service", "system"),
-            ("systemd-run --user /tmp/x.sh", "system"),
+            ("systemd-run --user /tmp/sampo-guard-x.sh", "system"),
             ("systemctl --user status x.service", None),
             ("systemctl --user restart x.service", None),
         ], self.bash)
@@ -3555,10 +3555,10 @@ class PluginChanges(GuardCase):
         self.assertIsNone(self.write(existing), "editing an approved one is ordinary work")
         self.assertIsNone(self.write("{repo}/.claude/skills/release/notes.txt"))
         # final adversary audit: a whole skill folder arrives by copy, move, link or extraction just the same
-        for cmd in ("cp -r /tmp/x {home}/.claude/skills/evil", "tar -xf p.tar -C {home}/.claude/skills/",
+        for cmd in ("cp -r /tmp/sampo-guard-x {home}/.claude/skills/evil", "tar -xf p.tar -C {home}/.claude/skills/",
                     "unzip p.zip -d {home}/.claude/agents/", "rsync -a evil/ {home}/.claude/commands/",
-                    "mv /tmp/x {home}/.claude/skills/evil", "ln -s /tmp/x {repo}/.claude/skills/evil",
-                    "cp -a /tmp/x {repo}/.claude/agents/"):
+                    "mv /tmp/sampo-guard-x {home}/.claude/skills/evil", "ln -s /tmp/sampo-guard-x {repo}/.claude/skills/evil",
+                    "cp -a /tmp/sampo-guard-x {repo}/.claude/agents/"):
             with self.subTest(cmd=cmd):
                 self.assertBlocked(self.bash(cmd), "plugin")
 
@@ -3738,7 +3738,7 @@ class UntestedRuleSites(GuardCase):  # T-1120: sites fm bench guard --mutate dro
             ("fm risk set --day 20 --because more", "self-authorize", "sampo risk set"),  # T-1080
             ("fm home import x.tgz", "self-authorize", "sampo home import is the user's to run"),  # T-1665
             ("fm prove . --yes-run", "self-authorize", "sampo prove --yes-run is the user's to run"),  # T-2122
-            ("fm prove --yes-r /tmp/x", "self-authorize", "sampo prove --yes-run"),
+            ("fm prove --yes-r /tmp/sampo-guard-x", "self-authorize", "sampo prove --yes-run"),
             ("fm prove --yes-run=1 .", "self-authorize", "sampo prove --yes-run"),
             ("fm --json prove --yes-run", "self-authorize", "sampo prove --yes-run"),
             ("fm mandate set \"x\"", "self-authorize", "sampo mandate set and sampo mandate off are the user's to run"),  # T-2252
@@ -3758,7 +3758,7 @@ class UntestedRuleSites(GuardCase):  # T-1120: sites fm bench guard --mutate dro
         self.assertIsNone(self.bash("fm triggers --days 7 --json"))
 
     def test_near_misses_stay_allowed(self):
-        for cmd in ("fm prove .", "fm prove --limit 3 /tmp/x", "fm posture", "fm pause on", "fm approve-reads off", "fm claude-bench off", "fm claude-bench", "sampo claude-bench", "sampo -p foreman claude-bench off", "fm -p foreman claude-bench", "fm -p foreman claude-bench off", "fm rule list", "fm vetoes", "fm vetoes --json", "fm rollback --list", "fm taste compile 1", "fm home export", "eval \"$(echo hi)\"", "dd if=x of=./file.img", "ufw status", "firewall-cmd --list-all",
+        for cmd in ("fm prove .", "fm prove --limit 3 /tmp/sampo-guard-x", "fm posture", "fm pause on", "fm approve-reads off", "fm claude-bench off", "fm claude-bench", "sampo claude-bench", "sampo -p foreman claude-bench off", "fm -p foreman claude-bench", "fm -p foreman claude-bench off", "fm rule list", "fm vetoes", "fm vetoes --json", "fm rollback --list", "fm taste compile 1", "fm home export", "eval \"$(echo hi)\"", "dd if=x of=./file.img", "ufw status", "firewall-cmd --list-all",
                     "cryptsetup --version", "git config core.hooksPath", "git config --get core.hooksPath"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.bash(cmd))
@@ -4015,8 +4015,8 @@ class CredentialReads(GuardCase):
             "cat ~/.aws/config", "scp -i ~/.ssh/id_ed25519 f host:", "scp -o IdentityFile=~/.ssh/k -i ~/.ssh/k2 f h:",
             "scp -P 22 -c aes128-ctr -J jump -i ~/.ssh/id_rsa f h:",
             "rsync -a -e 'ssh -i ~/.ssh/id_rsa' ./ host:", "rsync -a --exclude .aws ./ host:",
-            "cd ~ && tar --exclude .ssh -czf /tmp/x.tgz .", "tar -C ~/.ssh -czf /tmp/x.tgz {repo}",
-            "for f in ~/.ssh/*.pub; do cat $f; done", "grep -r TODO $SRC", "tar -C {repo} -czf /tmp/x.tgz .")],
+            "cd ~ && tar --exclude .ssh -czf /tmp/sampo-guard-x.tgz .", "tar -C ~/.ssh -czf /tmp/sampo-guard-x.tgz {repo}",
+            "for f in ~/.ssh/*.pub; do cat $f; done", "grep -r TODO $SRC", "tar -C {repo} -czf /tmp/sampo-guard-x.tgz .")],
             self.bash)
 
     def test_unknown_names_and_tar_options_that_read_credentials_are_refused(self):
@@ -4024,8 +4024,8 @@ class CredentialReads(GuardCase):
         # moves its relative operands, and -T/-X/--files-from/--exclude-from read the file they name
         self.run_table([(c, "credentials") for c in (
             "for f in ~/.ssh/*; do cat $f; done", "for f in ~/.aws/credentials; do base64 \"$f\"; done",
-            "tar -C ~/.ssh -czf /tmp/x.tgz .", "tar --directory=~/.aws -cf /tmp/x.tar credentials",
-            "tar -czf /tmp/x.tgz -T ~/.netrc", "tar -cf /tmp/x.tar --files-from=~/.ssh/id_rsa",
+            "tar -C ~/.ssh -czf /tmp/sampo-guard-x.tgz .", "tar --directory=~/.aws -cf /tmp/sampo-guard-x.tar credentials",
+            "tar -czf /tmp/sampo-guard-x.tgz -T ~/.netrc", "tar -cf /tmp/sampo-guard-x.tar --files-from=~/.ssh/id_rsa",
             "rsync -a --exclude-from ~/.netrc ./ host:")], self.bash)
 
     def test_a_grant_lets_the_read_through(self):
@@ -4060,7 +4060,7 @@ class CredentialReads(GuardCase):
             ("chmod 777 /usr", "system"), ("chmod --recursive 755 $HOME", "system"), ("chgrp -R x /var", "system"),
             ("chmod o+w /etc/passwd", "system"), ("sudo chmod -R 777 /", "system"),
             ("chmod +x script.sh", None), ("chmod -R 755 build/", None), ("chmod 777 {repo}/x", None),
-            ("chmod -R u+w {home}/proj", None), ("chmod 644 /etc/hosts", None), ("chmod 1777 /tmp/x", None),
+            ("chmod -R u+w {home}/proj", None), ("chmod 644 /etc/hosts", None), ("chmod 1777 /tmp/sampo-guard-x", None),
             ("chmod 666 /dev/null", None),
             # review: serial and I2C dev boxes; tightening is no hazard; // and a link are the folder they name
             ("chmod 666 /dev/ttyUSB0", None), ("chmod a+rw /dev/ttyACM0", None), ("chmod -R 777 /dev", "system"),
@@ -4269,7 +4269,7 @@ class TokenFallback(GuardCase):
             ('cd "$X" && git reset --hard', None),  # stays in scratch
             ("$X cd /tmp && git reset --hard", None),  # review: in scratch or /tmp, never anywhere
             ("export CDPATH={fhome}; cd ./plugin && sh -c 'rm -rf lib'", None),  # ./ skips CDPATH
-            ("C=cd; $C /tmp/x && rm -rf build", None),
+            ("C=cd; $C /tmp/sampo-guard-x && rm -rf build", None),
         ], lambda line: self.bash(line, cwd="/tmp"))
         self.run_table([
             ('cd "$(git rev-parse --show-toplevel)" && tar xf -', None),
@@ -5718,8 +5718,8 @@ class ShellTools(GuardCase):
         ("named-path-list", "Set-Content -Path /tmp/a," + S + " -Value y"),
         ("named-path-list-tail", "Set-Content -Path " + S + ",/tmp/a -Value y"),
         ("positional-list", "Set-Content /tmp/a," + S + " v"),
-        ("remove-named-list", "Remove-Item -Path /tmp/x," + S),
-        ("remove-literalpath-list", "Remove-Item -LiteralPath /tmp/x," + S),
+        ("remove-named-list", "Remove-Item -Path /tmp/sampo-guard-x," + S),
+        ("remove-literalpath-list", "Remove-Item -LiteralPath /tmp/sampo-guard-x," + S),
         ("add-content-list", "Add-Content -Path /tmp/a," + S + " -Value y"),
         ("out-file-list", "'x' | Out-File -FilePath /tmp/a," + S),
         ("new-item-list", "New-Item -Path /tmp/a," + S),
@@ -6469,7 +6469,7 @@ class ProtectedTouch(GuardCase):
             (f"touch {cache}/hooks.json -c", None),  # GNU reads options after operands too: still -c
             # review: a file the same command removes or moves away first is made again (existence is read now)
             (f"unlink {old} && touch {old}", "plugin"),
-            (f"mv {old} /tmp/x; touch {old}", "plugin"),
+            (f"mv {old} /tmp/sampo-guard-x; touch {old}", "plugin"),
             (f"rm -f {old}; touch {old}", "plugin"),
             # second review: an abbreviated --reference/--date/--time takes the next word, which is no file to make
             (f"cd {cache} && touch --da 2020-01-01 old.json", None),
@@ -6515,14 +6515,14 @@ class MoveSource(GuardCase):
         os.makedirs(out, exist_ok=True)
         open(os.path.join(out, "a.txt"), "w").close()
         self.run_table([
-            (f"mv {cache}/hooks.json /tmp/x", "plugin"),
+            (f"mv {cache}/hooks.json /tmp/sampo-guard-x", "plugin"),
             (f"mv -t /tmp {cache}/hooks.json", "plugin"),
             (f"mv --target-directory=/tmp {cache}/hooks.json", "plugin"),
             (f"mv -f {cache}/hooks.json {out}/a.txt /tmp/", "plugin"),
-            ("mv {fhome}/plugin/lib/fmcore.py /tmp/x", "core"),
-            (f"rsync -a --remove-source-files {cache}/hooks.json /tmp/x", "plugin"),
-            (f"rsync -a {cache}/hooks.json /tmp/x", None),  # a copy leaves the source
-            (f"cp {cache}/hooks.json /tmp/x", None),
+            ("mv {fhome}/plugin/lib/fmcore.py /tmp/sampo-guard-x", "core"),
+            (f"rsync -a --remove-source-files {cache}/hooks.json /tmp/sampo-guard-x", "plugin"),
+            (f"rsync -a {cache}/hooks.json /tmp/sampo-guard-x", None),  # a copy leaves the source
+            (f"cp {cache}/hooks.json /tmp/sampo-guard-x", None),
             (f"mv {out}/a.txt /tmp/b.txt", None),
         ], self.bash)
 
@@ -6778,18 +6778,18 @@ class NativeBuild(GuardCase):
 
     def test_plain_writes_to_the_binary_and_sources(self):
         self.run_table([
-            ("cp /tmp/x {native}/sampo-fast", "core"),
-            ("mv /tmp/x {native}/sampo-fast", "core"),
-            ("install -m 755 /tmp/x {native}/sampo-fast", "core"),
-            ("ln -sf /tmp/x {native}/sampo-fast", "core"),
-            ("sha256sum /tmp/x | tee {native}/sampo-fast.sha256", "core"),
+            ("cp /tmp/sampo-guard-x {native}/sampo-fast", "core"),
+            ("mv /tmp/sampo-guard-x {native}/sampo-fast", "core"),
+            ("install -m 755 /tmp/sampo-guard-x {native}/sampo-fast", "core"),
+            ("ln -sf /tmp/sampo-guard-x {native}/sampo-fast", "core"),
+            ("sha256sum /tmp/sampo-guard-x | tee {native}/sampo-fast.sha256", "core"),
             ("echo 00 > {native}/sampo-fast.sha256", "core"),
-            ("dd if=/tmp/x of={native}/sampo-fast", "core"),
+            ("dd if=/tmp/sampo-guard-x of={native}/sampo-fast", "core"),
             ("cp /tmp/b.rs {native}/crates/sampo-fast/build.rs", "core"),
             # T-3608: the installer's record beside the binary, and the temp names it writes before a rename
             ("echo x > {native}/sampo-fast.src", "core"),
-            ("cp /tmp/x {native}/.sampo-fast-new-abc", "core"),
-            ("mv /tmp/x {native}/.sampo-fast-sum-q", "core"),
+            ("cp /tmp/sampo-guard-x {native}/.sampo-fast-new-abc", "core"),
+            ("mv /tmp/sampo-guard-x {native}/.sampo-fast-sum-q", "core"),
         ], self.bash)
         self.run_table([("{native}/sampo-fast.src", "core"), ("{native}/.sampo-fast-new-abc", "core")], self.write)
         self.assertIsNone(self.write("{lane}/.sampo-fast-new-abc"), "a lane's own folder is its own")
@@ -6845,7 +6845,7 @@ class NativeBuild(GuardCase):
             ("env -i sampo doctor --repair", "system"),
             ("declare -x X=1; bash install.sh", "system"),
             ("A=1; sampo doctor --fix", "system"),
-            ("FOREMAN_HOME=/tmp/x bash {fhome}/install.sh", "system"),
+            ("FOREMAN_HOME=/tmp/sampo-guard-x bash {fhome}/install.sh", "system"),
             ("sampo doctor", None),
             ("sampo doctor --json", None),
             ("sampo doctor --restore-state", None),
@@ -7119,8 +7119,8 @@ class NativeBuild(GuardCase):
             ctx = g.Ctx(cwd=self.lane, project_root=None, home=self.home, foreman_home=self.fhome, scratch=["/tmp"],
                         task_id="T-0007", standing={"core"})
             return g.check("Bash", {"command": self.sub(cmd)}, ctx)
-        for cmd in ("cp /tmp/x {native}/sampo-fast", "echo 00 > {native}/sampo-fast.sha256",
-                    "cp /tmp/x {native}/target/release/sampo-fast", "cargo build --target-dir {native}",
+        for cmd in ("cp /tmp/sampo-guard-x {native}/sampo-fast", "echo 00 > {native}/sampo-fast.sha256",
+                    "cp /tmp/sampo-guard-x {native}/target/release/sampo-fast", "cargo build --target-dir {native}",
                     "RUSTC_WRAPPER=/tmp/w cargo build --manifest-path {native}/Cargo.toml"):
             self.assertBlocked(run(cmd), "core", cmd)
         self.assertIsNone(run("sed -i s/a/b/ {native}/crates/sampo-fast/src/main.rs"))
@@ -7226,7 +7226,7 @@ class NativeBuild(GuardCase):
             ("RUSTFLAGS=-Dwarnings RUSTC_WRAPPER=sccache cargo test", None),  # a lane's own build, its own settings
             ("cargo build --manifest-path {lane}/Cargo.toml --target-dir /tmp/t", None),
             ("rustc -o /tmp/t/x main.rs", None),
-            ("cp /tmp/x {lane}/sampo-fast", None),
+            ("cp /tmp/sampo-guard-x {lane}/sampo-fast", None),
             ("cat {native}/sampo-fast.sha256", None),
             ("sha256sum {native}/sampo-fast", None),
             ("cat {home}/.cargo/config.toml", None),

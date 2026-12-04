@@ -34,6 +34,20 @@ class AffectedRules(ForemanTestCase):
                                                "test_rename_aliases", "test_redefinitions", "test_suite_hygiene"})
 
 
+class FamilyTestsAreLinked(ForemanTestCase):
+    """T-4448: a land's affected gate passed a merge that changed smith.py while test_smith_cards.Harness was red: the
+    test is named for the family its module heads (test_smith_cards → smith.py), and that link was never made."""
+
+    def test_a_family_test_is_linked_to_the_module_that_heads_it(self):
+        from sampo import map as smap
+        sources = ["plugin/lib/sampo/smith.py", "plugin/lib/sampo/smithmod.py", "plugin/lib/sampo/cards.py",
+                   "plugin/lib/sampo/ab.py"]
+        self.assertEqual(smap._family("plugin/tests/test_smith_cards.py", sources, ".py"), ["plugin/lib/sampo/smith.py"])
+        self.assertEqual(smap._family("plugin/tests/test_smithmod.py", sources, ".py"), [])  # no underscore: not a family
+        self.assertEqual(smap._family("plugin/tests/test_ab_x.py", sources, ".py"), [], "a 2-letter head is no family")
+        self.assertEqual(smap._family("plugin/tests/test_smith_cards.js", sources, ".js"), [], "another language")
+
+
 class SubprocessTestsAreLinked(ForemanTestCase):
     """T-3963: 2026-11-08's train left out T-3929 (night.py, moonscale.py: test_kalevala asserts the grow exit code by
     running the CLI) and T-3324 (hooks.py: test_breaker runs the hook as a subprocess and counts its log lines). No

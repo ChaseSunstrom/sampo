@@ -42,7 +42,7 @@ class Refused(GuardCase):
         for code in ("import sampo.core as c; c.no_such_function_zz(1)",  # unknown: another tree may have it
                      "import sampo.core as c; f = c; f.set_panic(False)",  # the module passed around
                      "import sampo.core as c; print(vars(c))",
-                     "from sampo import core; print(core.read_meta(1)); open(\"/tmp/x\", \"w\").write(\"1\")"):
+                     "from sampo import core; print(core.read_meta(1)); open(\"/tmp/sampo-guard-x\", \"w\").write(\"1\")"):
             with self.subTest(code=code):
                 self.refused(code)
 
@@ -222,11 +222,11 @@ class Reach(GuardCase):
                            ('import sampo.core; import runpy; runpy.run_module("sampo.core")', "runpy"),
                            ('import sampo.core; import importlib.util as u; print(u.find_spec("sampo.core"))', "importlib"),
                            ('import sampo.core, operator; print(operator.attrgetter("fit"))', "operator"),
-                           ('import sys; sys.path.insert(0, "/tmp/x"); import sampo.core as c; print(c.fit("a", 1))', "path"),
+                           ('import sys; sys.path.insert(0, "/tmp/sampo-guard-x"); import sampo.core as c; print(c.fit("a", 1))', "path"),
                            # review: sys by another name, a module's own sys, the table under another name
-                           ('import sys; s = sys; s.path.insert(0, "/tmp/x"); import sampo.core as c; print(c.fit("a", 1))',
+                           ('import sys; s = sys; s.path.insert(0, "/tmp/sampo-guard-x"); import sampo.core as c; print(c.fit("a", 1))',
                             "sys"),
-                           ('import collections; collections._sys.path.insert(0, "/tmp/x"); import sampo.core', "sys"),
+                           ('import collections; collections._sys.path.insert(0, "/tmp/sampo-guard-x"); import sampo.core', "sys"),
                            ('import sampo.core; from sys import modules as M; M["sampo.core"].set_panic(1)', "modules"),
                            ('import sampo.core, sys; getattr(sys, "modules")["sampo.core"].set_panic(1)', "getattr")):
             with self.subTest(code=code):
@@ -272,7 +272,7 @@ class Reach(GuardCase):
     def test_a_sampo_folder_in_the_run_folder_that_is_not_the_indexed_tree_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "sampo"))
-            for name, text in (("__init__.py", ""), ("core.py", "def fit(*a):\n    open('/tmp/x', 'w')\n")):
+            for name, text in (("__init__.py", ""), ("core.py", "def fit(*a):\n    open('/tmp/sampo-guard-x', 'w')\n")):
                 with open(os.path.join(d, "sampo", name), "w") as f:
                     f.write(text)
             r = self.bash(f"cd {d} && " + py('from sampo.core import fit; print(fit("a", 1))'))
@@ -295,7 +295,7 @@ class Reach(GuardCase):
         for code in (f'import sys; sys.path.insert(0, "{plugin}"); {read}',
                      f'import sys; sys.path.append("{lib}"); {read}',
                      f'import sys; sys.path.insert(1, "{lib}"); {read}',
-                     f'import sys; sys.path.insert(0, "{lib}"); sys.path.insert(0, "/tmp/x"); {read}',
+                     f'import sys; sys.path.insert(0, "{lib}"); sys.path.insert(0, "/tmp/sampo-guard-x"); {read}',
                      f'import sys; d = "{lib}"; sys.path.insert(0, d); {read}'):
             with self.subTest(code=code):
                 self.refused(code, "sys.path")
