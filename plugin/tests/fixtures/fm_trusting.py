@@ -22,6 +22,8 @@ prove._state_is_real = lambda: True
 core.consent_overridden = lambda: False  # T-5378: nor does any consent reader fail closed for a test's own home
 import trusting_children  # noqa: E402
 
-trusting_children.install()  # a land's ship (and its detached train process) is trusting too: it reads the test's grant
+# a land's ship (and its detached train process) is trusting too: it reads the test's grant; so is each fm verb an
+# `fm code` run starts (T-10583): the task's allow it reads is the one the test recorded, handed to the child explicitly
+trusting_children.install(every_verb=sys.argv[1:2] == ["code"])
 sys.argv[0] = FM
 runpy.run_path(FM, run_name="__main__")

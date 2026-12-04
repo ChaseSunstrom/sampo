@@ -9,7 +9,7 @@ import threading
 import time
 
 import forkcli
-from helpers import FM, PLUGIN, ForemanTestCase, busy_factor, read_json, read_text, stub_corpus_replay
+from helpers import FM, FM_TRUSTING, PLUGIN, ForemanTestCase, busy_factor, mark_harness, read_json, read_text, stub_corpus_replay
 
 PLAN = {"type": "FIX", "tier": "S", "title": "Make calc.add add",
         "criteria": [{"text": "calc.add adds", "verify": "python3 test_calc.py"}], "steps": ["fix calc.add"]}
@@ -161,9 +161,14 @@ class CodeCase(ForemanTestCase):
         e.pop("CLAUDE_CODE_SESSION_ID", None)
         return e
 
-    def code(self, *args, check=True, env=None, input=None):
+    def code(self, *args, check=True, env=None, input=None, trusting=False):
         # T-3678: a fork of the warm server, not a fresh interpreter; no input reads /dev/null (T-1374)
-        p = forkcli.run(FM, ["code", *args], cwd=self.repo, env=self.env(env), input=input,
+        # T-10583: trusting=True hands the child the consent explicitly (T-5378): a moved state's task allow counts for
+        # nothing to bin/fm, so a test of a user's yes runs the fixture that answers it for this test's own marked home
+        e = self.env(env)
+        if trusting:
+            mark_harness(e["FOREMAN_HOME"])
+        p = forkcli.run(FM_TRUSTING if trusting else FM, ["code", *args], cwd=self.repo, env=e, input=input,
                         timeout=60 * busy_factor())  # T-1721: a hang guard; six builders' load tripped it
         if check and p.returncode:
             raise AssertionError(f"fm code exited {p.returncode}\nstdout:{p.stdout}\nstderr:{p.stderr}")
@@ -895,7 +900,7 @@ class TaskRun(CodeCase):
             b.meta["allow"] = ["confirm"]  # what the user's yes (fm ask ID confirm) records
             core.save_brief(p, b)
         self.serve("openai", *FIX)
-        self.code("--task", tid, "--model", "fake")
+        self.code("--task", tid, "--model", "fake", trusting=True)  # T-5378: the test's moved state reads no allow otherwise
         self.assertEqual(self.task(tid)["status"], "done")
 
     def test_it_refuses_a_task_it_cant_work_and_says_why(self):

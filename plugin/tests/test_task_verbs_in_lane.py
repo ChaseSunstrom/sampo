@@ -94,6 +94,16 @@ class BuilderTaskInLane(VerbsInLane):
     reruns: every verb's check again with the task marked a builder's, since the refusal rule keys on that mark."""
     builder = True
 
+    def test_the_same_verbs_from_the_main_checkout_write(self):
+        # T-10583: a builder's task with its lane still live is refused from the main checkout too (T-7934 review: the
+        # refusal keys on the task's own live lane); the main thread closes it after `sampo lane rm`, as the refusal says
+        r = self.fm("task", "audit", self.tid, "intent", "read the diff", "matches the request", check=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("builder's task", r.stderr)
+        self.assertEqual(self.brief().audits(), [])
+        self.fm("lane", "rm", self.tid)
+        super().test_the_same_verbs_from_the_main_checkout_write()
+
     def test_audit_refusal_names_the_main_checkout(self):
         r = self.run_in_lane("audit", self.tid, "intent", "read the diff", "matches the request")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)

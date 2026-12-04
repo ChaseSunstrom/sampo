@@ -17,8 +17,10 @@ TRAIN_TRUSTING = os.path.join(HERE, "train_trusting.py")
 BINS = {os.path.realpath(os.path.join(PLUGIN, "bin", n)) for n in ("fm", "sampo")}
 
 
-def rewrite(args):
-    """The argv a child is started with: the trusting fixture's for a detached ship's train process and for a ship."""
+def rewrite(args, every_verb=False):
+    """The argv a child is started with: the trusting fixture's for a detached ship's train process and for a ship.
+    every_verb (T-10583): for `fm code`, whose children are fm verbs (focus, task evidence, finish) that each read the task's
+    allow: any start of bin/fm|sampo runs the fixture, so the run reads the consent the test gave its own home."""
     if not isinstance(args, (list, tuple)):
         return args
     a = list(args)
@@ -26,15 +28,13 @@ def rewrite(args):
         if x == "-m" and a[i + 1] == "sampo.train":
             return a[:i] + [TRAIN_TRUSTING] + a[i + 2:]
     for i, x in enumerate(a[:-1]):
-        if isinstance(x, (str, os.PathLike)) and os.path.realpath(x) in BINS and a[i + 1] == "ship":
+        if isinstance(x, (str, os.PathLike)) and os.path.realpath(x) in BINS and (every_verb or a[i + 1] == "ship"):
             return (a[:i] + [FM_TRUSTING] + a[i + 1:]) if i else [sys.executable, FM_TRUSTING] + a[1:]
     return a
 
 
-class _Popen(subprocess.Popen):
-    def __init__(self, args, *a, **kw):
-        super().__init__(rewrite(args), *a, **kw)
-
-
-def install():
+def install(every_verb=False):
+    class _Popen(subprocess.Popen):
+        def __init__(self, args, *a, **kw):
+            super().__init__(rewrite(args, every_verb), *a, **kw)
     subprocess.Popen = _Popen
