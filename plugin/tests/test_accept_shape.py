@@ -22,7 +22,8 @@ from sampo import train
 
 AGENT = os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")
 MODULES = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_run", "test_fast_equiv")
-CLASSES = ("test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified")
+OLD_FOUR = ("test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified")
+CLASSES = OLD_FOUR + ("test_run.ClosureReuse",)  # T-10628: the sweep class the train judges and no import reaches
 
 
 class ContractShape(unittest.TestCase):
@@ -53,7 +54,7 @@ class ContractShape(unittest.TestCase):
             open(os.path.join(repo, "plugin", "tests", "run.py"), "w", encoding="utf-8").close()
             flat = " ".join(slanes.contract("T-9", "abc123", repo).split())
         self.assertIn("python3 plugin/tests/run.py test_left_out test_docs", flat)
-        self.assertIn("python3 plugin/tests/run.py test_run -k EnvClassified", flat)
+        self.assertIn("python3 plugin/tests/run.py test_left_out test_docs test_run.EnvClassified test_run.ClosureReuse", flat)  # T-10628
         self.assertIn("once, before your report", flat)
         for heavy in ("test_rename_aliases", "test_rename_scan", "test_fast_equiv"):
             self.assertNotIn("run.py " + heavy, flat)
@@ -185,6 +186,41 @@ class AcceptShape(AcceptCase):
         c.save_brief(self.p, b)
         self.accept(tid)
         self.assertEqual(self.spawned, [], "the reused green holds the classes: no check again")
+        self.assertEqual(self.queued(), [tid])
+
+    def test_a_run_that_held_only_the_old_four_classes_is_not_clean_and_the_shape_stage_alone_queues_it(self):  # T-10628
+        """2026-12-03: the four classes did not include test_run.ClosureReuse, so a lane whose run held them was clean and
+        reached the train unjudged. Its run is now no proof of the shape: accept starts the stage, and a green stage
+        with the affected run passing at the tip queues the lane without the long check."""
+        tid = self.lane(1, "f1.txt", when=OLD)
+        self.record_run(tid, FRESH, cmd="python3 plugin/tests/run.py " + " ".join(OLD_FOUR))
+        self.accept(tid)
+        self.assertEqual(len(self.spawned), 1, "four classes are no longer a clean run: the check child starts")
+        self.assertEqual(self.queued(), [])
+        with mock.patch.object(train, "_run_check") as long_check:
+            self.assertEqual(self.child(tid, 1, stub(0)), 0)
+        self.shape_run.assert_called_once()
+        long_check.assert_not_called()
+        self.assertEqual(self.meta_of(tid)["check_shape"], self.tip(1))
+        self.assertEqual(self.meta_of(tid)["check_state"], "green")
+        self.assertEqual(self.queued(), [tid])
+
+    def test_a_red_stage_refuses_a_lane_with_the_old_four_classes_run_naming_the_class(self):  # T-10628
+        tid = self.lane(1, "f1.txt", when=OLD)
+        self.record_run(tid, FRESH, cmd="python3 plugin/tests/run.py " + " ".join(OLD_FOUR))
+        self.accept(tid)
+        self.shape_run.return_value = ("red", "test_run.ClosureReuse")
+        with mock.patch.object(train, "_run_check") as long_check:
+            self.assertEqual(self.child(tid, 1, stub(0)), 1)
+        long_check.assert_not_called()
+        self.assertEqual(self.queued(), [])
+        self.assertIn("test_run.ClosureReuse", self.accept(tid))
+
+    def test_a_run_of_the_six_modules_is_clean(self):  # T-10628
+        tid = self.lane(1, "f1.txt", when=OLD)
+        self.record_run(tid, FRESH, cmd=c.repo_shape_cmd())
+        self.accept(tid)
+        self.assertEqual(self.spawned, [])
         self.assertEqual(self.queued(), [tid])
 
     def test_a_cut_module_run_is_no_verdict_and_the_long_check_runs_the_classes_itself(self):  # T-4563

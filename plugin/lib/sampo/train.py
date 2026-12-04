@@ -7936,10 +7936,13 @@ def _affected_state(b, sha, main):
     return ("stale" if last and t.timestamp() < float(last) else "fresh"), line
 
 
-def _held_classes(line):
-    """T-4286: whether an affected run's evidence line names every repo-shape class in its command (a --hold run's does)."""
-    cmd = line.split("` → ", 1)[0]
-    return all(n in cmd for n in c.repo_shape_classes())
+def _held_shape(line):
+    """T-10628: whether an affected run's evidence line ran every repo-shape MODULE whole (the train judges the modules,
+    c.repo_shape_modules(): a run of their classes alone, as T-4286's four were, left the closure-reuse sweep unjudged and
+    a lane failed the train it had passed every gate before). Each module is a bare word of the command: `test_run.X` or
+    `test_run::X` names a part of one, and any -k narrows the run to a part."""
+    words = line.split("` → ", 1)[0].lstrip("`").split()
+    return "-k" not in words and all(n in words for n in c.repo_shape_modules())
 
 
 def _run_passed(line):
@@ -7949,11 +7952,12 @@ def _run_passed(line):
 
 def _clean_run(b, sha, main):
     """T-4286, the one rule for what lets a lane skip its check: its newest affected run is at its tip (not before its
-    own last commit), passed, and its command held the repo-shape classes, or the repo-shape modules ran green at this
-    tip (T-4563: check_shape, which the modules hold the classes by). A failing line (a red check records one too), or a
-    run that held neither, is not it. Accept and the land's hold both read this."""
+    own last commit), passed, and the repo-shape MODULES are proven for this tip: its command ran them whole, or they ran
+    green at this tip (T-4563: check_shape). T-10628: the four classes a hold run named are no proof (the train judges the
+    modules). A failing line (a red check records one too), or a run with neither, is not it. Accept and the land's hold
+    both read this."""
     state, line = _affected_state(b, sha, main)
-    return state == "fresh" and _run_passed(line) and (_held_classes(line) or b.meta.get("check_shape") == sha)
+    return state == "fresh" and _run_passed(line) and (_held_shape(line) or b.meta.get("check_shape") == sha)
 
 
 def _check_alive(m):
@@ -8034,7 +8038,7 @@ def _rerunnable(m, main=None):
 
 def _check_hold(b, sha, main):
     """T-4286: why a lane waits on its check (running, red, cut off) at tip `sha`, else None: a check that never ran, or
-    one for an older tip, holds nothing, and a newer green run at the tip that held the repo-shape classes (_clean_run)
+    one for an older tip, holds nothing, and a newer green run at the tip with the repo-shape modules proven (_clean_run)
     clears a red, cut-off or dead check. One rule: the land leaves such a lane out and accept says the same."""
     m = b.meta
     st = m.get("check_state")
@@ -8063,7 +8067,7 @@ def _check_hold(b, sha, main):
             return (f"held: check red: {m.get('check_failed') or 'no failing class recorded'}; the checker's code has "
                     f"changed since it ran: sampo lane accept {b.id} starts it again")
         return (f"held: check red: {m.get('check_failed') or 'no failing class recorded'}; left out, no retry until the "
-                f"tip moves or a newer green run holds the repo-shape classes ({mine} in the lane)")
+                "tip moves or the repo-shape modules run green at a newer one")
     big = m.get("check_cut_timeout") or 1200  # T-4767: the hand run's way back is a larger limit than the one that cut it
     return (f"held: its check was cut off or ended without a result {times}: sampo lane accept {b.id} starts it again "
             f"(T-4404), or run sampo check --affected --timeout {big} --hold --evidence {b.id} in the lane, in the "
@@ -8083,9 +8087,9 @@ def _unchecked(b, sha, main):
     why = ("it has no affected run on record" if state == "none" else
            "its newest affected run is older than its last commit" if state == "stale" else
            "its newest affected run failed" if not _run_passed(line) else
-           "its newest affected run did not hold the repo-shape classes")
-    return (f"held: no passing affected check at its tip ({why}): run sampo check --affected --hold --evidence {b.id} "
-            f"in the lane, or sampo lane accept {b.id} --audit LENS HOW RESULT; it joins the land when its check is green")
+           "the repo-shape modules are not proven at its tip (its newest affected run did not run them)")
+    return (f"held: no passing affected check at its tip ({why}): run sampo lane accept {b.id} --audit LENS HOW RESULT "
+            f"(it runs the modules, then queues the lane); it joins the land when its check is green")
 
 
 def check_notes(briefs, main, ids=None):
@@ -8500,6 +8504,15 @@ def _accept_check_child(a):
             return 1  # refused at its tip: recorded on the lane, and no long check runs
         if verdict == "moved":
             return 0
+        cur = cli.need_brief(p, b.id)
+        if _lane_tip(main, cur) == tip and _clean_run(cur, tip, main):
+            # T-10628: the lane's own affected run passed at this tip and the modules just ran green at it (the run held
+            # no modules: the old four classes, or none): that is the whole of what the long check would prove
+            _set_check(p, b.id, f"check green on {tip[:9]}: its affected run passed at the tip, the repo-shape modules ran green",
+                       check_state="green", check_pid=None, check_ticks=None, check_failed=None, check_queued=None,
+                       accepted_at=round(time.time(), 1))
+            _queue(p, main, b.id)
+            return 0
     r, timed_out = None, False
     with _check_turn(p, lambda: _set_check(p, b.id, f"check queued: {lane_checks()} lane check(s) run at once in this "
                                                     "project (T-4491); it starts when one ends", check_queued="1"),
@@ -8803,7 +8816,7 @@ def _shape_run(path, wall=None, classes=None, priority=False, keep=None, failed=
     it did find stay red for the caller, its unfinished names stay unrun."""
     names = _shape_selectors(classes)
     while True:
-        cmd = "python3 plugin/tests/run.py " + " ".join(names or c.repo_shape_modules())
+        cmd = c.repo_shape_cmd(names)
         rid = c.new_run_id(cmd)
         code, out = c.run_command(path, cmd, wall or SHAPE_WALL_S, niced=True, run_id=rid, origin="land",
                                   priority=priority)
@@ -9034,13 +9047,13 @@ def accept(p, b, main, args):
         c.log_gate_refused(p, "accept:no-lane", task=b.id, where="accept", why=msg)
         raise c.PolicyError(msg)
     tip = _lane_tip(main, b)
-    clean = _clean_run(b, tip, main)  # T-4286: a passing run at its tip that held the repo-shape classes (see there)
+    clean = _clean_run(b, tip, main)  # T-4286: a passing run at its tip with the repo-shape modules proven (T-10628, see there)
     skip_check = bool(getattr(args, "no_check", False))
     if skip_check and not clean:  # refused before anything is recorded
-        msg = (f"{b.id} has no passing affected run at its tip that held the repo-shape classes "
-               f"({', '.join(c.repo_shape_classes())}): --no-check would queue it without them. Run "
-               f"`sampo check --affected --hold --evidence {b.id}` in the lane "
-               f"(or drop --no-check: accept starts that check)")
+        msg = (f"{b.id} has no passing affected run at its tip with the repo-shape modules proven "
+               f"({', '.join(c.repo_shape_modules())}): --no-check would queue it without them. Drop --no-check: accept runs "
+               f"the modules in seconds (closure reuse) and, with the lane's own affected run passing at its tip, queues it "
+               f"without the long check")
         c.log_gate_refused(p, "accept:no-check", task=b.id, where="accept", why=msg)
         raise c.PolicyError(msg)
     counted = _counted_lenses(b, path)  # T-5516: audits already on the brief for the lane's tree count, typed or not

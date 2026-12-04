@@ -968,7 +968,9 @@ BUILT_ON = re.compile(rf"^- {BUILT_ON_MARK} (T-\d+) \(unlanded lane\)", re.M)
 CONTRACT_MARK = "break none of it:\n"  # T-5595: the agent file's rules follow it; a file without it gives its body as the rules
 def repo_rules():
     """T-5595: the rules only a project with plugin/tests/run.py (Sampo's own repo) has: a brief carries them only there."""
-    return """- Bare `sampo` (or `fm`) from your worktree re-runs your lane's own plugin/bin (T-2843); if its stderr line doesn't name your worktree, use `python3 plugin/bin/sampo` for every sampo call (a bare one lints and writes the main install's files).
+    cheap = c.repo_shape_cmd(["test_left_out", "test_docs", *(n for n in c.repo_shape_classes() if n.startswith("test_run."))])
+    return f"""- Your cheap repo-shape run, once before your report, unpiped, in the foreground: `{cheap}`. Its last class is the sweep that reads the library's source as text, so `check --affected` cannot select it from an import: a new `run_command` caller that is neither an origin site nor listed there with its reason failed a train that way (T-10628).
+- Bare `sampo` (or `fm`) from your worktree re-runs your lane's own plugin/bin (T-2843); if its stderr line doesn't name your worktree, use `python3 plugin/bin/sampo` for every sampo call (a bare one lints and writes the main install's files).
 - Your test runs: `python3 plugin/tests/run.py test_x -k name`; a long one takes `--deadline S`: if a shell `timeout` ends it (SIGTERM, exit 143), the run prints `ended from outside`, names the classes it killed and the ones not run, rather than dying silent (T-4399).
 - Never run the heavy repo-shape modules (test_rename_aliases, test_rename_scan, test_fast_equiv, the whole of test_run) yourself (T-5511): `sampo lane accept` runs them once over a batch of lanes as its check's first stage and records a red one on the lane, naming the failing classes (T-4563, T-5380); the hold check runs the shape classes. The three cheap scans (about 40 s together on a loaded host) you run once, before your report (T-5817): live mode runs no accept check (T-5447), and a silent cut that `test_left_out` finds in 3 s stopped a train: unpiped, in the foreground, `python3 plugin/tests/run.py test_left_out test_docs` and `python3 plugin/tests/run.py test_run -k EnvClassified`. Red: fix it in your lane, or name it in your report.
 """
@@ -9391,7 +9393,7 @@ def _secretish(lane, rel):
     return out
 
 
-_RETURN_SHAPE = ("test_docs", "test_left_out", "test_run.EnvClassified")  # T-6103: the repo-shape classes a lane's merge with trunk must keep green (T-6158: the env-classified test run too, dot form: `::` is refused there)
+_RETURN_SHAPE = ("test_docs", "test_left_out", "test_run.EnvClassified", *c.REPO_SWEEP)  # T-6103: the repo-shape classes a lane's merge with trunk must keep green (T-6158: the env-classified test run too, dot form: `::` is refused there; T-10628: and the sweep that reads the library's source, from core's one list)
 _RETURN_SHAPE_WALL_S = 300  # T-6103: a precheck's cap on those runs; a cut is no verdict (the land's gate runs them)
 
 
@@ -10713,7 +10715,7 @@ def pm_shape_cmd(main):
         return os.environ["FM_POSTMERGE_SHAPE"]
     mods = c.repo_shape_modules()
     if mods and os.path.exists(os.path.join(main, "plugin", "tests", "run.py")):
-        return "python3 plugin/tests/run.py " + " ".join(mods)
+        return c.repo_shape_cmd(mods)
     return ""
 
 

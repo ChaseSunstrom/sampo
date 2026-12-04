@@ -3523,7 +3523,10 @@ def run_command(root, cmd, timeout=600, env=None, stdin=None, priority=False, ni
     origin (T-6006): who starts the command (land, verify, ship, probe): its tests/run.py meters its CPU under it, and
     the land alone takes a reuse of classes green at the same code from it (run.py's REUSING; the verify has its own
     SAMPO_CACHE_FULL, the ship's run stays full); None leaves the run a builder's. echo (T-4479): called with each output
-    line as it arrives, so a caller that waits (sampo check --hold) shows progress; the result is the same either way."""
+    line as it arrives, so a caller that waits (sampo check --hold) shows progress; the result is the same either way.
+    T-10628: a NEW caller must be an origin site (it passes origin=) or be listed with its reason in test_run.ClosureReuse
+    (its sweep of the library's callers); that class is in REPO_SHAPE, so the builder's cheap run, the affected set and
+    the accept stage run it, and a caller left out is red there instead of at the train."""
     stdin = subprocess.DEVNULL if stdin is None else stdin
     root, cmd, _ = normalize_verify(root, cmd)  # T-3411
     if root and os.path.isdir(root):
@@ -9497,9 +9500,15 @@ def new_run_id(cmd):
 # and what sampo lane accept runs first in the lane's check child (a red one refuses the lane): the map counts and line
 # lengths, the hooks' rules, the classified env switches, the left-out and renamed tests, the fast mirror's hashes. The
 # module.Class entries (dotted) are the classes a lane's own change breaks that no linked test names; the hold check
-# runs them (unless the shape run went green at the tip, then it runs without them).
+# runs them (unless the shape run went green at the tip, then it runs without them). T-10628: test_run.ClosureReuse reads
+# the library's source as text (its sweep of every run_command caller), so no import links a changed file to it: it is
+# here, and `sampo check --affected` adds it (cli.affected) for a change that may reach the library.
 REPO_SHAPE = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_run", "test_fast_equiv",
-              "test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified")
+              "test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified",
+              "test_run.ClosureReuse")
+
+
+REPO_SWEEP = ("test_run.ClosureReuse",)  # T-10628: the classes of REPO_SHAPE that read source as text: no import names them
 
 
 def repo_shape_modules():
@@ -9510,6 +9519,24 @@ def repo_shape_modules():
 def repo_shape_classes():
     """T-4563: the repo-shape classes (module.Class), in their order."""
     return tuple(n for n in REPO_SHAPE if "." in n)
+
+
+def repo_shape_cmd(names=None):
+    """T-10628: the one place the shape run's command is typed: tests/run.py over `names` (default: the modules)."""
+    return "python3 plugin/tests/run.py " + " ".join(names or repo_shape_modules())
+
+
+def repo_shape_criterion(root, criteria):
+    """T-10628: (text, verify) of the criterion `sampo task new` adds to an M or L plan, or None: a tree without
+    plugin/tests/run.py (not Sampo's own) has none, and one of `criteria` ((text, verify) pairs) that already runs
+    every shape class needs no second."""
+    if not os.path.isfile(os.path.join(root or "", "plugin", "tests", "run.py")):
+        return None
+    classes = repo_shape_classes()
+    for _, verify in criteria:
+        if verify and all(n in verify.replace("::", ".") for n in classes):
+            return None
+    return "the repo-shape classes stay green", repo_shape_cmd(classes)
 
 
 def run_record(root, cmd, run_id=None):

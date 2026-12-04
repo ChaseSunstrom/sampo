@@ -5608,6 +5608,10 @@ def task_new(p, args):
                     b.set_section(name, "")
             for text in args.ac or []:  # "criterion :: verify command" (T-0042)
                 b.add_ac(*c.split_verify(text))
+            if c.at_least(b.tier, "M") and args.ac:  # T-10628: the shape classes a lane's own change breaks are judged by the train
+                shape = c.repo_shape_criterion(p.root, [(a.text, c.verify_of(a.text)) for a in b.acceptance()])
+                if shape:
+                    b.add_ac(*shape)
             for text in args.step or []:
                 b.add_step(text)
             filled.extend(c.plan_autofill(p, b))  # T-5890: what a tool can settle itself is filled, not refused later
@@ -9720,6 +9724,13 @@ def _symbol_names(root, base, tree, pys):
     return smap.changed_symbols(root, base, tree, pys)
 
 
+def _may_reach_library(files):
+    """T-10628: whether a change to `files` may reach the library's source (the train's rule: train.shape_classes names no
+    narrower list for it than every module), so the sweep classes (core.REPO_SWEEP) belong in its affected run."""
+    from sampo import train
+    return train.shape_classes(sorted(files)) is None
+
+
 def affected(p, b=None, skipped=None, since=None, detail=None, only=None, hold=False, shape_green=False, lock=None,
              among=None, why=None, also=None, dependent=None):
     """(command, tests, changed files) for the tests linked (fm map) to files changed since the task started, with the
@@ -9855,10 +9866,22 @@ def affected(p, b=None, skipped=None, since=None, detail=None, only=None, hold=F
         cmds, tests = build([x for x in every if os.path.normpath(x) not in red])
     if skipped is not None:
         skipped.update(skip)
-    if hold and os.path.isfile(os.path.join(p.root, "plugin", "tests", "run.py")):  # T-4286: the four repo-shape classes
+    runner = os.path.isfile(os.path.join(p.root, "plugin", "tests", "run.py"))
+    if hold and runner:  # T-4286: the repo-shape classes
         if not (shape_green and cmds):  # T-4563: green at the tip already ran them (the shape modules hold them)
-            cmds = [*cmds, "python3 plugin/tests/run.py " + " ".join(c.repo_shape_classes())]
+            cmds = [*cmds, c.repo_shape_cmd(c.repo_shape_classes())]
         tests = sorted({*tests, "plugin/tests/run.py"})
+    elif runner and lock is None and dependent is None and not shape_green and changed \
+            and _may_reach_library(changed):
+        # T-10628: the sweep classes read the library's source as text, so no import, map link or run record names them
+        # for a changed file: the train judged the closure-reuse sweep (a run_command caller left out of its list) on a
+        # lane that passed every gate before it. A docs-only change (train.shape_classes) cannot reach them.
+        whole = {os.path.basename(x) for x in every if x not in ids}  # a module the run cache narrowed to classes is not whole
+        sweep = [n for n in c.REPO_SWEEP if n.split(".")[0] + ".py" not in whole
+                 and os.path.isfile(os.path.join(p.root, "plugin", "tests", n.split(".")[0] + ".py"))]  # a runner tree without that module (a probe tree) has no class to name
+        if sweep:
+            cmds = [*cmds, c.repo_shape_cmd(sweep)]
+            tests = sorted({*tests, *(f"plugin/tests/{n.split('.')[0]}.py" for n in sweep)})
     # T-4409: a template that changes directory (cd mods/x && its runner) runs in a subshell when another command
     # follows, so the next one starts at the project root; the last one, and one that stays put, are joined as before
     cmds = [f"({x})" if n < len(cmds) - 1 and _CHDIR.search(x) else x for n, x in enumerate(cmds)]
@@ -12951,9 +12974,8 @@ def _build_parser(only=None):
                                                        f"most {LOCK_MODULES}), run before its first edit (T-4648)")
     s.add_argument("--since", metavar="REF", help="--affected: the files changed since REF, not since the task started "
                                                   "(a merge-commit tip: the whole branch's files; T-4286)")
-    s.add_argument("--hold", action="store_true", help="--affected: always run the repo-shape classes (test_docs.PluginFiles, "
-                                                       "test_left_out.LeftOut, test_rename_aliases.RenameAliases, "
-                                                       "test_run.EnvClassified) too (T-4286)")
+    s.add_argument("--hold", action="store_true", help="--affected: always run the repo-shape classes ("
+                                                       + ", ".join(c.repo_shape_classes()) + ") too (T-4286, T-10628)")
     s.add_argument("--shape-green", action="store_true", help=argparse.SUPPRESS)  # T-4563: the child's shape run went green at this tip
     g = s.add_mutually_exclusive_group()
     g.add_argument("--step", type=int)
@@ -14310,8 +14332,8 @@ def _build_parser(only=None):
                    help="accept: one audit of the lane, three values: LENS HOW RESULT (its lens, how it was done, the result); "
                         "repeat the whole --audit LENS HOW RESULT per lens, never two values (T-3922, T-4391)")
     s.add_argument("--no-check", action="store_true", help="accept: don't start the lane's affected check; refused when the "
-                                                           "lane has no run at its tip that held the repo-shape classes "
-                                                           "(T-4286); a project runs at most SAMPO_LANE_CHECKS (default 2) lane "
+                                                           "lane has no passing run at its tip with the repo-shape modules "
+                                                           "proven (T-4286, T-10628); a project runs at most SAMPO_LANE_CHECKS (default 2) lane "
                                                            "checks at once, the rest wait as 'check queued' (T-4491)")
     s.add_argument("--bg", action="store_true", help="land: start it detached (log in the state's land.log) and return at "
                                                      "once, never waited on (T-3922)")

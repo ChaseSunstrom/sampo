@@ -28,7 +28,7 @@ from sampo import train
 HERE = os.path.dirname(os.path.abspath(__file__))
 FRESH = "2026-06-01T00:00:00Z"  # after OLD, the lane commit's date: a run at its tip
 STALE = "2025-12-01T00:00:00Z"  # before it
-CMD = "python3 plugin/tests/run.py test_docs.PluginFiles test_left_out.LeftOut test_rename_aliases.RenameAliases test_run.EnvClassified"
+CMD = c.repo_shape_cmd()  # a clean run's command: the repo-shape modules the train judges (T-10628: not the old four classes)
 ASKED_ROW = [["self", "read the diff", "no findings"]]
 
 
@@ -316,8 +316,8 @@ class NoCheck(AcceptCase):
         with self.assertRaises(c.PolicyError) as e:
             self.accept(tid, no_check=True)
         msg = str(e.exception)
-        self.assertIn("sampo check --affected --hold --evidence " + tid, msg)
-        for name in c.repo_shape_classes():
+        self.assertIn("Drop --no-check", msg)  # T-10628: accept runs the shape modules and queues without the long check
+        for name in c.repo_shape_modules():
             self.assertIn(name, msg)
         self.assertEqual(self.spawned, [])
         self.assertEqual(self.queued(), [])
@@ -408,7 +408,7 @@ class LiveLauncher(AcceptCase):
 
 
 class RepoShape(AcceptCase):
-    def test_the_started_check_holds_the_four_repo_shape_classes(self):  # repo_shape
+    def test_the_started_check_holds_the_repo_shape_classes(self):  # repo_shape
         tid = self.a_lane(1)
         self.accept(tid)
         argv = train._check_argv(self.brief(tid), None)
@@ -416,7 +416,8 @@ class RepoShape(AcceptCase):
         self.assertIn("--hold", argv)
         self.assertIn(f"--evidence", argv)
         self.assertEqual(c.repo_shape_classes(), ("test_docs.PluginFiles", "test_left_out.LeftOut",
-                                                  "test_rename_aliases.RenameAliases", "test_run.EnvClassified"))
+                                                  "test_rename_aliases.RenameAliases", "test_run.EnvClassified",
+                                                  "test_run.ClosureReuse"))  # T-10628: the sweep is the fifth
 
     def test_hold_adds_the_classes_to_an_affected_run_that_links_no_test(self):  # repo_shape
         os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
@@ -467,6 +468,10 @@ class RepoShape(AcceptCase):
 
     def test_a_template_that_changes_directory_and_comes_last_is_joined_as_before(self):  # T-4409
         self.a_template_in_its_own_folder()
+        cmd, _, _ = cli.affected(self.p, since="HEAD")
+        # T-10628: this tree has its own runner, so the library sweep follows a change that is not docs-only; with no
+        # runner (the project's own tree) nothing follows the template: no subshell
+        os.remove(os.path.join(self.repo, "plugin", "tests", "run.py"))
         cmd, _, _ = cli.affected(self.p, since="HEAD")
         self.assertTrue(cmd.endswith("cd sub && true sub/a.test.ts"), cmd)
         self.assertNotIn("(", cmd, "nothing follows it: no subshell")
@@ -690,7 +695,7 @@ class Review(AcceptCase):
         self.record_run(tid, FRESH, cmd="python3 plugin/tests/run.py test_x")
         with self.assertRaises(c.PolicyError) as e:
             self.accept(tid, no_check=True)
-        self.assertIn("sampo check --affected --hold --evidence " + tid, str(e.exception))
+        self.assertIn("Drop --no-check", str(e.exception))  # T-10628
 
     def test_the_builder_brief_leaves_the_accept_check_to_the_main_thread(self):  # no_check
         # T-4514: the builder no longer runs the wide check (it doubled a 30 to 50 minute run); accept starts it

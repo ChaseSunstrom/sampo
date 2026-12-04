@@ -3408,7 +3408,7 @@ class TrainHold(TrainCase):
 
 
 OLD = "2026-01-01T00:00:00"  # a lane quiet this long counts as finished (core.finished_lanes)
-CLEAN_CMD = "python3 plugin/tests/run.py " + " ".join(c.repo_shape_classes())  # a --hold run's command (train._held_classes)
+CLEAN_CMD = c.repo_shape_cmd()  # a clean run's command: the repo-shape modules the train judges (train._held_shape, T-10628)
 
 
 def _report(tid, what="Lane work"):

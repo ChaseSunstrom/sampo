@@ -22,7 +22,7 @@ from sampo import lanes
 from sampo import train
 
 OLD = "2026-01-01T00:00:00"  # a lane quiet this long counts as finished (core.finished_lanes)
-CLEAN_CMD = "python3 plugin/tests/run.py " + " ".join(c.repo_shape_classes())  # a --hold run's command (train._held_classes)
+CLEAN_CMD = c.repo_shape_cmd()  # a clean run's command: the repo-shape modules the train judges (train._held_shape, T-10628)
 
 
 def report(tid, what="Lane work"):
@@ -1336,7 +1336,7 @@ class UncheckedLane(LandCase):
         self.assertFalse(self.landed("a.txt"), r.stdout + r.stderr)
         self.assertRegex(r.stderr, rf"sampo lane land: {a}: held: no passing affected check at its tip")
         self.assertIn(f"sampo lane accept {a} --audit LENS HOW RESULT", r.stderr)  # accept refuses without an audit
-        self.assertIn(f"sampo check --affected --hold --evidence {a}", r.stderr)
+        self.assertIn("it runs the modules, then queues the lane", r.stderr)  # T-10628: accept runs the shape stage itself
         self.assertEqual(self.gate_runs(), 0, "a held lane costs no gate run")
 
     def test_unchecked_lane_whose_newest_run_names_only_its_own_modules_is_held(self):
@@ -1344,7 +1344,7 @@ class UncheckedLane(LandCase):
         self.run_at_tip(a, cmd="python3 plugin/tests/run.py test_one test_two")  # the builder's modules, no repo-shape classes
         r = self.land(check=False)
         self.assertFalse(self.landed("a.txt"), r.stdout + r.stderr)
-        self.assertIn("did not hold the repo-shape classes", r.stderr)
+        self.assertIn("the repo-shape modules are not proven at its tip", r.stderr)
 
     def test_unchecked_lane_with_a_failing_or_older_run_is_held_and_says_which(self):
         a, b = self.ready(1, "a.txt"), self.ready(2, "b.txt")

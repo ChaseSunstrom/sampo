@@ -207,8 +207,8 @@ class RedCheck(Restart):
         self.red(tid)
         out = self.accept(tid)
         self.assertEqual(len(self.spawned), 1, out)
-        self.assertIn("held: check red: test_docs.PluginFiles; left out, no retry until the tip moves or a newer green run "
-                      "holds the repo-shape classes", out)
+        self.assertIn("held: check red: test_docs.PluginFiles; left out, no retry until the tip moves or the repo-shape "
+                      "modules run green at a newer one", out)
         self.assertNotIn("again", out)
 
     def test_a_red_check_recorded_before_the_stamp_existed_is_started_again(self):  # red
