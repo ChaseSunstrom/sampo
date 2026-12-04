@@ -3173,6 +3173,9 @@ def scratch_sweep(found=None):
     for i, base in enumerate(bases):  # the lock file of a tree that is gone, its owner too
         if not _trusted(base):
             continue
+        # T-4945: a root's age is read before its folders go: removing one renews the root's mtime, which would keep
+        # an emptied fallback root young for the next sweep to find
+        aged = bool(i) and _aged(base, SCRATCH_YOUNG_S)
         with contextlib.suppress(OSError):
             for proj in os.listdir(base):
                 d = os.path.join(base, proj)
@@ -3186,11 +3189,18 @@ def scratch_sweep(found=None):
                 if i and not os.listdir(d):  # a private fallback root left empty goes, bottom up (rmdir: only when empty)
                     with contextlib.suppress(OSError):
                         os.rmdir(d)
-        if i:  # (not a young one: its maker may be about to make a project folder in it)
+        if aged:  # (not a young one: its maker may be about to make a project folder in it)
             with contextlib.suppress(OSError):
-                if time.time() - os.lstat(base).st_mtime > SCRATCH_YOUNG_S:
-                    os.rmdir(base)
+                os.rmdir(base)
     return gone
+
+
+def _aged(path, secs):
+    """T-4945: True when `path` was last changed more than `secs` ago (False when it can't be stat'ed)."""
+    try:
+        return time.time() - os.lstat(path).st_mtime > secs
+    except OSError:
+        return False
 
 
 def scratch_loss(tree):

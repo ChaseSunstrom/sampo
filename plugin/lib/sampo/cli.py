@@ -2002,6 +2002,14 @@ def task_finish(p, args):
             print(f"sampo: couldn't clear the closing marker ({e}); it lapses with this process", file=sys.stderr)
 
 
+def _close_length_warnings(fields):
+    """T-5539: a close's CHANGELOG over 80 words or LESSON over 50 is said on stderr as the close runs, never refused:
+    readme.close_findings counts them (the same limits sampo check's prose walls use)."""
+    from sampo import readme
+    text = "\n".join(f"{k}: {fields[v]}" for k, v in (("CHANGELOG", "changelog"), ("LESSON", "lesson")) if fields.get(v))
+    return [f["problem"] for f in readme.close_findings(text)]
+
+
 def _task_finish(p, args):
     """T-7017: a close that reruns its checks writes its close_cpu event however it ends. A refused close's reruns used
     CPU the sweep's CPU per hour must count too, so the event is logged in a finally, not on the success path only."""
@@ -2044,6 +2052,8 @@ def _task_finish_body(p, args):
     fields = slanes.close_fields(b.section(slanes.CLOSE_FIELDS))
     if getattr(args, "changelog", None):
         fields["changelog"] = args.changelog
+    for w in _close_length_warnings(fields):  # T-5539: said, never refused
+        print(f"! {w}", file=sys.stderr)
     dry = bool(getattr(args, "dry", False))  # T-4147: the same checks, a list out, nothing run or written
     cl_missing = bool(lane and not fields.get("changelog") and _keeps_changelog(p))  # T-4054: the land refuses it later
     early = []  # T-4147: each missing line is collected, not raised, and joins the one refusal's list
@@ -2315,7 +2325,9 @@ def _task_finish_body(p, args):
         print(f"{b.id}: captured {f.id} — catch it earlier: {c.fit(why, 80)}")
     # T-4015: no why-not-caught nudge on an S fix: only M/L need one, and they are refused without it
     if not rc and not getattr(args, "defer_changelog", False):  # T-3500: after the close's checks, so the audits they judged still cover the tree
-        _changelog_line(p, b, fields)  # T-5368: a land's close defers it to its commit, taken under the train lock
+        own = _changelog_line(p, b, fields)  # T-5368: a land's close defers it to its commit, taken under the train lock
+        if own and not args.commit:  # T-6539: without --commit, the line it wrote alone is committed alone
+            _commit_changelog_line(p, b)
     if args.commit and not rc:
         with _span(args, "commit"):
             _commit_task(p, need_brief(p, b.id), args.commit, stack=args.stack, check=args.stack_check, with_=args.with_)
@@ -2384,26 +2396,30 @@ def _keeps_changelog(p):
 def _changelog_line(p, b, fields):
     """T-3500: the CHANGELOG line the task's Close fields carry, under '## Unreleased' (its '### Everything else' when
     there is one), once: a CHANGELOG.md that has the task's own line (a bullet ending in (ID)) is left alone, as is a
-    project without the heading or a line lanes.close_line refuses (a URL, a link, another task's id)."""
+    project without the heading or a line lanes.close_line refuses (a URL, a link, another task's id). Returns True when
+    it wrote the line into a CHANGELOG.md that held no other edit (T-6539: then the line is committed alone)."""
     from sampo import lanes as slanes
     raw = fields.get("changelog") or ""
     if re.match(r"\s*none\b", raw, re.I):  # T-4075: 'none: <why>' means no line, as DOCS and Docs impact read it
-        return
+        return False
     line = slanes.close_line(raw, "changelog", b.id)[0] if raw else ""
     path = os.path.join(p.root, "CHANGELOG.md")
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
     except OSError:
-        return
+        return False
     if not line or re.search(rf"(?m)^- .*\({re.escape(b.id)}\)\.?$", text) or "## Unreleased\n" not in text:
-        return
+        return False
     try:  # T-5033: the CHANGELOG is in the repo: no /home/<name>, no private term
         line = c.redact_local(line)
     except c.PrivateTermsUnreadable:  # the task is done by now: say so and leave the line to a retry (--commit re-runs this)
         print(f"{b.id}: its CHANGELOG line was not written: {c.PRIVATE_UNREADABLE}. Fix the list, then run the close "
               f"again with --commit to add it", file=sys.stderr)
-        return
+        return False
+    # T-6539: the line is its own commit only when the file held no other edit before it was written
+    st = c._git(p.root, "--literal-pathspecs", "status", "--porcelain", "--", "CHANGELOG.md", timeout=30, proc=True)
+    clean = st.returncode == 0 and not st.stdout.strip()  # a status that failed reads as edited: no commit
     head = text.index("## Unreleased\n")
     end = text.find("\n## ", head)
     sub = text.find("### Everything else\n", head, end if end >= 0 else len(text))
@@ -2413,6 +2429,32 @@ def _changelog_line(p, b, fields):
     # T-4007: the task's own edit, so its --commit takes the file even when another lane's merge changed it too (else
     # _theirs left it out, uncommitted, and the next merge train's fast-forward was refused over it)
     c.log_event(p, "touched", task=b.id, data={"file": path, "tool": "close"})
+    if not clean:  # T-6539: the line stays uncommitted, and the close says why
+        print(f"{b.id}: its CHANGELOG line is written but not committed: CHANGELOG.md already had other edits "
+              f"(commit it with them)", file=sys.stderr)
+    return clean
+
+
+def _commit_changelog_line(p, b):
+    """T-6539: a close without --commit commits the CHANGELOG line it wrote, and only that: the file goes in by its path
+    alone (git commit -- CHANGELOG.md), so the task's own edits and anything else staged stay as they were. A line the
+    credential scan flags is left uncommitted, and the close says so."""
+    leaks = _dry_leaks(p.root, ["CHANGELOG.md"], ["CHANGELOG.md"])
+    if leaks is None or leaks == "skip" or leaks:  # unscanned (git add or the scan failed) is no commit either
+        print(f"{b.id}: its CHANGELOG line is written but not committed: the credential scan of CHANGELOG.md did not pass "
+              f"(commit it with --commit after fixing the line)", file=sys.stderr)
+        return
+    try:
+        with _trunk_turn(p):
+            r = c._git(p.root, "--literal-pathspecs", "commit", "-q", "-m", f"{b.id}: CHANGELOG line",
+                       "--trailer", f"{c.TRAILER}: {b.id}", "--", "CHANGELOG.md", timeout=120, proc=True)
+    except UsageError as e:  # a train holds the trunk: the close has landed, so say it instead of failing it
+        print(f"{b.id}: its CHANGELOG line is written but not committed: {e}", file=sys.stderr)
+        return
+    if r.returncode:
+        err = (r.stderr or r.stdout).strip().splitlines()
+        print(f"{b.id}: its CHANGELOG line is written but not committed: {err[-1] if err else 'git refused'}",
+              file=sys.stderr)
 
 
 RECEIPT_NS = "foreman-receipt"  # T-1547: the ssh-keygen -Y namespace a receipt signature is made in

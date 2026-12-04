@@ -312,3 +312,95 @@ class BoardClose(Base):
         self.assertEqual(cli._warning_kind("T-0956 was planned S, but its diff is M-sized (3 files, 90 lines): x"),
                          "tier drift")
         self.assertEqual(cli._warning_kind("debug scaffolding in added lines: a.py:3"), "debug scaffolding")
+
+
+class CommitChangelog(Base):  # T-6539: a close without --commit commits the CHANGELOG line it wrote, and only that
+    def git(self, *a):
+        return subprocess.run(["git", "-C", self.repo, *a], capture_output=True, text=True, check=True).stdout
+
+    def committed(self, rel, text):
+        self.write(rel, text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+
+    def finish(self, *extra):
+        return self.fm("task", "finish", "T-0001", "--audit", "self", "--run", "true", *extra)
+
+    def test_a_close_without_commit_commits_its_changelog_line_only(self):
+        self.committed("CHANGELOG.md", "# Log\n\n## Unreleased\n\n")
+        self.task()
+        self.write("x.py", "A = 2\n")  # the task's own work stays uncommitted
+        before = self.git("rev-parse", "HEAD")
+        self.finish("--changelog", "Parsers parse")
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertEqual(self.git("log", "-1", "--format=%s").strip(), "T-0001: CHANGELOG line")
+        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD").split(), ["CHANGELOG.md"])
+        self.assertIn("- Parsers parse (T-0001).", self.git("show", "HEAD:CHANGELOG.md"))
+        self.assertIn("x.py", self.git("status", "--porcelain"))
+        self.assertEqual(self.git("status", "--porcelain", "--", "CHANGELOG.md"), "")
+
+    def test_a_changelog_with_other_edits_gets_the_line_but_no_commit(self):
+        self.committed("CHANGELOG.md", "# Log\n\n## Unreleased\n\n")
+        self.task()
+        self.write("CHANGELOG.md", "# Log\n\n## Unreleased\n\nsomeone's draft\n\n")  # another edit, not this task's
+        before = self.git("rev-parse", "HEAD")
+        self.finish("--changelog", "Parsers parse")
+        with open(os.path.join(self.repo, "CHANGELOG.md"), encoding="utf-8") as f:
+            self.assertIn("- Parsers parse (T-0001).\n", f.read())
+        self.assertEqual(self.git("rev-parse", "HEAD"), before, "the other edit is not committed by the close")
+        self.assertIn("CHANGELOG.md", self.git("status", "--porcelain"))
+
+    def test_a_changelog_with_other_edits_says_why_it_was_not_committed(self):
+        self.committed("CHANGELOG.md", "# Log\n\n## Unreleased\n\n")
+        self.task()
+        self.write("CHANGELOG.md", "# Log\n\n## Unreleased\n\nsomeone's draft\n\n")
+        r = self.finish("--changelog", "Parsers parse")
+        self.assertIn("written but not committed: CHANGELOG.md already had other edits", r.stderr)
+
+    def commit_line(self, leaks=None, turn_error=None):
+        """Runs _commit_changelog_line in this process on a CHANGELOG.md that holds the task's line, uncommitted; returns
+        (HEAD moved, stderr)."""
+        import contextlib
+        import io
+        from unittest import mock
+        from sampo import cli
+        self.committed("CHANGELOG.md", "# Log\n\n## Unreleased\n\n")
+        self.task()
+        self.write("CHANGELOG.md", "# Log\n\n## Unreleased\n\n- Parsers parse (T-0001).\n")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        before = self.git("rev-parse", "HEAD")
+        err = io.StringIO()
+        patches = [mock.patch.object(cli, "_dry_leaks", return_value=leaks)] if leaks != "scan" else []
+        if turn_error:
+            patches.append(mock.patch.object(cli, "_trunk_turn", side_effect=cli.UsageError(turn_error)))
+        with contextlib.ExitStack() as st, contextlib.redirect_stderr(err):
+            for pt in patches:
+                st.enter_context(pt)
+            cli._commit_changelog_line(p, b)
+        return self.git("rev-parse", "HEAD") != before, err.getvalue()
+
+    def test_a_credential_in_the_line_is_not_committed_and_is_said(self):
+        moved, err = self.commit_line(leaks=["CHANGELOG.md: a token"])
+        self.assertFalse(moved)
+        self.assertIn("credential scan of CHANGELOG.md did not pass", err)
+
+    def test_a_scan_git_could_not_make_is_not_a_commit(self):
+        moved, err = self.commit_line(leaks=None)
+        self.assertFalse(moved)
+        self.assertIn("did not pass", err)
+
+    def test_a_skipped_scan_is_not_a_commit(self):
+        moved, err = self.commit_line(leaks="skip")
+        self.assertFalse(moved)
+        self.assertIn("did not pass", err)
+
+    def test_a_train_holding_the_trunk_leaves_the_line_uncommitted_and_the_close_says_so(self):
+        moved, err = self.commit_line(leaks=[], turn_error="a merge train holds the trunk")
+        self.assertFalse(moved)
+        self.assertIn("written but not committed: a merge train holds the trunk", err)
+
+    def test_a_clean_scan_commits_the_line(self):
+        moved, err = self.commit_line(leaks=[])
+        self.assertTrue(moved, err)
+        self.assertEqual(err, "")

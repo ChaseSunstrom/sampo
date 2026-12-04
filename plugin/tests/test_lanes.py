@@ -3480,6 +3480,27 @@ class BuilderGates(unittest.TestCase):
 class LoadGates(ForemanTestCase):
     """T-2797: on 2026-11-03 load hit 3.5 per core: gates hit their 600 s cap and failed for timing alone."""
 
+    def setUp(self):
+        super().setUp()
+        # T-3299: a caller's FOREMAN_LOAD_GATE (say, 0 for a fast local run) must not decide these tests' load gate;
+        # the caller's value comes back after each test
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("FOREMAN_LOAD_GATE", None)
+
+    def test_a_caller_with_the_load_gate_off_still_gets_the_load_gate_under_test(self):
+        # T-3299: `FOREMAN_LOAD_GATE=0 sampo task finish` runs these criteria: setUp drops the 0, so a loaded host refuses
+        # (run as `FOREMAN_LOAD_GATE=0 python3 plugin/tests/run.py test_lanes.LoadGates`, this is the case that was red)
+        self.assertNotIn("FOREMAN_LOAD_GATE", os.environ)
+        mk = lambda t: first(self.fm("task", "new", t, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                     "--step", "s", "--json").stdout)["id"]
+        self.fm("init")
+        a, b = mk("Out one"), mk("Held two")
+        self.fm("lane", "brief", a)
+        r = self.fm("lane", "brief", b, check=False, env={"FOREMAN_HOST": "load=13,cpus=8,mem_mb=8192"})
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_a_brief_waits_for_a_calmer_host_naming_the_load_and_the_lanes_out(self):
         mk = lambda t: first(self.fm("task", "new", t, "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
                                      "--step", "s", "--json").stdout)["id"]
@@ -6780,6 +6801,38 @@ class LaneRm(ForemanTestCase):
         self.assertIn("\\x1b", out, "the name is shown escaped")
         self.assertIn("that removing it would delete", out, "the refusal reads as a sentence, with its space")
         self.assertTrue(os.path.isfile(os.path.join(path, "build", "k\x1b[2J.key")), "the secret is kept")
+
+
+class DryLand(ForemanTestCase):  # T-6453: `lane land --dry` (any form) changes no task, branch or merge
+    def test_dry_land_leaves_tasks_and_branches_untouched(self):
+        self.fm("init")
+        tids = [first(self.fm("task", "new", f"Land work {i}", "--type", "FEATURE", "--tier", "S",
+                              "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"] for i in range(2)]
+        for tid in tids:
+            path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+            with open(os.path.join(path, f"{tid}.txt"), "w") as f:
+                f.write("work\n")
+            subprocess.run(["git", "-C", path, "add", f"{tid}.txt"], check=True)
+            subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", tid],
+                           check=True)
+            p = c.find_project(self.repo)
+            b = c.find_brief(p, tid)
+            b.meta["status"] = "done"
+            c.save_brief(p, b)
+
+        def state():
+            branches = subprocess.run(["git", "-C", self.repo, "for-each-ref", "--format=%(refname) %(objectname)",
+                                       "refs/heads"], capture_output=True, text=True).stdout
+            main = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+            briefs = {t: (c.find_brief(c.find_project(self.repo), t).meta.get("status"),
+                          c.find_brief(c.find_project(self.repo), t).meta.get("lane")) for t in tids}
+            return branches, main, briefs
+
+        before = state()
+        for argv in (["lane", "land", "--dry"], ["lane", "land", "--dry", "--json"]):
+            r = self.fm(*argv, check=False)
+            self.assertEqual(state(), before, f"{argv}: {r.stdout + r.stderr}")
+        self.assertIn("has no --dry", r.stdout + r.stderr)  # --dry on land is refused, nothing run as if it were not given
 
 
 class LaneRmDry(ForemanTestCase):  # T-6879: `lane rm ID --dry` previews the removal and acts on nothing

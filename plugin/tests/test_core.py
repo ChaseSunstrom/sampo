@@ -1779,6 +1779,73 @@ class RoundFirst(ForemanTestCase):  # T-2327 (user steer 2026-10-31, 2): no new 
         self.assertEqual(self.offered(), mine)  # gen 2's seed is filed: the round is done, the hold lapses
 
 
+class StampPrune(ForemanTestCase):
+    """T-4944: a stamp past TYPED_KEEP goes when the next stamp is written, with no switch ever typed."""
+
+    def test_an_over_age_stamp_is_removed_by_the_next_stamp_with_no_switch(self):
+        d = c.typed_dir()
+        os.makedirs(d, exist_ok=True)
+        old = {"at": time.time() - c.TYPED_KEEP - 60, "running": False, "session": "", "agent": "", "bg": False,
+               "task": "", "quiet": 900, "boot": c._boot()}
+        with open(os.path.join(d, "toolu_old"), "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        c.stamp_typed("toolu_new", running=False)
+        self.assertEqual(sorted(os.listdir(d)), ["toolu_new"])
+
+
+class PrivateRootSweep(ForemanTestCase):
+    """T-4945: a recorded private fallback root is read by the scratch sweep, and its empty project folders go with it."""
+
+    def test_an_empty_project_folder_and_its_old_fallback_root_are_swept(self):
+        root = os.path.join(self.tmp, c.SCRATCH_FALLBACK_PREFIX % os.getuid() + "fb")
+        proj = os.path.join(root, "proj")
+        os.makedirs(proj)
+        os.chmod(root, 0o700)
+        os.chmod(proj, 0o700)
+        old = time.time() - c.SCRATCH_YOUNG_S - 60
+        os.utime(root, (old, old))
+        c._scratch_register(root)
+        with mock.patch.object(c, "scratch_base", return_value=os.path.join(self.tmp, "named")):
+            c.scratch_sweep()
+        self.assertFalse(os.path.exists(proj), "the empty project folder of a fallback root goes")
+        self.assertFalse(os.path.exists(root), "the fallback root, empty and old, goes")
+
+
+class CloseFindings(ForemanTestCase):
+    """T-5539: task finish says a close's CHANGELOG over 80 words or LESSON over 50, and never refuses for it."""
+
+    def test_a_long_changelog_or_lesson_is_named_and_a_short_one_is_not(self):
+        from sampo import cli
+        words = lambda n: " ".join(["word"] * n)
+        msgs = cli._close_length_warnings({"changelog": words(81), "lesson": words(51)})
+        self.assertEqual(len(msgs), 2, msgs)
+        self.assertIn("CHANGELOG of 81 words", msgs[0])
+        self.assertIn("LESSON of 51 words", msgs[1])
+        self.assertEqual(cli._close_length_warnings({"changelog": words(80), "lesson": words(50)}), [])
+        self.assertEqual(cli._close_length_warnings({}), [])
+
+
+class RootThreading(ForemanTestCase):
+    """T-5940: stage and next_action hand their project folder (root) on to plan_gaps and waits_on_user, so a git read
+    of a check-only step is judged in that folder, never in the process's cwd."""
+
+    def test_a_root_given_to_stage_and_next_action_is_used_for_every_git_read(self):
+        from unittest import mock
+        args = ["task", "new", "Fill the plan", "--type", "FIX", "--tier", "M", "--raw", "fill the plan",
+                "--interpretation", AUTOFILL_INTERP, "--approach", AUTOFILL_AP + "Choice 3 (90%): one round.",
+                "--ac", "it works :: true", "--step", "Run `git status`. Undo: nothing changes (check-only step)"]
+        tid = json.loads(self.fm(*args, "--json").stdout)["id"]
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["doors"] = ["1"]  # what fm focus records for a local one-way step: the git read decides it
+        want = (c.stage(b, "full", root=self.repo), c.next_action(b, "full", root=self.repo),
+                c.plan_gaps(b, "full", root=self.repo), c.waits_on_user(b, set(), "full", self.repo))
+        with mock.patch.object(os, "getcwd", side_effect=FileNotFoundError("gone")):
+            got = (c.stage(b, "full", root=self.repo), c.next_action(b, "full", root=self.repo),
+                   c.plan_gaps(b, "full", root=self.repo), c.waits_on_user(b, set(), "full", self.repo))
+        self.assertEqual(got, want)
+
+
 if __name__ == "__main__":
     unittest.main()
 
