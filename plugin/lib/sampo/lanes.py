@@ -11665,6 +11665,7 @@ def pm_after_train(p, main):
 
 
 PM_STALE_S = 20 * 60  # T-5791: a pending record this old with no live runner is nobody's: it gets one
+PM_SUPERSEDE_S = 24 * 3600  # T-10750: a pending record this old under a later green whole-suite pass settles with no run
 PM_ENSURE_GAP_S = 5 * 60  # T-5791: and a runner that dies at once is not respawned at every tick of the land loop
 
 
@@ -12946,6 +12947,8 @@ def _pm_pass(p, main):
                 return
             continue
         todo = [s for s, r in recs.items() if r["state"] == "pending" or (r["state"] == "running" and _pm_dead(r))]
+        if todo and _pm_supersede(p, main, recs, todo):  # T-10750: stale records under a green whole-suite pass settle, no run
+            continue  # the records moved: todo is read again
         if todo and (waited := ship_yield(p, patience) or 0):  # T-4718: the suite runs wait while a ship runs
             patience -= waited
             continue  # the records, and what main holds, may have moved meanwhile
@@ -13255,6 +13258,50 @@ def _pm_cover(p, main, todo, newest, how=None, partial=False, narrowed=None):
             said = f"verified: the full suite is green on {newest[:9]}, which contains {s[:9]}"
         cli.mutate(p, r["task"], lambda x, s=s, said=said: (x.append_log(said), x.meta.update(lane_verified=s)),
                    "lane_verified", {"sha": s, **({"partial": True} if partial else {})})
+
+
+PM_ANCHOR_TRIES = 5  # T-10750: the newest candidates of each kind _pm_anchor checks
+
+
+def _pm_anchor(p, main, recs):
+    """T-10750: the sha of a whole-suite pass a stale record may be settled under, or "" when there is none: the newest green
+    record that is no partial or narrowed cover (the suite ran on its covered_by, else on itself) and the newest full-pass row
+    that is not a cached sweep; of the two the later (one ancestry test). It must be in HEAD's history and not reverted: a
+    git that cannot say means no anchor."""
+    cands = [r.get("covered_by") or s for s, r in reversed(list(recs.items()))
+             if r["state"] == "green" and not r.get("partial") and not r.get("narrowed")]
+    rows = [r["sha"] for r in reversed(pm_full_passes(p)) if r.get("sha") and not r.get("cached")]
+    found = []
+    for pool in (cands, rows):
+        for sha in pool[:PM_ANCHOR_TRIES]:  # bounded: each try is two git calls
+            if _pm_anc(main, sha, "HEAD") is True and _pm_reverted(main, sha) is False:
+                found.append(sha)
+                break
+    if len(found) == 2 and found[0] != found[1] and _pm_anc(main, found[0], found[1]) is True:
+        return found[1]
+    return found[0] if found else ""
+
+
+def _pm_supersede(p, main, recs, todo):
+    """T-10750: pending records older than PM_SUPERSEDE_S that a later green whole-suite pass on trunk contains settle green
+    with no run, newest first (2026-12-04: 804 pending, 771 older than a day; a 2026-11-22 merge got a 42 min suite at load 59).
+    The suite passed on a tree holding the merge: the evidence the HEAD cover accepts. _pm_cover does the one ancestry test
+    per record (a record the anchor does not contain, or git cannot place, stays as it is), skips a reverted merge as for any
+    cover, and logs to the task. A record with no anchor after it, and every fresh one, keeps the HEAD probe and its own
+    verify. Returns how many settled."""
+    cutoff = time.time() - PM_SUPERSEDE_S
+    stale = [s for s in reversed(todo) if _pm_age_ts(recs[s]) < cutoff]
+    if not stale:
+        return 0
+    anchor = _pm_anchor(p, main, recs)
+    if not anchor:
+        return 0
+    n = 0
+    for s in stale:
+        _pm_cover(p, main, [s], anchor, how="superseded: older than a day, under a later green full suite", narrowed=False)
+        r = _pm_rec(p, s)
+        n += bool(r and r["state"] != recs[s]["state"])
+    return n
 
 
 def recovery_after(p, b):

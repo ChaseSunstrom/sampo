@@ -1089,3 +1089,110 @@ class RequeuedHeadCover(PmCase):
         slanes.pm_run(self.p, self.repo)
         self.assertNotEqual(self.rec(r1)["state"], "green", "test_m.A is the requeued merge's own red, not trunk's")
         self.assertFalse(self.rec(r1).get("covered_by"), "no cover of the requeued merge by a HEAD red it owns")
+
+
+LONG_AGO = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 86400))  # a merge three days behind trunk
+
+
+class StaleSupersede(PmCase):
+    """T-10750: a pending record whose merge is more than a day old and sits under a later green whole-suite pass on trunk
+    settles with no run (2026-12-04: 804 pending, 771 older than a day; 42 min of suite on a 2026-11-22 merge). Newest
+    first, one ancestry test each, against one anchor; a record with no whole-suite anchor after it keeps its own verify."""
+
+    def setUp(self):
+        super().setUp()
+        # a red suite: a HEAD probe covers nothing, so a settled record is the supersede's own work (and a run shows in ran())
+        red = "echo 'FAIL: t (m.A.t)'; exit 1"
+        self.env(FM_POSTMERGE_CMD=f"echo full >> {self.mark}; {red}", FM_POSTMERGE_RERUN=f"echo rerun >> {self.mark}; {red}")
+        self.tid = self.task()
+        self.calls = []
+        patch = unittest.mock.patch.object(slanes, "pm_verify",
+                                           side_effect=lambda p, main, sha: self.calls.append(sha) or False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def merge(self, name, tid=None, old=True, **kv):
+        self.lane(name)
+        sha = super().merge(name, tid or self.tid)
+        slanes.pm_set(self.p, sha, **({"at": LONG_AGO} if old else {}), **kv)
+        return sha
+
+    def log(self):
+        return self.fm("task", "show", self.tid, "--full").stdout
+
+    def test_stale_records_under_a_later_green_record_settle_covered_by_it_with_no_run_and_no_verify(self):
+        s1, s2 = self.merge("s1.txt"), self.merge("s2.txt")
+        g = self.merge("g.txt", state="green")
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.calls, [], "no pm_verify")
+        self.assertEqual(self.ran(), [], "no suite run")
+        for s in (s1, s2):
+            self.assertEqual((self.rec(s)["state"], self.rec(s).get("covered_by")), ("green", g))
+            self.assertFalse(self.rec(s).get("partial") or self.rec(s).get("narrowed"))
+        self.assertRegex(self.log(), rf"superseded.*{g[:9]}")
+
+    def test_stale_record_with_no_whole_suite_anchor_after_it_is_left_to_its_own_verify(self):
+        s1 = self.merge("s1.txt")
+        self.merge("p.txt", state="green", partial=True)  # a partial cover is no whole-suite pass
+        self.merge("n.txt", state="green", narrowed=True)  # nor is a narrowed one
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.calls[:1], [s1], "its own verify, oldest first")
+        self.assertEqual(self.rec(s1)["state"], "pending")
+
+    def test_stale_record_with_no_record_after_it_goes_to_its_own_verify(self):
+        s1 = self.merge("s1.txt")
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.calls, [s1])
+
+    def test_a_record_under_a_day_old_is_never_superseded(self):
+        f1 = self.merge("f1.txt", old=False)
+        self.merge("g.txt", old=False, state="green")
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.calls, [f1])
+        self.assertEqual(self.rec(f1)["state"], "pending")
+
+    def test_a_stale_record_is_covered_and_a_fresh_one_after_the_anchor_is_not(self):
+        s1 = self.merge("s1.txt")
+        g = self.merge("g.txt", state="green")
+        f1 = self.merge("f1.txt", old=False)  # after the anchor: no ancestor of it
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(s1)["covered_by"], g)
+        self.assertEqual(self.calls, [f1])
+
+    def test_they_settle_newest_first_one_ancestry_test_each_against_one_anchor(self):
+        s1, s2, s3 = self.merge("s1.txt"), self.merge("s2.txt"), self.merge("s3.txt")
+        g = self.merge("g.txt", state="green")
+        seen = []
+        real = slanes._pm_anc
+        with unittest.mock.patch.object(slanes, "_pm_anc", side_effect=lambda m, a, b: seen.append((a, b)) or real(m, a, b)):
+            slanes.pm_run(self.p, self.repo)
+        self.assertEqual([a for a, b in seen if b == g], [s3, s2, s1], "newest first, once each, all against g")
+
+    def test_a_whole_suite_pass_row_is_an_anchor_but_a_cached_one_is_not(self):
+        s1 = self.merge("s1.txt")
+        f1 = self.merge("f1.txt", old=False)  # the pass ran on this tree, which holds s1
+        head = self.git("rev-parse", "HEAD")
+        slanes.pm_full_pass(self.p, self.repo, head, "cmd", cached=True)
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.calls[:1], [s1], "a cached sweep is not the whole suite")
+        self.calls.clear()
+        slanes.pm_full_pass(self.p, self.repo, head, "cmd")
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(s1)["state"], "green")
+        self.assertEqual(self.rec(s1)["covered_by"], head)
+        self.assertEqual(self.calls, [f1])
+
+    def test_a_reverted_anchor_is_no_anchor(self):
+        s1 = self.merge("s1.txt")
+        g = self.merge("g.txt", state="green")
+        self.git("revert", "--no-edit", "-m", "1", g)
+        slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(s1)["state"], "pending")
+        self.assertEqual(self.calls[:1], [s1])
+
+    def test_a_git_that_cannot_say_leaves_the_record_pending(self):
+        s1 = self.merge("s1.txt")
+        self.merge("g.txt", state="green")
+        with unittest.mock.patch.object(slanes, "_pm_anc", return_value=None):
+            slanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.rec(s1)["state"], "pending")
