@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The Board's fifteen panels can be reordered, resized (span 1-3, height 1-3), hidden and restyled per project or globally, from the page's Edit layout mode or `sampo board layout show|set|reset [--project]`, and the Claude Code pane and Sampo Code follow the order and hidden panels (T-3739).
 - Drive-skip gates trust a FOREMAN_DRIVE_TASK name only with a per-session run window the pilot records; a lane or the headless pilot can no longer run sampo ship; the compact hook redacts a secret in a command name (T-8319).
 - SECURITY: the state guard reads a relative script after a static cd from that folder, and asks after a dynamic cd, pushd or popd (T-8155).
 - Map: card ranking bullet is no second fmcallcards key (T-8287).
