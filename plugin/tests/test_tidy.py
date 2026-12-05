@@ -984,9 +984,7 @@ class FootprintCaps(Footprint):
     """T-5948: the caps. Each is a setting with a default (SAMPO_CAP_<NAME>); they run from `sampo tidy --apply` and from
     the land's idle time, never while a train holds its lock; the footprint's `frees` is what they take."""
 
-    for _n in [n for n in dir(Footprint) if n.startswith("test_")]:  # the report's own tests run in Footprint
-        locals()[_n] = None
-    del _n
+    locals().update({_n: None for _n in dir(Footprint) if _n.startswith("test_")})  # the report's own tests run in Footprint
 
     def gz(self, path):
         import gzip

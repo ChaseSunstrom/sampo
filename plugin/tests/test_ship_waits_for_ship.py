@@ -549,6 +549,20 @@ class Liveness(ForemanTestCase):
             self.assertTrue(c.same_process(me, 12345), "a live pid whose start time /proc hides is still the process")
             self.assertFalse(c.same_process(gone.pid, 12345), "a gone pid is no process, hidden or not")
 
+    def test_same_process_a_zombie_has_ended_with_or_without_its_ticks(self):
+        # 2026-12-04: a zombie answers kill(0) and proc_ticks reads 0 for it, so T-10299's fallback read it as running:
+        # a land waited out its whole ship wait on a ship that had ended (test_land_ship.Grant)
+        z = subprocess.Popen(["true"])
+        self.addCleanup(z.wait)
+
+        def zombie():
+            with open(f"/proc/{z.pid}/stat") as fh:
+                return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+        until(zombie, 30, "the child to end unreaped")
+        self.assertFalse(c.same_process(z.pid, 12345), "a zombie with ticks recorded is no running process")
+        self.assertFalse(c.same_process(z.pid), "a zombie with no ticks recorded is no running process")
+        self.assertTrue(c.same_process(os.getpid()), "a running process is still one")
+
     def test_a_verify_record_whose_pid_was_reused_is_dead_and_a_live_one_is_not(self):
         from sampo import lanes
         me = os.getpid()

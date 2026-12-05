@@ -1703,8 +1703,10 @@ class RankWords(Base):
         score = {cd["name"]: s for s, cd in callcards.rank(text, k=500)}
         self.assertLess(score["shout"], callcards.LEXICAL_FLOOR, "one shared word lifted a long request over the floor")
         self.assertGreaterEqual(callcards.rank("uppercase the readme", k=500)[0][0], callcards.LEXICAL_FLOOR)
-        # what a caller sees: the long request is a miss (filed), the short one picks the card; a brief names neither
-        self.assertEqual(callcards.pick(text)["status"], "no_card")
+        # what a caller sees: the long request does not pick the card, the short one does; a brief names neither. (Not
+        # "no_card" for the whole deck: the built-in cards are ranked too, and a new card shifts every word's weight, so
+        # T-6438's automations-draft lifted pick-function, whose examples name a billing retry bug, to 0.154 here)
+        self.assertNotIn("shout", [cd["name"] for cd in callcards.pick(text)["cards"]])
         self.assertEqual(callcards.pick("uppercase the readme")["cards"][0]["name"], "shout")
         self.assertEqual(callcards.brief_fits(text), [])
 
@@ -3090,6 +3092,7 @@ class Wrap(Base):
 class Exchange(Admit):
     """T-5644: sampo card export NAME --out DIR and sampo card import DIR move a card between machines: a manifest of
     the folder's digest and each file's sha256, then the admit gate (its own tests, jailed) before the store."""
+    locals().update({_n: None for _n in dir(Admit) if _n.startswith("test_")})  # T-3815: Admit's own tests run in Admit
 
     def export(self, name="count-words"):
         from sampo import cardauthor

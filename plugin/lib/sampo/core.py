@@ -3072,11 +3072,23 @@ def same_process(pid, ticks=0):
         now = proc_ticks(pid)
         if now:
             return now == ticks
-        # T-10299: 0 with the pid answering is a /proc that hides it (hidepid=2, another user's process) or a zombie: the
-        # start time can't be read, so the pid answering stands in. ponytail: a reused pid under hidepid reads as alive; a
-        # ps start-time fallback there would tell them apart.
-        return _alive(pid)
-    return _alive(pid)  # the one pid-only answer, for a marker that recorded no start time
+        # T-10299: 0 with the pid answering is a /proc that hides it (hidepid=2, another user's process): the start time
+        # can't be read, so the pid answering stands in. ponytail: a reused pid under hidepid reads as alive; a ps
+        # start-time fallback there would tell them apart. A zombie answers kill(0) too, but it has ended: only its
+        # parent's wait is missing (a land's own ship before its reap), so it is no running process (2026-12-04: a land
+        # waited out its whole ship wait on one; test_land_ship.Grant)
+        return _alive(pid) and not _zombie(pid)
+    return _alive(pid) and not _zombie(pid)  # the one pid-only answer, for a marker that recorded no start time
+
+
+def _zombie(pid):
+    """Whether /proc shows `pid` as a zombie (state Z: it exited, its parent has not reaped it). False when /proc can't
+    say (no /proc, hidepid): the caller's other reading stands."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError, ValueError, TypeError):
+        return False
 
 
 def scratch_leftovers():

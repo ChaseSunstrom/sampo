@@ -136,6 +136,7 @@ if __name__ == "__main__":
 class SensitiveCloseAsksAdversaryOnce(FinishCheapFirst):
     """T-4502: a close over a security-sensitive file names the adversary lens once: the group line and the
     security-sensitive line both asked it, so the refusal printed two adversary lines."""
+    locals().update({_n: None for _n in dir(FinishCheapFirst) if _n.startswith("test_")})  # T-3815: they run in the base
 
     def test_a_sensitive_close_asks_for_the_adversary_lens_once(self):
         tid = self.m_task(audits=())
