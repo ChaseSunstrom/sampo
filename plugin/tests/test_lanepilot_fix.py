@@ -2890,6 +2890,71 @@ class OneLockAcrossLenses(FixCase):  # T-6863: the judged lenses' ok audits are 
                          "each lens once: the busy take wrote nothing, so the retry does not repeat a lens")
 
 
+class OwnPyDriver(PilotCase):
+    """T-10732: pymerge.ensure writes merge.sampo-py.driver, and the lane's .gitattributes names it for plugin/lib and
+    plugin/tests .py files. Like the map driver (T-6178) it is exempt only at pymerge.command() exactly: another command for
+    it, the command plus a suffix, and any other defined driver still refuse."""
+
+    def lane_dir(self):
+        return c.find_brief(c.find_project(self.repo), self.tid).meta["lane"]
+
+    def cfg(self, key, value):
+        subprocess.run(["git", "-C", self.repo, "config", key, value], check=True)
+
+    def attrs(self, text):
+        with open(os.path.join(self.lane_dir(), ".gitattributes"), "w") as f:
+            f.write(text)
+
+    def problem(self):
+        lane = self.lane_dir()
+        return lanepilot._driver_problem(lane, lanepilot._scan(lane))
+
+    ATTRS = "plugin/lib/**/*.py merge=sampo-py\nplugin/tests/**/*.py merge=sampo-py\n"
+
+    def test_the_exact_sampo_py_command_is_not_refused(self):
+        from sampo import pymerge
+        self.cfg(f"merge.{pymerge.NAME}.driver", pymerge.command())
+        self.attrs(self.ATTRS)
+        self.assertEqual(self.problem(), "")
+
+    def test_the_sampo_py_and_the_sampo_map_commands_together_are_not_refused(self):
+        from sampo import mapmerge, pymerge
+        self.cfg(f"merge.{pymerge.NAME}.driver", pymerge.command())
+        self.cfg(f"merge.{mapmerge.NAME}.driver", mapmerge.command())
+        self.attrs(self.ATTRS + "MASTER.md merge=sampo-map\n")
+        self.assertEqual(self.problem(), "")
+
+    def test_another_command_for_sampo_py_is_refused(self):
+        from sampo import pymerge
+        self.cfg(f"merge.{pymerge.NAME}.driver", "python3 -I /nonexistent/evil.py %O %A %B %P %L")
+        self.attrs(self.ATTRS)
+        why = self.problem()
+        self.assertIsInstance(why, lanepilot.Tainted, why)
+        self.assertIn("merge=sampo-py", why)
+
+    def test_the_sampo_py_command_plus_a_suffix_is_refused(self):
+        from sampo import pymerge
+        self.cfg(f"merge.{pymerge.NAME}.driver", pymerge.command() + " ; touch /nonexistent/x")
+        self.attrs(self.ATTRS)
+        self.assertIsInstance(self.problem(), lanepilot.Tainted)
+
+    def test_a_second_sampo_py_value_that_differs_is_refused(self):
+        from sampo import pymerge
+        self.cfg(f"merge.{pymerge.NAME}.driver", pymerge.command())
+        subprocess.run(["git", "-C", self.repo, "config", "--add", f"merge.{pymerge.NAME}.driver", "cat"], check=True)
+        self.attrs(self.ATTRS)
+        self.assertIsInstance(self.problem(), lanepilot.Tainted)
+
+    def test_another_defined_driver_the_attributes_name_is_still_refused(self):
+        from sampo import pymerge
+        self.cfg(f"merge.{pymerge.NAME}.driver", pymerge.command())
+        self.cfg("merge.evil.driver", "cat")
+        self.attrs(self.ATTRS + "*.zzz merge=evil\n")
+        why = self.problem()
+        self.assertIsInstance(why, lanepilot.Tainted, why)
+        self.assertIn("merge=evil", why)
+
+
 class ResumeGates(ForemanTestCase):  # T-6370: lane resume --force checks its refusals before it stops the builder or removes the lane
     def setUp(self):
         super().setUp()

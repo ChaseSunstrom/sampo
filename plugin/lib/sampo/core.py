@@ -7120,7 +7120,7 @@ def refires(b):
 # train, the lane verbs, the hooks, the test runner, the bins) and the pilot and serve. Kept here, not imported: train
 # imports core. test_pipeline_queue pins that every train.PIPELINE_PATHS entry is matched.
 PIPELINE_TASK_PATHS = tuple("plugin/lib/sampo/" + f for f in (
-    "train.py", "lanes.py", "landlock.py", "lane_overlap.py", "lane_preview.py", "mapmerge.py", "bisecthunk.py",
+    "train.py", "lanes.py", "landlock.py", "lane_overlap.py", "lane_preview.py", "mapmerge.py", "pymerge.py", "bisecthunk.py",
     "recover.py", "reverify.py", "greenref.py", "pilotsig.py", "ahead.py", "release.py", "selfgate.py", "hooksmoke.py",
     "hooks.py", "lanepilot.py", "serve.py")) + ("plugin/hooks/", "plugin/tests/run.py", "plugin/bin/")
 _PIPELINE_TITLE = lazy(r"\b(?:pipeline|trains?|pilot|runner|serve|lane\s+(?:land|verify|brief|accept|merge))\b", re.I)

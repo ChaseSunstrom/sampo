@@ -1402,6 +1402,69 @@ class InsertionUnionLib(AffectedBase):
         self.assertNotIn("BOOM", self.read(self.LIB))
         self.assertEqual(self.git("ls-files", "-u"), "")
 
+    TABLE = "TABLE = {\n    'a': 1,\n}\n"
+
+    def driven(self):
+        """T-10732: the sampo-py driver wired as the repo does: .gitattributes committed, the driver in the shared config."""
+        from sampo import pymerge
+        self.commit(".gitattributes", "plugin/lib/**/*.py merge=sampo-py\nplugin/tests/**/*.py merge=sampo-py\n")
+        pymerge.ensure(self.repo)
+
+    def test_the_sampo_py_driver_unions_two_table_entries_and_the_train_records_the_union(self):
+        """T-10732: git runs the driver for the file both lanes changed and it unions the entries, so the merge is clean:
+        the train still names the union (the ledger), as it names one it made itself."""
+        self.driven()
+        self.based(self.LIB, self.TABLE)
+        a = self.lane(1, self.LIB, self.TABLE.replace("}\n", "    'b': 2,\n}\n"))
+        b = self.lane(2, self.LIB, self.TABLE.replace("}\n", "    'c': 3,\n}\n"))
+        r = self.train(a, b)
+        self.assertNotIn("left out", r.stdout)
+        for tid in (a, b):
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertEqual(self.read(self.LIB), "TABLE = {\n    'a': 1,\n    'b': 2,\n    'c': 3,\n}\n")
+        self.assertIn(f"merged {b} keeping both sides' added lines in {self.LIB}", r.stdout)
+        self.assertEqual(self.git("ls-files", "-u"), "")
+
+    def test_a_table_union_the_driver_made_is_proved_by_the_tests_its_file_reaches(self):
+        """T-10732: the clean merge of a driver union runs _union_proof on the lib file; a file only one lane changed does not."""
+        from sampo import core as c
+        self.driven()
+        self.based(self.LIB, self.TABLE)
+        self.based("plugin/lib/other.py", "X = 1\n")
+        tids = [self.lane(1, self.LIB, self.TABLE.replace("}\n", "    'b': 2,\n}\n")),
+                self.lane(2, self.LIB, self.TABLE.replace("}\n", "    'c': 3,\n}\n"))]
+        self.also(1, "plugin/lib/other.py", "X = 2\n")
+        p, wt = c.find_project(self.repo), os.path.join(self.tmp, "union-wt")
+        self.git("worktree", "add", "-q", "--detach", wt, "HEAD")
+        briefs = {b.id: b for b in c.load_briefs(p)}
+        seen, kept = [], {}
+        with mock.patch.object(train, "_union_proof", side_effect=lambda *a: seen.append(a[3]) or ""):
+            for n, tid in ((1, tids[0]), (2, tids[1])):
+                self.assertTrue(train._merge_in(wt, briefs[tid], self.git("rev-parse", f"foreman/lane{n}"), [], kept=kept, p=p))
+        self.assertEqual(seen, [[self.LIB]], "lane 2's driver union was proved; lane 1 (no union) and other.py were not")
+        self.assertEqual(kept, {tids[1] + train.UNION_KEY: [self.LIB]})
+
+    def test_a_table_union_the_driver_made_that_fails_its_tests_parks_the_lane(self):
+        self.driven()
+        self.based(self.LIB, self.TABLE)
+        a = self.lane(1, self.LIB, self.TABLE.replace("}\n", "    'b': 2,\n}\n"))
+        b = self.lane(2, self.LIB, self.TABLE.replace("}\n", "    'c': 'BOOM',\n}\n"))
+        r = self.train(a, b, check=False)
+        self.assertIn(f"left out {b}: the sampo-py merge driver kept both sides' added lines in {self.LIB}, and it fails "
+                      "the tests that file reaches", r.stdout)
+        self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertNotIn("BOOM", self.read(self.LIB))
+        self.assertEqual(self.git("ls-files", "-u"), "")
+
+    def test_a_clean_merge_the_ledger_does_not_name_is_no_driver_union(self):
+        """T-10732: one lane alone changes the file, so the driver (named, wired) writes no union and the ledger names none."""
+        self.driven()
+        self.based(self.LIB, self.TABLE)
+        a = self.lane(1, self.LIB, self.TABLE.replace("}\n", "    'b': 2,\n}\n"))
+        r = self.train(a)
+        self.assertTrue(self.meta(a)["lane_stop"].startswith("merged"), r.stdout)
+        self.assertNotIn("keeping both sides", r.stdout)
+
     def test_a_test_file_union_runs_no_affected_tests_of_its_own(self):
         """Only a union of a plugin/lib file is proved before the merge commit; the gate judges a test file's."""
         from sampo import core as c

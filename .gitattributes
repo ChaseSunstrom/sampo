@@ -5,3 +5,7 @@ CHANGELOG.md merge=union
 # key-aware driver in plugin/lib/sampo/mapmerge.py (sampo writes merge.sampo-map.driver into the repo's config)
 docs/map/*.md merge=sampo-map
 MASTER.md merge=sampo-map
+# T-10732: two lanes that each add an entry to one table, or a function at one place, in plugin/lib or plugin/tests keep both:
+# plugin/lib/sampo/pymerge.py (sampo writes merge.sampo-py.driver into the repo's config); a changed line stays a conflict
+plugin/lib/**/*.py merge=sampo-py
+plugin/tests/**/*.py merge=sampo-py

@@ -11397,8 +11397,9 @@ def merge(p, b, main, unverified=None):
         return old
     _, old = cli.mutate(p, b.id, based, "lane_merge_base", {"branch": branch, "base": pre_merge})
     os.makedirs(_pm_dir(p), exist_ok=True)
-    from sampo import mapmerge
+    from sampo import mapmerge, pymerge
     mapmerge.ensure(main)  # T-5472: the key-aware map driver .gitattributes names, before a train has written it
+    pymerge.ensure(main)  # T-10732: and the sampo-py one for plugin/lib and plugin/tests .py files
     with c.lock(_pm_dir(p)):  # T-3141: checked again right before git merge, and no record turns red between
         _pm_check(p, main, [b.id])  # T-9079: this lane's own red record is excused, not the trunk's
         if trial and c.git_head(main) != trial:  # T-6673: the trial ran on another trunk: its green is not this merge's

@@ -25,14 +25,13 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import textwrap
 import threading
 import time
 import types
 import typing
 
 from sampo import core as c
-from sampo import hooksmoke, killsafe
+from sampo import hooksmoke, killsafe, pymerge
 from sampo.lanes import CLOSE_MARK, CriterionRed, _git, _ref_ok, _verify, andon_dropped, andon_resolved, \
     clear_git_locks, cpu_env, git_lock_lines, pm_after_train, pm_record, pm_rerun_cmd, pm_wait, train_lock, \
     train_lock_closing, _pm_check
@@ -898,7 +897,6 @@ def _merge_msg(b):
         return f"Merge {b.id}: title withheld"
 
 
-_MARK_LINE = re.compile(rb"(?:<{7}|\|{7}|={7}|>{7})(?: |$)")  # a conflict marker line (after its newline is cut)
 UNION_KEY = "+union"  # T-5824, T-5937: kept[lane id + UNION_KEY] = the .py files the lane's merge resolved by keeping both insertions
 _LIB_PY = re.compile(r"plugin/lib/[^\0]+\.py")  # T-5937: a lib union is proved by the tests the file reaches
 _PY_FILE = re.compile(r"plugin/(?:lib|tests)/[^\0]+\.py")
@@ -1114,266 +1112,10 @@ def _proved(p, wt, before, files):
     return why
 
 
-def _bound(source, imports=True):
-    """The names the top-level statements of python `source` (text) bind, one entry per binding: a def, a class, an
-    assignment target (also annotated), an imported name (the `as` name, else the first dotted part; none when
-    `imports` is false). A statement under a top-level if, try, with, for or while binds the same names (T-5937 review),
-    never one inside a def or class body. None when it does not parse."""
-    tree = _parse(source)
-    return None if tree is None else _bound_stmts(tree.body, imports)
-
-
-def _parse(source):
-    """The parsed module of python `source` (text), or None when it does not parse."""
-    try:
-        return ast.parse(source)
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-
-
-def _overload(stmt):
-    """T-7832: a `@overload` stub: a def that binds its name on purpose more than once. Not a duplicate."""
-    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    return any((isinstance(d, ast.Name) and d.id == "overload") or (isinstance(d, ast.Attribute) and d.attr == "overload")
-               for d in stmt.decorator_list)
-
-
-def _accessor(stmt):
-    """T-7832: the key of a property accessor def (`@x.setter`, `@x.getter`, `@x.deleter`): "x.setter" and so on, else None.
-    Each accessor is counted under its own key, so a second `@x.setter` (which would replace the first) is a repeat."""
-    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return None
-    for d in stmt.decorator_list:
-        if isinstance(d, ast.Attribute) and d.attr in ("setter", "getter", "deleter") and isinstance(d.value, ast.Name):
-            return f"{d.value.id}.{d.attr}"
-    return None
-
-
-def _class_bound(source):
-    """T-7832: how often each class body (and each function body) binds each name: a Counter keyed (the scope's dotted
-    path, name), for every class and def at any depth. A method repeated in its class shadows the first one without a
-    word, and so does a def repeated in its function. None when `source` does not parse."""
-    tree = _parse(source)
-    return None if tree is None else _class_bound_tree(tree)
-
-
-def _class_bound_tree(tree):
-    """_class_bound for a parsed module. None when it is nested too deep to walk."""
-    got = collections.Counter()
-
-    def visit(node, scope):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                key = f"{scope}{child.name}" + ("" if isinstance(child, ast.ClassDef) else "()")
-                body = [s for s in child.body if not _overload(s)]
-                got.update((key, n) for n in _bound_stmts([s for s in body if _accessor(s) is None]))
-                got.update((key, _accessor(s)) for s in body if _accessor(s) is not None)
-                # T-8297: an `@overload` stub after its implementation shadows it, so it counts as a repeat (two)
-                plain = set()
-                for s in child.body:
-                    if _overload(s):
-                        if s.name in plain:
-                            got[(key, s.name)] += 2
-                    elif isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and _accessor(s) is None:
-                        plain.add(s.name)
-                visit(child, key + ".")
-            else:
-                visit(child, scope)
-    try:
-        visit(tree, "")
-    except RecursionError:  # an expression nested too deep for the walk: no count, so no union
-        return None
-    return got
-
-
-def _bound_stmts(body, imports=True):
-    """_bound for a parsed statement list (a module body or a class body)."""
-    got = []
-
-    def target(t):
-        if isinstance(t, ast.Name):
-            got.append(t.id)
-        elif isinstance(t, (ast.Tuple, ast.List)):
-            for e in t.elts:
-                target(e)
-        elif isinstance(t, ast.Starred):
-            target(t.value)
-    def walk(stmts):
-        for s in stmts:
-            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                got.append(s.name)
-            elif isinstance(s, ast.Assign):
-                for t in s.targets:
-                    target(t)
-            elif isinstance(s, ast.AnnAssign):
-                target(s.target)
-            elif imports and isinstance(s, (ast.Import, ast.ImportFrom)):
-                got.extend(a.asname or a.name.split(".")[0] for a in s.names if a.name != "*")
-            elif isinstance(s, (ast.If, ast.While)):  # T-5937 review: a block under a top-level if, try, with or for binds too
-                walk(s.body)
-                walk(s.orelse)
-            elif isinstance(s, (ast.For, ast.AsyncFor)):
-                target(s.target)
-                walk(s.body)
-                walk(s.orelse)
-            elif isinstance(s, (ast.With, ast.AsyncWith)):
-                for it in s.items:
-                    if it.optional_vars is not None:
-                        target(it.optional_vars)
-                walk(s.body)
-            elif isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
-                walk(s.body)
-                for h in s.handlers:
-                    if h.name:
-                        got.append(h.name)
-                    walk(h.body)
-                walk(s.orelse)
-                walk(s.finalbody)
-    walk(body)
-    return got
-
-
-def _defined(lines):
-    """T-5937: the names an inserted block (byte lines) defines outside imports: a def, a class, an assignment target.
-    Imports are left to the T-6014 rule (an import both sides add is kept once; `import a.b` beside `import a.c` both
-    bind `a` and are one package). Empty when the block is not utf-8."""
-    try:
-        text = b"".join(lines).decode("utf-8")
-    except UnicodeDecodeError:
-        return []
-    return _bound(textwrap.dedent(text), imports=False) or []
-
-
-def _indent(line):
-    """Width of a line's leading whitespace, a tab counting to the next multiple of 8."""
-    s = line.expandtabs()
-    return len(s) - len(s.lstrip())
-
-
-def _block(lines):
-    """(indent, names bound) of an inserted block (list of byte lines): the smallest indent of its non-blank lines (None
-    for a blank block) and the names its statements bind once it is dedented. None when it is not utf-8 or does not
-    parse on its own."""
-    try:
-        text = b"".join(lines).decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    rows = [x for x in text.splitlines() if x.strip()]
-    low = min((_indent(x) for x in rows), default=None)
-    names = _bound(textwrap.dedent(text)) if rows else []
-    return None if names is None else (low, names)
-
-
-def _top_imports(lines):
-    """{index: line without its newline} of the lines of `lines` (byte lines) that are one whole top-level one-line import
-    statement (`import x`, `from m import y`, no `;`), by the parse: an import-looking line in a string, an indented
-    import, a parenthesised or backslashed one are not. Empty when the lines are not utf-8 or do not parse on their own."""
-    try:
-        text = b"".join(lines).decode("utf-8")
-        body = ast.parse(text).body
-    except (UnicodeDecodeError, SyntaxError, ValueError):
-        return {}
-    rows = text.splitlines()
-    got = {}
-    for s in body:
-        if isinstance(s, (ast.Import, ast.ImportFrom)) and s.col_offset == 0 and s.lineno == s.end_lineno \
-                and s.lineno <= len(rows) and ";" not in rows[s.lineno - 1] and len(rows) == len(lines):
-            got[s.lineno - 1] = lines[s.lineno - 1].rstrip(b"\r\n")
-    return got
-
-
-def _without_repeated_imports(mine, other):
-    """T-6014: `other` (byte lines of one conflict hunk) less its top-level one-line imports that `mine` holds too, word for
-    word: two lanes that each add `import tempfile` beside a different import of their own are one import and a union, not
-    a shared name (T-5736, T-5859). A different import of the same name stays: the overlap check refuses it."""
-    have = set(_top_imports(mine).values())
-    if not have:
-        return other
-    drop = {i for i, ln in _top_imports(other).items() if ln in have}
-    return [ln for i, ln in enumerate(other) if i not in drop] if drop else other
-
-
-def _insertion_union(ours, base, theirs):
-    """T-5824: the three versions (bytes) of one file merged with `git merge-file --diff3`; a conflict hunk whose base part
-    is empty (both sides only added lines at that spot) becomes ours then theirs. The merged bytes, or None to leave the
-    merge as it was: a hunk that held a base line (a changed line is a disagreement), a clean run (git's own merge saw a
-    conflict this did not), a marker line already in an input, a merge-file that timed out, or a union that could change
-    what a line means or shadow a name: the two inserted blocks start at different indents (a method added to the last
-    class beside a class would join that class), or one starts deeper than the line before the hunk, or one does not
-    parse on its own, or both bind one name (a def, a class, an assignment target, an imported name; T-6014: an import
-    line both inserted word for word is kept once, not a shared name), or the result
-    does not parse, binds a top-level name more times than either side does, or (T-7832) binds a name a second time in
-    one class or function body (a method repeated in its class shadows the first without a word)."""
-    if any(_MARK_LINE.match(ln.rstrip(b"\r\n")) for t in (ours, base, theirs) for ln in t.splitlines()):
-        return None
-    try:
-        with tempfile.TemporaryDirectory(prefix="sampo-union-") as d:
-            paths = []
-            for n, t in (("ours", ours), ("base", base), ("theirs", theirs)):
-                paths.append(os.path.join(d, n))
-                with open(paths[-1], "wb") as fh:
-                    fh.write(t)
-            r = subprocess.run(["git", "merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", *paths],
-                               capture_output=True, timeout=60)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if r.returncode < 1 or r.returncode > 127:
-        return None
-    out, state, mine, old, other, hunks, added = [], 0, [], [], [], 0, []
-    for ln in r.stdout.splitlines(keepends=True):
-        bare = ln.rstrip(b"\r\n")
-        if state == 0 and bare.startswith(b"<<<<<<< "):
-            state, mine, old, other = 1, [], [], []
-        elif state == 1 and bare.startswith(b"||||||| "):
-            state = 2
-        elif state == 2 and bare == b"=======":
-            state = 3
-        elif state == 3 and bare.startswith(b">>>>>>> "):
-            if old:
-                return None  # a base line sits in this hunk: someone changed it
-            other = _without_repeated_imports(mine, other)
-            m1, m2 = _block(mine), _block(other)
-            if m1 is None or m2 is None or set(m1[1]) & set(m2[1]):
-                return None
-            added += _defined(mine) + _defined(other)  # T-5937: each name an inserted def, class or assignment binds
-            if m1[0] is not None and m2[0] is not None:
-                before = next((_indent(x.decode("utf-8", "replace")) for x in reversed(out) if x.strip()), None)
-                if m1[0] != m2[0] or (before is not None and m1[0] > before):
-                    return None
-            out += mine + other
-            state, hunks = 0, hunks + 1
-        elif state == 0:
-            out.append(ln)
-        elif state == 1:
-            mine.append(ln)
-        elif state == 2:
-            old.append(ln)
-        else:
-            other.append(ln)
-    if state or not hunks:
-        return None
-    merged = b"".join(out)
-    try:
-        tree = _parse(merged.decode("utf-8"))  # T-7832: one parse of the merged file serves both counts below
-        have = None if tree is None else _bound_stmts(tree.body)
-        a, z = (_bound(t.decode("utf-8")) for t in (ours, theirs))
-        inside = None if tree is None else _class_bound_tree(tree)
-    except UnicodeDecodeError:
-        return None
-    if have is None or a is None or z is None or inside is None:
-        return None
-    try:  # T-5937: a full compile, not the parse alone: `x = 1` then `global x` in one body parses but does not compile
-        compile(merged, "<union>", "exec", dont_inherit=True)
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    if any(have.count(n) > max(a.count(n), z.count(n)) for n in set(have)):
-        return None
-    if any(have.count(n) > 1 for n in added):  # T-5937: the union must not bind a name it inserted a second time
-        return None
-    if any(n.split(".")[0] in added for (_, n), k in inside.items() if k > 1):  # T-7832: nor a method already in its class
-        return None
-    return merged
+# T-10732: the union rules (T-5824, T-5937, T-7832) live in pymerge (the sampo-py merge driver uses them too); these names stay
+_insertion_union = pymerge.union
+_class_bound = pymerge._class_bound
+_without_repeated_imports = pymerge._without_repeated_imports
 
 
 def _union_files(wt, files):
@@ -1455,6 +1197,54 @@ def _lease_back(p, waiting, now, main, tip_of):
     return [i for i in waiting if i in now and not _lease_clashed(p, now[i], main, tip_of(now[i]), [])]
 
 
+def _driver_unions(wt, before, tip):
+    """T-10732: the .py files of plugin/lib and plugin/tests that the merge just committed in `wt` holds as the sampo-py merge
+    driver (pymerge) wrote them, sorted. Git runs the driver for every file both sides changed and a union leaves no
+    conflict, so the merge reads clean: the driver records each union's path and sha256 in a ledger in the git common dir,
+    and a file counts when its committed bytes are in it and differ from both `before` and `tip` (a file one side left
+    alone is that side's, never a union). Empty when the ledger is missing or unreadable."""
+    common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    seen = pymerge.recorded(common) if common else set()
+    if not seen:
+        return []
+    names = {f for f in _git(wt, "diff", "--name-only", "--no-renames", "-z", before, "HEAD").stdout.split("\0") if f}
+    names &= {f for f in _git(wt, "diff", "--name-only", "--no-renames", "-z", tip, "HEAD").stdout.split("\0") if f}
+    got = []
+    for f in sorted(names):
+        if not pymerge.in_scope(f) or not f.endswith(".py"):
+            continue
+        out = subprocess.run(["git", "-C", wt, "show", f"HEAD:{f}"], capture_output=True)
+        if not out.returncode and (f, hashlib.sha256(out.stdout).hexdigest()) in seen:
+            got.append(f)
+    return got
+
+
+def _driver_proved(p, wt, b, before, tip, log, kept):
+    """T-10732: after a merge that git made without a conflict (or with only an ANDON.md one) and committed in `wt`: when the
+    sampo-py driver unioned files in it (_driver_unions), the lib ones are proved as a conflict union is (_proved: the
+    tests that file reaches, red, a timeout or no test found parks the lane), and every one is recorded in
+    `kept[lane id + UNION_KEY]`. True to go on; False (the merge undone, the lane left out, logged) on a red proof."""
+    got = _driver_unions(wt, before, tip)
+    libs = [f for f in got if _LIB_PY.fullmatch(f)]
+    if not got:
+        return True
+    try:
+        why = _proved(p, wt, before, libs) if libs else ""
+        if why and (_git(wt, "reset", "-q", "--hard", before).returncode or _git(wt, "clean", "-fdq").returncode):
+            raise _Lost(wt)
+    except _Lost:
+        if not os.path.exists(os.path.join(wt, ".git")):
+            return False
+        raise
+    if why:
+        log.append((b.id, f"the sampo-py merge driver kept both sides' added lines in {c.joinmore(libs, 4)}, and it fails the "
+                          f"tests that file reaches: {why}"))
+        return False
+    if kept is not None:
+        kept[b.id + UNION_KEY] = got
+    return True
+
+
 def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None, admitted=None):
     """Merge `tip` into the scratch tree; a conflict is aborted and logged (id, files). The new head sha or None.
     T-4375: a conflict only in docs/map/*.md entries is resolved keeping both sides' lines, the files recorded in
@@ -1484,11 +1274,15 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None, admitted=None):
             return None
         if not _andon_off(wt, b, before, ident, log):  # T-6950: a lane's ANDON.md never lands
             return None
+        if not _driver_proved(p, wt, b, before, tip, log, kept):  # T-10732: a union the sampo-py driver made is tested
+            return None
         return _over_cap(wt, b, before, log, moved)
-    clashed = [f for f in _git(wt, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
+    clashed =[f for f in _git(wt, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if f]
     files = andon_resolved(wt, clashed)  # T-6950: ANDON.md takes trunk's side, whatever the lane did to it
     if clashed and not files and not _git(wt, *ident, "commit", "-q", "-m", msg).returncode:
         if not _andon_off(wt, b, before, ident, log):
+            return None
+        if not _driver_proved(p, wt, b, before, tip, log, kept):
             return None
         return _over_cap(wt, b, before, log, moved)
     doubled = unioned = None
@@ -1499,6 +1293,7 @@ def _merge_in(wt, b, tip, log, kept=None, moved=None, p=None, admitted=None):
         if doubled is None or unioned is None:
             doubled = unioned = None
     if unioned is not None and doubled is not None and not _git(wt, *ident, "commit", "-m", msg).returncode:
+        unioned = sorted(set(unioned) | set(_driver_unions(wt, before, tip)))  # T-10732: files the sampo-py driver unioned too
         libs = [f for f in unioned if _LIB_PY.fullmatch(f)]
         try:
             why = _proved(p, wt, before, libs) if libs else ""
@@ -3459,6 +3254,7 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         raise _none("nothing to merge: ", left)
     from sampo import mapmerge
     mapmerge.ensure(main)  # T-5472: the key-aware map driver .gitattributes names, in the config the tree shares
+    pymerge.ensure(main)  # T-10732: and the sampo-py driver for plugin/lib and plugin/tests .py files
     wt = c.scratch_tree("sampo-train-", main)  # outside the main checkout; git worktree add takes the empty dir (T-4735: in the scratch root)
     r = _git(main, "worktree", "add", "-q", "--detach", wt, base)
     if r.returncode:
@@ -5872,7 +5668,7 @@ def _restart_carry(p, ready=None, alone=()):
 # selection (release), the check gates the merge runs (selfgate, hooksmoke), the hot hooks and guard (hooks.py, the
 # hooks/ entries and hooks.json), the test runner (tests/run.py) and the bin entries.
 PIPELINE_PATHS = tuple("plugin/lib/sampo/" + f for f in (
-    "train.py", "lanes.py", "landlock.py", "lane_overlap.py", "lane_preview.py", "mapmerge.py", "bisecthunk.py",
+    "train.py", "lanes.py", "landlock.py", "lane_overlap.py", "lane_preview.py", "mapmerge.py", "pymerge.py", "bisecthunk.py",
     "recover.py", "reverify.py", "greenref.py", "pilotsig.py", "ahead.py", "release.py", "selfgate.py", "hooksmoke.py",
     "hooks.py")) + ("plugin/hooks/", "plugin/tests/run.py", "plugin/bin/")
 # cli.py (12k lines) and core.py (10k) are touched by most lanes: a whole-file match would make nearly every lane express.
