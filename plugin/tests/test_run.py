@@ -1300,6 +1300,7 @@ class ClosureReuse(unittest.TestCase):
         lib = os.path.join(os.path.dirname(run.HERE), "lib", "sampo")
         sites = {("train.py", "_run"): "land", ("train.py", "_shape_run"): "land",  # _run holds the gate's nested run1
                  ("train.py", "_base_red_once"): "probe", ("train.py", "_union_proof"): "probe", ("train.py", "_probe_once"): "probe",
+                 ("train.py", "_fresh_run"): "probe",  # T-10727: a waiting lane's own tests on the merged tree: a probe, run fresh
                  ("fastmerge.py", "_run"): "land",  # T-10590: the quick land's side-by-side runs reuse as the gate does
                  ("fastmerge.py", "_run_trunk"): "probe",  # but trunk's own side runs fresh: it finds what is red there
                  ("lanes.py", "pm_verify"): "verify", ("lanes.py", "_pm_green_at"): "verify",

@@ -3167,6 +3167,8 @@ class ExcuseSitesKnownRed(unittest.TestCase):
                                      "it stops the land and forgives nothing",
         ("train.py", "split"): "calls the shape split with own=own_tests",
         ("train.py", "_known_red"): "asks run.py which classes are red on trunk; _red_waiting removes the lane's own first",
+        ("train.py", "_fresh_run"): "T-10727: runs only the lane's own test modules (_fresh_modules: core.own_test_modules); "
+                                    "a red that is red on trunk too gives no verdict ('cut'), never a pass: the train still judges it",
         ("lanes.py", "merge"): "'based' here is a git base, not an excuse",
         ("lanes.py", "based"): "nested in merge: a git base, not an excuse",
         ("lanes.py", "_pm_semantic"): "T-5791: files an express FIX for repo-shape classes the merged lane passed alone "
@@ -3547,6 +3549,7 @@ class EveryPathToTrunkIsReviewed(unittest.TestCase):
         ("release.py", "_push"): "fast-forwards a release branch from trunk",
         ("train.py", "_probe_once"): "a scratch probe, nothing reaches a trunk",
         ("train.py", "_run.shape_split.split.alone"): "merges one lane into a scratch tree for its alone probe; nothing reaches a trunk",
+        ("train.py", "_fresh_run"): "T-10727: merges the waiting lane into a scratch tree of trunk's head to rerun its own tests; nothing reaches a trunk",
         ("update.py", "_apply"): "updates the installed plugin, not a lane",
     }
     GITMERGE = {"--ff-only", "--no-ff", "--no-commit", "--no-edit", "--squash"}

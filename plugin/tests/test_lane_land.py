@@ -3663,6 +3663,233 @@ class CloseGatesAtAccept(LandCase):
         self.assertEqual(self.audits(tid), ["intent"])
 
 
+class WaitingFresh(LandCase):
+    """T-10727: a lane that waits for a later train is read against the new trunk after each train, not at its turn: a
+    conflicting one is parked at once and its resolver starts while the next train runs, with no pilot tick."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.p = c.find_project(self.repo)
+
+    def waiting(self):
+        """x lands first (batch 1) and a, b wait: a adds the file x added, with other text, so a was clean against the
+        trunk at the land's start and conflicts with it once x has landed; b is clean."""
+        x = self.lane(1, "same.txt", "x\n", when=OLD)
+        a = self.lane(2, "same.txt", "a\n", when=OLD)
+        b = self.lane(3, "b.txt", when=OLD)
+        self.audited(x, a, b)
+        self.returned(x, "Lane one")
+        self.returned(a, "Lane two")
+        self.returned(b, "Lane three")
+        return x, a, b
+
+    def run_land(self, batch=1, resolve=True):
+        from sampo import pilotsig
+        seen, real_train = [], train.train
+
+        def trained(p, main, ids, *args, **kw):
+            seen.append(("train", list(ids)))
+            return real_train(p, main, ids, *args, **kw)
+        with mock.patch.object(train, "train", trained), \
+                mock.patch.object(pilotsig, "resolve", side_effect=lambda p, t: seen.append(("resolve", t)) or None), \
+                mock.patch.object(pilotsig, "tick", side_effect=lambda p: seen.append(("tick",)) or []), self.in_project():
+            got = train.land(self.p, self.repo, batch)
+        return got, seen
+
+    def test_a_waiting_lane_that_conflicts_with_the_new_trunk_is_parked_and_asked_before_the_next_train(self):
+        x, a, b = self.waiting()
+        got, seen = self.run_land()
+        self.assertEqual([t for t, _ in got["parked"]], [a], got)
+        self.assertNotIn(("train", [a]), seen, "a was never trained: it was parked when x landed")
+        self.assertLess(seen.index(("resolve", a)), seen.index(("train", [b])), "asked only after the next train began: " + str(seen))
+        self.assertNotIn(("tick",), seen[:seen.index(("train", [b]))], "no pilot tick before the next train")
+        self.assertTrue(self.brief(a).meta.get("lane_stop", "").startswith("conflict "), self.brief(a).meta)
+        self.assertEqual(self.brief(b).status, "done")
+
+    def test_the_users_pilot_switch_off_parks_the_lane_and_starts_no_resolver(self):
+        from sampo import pilotsig
+        x, a, b = self.waiting()
+        with mock.patch.dict(os.environ, {"SAMPO_LANE_PILOT": "off"}), mock.patch.object(train, "paused_stop", return_value=None), \
+                mock.patch.object(pilotsig, "claude_found", return_value=True), \
+                mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=1)) as popen:
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            seen, real_train = [], train.train
+
+            def trained(p, main, ids, *args, **kw):
+                seen.append(list(ids))
+                return real_train(p, main, ids, *args, **kw)
+            with mock.patch.object(train, "train", trained), self.in_project():
+                got = train.land(self.p, self.repo, 1)
+        self.assertEqual([t for t, _ in got["parked"]], [a], got)
+        self.assertNotIn([a], seen, "parked by the sweep, never trained")
+        self.assertEqual(popen.call_count, 0, "a resolver started with the pilot off")
+        self.assertTrue(self.brief(a).meta.get("lane_stop", "").startswith("conflict "), self.brief(a).meta)
+
+    def test_the_pilot_off_switch_of_drive_on_is_obeyed_too(self):
+        from sampo import pilotsig
+        x, a, b = self.waiting()
+        c.update_meta(self.p, pilot_off=True)
+        with mock.patch.dict(os.environ), mock.patch.object(train, "paused_stop", return_value=None), \
+                mock.patch.object(pilotsig, "enabled", return_value=True), \
+                mock.patch.object(pilotsig, "claude_found", return_value=True), \
+                mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=1)) as popen, self.in_project():
+            os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+            got = train.land(self.p, self.repo, 1)
+        self.assertEqual([t for t, _ in got["parked"]], [a], got)
+        self.assertEqual(popen.call_count, 0, "a resolver started with the pilot off")
+
+    # the sweep's own memo, prefilter and budget (lane_fresh, no git)
+    def sweep(self, cands, head, memo, hits=None, own=None, moved=None, budget=100.0, step=0.0):
+        from sampo import lane_fresh
+        reads, now = [], [0.0]
+
+        def refused(tip):
+            reads.append(tip)
+            now[0] += step
+            return (hits or {}).get(tip)
+        got = lane_fresh.sweep(cands, head, memo, refused, own_files=(lambda t, tip: (own or {}).get(t)),
+                               moved=(lambda a, b: (moved or {}).get((a, b))), budget=budget, clock=lambda: now[0])
+        return got, reads
+
+    def test_a_pair_read_once_is_not_read_again_while_its_tip_and_trunk_stand(self):
+        memo = {}
+        got, reads = self.sweep([("T-1", "t1"), ("T-2", "t2")], "h1", memo, hits={"t2": (["f.txt"], "")})
+        self.assertEqual([(i, f) for i, f, _ in got], [("T-2", ["f.txt"])])
+        self.assertEqual(reads, ["t1", "t2"])
+        got, reads = self.sweep([("T-1", "t1"), ("T-2", "t2")], "h1", memo, hits={"t2": (["f.txt"], "")})
+        self.assertEqual((got, reads), ([], []), "same tip, same head: memoized, a hit too (it is parked already)")
+        got, reads = self.sweep([("T-1", "t1x")], "h1", memo)
+        self.assertEqual(reads, ["t1x"], "a new tip is read")
+
+    def test_a_trunk_move_that_touches_none_of_the_lanes_files_is_no_new_read(self):
+        memo = {}
+        self.sweep([("T-1", "t1")], "h1", memo)
+        moved = {("h1", "h2"): {"other.txt"}, ("h2", "h3"): {"lane.txt"}}
+        got, reads = self.sweep([("T-1", "t1")], "h2", memo, own={"T-1": {"lane.txt"}}, moved=moved)
+        self.assertEqual(reads, [], "the prefilter: the files that moved are not the lane's")
+        got, reads = self.sweep([("T-1", "t1")], "h3", memo, own={"T-1": {"lane.txt"}}, moved=moved)
+        self.assertEqual(reads, ["t1"], "a file both changed is read again (from the head it was last known clean at)")
+
+    def test_a_prefilter_that_cannot_tell_reads_and_a_directory_file_pair_counts(self):
+        memo = {}
+        self.sweep([("T-1", "t1")], "h1", memo)
+        got, reads = self.sweep([("T-1", "t1")], "h2", memo, own={"T-1": {"lane.txt"}}, moved={})
+        self.assertEqual(reads, ["t1"], "the moved files unknown: read, not skipped")
+        memo = {}
+        self.sweep([("T-1", "t1")], "h1", memo)
+        got, reads = self.sweep([("T-1", "t1")], "h2", memo, own={"T-1": {"a/b.txt"}}, moved={("h1", "h2"): {"a"}})
+        self.assertEqual(reads, ["t1"], "trunk added the file a where the lane has a/b.txt: a directory-file clash")
+
+    def test_the_budget_stops_the_reads_and_the_rest_resume_at_the_next_sweep(self):
+        memo = {}
+        cands = [("T-1", "t1"), ("T-2", "t2"), ("T-3", "t3")]
+        got, reads = self.sweep(cands, "h1", memo, budget=100.0, step=50.0)
+        self.assertEqual(reads, ["t1", "t2"], "two reads fill the budget")
+        got, reads = self.sweep(cands, "h1", memo, budget=100.0, step=50.0)
+        self.assertEqual(reads, ["t3"], "the lane never read goes first, and only it is left")
+
+    def test_a_read_that_fails_leaves_the_lane_unparked_and_is_not_retried_at_that_pair(self):
+        from sampo import lane_fresh
+        memo, calls = {}, []
+
+        def boom(tip):
+            calls.append(tip)
+            raise subprocess.TimeoutExpired("git", 60)
+        for _ in range(2):
+            self.assertEqual(lane_fresh.sweep([("T-1", "t1")], "h1", memo, boom, budget=100.0), [])
+        self.assertEqual(calls, ["t1"], "stamped before the read: a hung merge-tree is not read each pass")
+
+    def test_fold_order_moves_a_lane_that_clashes_with_an_earlier_waiting_lane_behind_the_clean_ones(self):
+        from sampo import lane_fresh
+        calls = []
+
+        def fold(run, tip):
+            calls.append(tip)
+            return ("conflict", run) if tip == "tb" and "ta" in run else ("clean", run + tip)
+        tips = {"a": "ta", "b": "tb", "c": "tc"}
+        memo = {}
+        order, late = lane_fresh.fold_order(["a", "b", "c"], tips, "h", set(), fold, memo)
+        self.assertEqual((order, late), (["a", "c", "b"], ["b"]))
+        n = len(calls)
+        self.assertEqual(lane_fresh.fold_order(["a", "b", "c"], tips, "h", set(), fold, memo), (["a", "c", "b"], ["b"]))
+        self.assertEqual(len(calls), n, "memoized on the ids, the tips and the head")
+        order, late = lane_fresh.fold_order(["a", "b", "c"], tips, "h", {"b"}, fold, {})
+        self.assertEqual((order, late), (["a", "b", "c"], []), "a lane whose place is fixed keeps it")
+        order, late = lane_fresh.fold_order(["a", "b", "c"], tips, "h", set(), lambda r, t: ("error", r), {})
+        self.assertEqual((order, late), (["a", "b", "c"], []), "git could not say: the order stands")
+
+    def test_the_land_trains_the_fold_clean_lanes_together_and_the_one_that_clashes_after_them(self):
+        a = self.lane(1, "same.txt", "a\n", when=OLD)
+        b = self.lane(2, "same.txt", "b\n", when=OLD)
+        cc = self.lane(3, "c.txt", when=OLD)
+        self.audited(a, b, cc)
+        self.returned(a, "Lane one")
+        self.returned(b, "Lane two")
+        self.returned(cc, "Lane three")
+        got, seen = self.run_land(batch=2)
+        self.assertEqual([x for x in seen if x[0] == "train"][0], ("train", [a, cc]), seen)
+        self.assertEqual([t for t, _ in got["parked"]], [b], got)
+
+    # the rerun of a lane's own test modules on the merged tree
+    def test_a_lane_whose_own_tests_depend_on_a_changed_module_and_pass_stays_waiting(self):
+        x = self.lane(1, "x.txt", "x\n", when=OLD)
+        a = self.lane(2, "a.txt", when=OLD)
+        self.audited(x, a)
+        self.returned(x, "Lane one")
+        self.returned(a, "Lane two")
+        with mock.patch.object(train, "_fresh_modules", return_value=["test_a"]) as mods, \
+                mock.patch.object(train, "_fresh_run", return_value=("green", [])) as ran:
+            got, seen = self.run_land()
+        self.assertTrue(mods.called and ran.called, "the rerun was asked for")
+        self.assertEqual(got["parked"], [], got)
+        self.assertIn(("train", [a]), seen, "green leaves the lane waiting for its train")
+
+    def test_a_lane_whose_rerun_is_red_is_parked_with_the_failing_classes_and_no_resolver(self):
+        x = self.lane(1, "x.txt", "x\n", when=OLD)
+        a = self.lane(2, "a.txt", when=OLD)
+        b = self.lane(3, "b.txt", when=OLD)
+        self.audited(x, a, b)
+        self.returned(x, "Lane one")
+        self.returned(a, "Lane two")
+        self.returned(b, "Lane three")
+
+        def mods(p, main, br, tip, h0, h1):
+            return ["test_a"] if br.id == a else []
+        with mock.patch.object(train, "_fresh_modules", side_effect=mods), \
+                mock.patch.object(train, "_fresh_run", return_value=("red", ["test_a.A"])):
+            got, seen = self.run_land()
+        self.assertEqual([t for t, _ in got["parked"]], [a], got)
+        self.assertIn("test_a.A", dict(got["parked"])[a])
+        self.assertTrue(self.brief(a).meta.get("lane_stop", "").startswith("refused"), self.brief(a).meta)
+        self.assertNotIn(("resolve", a), seen, "a red rerun is no conflict: no resolver")
+        self.assertNotIn(("train", [a]), seen)
+        self.assertEqual(self.brief(b).status, "done")
+
+    def test_the_rerun_runs_the_red_classes_once_more_and_a_flaky_one_parks_nothing(self):
+        head = train._git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        b = mock.Mock(id="T-1", meta={})
+        for runs, want in (([(1, "red"), (0, "")], ("green", [])),
+                           ([(1, "red"), (1, "red")], ("red", ["test_a.A"])),
+                           ([(1, "red"), (124, "")], ("cut", [])),
+                           ([(124, "")], ("cut", []))):
+            with mock.patch.object(c, "run_command", side_effect=runs) as ran, \
+                    mock.patch.object(train, "pm_rerun_cmd", return_value="true"), \
+                    mock.patch.object(train, "_failed", return_value=["test_a.A"]), \
+                    mock.patch.object(train, "_known_red", return_value={}):
+                self.assertEqual(train._fresh_run(self.p, self.repo, b, head, head, ["test_a"], limit=30), want, runs)
+            self.assertEqual(ran.call_count, len(runs))
+        wt = train._git(self.repo, "worktree", "list", "--porcelain").stdout
+        self.assertNotIn("sampo-fresh-", wt, "the scratch tree is removed whatever the verdict")
+
+    def test_a_class_red_on_trunk_itself_is_no_verdict_on_the_lane(self):
+        head = train._git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        with mock.patch.object(c, "run_command", return_value=(1, "red")), mock.patch.object(train, "pm_rerun_cmd", return_value="true"), \
+                mock.patch.object(train, "_failed", return_value=["test_a.A"]), mock.patch.object(train, "_known_red", return_value={"test_a.A": 1}):
+            self.assertEqual(train._fresh_run(self.p, self.repo, mock.Mock(id="T-1", meta={}), head, head, ["test_a"]), ("cut", []))
+
+
 class KeepLandsAsFinished(LandCase):  # T-5436, T-5437: --keep, --first at its boundary, --then-train and --at
     """A land with --keep stays up as lanes finish: each one is landed with no new command, a pause stops it. The
     tests poll every 0.2 s (SAMPO_LAND_KEEP_POLL_S, tests only; the default is 30 s)."""

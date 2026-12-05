@@ -6530,6 +6530,75 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None):
         sort(now[t] for t in back)
         return bool(ready)
 
+    fresh, fresh_at, fresh_start = {}, {}, [""]  # T-10727: the sweep's memo; {lane: (tip, head) its own tests were judged at}; the land's first head
+
+    def park_fresh(t, why, sha):
+        """T-10727: lane `t`, waiting in the queue, is parked now (marked, said, its resolver asked when the reason is a
+        conflict: note_park, which the user's pilot switch silences), not at its train's turn."""
+        tested[t] = sha  # the park holds the tip it was judged at
+        parked.append((t, why))
+        if t in ready:
+            ready.remove(t)
+        note_park(parked[-1:], at=sha)
+
+    def fresh_rerun(head):
+        """T-10727: a waiting lane whose own test modules depend on a file the land changed since the lane's tests last
+        stood (the land's first head, then the head they were judged at) reruns those modules on trunk's head with the
+        lane merged in, before its train: green or no verdict leaves it waiting (the train's gates judge it); red parks it
+        with the failing classes named (a refusal: no conflict, no resolver). Bounded: FRESH_RERUNS lanes and
+        FRESH_RERUN_S seconds in all, per pass; a lane the bound did not reach is looked at in the next."""
+        end, n = time.monotonic() + FRESH_RERUN_S, 0
+        for t in list(ready):
+            if n >= FRESH_RERUNS or time.monotonic() >= end:
+                break
+            if t not in by:
+                continue
+            s = tip(by[t])
+            was = fresh_at.get(t)
+            if was == (s, head):
+                continue
+            since = was[1] if was and was[0] == s else fresh_start[0]
+            fresh_at[t] = (s, head)  # stamped before the work: a pair is judged once
+            if not since or since == head:
+                continue
+            mods = _fresh_modules(p, main, by[t], s, since, head)
+            if not mods:
+                continue
+            n += 1
+            verdict, classes = _fresh_run(p, main, by[t], s, head, mods, limit=max(30, int(end - time.monotonic())))
+            print(f"sampo lane land: {t}: its own tests ({c.joinmore(mods, 4)}) on the merged tree: {verdict}"
+                  + (f" ({c.joinmore(classes, 6)})" if classes else ""), file=sys.stderr, flush=True)
+            if verdict == "red" and classes:
+                park_fresh(t, f"its own tests fail on the merged tree: {c.joinmore(classes, 8)}", s)
+
+    def fresh_pass(rerun=True):
+        """T-10727: the waiting lanes against trunk's new head, after each train and at the land's end: each ready lane
+        is merge-tree checked (lane_fresh.sweep: no checkout, a pair once, a time budget); a conflicting one is parked at
+        once and its resolver starts while the next train runs. Held lanes get held_clash's read. Then the reruns of
+        the lanes' own tests (not at the end: no train follows). Never raises into the land."""
+        from sampo import lane_fresh
+        try:
+            head = c._git(main, "rev-parse", "HEAD", timeout=10).strip()
+            if not head:
+                return
+            sha = {t: tip(by[t]) for t in ready if t in by}
+            for t, files, why in lane_fresh.sweep(
+                    list(sha.items()), head, fresh,
+                    lambda s: _refused_clash(main, "HEAD", s, timeout=lane_fresh.READ_S),
+                    own_files=lambda t, s: lanes.lane_files(main, s, by[t].meta.get("base") or "HEAD"),
+                    moved=lambda a, z: _moved(main, a, z)):
+                park_fresh(t, lane_fresh.reasons(branch, files, why), sha[t])
+            if held:
+                now, end = {b.id: b for b in c.load_briefs(p)}, time.monotonic() + lane_fresh.SWEEP_BUDGET_S
+                for t in sorted(held):
+                    if t in now and time.monotonic() < end:
+                        held_clash(now[t], tip(now[t]))
+            if rerun and ready:
+                fresh_rerun(head)
+        except Exception as e:  # noqa: BLE001 — a sweep's own failure is said, never raised into the land
+            print(f"sampo lane land: the waiting lanes were not read against trunk: {type(e).__name__}: "
+                  f"{c.fit(c.plain(str(e)), 160)}", file=sys.stderr, flush=True)
+
     lease_wait = set()  # T-8969: lanes this land parked for a builder's lease (its change lands in a leased symbol)
 
     def lease_back():
@@ -6670,6 +6739,19 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None):
             cut = max(1, min(batch, next((i for i, t in enumerate(ready) if t not in alone), len(ready))))
         else:
             cut = batch
+        if cut < len(ready):  # T-10727: the waiting lanes folded onto one running tip in land order: a lane that clashes with an earlier one trains after it
+            try:
+                from sampo import lane_fresh
+                order, back_ = lane_fresh.fold_order(
+                    list(ready), {t: tip(by[t]) for t in ready}, c._git(main, "rev-parse", "HEAD", timeout=10).strip(),
+                    alone | judges | first_taken | then_block, lambda run, t_: _fold(main, run, t_), fresh)
+                if back_ and order != ready:
+                    ready[:] = order
+                    print(f"sampo lane land: {', '.join(back_)} clashes with a lane that trains before it (merge-tree): it "
+                          "trains after that lane, not beside it", file=sys.stderr, flush=True)
+            except Exception as e:  # noqa: BLE001 — the order is a convenience: the train's own split still judges the lanes
+                print(f"sampo lane land: the train order was not folded: {type(e).__name__}: {c.fit(c.plain(str(e)), 160)}",
+                      file=sys.stderr, flush=True)
         if then_block and ready[0] in then_block:  # T-5437: the then-lanes are one train, whatever --batch says
             cut = max(1, next((i for i, t in enumerate(ready) if t not in then_block), len(ready)))
         ids, ready = ready[:cut], ready[cut:]
@@ -6690,6 +6772,7 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None):
                       file=sys.stderr, flush=True)
         tested.update({i: tip(by[i]) for i in ids})  # train() reads the same heads as it starts
         head0 = c._git(main, "rev-parse", "HEAD", timeout=10).strip()  # T-3851: the skills this train adds
+        fresh_start[0] = fresh_start[0] or head0  # T-10727: the trunk the waiting lanes' own tests last stood on
         t_train = time.monotonic()
         closes0 = getattr(closer, "spent", 0.0)  # T-5935
         closer.hold(True)  # T-5368: the closes run on, only their commits wait for this train's lock
@@ -6740,6 +6823,7 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None):
         if not drained[0]:
             drain_left()
         look_red()
+        fresh_pass()  # T-10727: the lanes still waiting, read against the trunk this train made; a conflict is parked and asked now
         if got["merged"]:
             try:  # a note to the sessions never costs the land
                 announce_skills(main, head0, c._git(main, "rev-parse", "HEAD", timeout=10).strip())
@@ -6780,6 +6864,7 @@ def _land_trains(p, main, batch, owed, closer=None, then=(), at=None):
         drain_left()  # (a land that ended before any train: the leftovers close now)
         look_red(force=True)  # one last look: a class gone green since the land began closes its leftover too
     closer.join()  # T-5368: the land's last ship and its summary come after every close
+    fresh_pass(rerun=False)  # T-10727: the closes moved trunk too: the lanes left waiting are read once more, and a conflict is parked
     for tid, why in parked:  # T-5852: marked as each was parked (note_park); this pass writes only what that did not
         mark_park(tid, why)
     _pilot_parks(p, parked)  # T-5766: the marks are on the briefs; each parked conflict gets its headless resolver
@@ -7424,6 +7509,88 @@ def _known_red(main, classes):
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     return {k: v for k, v in got.items() if k in names} if isinstance(got, dict) else {}
+
+
+FRESH_RERUNS = 3  # T-10727: the lanes whose own tests one sweep reruns on the merged tree (each costs a scratch tree and a run)
+FRESH_RERUN_S = 300  # T-10727: the wall time of one such rerun; a run that outlasts it judges nothing (the train's gate decides)
+
+
+def _moved(main, h0, h1):
+    """T-10727: the paths that differ between trunk's commits h0 and h1 (--no-renames: a file moved away is listed by its
+    old path too), or None when git could not list them."""
+    try:
+        r = subprocess.run(["git", "-C", main, "diff", "--name-only", "--no-renames", "-z", h0, h1], capture_output=True,
+                           text=True, errors="surrogateescape", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if r.returncode else {f for f in r.stdout.split("\0") if f}
+
+
+def _fresh_modules(p, main, b, tip, h0, h1):
+    """T-10727: the test modules of lane `b`'s own (its diff's test files and the modules its criteria's verify commands
+    name: core.own_test_modules) that depend on a file trunk changed from h0 to h1 (cli.dependents, read from h1's tree):
+    what must run again on the merged tree before the lane's train. [] when none, or when any read fails (the train's gate
+    still judges the lane)."""
+    from sampo import cli, lane_fresh, lanes
+    try:
+        gone = _moved(main, h0, h1)
+        files = lanes.lane_files(main, tip, b.meta.get("base") or "HEAD")
+        if not gone or files is None:
+            return []
+        own = c.own_test_modules(files, _verify_of(b))
+        if not own:
+            return []
+        deps, _ = cli.dependents(main, gone, h1)
+        return lane_fresh.rerun_set(own, {os.path.basename(f)[:-3] for f in deps or () if f.endswith(".py")})
+    except Exception as e:  # noqa: BLE001 — a rerun that cannot be planned is no verdict on the lane
+        print(f"sampo lane land: {b.id}: its own tests were not matched to the trunk's changes: {type(e).__name__}: "
+              f"{c.fit(c.plain(str(e)), 160)}", file=sys.stderr, flush=True)
+        return []
+
+
+def _fresh_run(p, main, b, tip, head, modules, limit=FRESH_RERUN_S):
+    """T-10727: (verdict, classes): the lane's own test `modules` run on a scratch tree of trunk's `head` with the lane's
+    `tip` merged in (nothing in any lane or the main checkout). 'green'; 'red' with the failing classes that are not red on
+    trunk itself (a lane is parked for its own reds, never trunk's); 'cut' when no verdict came (the merge or the run could
+    not be made, the run outlasted `limit`, a red named no class): the lane stays waiting and the train's gates judge it."""
+    from sampo import cli
+    wt = c.scratch_tree("sampo-fresh-", main)
+    try:
+        if _git(main, "worktree", "add", "-q", "--detach", wt, head).returncode or _git(
+                wt, "-c", "user.name=sampo", "-c", "user.email=sampo@localhost", "merge", "--no-ff", "--no-edit",
+                tip).returncode:
+            return "cut", []
+        cmd = pm_rerun_cmd(wt, modules)
+        if not cmd:
+            return "cut", []
+        cwd, cmd, _ = c.normalize_verify(wt, cmd)
+        env, _ = cli._venv_env(wt, cpu_env(p), cmd)
+        if shutil.which("nice"):
+            cmd = "nice -n 10 bash -c " + shlex.quote(cmd)
+        code, out = c.run_command(cwd, cmd, limit, priority=True, env=env, origin="probe")
+        if code in (0, 5):
+            return "green", []
+        bad = set(_failed(out))
+        if code == 124 or not bad:
+            return "cut", []
+        bad -= set(_known_red(main, bad))
+        if not bad:
+            return "cut", []  # red on trunk too: not this lane's verdict
+        again = pm_rerun_cmd(wt, sorted(bad))  # a flaky class parks no lane: the red classes alone run once more, as the gate does
+        if again:
+            code2, out2 = c.run_command(cwd, "nice -n 10 bash -c " + shlex.quote(again) if shutil.which("nice") else again,
+                                        limit, priority=True, env=env, origin="probe")
+            if code2 in (0, 5):
+                return "green", []
+            if code2 == 124:
+                return "cut", []
+            bad &= set(_failed(out2)) or bad
+        return "red", sorted(bad)
+    finally:
+        _git(main, "worktree", "remove", "--force", wt)
+        shutil.rmtree(wt, ignore_errors=True)
+        c.scratch_release(wt)
+        _git(main, "worktree", "prune")
 
 
 def _red_waiting(p, main, ids):

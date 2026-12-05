@@ -221,6 +221,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmlandlock` (T-1607: a sampo smith worker's writes confined with Landlock… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmmacros` (T-3922, `sampo.macros`): `sampo do NAME` runs a routine from `plugin/macros/*.json` (1 to 3 verb steps… [→ files-lib-3](docs/map/files-lib-3.md)
 - `fmlane_overlap` (T-3285, `sampo/lane_overlap.py`): `scan()` gives `sampo lane list` one `OVERLAP A and B:` line per… [→ files-lib-2](docs/map/files-lib-2.md)
+- `fmlane_fresh` (T-10727, `sampo/lane_fresh.py`): the land reads each waiting lane against trunk after every train (`sweep`, merge-tree)… [→ files-lib-2](docs/map/files-lib-2.md)
 - `fmlanes` (`sampo lane`: git worktrees as lanes with their own active task; T-2368: `sampo lane stats` [--json] is… [→ files-lib-2](docs/map/files-lib-2.md)
 - `lane land` ship (T-4239: the land never waits for a ship: after a train it starts one detached niced… [→ files-lib-6](docs/map/files-lib-6.md)
 - `fmlane_preview` (`sampo lane list`: a trial merge of each open lane branch against main and each other names the… [→ files-lib-2](docs/map/files-lib-2.md)
