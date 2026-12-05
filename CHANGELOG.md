@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- With no lane live, the run pool now waits once for the scoped heads a lane gap held to come due again (PLAN_RETRY) and plans them, instead of ending the run on a 'planned again in N min' promise; FOREMAN_PLAN_RETRY sets the wait for tests (T-10009).
 - The builder brief lists the repo-shape classes already red on the trunk base, with sha and age, from the train's cache and with no run (T-10645).
 - Builder worktrees under the main checkout take a git merge and stay hidden from git status; a lane resume refuses before it stops the builder when a gate would refuse it (T-6653).
 - Unknown verbs and flags name their home (task --priority, bus --all, lane --status, concerns list); finished lanes read the parsed builder return; a review in progress holds its lane; a security lane needs an adversary audit before it lands (T-6807).
