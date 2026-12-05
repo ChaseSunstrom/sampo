@@ -9,6 +9,7 @@ fm run works the queue in fresh `claude -p` sessions, one task per session (driv
 FOREMAN_DRIVE_TASK), so a long queue never runs in one ever-growing context.
 """
 import bisect
+import contextlib
 import fcntl
 import functools
 import glob
@@ -20,6 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -291,8 +293,18 @@ def status_rows():
             except (OSError, subprocess.SubprocessError):
                 log = ""
             row["log"] = re.sub(r"https?://\S+", "<url>", c.redact(log)).splitlines()[-3:]  # never the session URL
+        row["blocking"] = _blocking(slug)  # T-10412: the run's newest request-to-start row, None when it wrote none
         rows.append(row)
     return rows
+
+
+def _blocking_text(b):
+    """T-10412: the request-to-start line for one unit's _blocking dict."""
+    def n(v):
+        return "?" if v is None else str(v)
+    top = f"{b['class']} ({b['n']}) at {b['class_t']}" if b["class"] else "none in the recent rows"
+    return (f"request-to-start {b['t']}: runnable {n(b['runnable'])}, free {n(b['free'])}, live {n(b['live'])}; "
+            f"top blocking class: {top}")
 
 
 def status_lines():
@@ -300,6 +312,8 @@ def status_lines():
     for r in status_rows():
         work = "" if r["queue"] is None else (f" · active {r['active']}" if r["active"] else " · idle") + f" · queue {r['queue']}"
         lines.append(f"{r['project']}: {r['state']} · {r['root'] or '?'}{work}")
+        if r.get("blocking"):
+            lines.append(f"  {_blocking_text(r['blocking'])}")
         if r["state"] != "active" and r["serve_mode"]:
             lines.append(f"  {r['project']} is still full autonomy with drive on: fm serve stop restores them")
         lines += [f"  {line}" for line in r["log"]]
@@ -1906,10 +1920,12 @@ def _plan_backlog(p, every, avoid, planned, skip, gapped, note, ask=None, scoped
 def phase_summary(phases, idle_s=None, slot_s=None):
     """T-6434: the run's bottleneck line: the lane-minutes each phase took over the lanes it ran (wait for a slot, plan,
     build, review, land), the slowest one (the time sink to fix first) and the share of slot time no lane held. '' when no
-    lane ran."""
+    lane ran, or no phase took time (T-10412)."""
     if not phases:
         return ""
     tot = {k: sum(float(v.get(k) or 0.0) for v in phases.values()) for k in PHASES}
+    if not any(round(v / 60, 1) for v in tot.values()):  # T-10412: no phase took a tenth of a minute: no 'slowest: plan 0.0' line
+        return ""
     top = max(PHASES, key=lambda k: tot[k])
     line = (f"phases over {len(phases)} lane(s), lane-minutes: " + ", ".join(f"{k} {tot[k] / 60:.1f}" for k in PHASES)
             + f"; slowest: {top} {tot[top] / 60:.1f}")
@@ -1918,20 +1934,157 @@ def phase_summary(phases, idle_s=None, slot_s=None):
     return line
 
 
-def _held_back(p, skip, running, head=None, unlanded=()):
+class _Stamped:
+    """T-10412: a text stream that puts a UTC stamp (core.now) at the start of every line written through it, so each line
+    fm run prints says when. Stateless about content: a line written in pieces is stamped once, at its first piece, and
+    nothing is buffered, so an exec or a crash loses no text. Every other attribute is the wrapped stream's."""
+
+    def __init__(self, raw):
+        self._raw, self._bol, self._lock = raw, True, threading.Lock()  # the watcher threads print too
+
+    def write(self, s):
+        if not isinstance(s, str) or not s:
+            return self._raw.write(s)
+        with self._lock:
+            out = []
+            for i, part in enumerate(s.split("\n")):
+                if i:
+                    out.append("\n")
+                    self._bol = True
+                if part:
+                    if self._bol:
+                        out.append(c.now() + " ")
+                    out.append(part)
+                    self._bol = False
+            self._raw.write("".join(out))
+        return len(s)
+
+    def __getattr__(self, name):
+        return getattr(self._raw, name)
+
+
+@contextlib.contextmanager
+def _stamped(args):
+    """T-10412: stdout and stderr stamped for the run's span, wrapped once (a nested call, or the image a re-exec starts,
+    sees its own stream: a wrapper is never carried or stacked) and restored by the call that wrapped them. A --service
+    install or an --all-projects parent prints a report, not run lines (each project's child run stamps its own). A string
+    exit is said here, stamped, as the interpreter would say it after the stream is restored."""
+    if getattr(args, "service", None) or getattr(args, "all_projects", False) or isinstance(sys.stdout, _Stamped):
+        yield
+        return
+    saved = sys.stdout, sys.stderr
+    mine = sys.stdout, sys.stderr = _Stamped(saved[0]), _Stamped(saved[1])
+    try:
+        yield
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr, flush=True)
+            raise SystemExit(1) from None
+        raise
+    finally:
+        if sys.stdout is mine[0]:
+            sys.stdout = saved[0]
+        if sys.stderr is mine[1]:
+            sys.stderr = saved[1]
+
+
+METRIC_EVERY_S = 60.0  # T-10412: the request-to-start row is written at most this often
+METRIC_MAX = 512_000  # bytes; the metric file rotates to .1 past this (about 3 days of rows)
+METRIC_TAIL = 65_536  # bytes of the file's end that fm serve status reads
+
+
+def _metric_path(log):
+    """T-10412: the per-minute row file beside a run log (run-<slug>.log -> run-<slug>.jsonl)."""
+    return os.path.splitext(log)[0] + ".jsonl"
+
+
+class _MetricLog:
+    """T-10412: the request-to-start rows of one run: {t, runnable, free, live, held: {class: n}}, one per METRIC_EVERY_S
+    at most (monotonic time, so a clock step never floods or silences it). runnable is None when the tick did not look at
+    the queue (no free slot to fill); held is {} unless the tick's held-back pass ran. A write that fails is dropped: a
+    metric never stops a run."""
+
+    def __init__(self, path, clock=time.monotonic):
+        self.path, self.clock, self.last = path, clock, None
+
+    def row(self, runnable, free, live, held):
+        now = self.clock()
+        if self.last is not None and now - self.last < METRIC_EVERY_S:
+            return False
+        self.last = now
+        try:
+            if os.path.exists(self.path) and os.path.getsize(self.path) > METRIC_MAX:
+                os.replace(self.path, self.path + ".1")
+            c.append_line(self.path, json.dumps({"t": c.now(), "runnable": runnable, "free": free, "live": live,
+                                                  "held": held}, separators=(",", ":")))
+        except (OSError, ValueError, TypeError):
+            return False
+        return True
+
+
+def _at_once_line(ids, last):
+    """T-10412: (the 'running N at once' line or None, the key to pass next time): the line is said when the running set
+    changes, not at every tick of an unchanged pool."""
+    key = list(ids)
+    if not key or key == last:
+        return None, key
+    return f"running {len(key)} at once: {', '.join(key)}", key
+
+
+def _blocking(slug):
+    """T-10412: the newest request-to-start row of slug's run (the tail of its metric file) as the status line reads it, with
+    the top blocking class of the newest row that has a tally (a tick with no free slot has none): None when the run wrote
+    no row. Unreadable or torn lines are skipped; only the file's last METRIC_TAIL bytes are read."""
+    path = _metric_path(os.path.join(c.state_dir(), "logs", f"run-{slug}.log"))
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - METRIC_TAIL))
+            raw = f.read()
+    except OSError:
+        return None
+
+    def num(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+    newest = tally = None
+    for line in reversed(raw.decode("utf-8", "replace").splitlines()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+            continue
+        newest = newest or row
+        held = row.get("held")
+        if isinstance(held, dict) and any(num(v) for v in held.values()):
+            tally = row
+            break
+    if newest is None:
+        return None
+    top, n = None, 0
+    if tally:
+        top, n = max(((str(k), num(v)) for k, v in tally["held"].items() if num(v)), key=lambda kv: (kv[1], kv[0]))
+        top = re.sub(r"[^\x20-\x7e]", "?", top)[:80]
+    return {"t": re.sub(r"[^\x20-\x7e]", "?", newest["t"])[:30], "runnable": num(newest.get("runnable")),
+            "free": num(newest.get("free")), "live": num(newest.get("live")),
+            "class": top, "n": n, "class_t": re.sub(r"[^\x20-\x7e]", "?", tally["t"])[:30] if tally else None}
+
+
+def _held_back(p, skip, running, head=None, unlanded=(), out=None):
     """T-6487: why the queue fills no free slot, as one tally line ("" for an empty queue): each queued task counted
     once, under the first reason _batch would refuse it, so an idle pool says what to fix (plan, scope, land, wait).
     T-7702: `head` is the pool's head (None: none): a task on the files it keeps behind a running lane waits behind it.
     T-8029: `unlanded` is the pool's kept lanes (ids): a task that depends on one waits for its land, not for its deps.
     T-8108: the fill's own pass (_batch, past=True) gives the reason for the checks after the plan gap, so the tally never
-    counts a slot _batch would fill as held."""
+    counts a slot _batch would fill as held.
+    T-10412: `out` (a dict) takes the tally itself, {"tally": {class: n}, "runnable": n}: runnable counts the tasks no gate
+    holds (they wait on files or a lane, not on a plan, a scope, a dependency or you), for the per-minute row."""
     briefs = c.load_briefs(p)
     by_id, meta = {b.id: b for b in briefs}, c.read_meta(p)
     pending, autonomy = c.pending_tasks(meta), c.effective_autonomy(p, meta)
     run_ids, kept = {b.id for b in running}, set(unlanded)
     trace = {}
     _batch(p, head, skip, len(briefs) + 1, running, past=True, trace=trace)
-    tally, named = {}, {}
+    tally, named, runnable = {}, {}, 0
     queue = c.order_queue(c.lane_view(briefs, p.lane))[0]
     on_trunk, trunk_ok = _merged_read(p, queue)  # T-9304: counted ahead of the deps: its only wait is the hand close
     for b in queue:
@@ -1948,6 +2101,7 @@ def _held_back(p, skip, running, head=None, unlanded=()):
                else "plan gap" if _lane_gaps(p, b, autonomy)  # T-7053: the lane start would refuse the plan
                else mark[0])
         tally[why] = tally.get(why, 0) + 1
+        runnable += why == mark[0]  # T-10412: no gate above held it: the pick's own reason (files, a lane, a group) did
         if mark[1]:  # T-9252: count the passed names each reason gives, to show the most common one
             named.setdefault(why, {})[mark[1]] = named.get(why, {}).get(mark[1], 0) + 1
 
@@ -1956,6 +2110,8 @@ def _held_back(p, skip, running, head=None, unlanded=()):
             return f"{n} {why}"
         top = max(named[why].items(), key=lambda kv: kv[1])[0]
         return f"{n} {why} (most on {top})"
+    if out is not None:
+        out["tally"], out["runnable"] = dict(tally), runnable
     return ", ".join(label(why, n) for why, n in sorted(tally.items(), key=lambda kv: -kv[1]))
 
 
@@ -2841,6 +2997,8 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
     watch_pool, merge_pool = ThreadPoolExecutor(max_workers=max(1, n)), ThreadPoolExecutor(max_workers=1)
     from sampo import lanes as slanes
     last_held = ""  # T-6487: the last hold-back tally printed
+    last_at_once = None  # T-10412: the running set last printed: 'running N at once' says it on a change only
+    metric = _MetricLog(_metric_path(log))  # T-10412: the per-minute request-to-start row, beside the run log
     # unlanded: finished tasks whose lane was kept, not merged: what waits on them waits on (T-8029: cmd_run calls the pool
     # again after each pass, so the set is carried in args, and pruned each pass to the lanes that still wait to land)
     unlanded, idle = set(getattr(args, "_unlanded", None) or ()), 0
@@ -2918,6 +3076,9 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
             cap = _run_cap(p, own)  # T-9715: a raise of --max made since the last tick is read here, not at the pool's start
             cap_room = cap - base - finished - len(live) - len(merging) - len(to_merge)  # --max's room, all of it
             room = min(n - len(live), cap_room)
+            # T-10412: this tick's request-to-start row: the free slots and live lanes as the tick found them (before it
+            # starts any), the runnable count and the held-back pass's tally
+            free_slots, live_now, tick = max(0, room), len(live), {}
             state = (cap, base + finished, len(live) + len(merging) + len(to_merge))
             if state != published:
                 _publish_run(p, *state, roles=getattr(args, "role_caps", None))
@@ -3037,21 +3198,25 @@ def _run_pool(p, args, models, log, skip, told, fit, n, left, fails=0):
                             break
                 if room > 0 and not batch:  # T-6487: a free slot nothing fills says why, once per change
                     try:
-                        held = _held_back(p, avoid - yielded, running, head, unlanded)
+                        held = _held_back(p, avoid - yielded, running, head, unlanded, out=tick)
                     except Exception as e:  # noqa: BLE001 - a tally never stops the run
                         held = f"unreadable ({type(e).__name__})"
                     if held != last_held:
                         last_held = held
                         print(f"fm run: {room} slot(s) free, none filled; queue: {held or 'empty'}", flush=True)
-                if len(batch) > 1 or live:
-                    print(f"running {len(live) + len(batch)} at once: "
-                          f"{', '.join(x.id for x in [b for b, *_ in live.values()] + batch)}", flush=True)
+                if len(batch) > 1 or live:  # T-10412: said on a change of the running set, not at every tick
+                    line, last_at_once = _at_once_line([x.id for x in [b for b, *_ in live.values()] + batch], last_at_once)
+                    if line:
+                        print(line, flush=True)
+                if batch:
+                    tick["runnable"] = len(batch)
                 for b in batch:
                     if not start(b):
                         deferred = True  # the host is loaded: leave the slot empty, ask again after the next wakeup
                         break
                 if batch:
                     beat(p, "run", args.timeout * 60, " ".join(b.id for b, *_ in live.values()))
+            metric.row(tick.get("runnable"), free_slots, live_now, tick.get("tally") or {})  # T-10412: once a minute at most
             # T-7360, T-9285: changed code (or a moved pin) is taken on at a round boundary: no merge under way and no finished
             # watcher waiting to be processed (exec ends the watcher threads), so nothing is lost by the new image. The queued
             # merges were cancelled above and go in the handoff: the new image merges them first. Idle runs take it too.
@@ -3643,7 +3808,8 @@ def cmd_run(args):
     saved = c.LOCK_WAIT
     c.LOCK_WAIT = max(saved, RUN_LOCK_WAIT_S)  # T-7195: a daemon waits out a land's lock, never exits on it
     try:
-        return _cmd_run(args)
+        with _stamped(args):  # T-10412: every line the run prints carries a UTC stamp
+            return _cmd_run(args)
     finally:
         c.LOCK_WAIT = saved  # an in-process caller keeps its own wait (cli.main restores the same way)
 

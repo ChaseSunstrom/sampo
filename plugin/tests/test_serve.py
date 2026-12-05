@@ -4234,7 +4234,8 @@ class ScopedGapRetry(RunCase):  # T-9691: a scoped planned head held by a lane g
         self.fm("serve", env=self.env())
         self.stub("claude", self.finisher)
         out = self.fm("run", check=False, env=self.env(FOREMAN_PLAN_RETRY="1")).stdout  # PLAN_RETRY 1 s: the wait is short
-        lines = [l for l in out.splitlines() if l.startswith(f"{gappy}: no lane can take it")]
+        bare = [re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ", "", l) for l in out.splitlines()]  # T-10412: each line is stamped
+        lines = [l for l in bare if l.startswith(f"{gappy}: no lane can take it")]
         self.assertEqual(len(lines), 2, out)  # held, then planned again after PLAN_RETRY (the run ends after that)
         self.assertIn("Approach", lines[0], "the pool line names the gap the lane start refuses, not a default")
         self.assertNotIn("needs S/M", lines[0])
@@ -4568,3 +4569,154 @@ class LadderCaptureRuns(LaneResume):  # T-9628: the FIX the ladder files for a p
         self.assertEqual(triggers.row(p, "lane-stuck")["route"], "muted")
         sserve._next_runnable(p, set(), set())
         self.assertEqual(c.find_brief(p, cap).status, "captured", "a muted trigger's capture is not planned")
+
+
+class RunLogTimestamps(RunCase):  # T-10412: the request-to-start metric: UTC-stamped lines, a per-minute row, a status line
+    STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ ")
+
+    def scoped(self, n):
+        """n tasks on disjoint files: a run with --parallel 2 takes two at once through the pool."""
+        return [json.loads(self.fm("task", "new", f"Scoped {i}", "--type", "FEATURE", "--tier", "S", "--ac", "works :: true",
+                                   "--step", "fix it", "--scope", f"z{i}.py", "--json").stdout)["id"] for i in range(n)]
+
+    def test_every_line_a_run_prints_starts_with_a_utc_stamp(self):
+        self.scoped(3)
+        self.stub("claude", self.finisher)
+        r = self.run_fm("--parallel", "2", check=False)
+        lines = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
+        self.assertTrue(lines, "the run printed nothing")
+        bare = [l for l in lines if not self.STAMP.match(l)]
+        self.assertEqual(bare, [], "a line without a UTC stamp")
+
+    def test_the_stamp_goes_at_each_line_start_once_even_when_a_line_arrives_in_pieces(self):
+        buf = io.StringIO()
+        s = sserve._Stamped(buf)
+        s.write("a")
+        s.write("b\nc\n\nd")
+        s.write("e\n")
+        got = buf.getvalue().split("\n")
+        self.assertEqual([self.STAMP.sub("", l) for l in got[:-1]], ["ab", "c", "", "de"])
+        self.assertEqual(sum(1 for l in got if self.STAMP.match(l)), 3, "a blank line is bare; the others carry one stamp")
+        self.assertEqual(got[-1], "")
+
+    def test_a_stream_is_wrapped_once_across_nested_and_repeated_installs(self):
+        raw = io.StringIO()
+        with mock.patch.object(sys, "stdout", raw), mock.patch.object(sys, "stderr", io.StringIO()):
+            with sserve._stamped(args=types.SimpleNamespace()):
+                outer = sys.stdout
+                with sserve._stamped(args=types.SimpleNamespace()):
+                    self.assertIs(sys.stdout, outer, "the second install leaves the first")
+                print("x")
+            self.assertIs(sys.stdout, raw, "the installer restores the stream")
+        self.assertEqual(len(self.STAMP.findall(raw.getvalue())), 1)
+
+    def test_a_service_install_or_all_projects_run_is_not_stamped(self):
+        raw = io.StringIO()
+        with mock.patch.object(sys, "stdout", raw):
+            with sserve._stamped(args=types.SimpleNamespace(service="install")):
+                self.assertIs(sys.stdout, raw)
+            with sserve._stamped(args=types.SimpleNamespace(all_projects=True)):
+                self.assertIs(sys.stdout, raw)
+
+    def test_a_string_exit_is_stamped_as_the_run_says_it(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", err):
+            with self.assertRaises(SystemExit) as cm:
+                with sserve._stamped(args=types.SimpleNamespace()):
+                    sys.exit("fm run: stopping")
+        self.assertEqual(cm.exception.code, 1)
+        self.assertRegex(err.getvalue(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ fm run: stopping\n$")
+
+    def test_a_pool_run_appends_a_row_with_runnable_free_live_and_the_held_tally_beside_the_run_log(self):
+        self.scoped(3)
+        self.stub("claude", self.finisher)
+        self.run_fm("--parallel", "2", check=False)
+        path = os.path.join(c.state_dir(), "logs", f"run-{self.slug}.jsonl")
+        self.assertEqual(path, sserve._metric_path(os.path.join(c.state_dir(), "logs", f"run-{self.slug}.log")))
+        rows = [json.loads(l) for l in read_text(path).splitlines()]
+        self.assertTrue(rows, "the first tick wrote no row")
+        self.assertLessEqual(len(rows), 2, "a run of seconds writes at most the first row of its minute")
+        row = rows[0]
+        self.assertRegex(row["t"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        for k in ("runnable", "free", "live"):
+            self.assertIn(k, row)
+        self.assertIsInstance(row["held"], dict)
+        self.assertEqual((row["live"], row["free"], row["runnable"]), (0, 2, 2), "the tick as it found the pool: two picked")
+
+    def test_the_row_is_written_at_most_once_a_minute(self):
+        path = os.path.join(self.tmp, "m.jsonl")
+        now = [100.0]
+        m = sserve._MetricLog(path, clock=lambda: now[0])
+        self.assertTrue(m.row(runnable=1, free=2, live=3, held={"deps open": 1}))
+        now[0] = 159.0
+        self.assertFalse(m.row(runnable=9, free=9, live=9, held={}), "inside the minute: no second row")
+        now[0] = 160.0
+        self.assertTrue(m.row(runnable=0, free=0, live=4, held={}))
+        rows = [json.loads(l) for l in read_text(path).splitlines()]
+        self.assertEqual([(r["runnable"], r["free"], r["live"]) for r in rows], [(1, 2, 3), (0, 0, 4)])
+        self.assertEqual(rows[0]["held"], {"deps open": 1})
+
+    def test_a_row_that_cannot_be_written_never_stops_the_run(self):
+        m = sserve._MetricLog(os.path.join(self.tmp, "no", "such", "dir", "m.jsonl"))
+        self.assertFalse(m.row(runnable=1, free=1, live=0, held={}))
+
+    def test_the_metric_file_rotates_past_its_cap(self):
+        path = os.path.join(self.tmp, "m.jsonl")
+        with open(path, "w") as f:
+            f.write("x" * (sserve.METRIC_MAX + 1) + "\n")
+        sserve._MetricLog(path).row(runnable=0, free=0, live=0, held={})
+        self.assertTrue(os.path.exists(path + ".1"))
+        self.assertEqual(len(read_text(path).splitlines()), 1)
+
+    def test_the_held_back_pass_hands_back_its_tally_by_class_and_the_runnable_count(self):
+        a = self.task("held by a dependency")
+        b = json.loads(self.fm("task", "new", "waits", "--type", "FIX", "--tier", "S", "--ac", "works", "--step", "fix it",
+                               "--depends", a, "--json").stdout)["id"]
+        p = c.find_project(self.repo)
+        out = {}
+        line = sserve._held_back(p, {a}, [], None, (), out=out)
+        self.assertEqual(out["tally"], {"held this run": 1, "no scope": 1}, line)
+        self.assertEqual(out["runnable"], 0, "a held or dependent task is not runnable")
+        self.assertEqual(c.find_brief(p, b).status, "planned")
+
+    def test_status_names_the_top_blocking_class_from_the_newest_rows(self):
+        self.serve()
+        path = os.path.join(c.state_dir(), "logs", f"run-{self.slug}.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(json.dumps({"t": "2026-12-04T10:00:00Z", "runnable": 4, "free": 2, "live": 3,
+                                "held": {"unplanned": 1, "deps open": 5}}) + "\n")
+            f.write(json.dumps({"t": "2026-12-04T10:01:00Z", "runnable": None, "free": 0, "live": 5, "held": {}}) + "\n")
+            f.write("{torn\n")
+        out = self.serve("status").stdout
+        self.assertIn("top blocking class: deps open (5)", out)
+        self.assertIn("2026-12-04T10:00:00Z", out)
+        unit = json.loads(self.serve("status", "--json").stdout)["units"][0]
+        self.assertEqual(unit["blocking"]["class"], "deps open")
+        self.assertEqual(unit["blocking"]["n"], 5)
+        self.assertEqual((unit["blocking"]["free"], unit["blocking"]["live"]), (0, 5), "the newest row's counts")
+
+    def test_status_without_a_metric_file_adds_no_line(self):
+        self.serve()
+        out = self.serve("status").stdout
+        self.assertNotIn("blocking", out)
+        self.assertIsNone(json.loads(self.serve("status", "--json").stdout)["units"][0]["blocking"])
+
+    def test_the_running_n_at_once_line_prints_only_on_change(self):
+        ids = ["T-1", "T-2"]
+        line, last = sserve._at_once_line(ids, None)
+        self.assertEqual(line, "running 2 at once: T-1, T-2")
+        again, last = sserve._at_once_line(list(ids), last)
+        self.assertIsNone(again, "the same set on the next tick says nothing")
+        line, last = sserve._at_once_line(["T-1"], last)
+        self.assertEqual(line, "running 1 at once: T-1")
+        self.assertIsNone(sserve._at_once_line([], last)[0], "none running: nothing to say")
+
+    def test_an_all_zero_phase_line_is_omitted(self):
+        zero = dict.fromkeys(sserve.PHASES, 0.0)
+        self.assertEqual(sserve.phase_summary({"T-1": zero}), "")
+        self.assertEqual(sserve.phase_summary({"T-1": zero}, idle_s=5.0, slot_s=10.0), "")
+        tiny = dict(zero, plan=2.0, wait=1.0)  # seconds that round to 0.0 lane-minutes: still no 'slowest: plan 0.0'
+        self.assertEqual(sserve.phase_summary({"T-1": tiny}), "")
+        some = dict(zero, build=120.0)
+        self.assertIn("slowest: build 2.0", sserve.phase_summary({"T-1": some}))
