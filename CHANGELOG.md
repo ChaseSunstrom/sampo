@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- `sampo repeats --scripts` captures a script re-run outside the project (versions grouped) as one FEATURE with a neutral title and its defanged, quoted purpose line, at most 3 a day, only when it chains sampo verbs and never from scratch folders; a PreToolUse note nudges when a session writes such a script (T-3935).
 - A land no longer stops with nothing landed when one lane is refused inside a repo-shape subset build (another session's lease, a subset-only conflict): the subset is judged on the lanes that merged, the refused lane is left out with its reason, and the rest lands; only a whole batch that refuses still cuts (T-8258).
 - The Board's fifteen panels can be reordered, resized (span 1-3, height 1-3), hidden and restyled per project or globally, from the page's Edit layout mode or `sampo board layout show|set|reset [--project]`, and the Claude Code pane and Sampo Code follow the order and hidden panels (T-3739).
 - Drive-skip gates trust a FOREMAN_DRIVE_TASK name only with a per-session run window the pilot records; a lane or the headless pilot can no longer run sampo ship; the compact hook redacts a secret in a command name (T-8319).
