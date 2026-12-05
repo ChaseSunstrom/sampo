@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- guard: close three fuzz escapes (heredoc backtick arithmetic, subscript held across a continuation, heredoc nested in a substitution) (T-7974).
 - capture_once matches a stored key hash; trunk_red_file stamps meta trunk_red (T-7746).
 - An Agent-tool builder lane with no builder_returned stamp never counts as stopped: its… (T-7563).
 - Say how many files a cut list left out (T-6814).
