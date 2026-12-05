@@ -3,6 +3,7 @@
 task the other holds. fm lane new|list|rm manage them; rm never discards uncommitted work."""
 import argparse
 import contextlib
+import functools
 import glob
 import io
 import json
@@ -13979,6 +13980,103 @@ class ReturnedBuilderStopped(ForemanTestCase):  # T-6982: an in-process builder 
     def setUp(self):
         super().setUp()
         self.fm("init")
+
+    # T-10747: stop_causes reads every lane in a fixed number of git passes, not several processes per lane
+    def stub_lanes(self, n, mode):
+        """n stub lanes (a dir with a .git file and an index) and a fake git that answers by lane, every call logged.
+        Lane i's tip is i+1 as a sha; lane 3 alone has no commit of its own (its tree is read: its one status call is the same at 20 and 200 lanes). mode: 'stopped' (builder process
+        ended), 'returned' (live lead process, builder returned and accepted), 'parked' (also parked by a land at its
+        tip). Returns (p, briefs, calls, fake, tips, dirty)."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        p = c.find_project(self.repo)
+        main = c.main_worktree(p.root) or p.root
+        briefs, tips, calls, dirty = [], {}, [], set()
+        now = time.time()
+        for i in range(n):
+            lane, gd = os.path.join(root, f"lane{i}"), os.path.join(root, f"gitdir{i}")
+            os.makedirs(lane)
+            os.makedirs(gd)
+            with open(os.path.join(lane, ".git"), "w") as f:
+                f.write(f"gitdir: {gd}\n")
+            os.utime(os.path.join(lane, ".git"), (now - 4000, now - 4000))  # made before the builder's return
+            with open(os.path.join(gd, "index"), "w") as f:
+                f.write("i")
+            tips[os.path.realpath(lane)] = f"{i + 1:040x}"
+            meta = {"lane": lane, "builder": c.iso(now - 3600), "builder_proc": "h|n|1|1", "base": "b" * 40,
+                    "lane_branch": f"foreman/T-{i}"}
+            if mode != "stopped":
+                meta.update(builder_returned=c.iso(now - 3000), accepted_at=now - 3000)
+            if mode == "parked":
+                meta.update(lane_stop=f"conflict {c.iso(now - 3000)} x", lane_stop_tip=tips[os.path.realpath(lane)])
+            briefs.append(SimpleNamespace(id=f"T-{i}", status="active", meta=meta))
+
+        def fake(cwd, *args, timeout=2, fail="", proc=False):
+            calls.append((cwd, args))
+            real = os.path.realpath(cwd)
+            out, rc = "", 0
+            if args[:2] == ("rev-parse", "HEAD"):
+                out = tips.get(real, "c" * 40) + "\n"
+            elif args[:2] == ("worktree", "list"):
+                out = "".join(f"worktree {pth}\nHEAD {sha}\nbranch refs/heads/x\n\n" for pth, sha in tips.items())
+            elif args[0] == "log" and "--no-walk" not in args and "-1" not in args:  # the walk past main: every tip with commits
+                out = "".join(f"{a} 1700000000\n" for a in args if a in tips.values() and int(a, 16) != 4)
+            elif args[0] == "log" and "--no-walk" in args:  # each tip's commit time
+                out = "".join(f"{a} 1700000000\n" for a in args if a in tips.values())
+            elif args[0] == "log":
+                out = "1700000000\n"
+            elif args[:2] == ("rev-list", "--count"):
+                out = "0\n" if int(tips.get(real, "1" * 40), 16) == 4 else "1\n"
+            elif args[0] == "status":
+                out = " M f\n" if real in dirty else ""
+            elif args[0] == "merge-base":
+                rc = 1
+            if proc:
+                return subprocess.CompletedProcess(["git", *args], rc, out, "")
+            return out if rc == 0 else fail
+        return p, briefs, calls, fake, tips, dirty
+
+    def counted(self, n, mode, fresh=False):
+        """The git calls one stop_causes makes over n stub lanes once finished_lanes has cached them, and its answer."""
+        p, briefs, calls, fake, tips, dirty = self.stub_lanes(n, mode)
+        state = "stopped" if mode == "stopped" else "alive"
+        slanes._QUIET_MEMO.clear()
+        with mock.patch.object(c, "_git", fake), mock.patch.object(slanes, "_git", functools.partial(
+                fake, timeout=120, proc=True)), mock.patch("sampo.bus.proc_state", return_value=state):
+            c.finished_lanes(p, briefs, 0, fresh=True)  # what awaiting_merge asks first: it keeps each lane's clean tree
+            del calls[:]
+            got = slanes.stop_causes(p, briefs, fresh=fresh)
+        return got, [a for _, a in calls]
+
+    def test_stop_causes_runs_a_fixed_number_of_git_calls_whatever_the_lane_count(self):
+        for mode in ("stopped", "returned", "parked"):
+            few, many = self.counted(20, mode), self.counted(200, mode)
+            shape = lambda calls: sorted(set(a[:5] for a in calls))  # noqa: E731
+            self.assertEqual(len(few[1]), len(many[1]), f"{mode}: git calls grew with the lanes ({len(few[1])} for 20, "
+                             f"{len(many[1])} for 200): {shape(many[1])}")
+            self.assertEqual(len(many[0]), len(few[0]) * 10, f"{mode}: the answer must still name each lane")
+
+    def test_stop_causes_names_the_same_causes_batched(self):
+        got, _ = self.counted(8, "returned")
+        self.assertEqual({t: v[0] for t, v in got.items()},
+                         {f"T-{i}": "no_report" for i in range(8) if i != 3}
+                         | {f"T-{i}": "uncommitted" for i in range(8) if i == 3})
+
+    def test_a_lane_that_changes_between_two_calls_is_read_fresh(self):
+        p, briefs, calls, fake, tips, dirty = self.stub_lanes(6, "returned")
+        slanes._QUIET_MEMO.clear()
+        with mock.patch.object(c, "_git", fake), mock.patch.object(slanes, "_git", functools.partial(
+                fake, timeout=120, proc=True)), mock.patch("sampo.bus.proc_state", return_value="alive"):
+            c.finished_lanes(p, briefs, 0, fresh=True)
+            first_read = slanes.stop_causes(p, briefs)
+            self.assertEqual(first_read["T-0"][0], "no_report")
+            lane = briefs[0].meta["lane"]  # the builder's resume: a new commit moves the tip, and the tree is dirty
+            tips[os.path.realpath(lane)] = f"{0xabc:040x}"
+            dirty.add(os.path.realpath(lane))
+            with open(os.path.join(os.path.dirname(lane), "gitdir0", "index"), "w") as f:
+                f.write("changed index")
+            self.assertNotEqual(slanes.stop_causes(p, briefs).get("T-0", ("",))[0], "no_report",
+                                "a lane that moved since the last call is read again")
 
     def test_a_returned_in_process_builder_is_in_stopped_while_its_process_lives(self):
         tid, path = self.returned_builder()

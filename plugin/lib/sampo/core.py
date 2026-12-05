@@ -10663,6 +10663,28 @@ NEW_LANE_CLEARS = ("lane_stop", "lane_stop_tip", "postmerge_red", "postmerge_sha
 # landing or stop of the task, stale once it gets a new lane: the fix-session gate reads lane_stop 'merged' as landed
 
 
+def worktree_heads(main):
+    """T-10747: {realpath of a worktree: its HEAD sha} from one `git worktree list` in `main`; {} when git can't say (the
+    callers then ask each lane itself)."""
+    heads = {}
+    for block in _git(main, "worktree", "list", "--porcelain").split("\n\n"):
+        row = dict(ln.partition(" ")[::2] for ln in block.splitlines())
+        if row.get("worktree") and row.get("HEAD"):
+            heads[os.path.realpath(row["worktree"])] = row["HEAD"]
+    return heads
+
+
+def kept_lane_facts(p):
+    """T-10747: {task id: {sha, clean, index, ...}} as finished_lanes last kept them (finished.json), whatever their age: a
+    reader checks each fact against the lane's live tip and index stat before it trusts one. {} when unreadable."""
+    try:
+        with open(os.path.join(p.dir, "finished.json"), encoding="utf-8") as f:
+            got = json.load(f)["lanes"]
+        return {k: v for k, v in got.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {}
+
+
 def finished_lanes(p, briefs, quiet_min=30, fresh=False):
     """T-2038: ids of open tasks whose lane has commits the main checkout's branch lacks, a clean tree and no commit for
     `quiet_min` minutes and no live builder: the work waits on fm lane merge (T-1670 and T-1784 sat for days).
@@ -10701,11 +10723,7 @@ def finished_lanes(p, briefs, quiet_min=30, fresh=False):
         return " ".join(lane_bases(b))
     # T-5362: the live tip of each lane in its worktree (one `worktree list`, ~13 ms a call), read before the cache so a
     # cached answer is checked against it. A lane not in the list keeps its cached answer, as before.
-    heads = {}
-    for block in _git(main, "worktree", "list", "--porcelain").split("\n\n"):
-        row = dict(ln.partition(" ")[::2] for ln in block.splitlines())
-        if row.get("worktree") and row.get("HEAD"):
-            heads[os.path.realpath(row["worktree"])] = row["HEAD"]
+    heads = worktree_heads(main)
     live = {b.id: heads[os.path.realpath(b.meta["lane"])] for b in lanes if os.path.realpath(b.meta["lane"]) in heads}
     key = [base] + sorted(f"{b.id}={b.meta['lane']}@{cut(b)}" for b in lanes)
     cache = os.path.join(p.dir, "finished.json")

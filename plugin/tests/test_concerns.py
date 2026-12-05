@@ -220,6 +220,43 @@ class Fold(Ledger):
                 mock.patch("sampo.lanes._git", side_effect=status_times_out):
             self.assertFalse(cn.fold(self.p)[0]["landed"], "the status did not answer: not landed")
 
+    def test_unlanded_reads_done_lanes_in_a_fixed_number_of_git_calls(self):  # T-10747: 200 lanes cost what 20 do
+        import functools
+        from types import SimpleNamespace
+
+        def run(n):
+            tips, calls, bs = {}, [], []
+            for i in range(n):
+                lane = os.path.join(self.tmp, f"u{n}-{i}")
+                os.makedirs(lane, exist_ok=True)
+                tips[os.path.realpath(lane)] = f"{i + 1:040x}"
+                bs.append(SimpleNamespace(id=f"T-{i}", status="done", meta={"lane": lane, "base": "b" * 40}))
+
+            def fake(cwd, *args, timeout=2, fail="", proc=False):
+                calls.append(args)
+                out = ""
+                if args[:2] == ("rev-parse", "HEAD"):
+                    out = tips.get(os.path.realpath(cwd), "c" * 40) + "\n"
+                elif args[:2] == ("worktree", "list"):
+                    out = "".join(f"worktree {pth}\nHEAD {sha}\n\n" for pth, sha in tips.items())
+                elif args[0] == "for-each-ref":
+                    out = ""
+                elif args[0] == "log" and "--not" in args:  # the walk past trunk: the tips with commits of their own
+                    out = "".join(f"{a}\n" for a in args if a in tips.values() and int(a, 16) % 5 == 0)
+                return subprocess.CompletedProcess(["git", *args], 0, out, "") if proc else out
+
+            kept = {b.id: {"sha": tips[os.path.realpath(b.meta["lane"])], "clean": True, "index": "x"} for b in bs}
+            with mock.patch("sampo.lanes.awaiting_merge", return_value=[]), mock.patch.object(c, "_git", fake), \
+                    mock.patch.object(slanes, "_git", functools.partial(fake, timeout=120, proc=True)), \
+                    mock.patch.object(c, "kept_lane_facts", return_value=kept), mock.patch.object(c, "_index_stat", return_value="x"):
+                got = cn._unlanded(self.p, bs)
+            return got, len(calls)
+
+        (few, n_few), (many, n_many) = run(20), run(200)
+        self.assertEqual(n_few, n_many, "git calls grew with the lanes")
+        self.assertEqual(len(many), 40, "the lanes with commits trunk lacks are still the unlanded ones")
+        self.assertEqual(len(few), 4)
+
     def test_fold_a_done_lane_gone_with_no_branch_list_is_not_landed(self):  # T-6745: branches unknown, nothing is landed
         self.book("u6", "ship the gone fix", stamp(hours=3), "the gone fix reaches trunk")
         cid = cn.concern_id("sess-1", "u6")

@@ -1827,16 +1827,18 @@ def stop_mark(p, tid, kind, arg="", log="", tip="", files=()):
     cli.mutate(p, tid, mark, "lane_stop", {"kind": kind, "arg": arg, **({"files": list(files)[:50]} if files else {})})
 
 
-def parked(b):
+def parked(b, git=None):
     """T-3500: the lane's last merge or land conflicted or was refused and it has no commit since: it waits on a
     recovery or a grant, not on another merge. T-3994: when the verdict names the tip it judged, any other head is
-    unjudged work (a fix committed while the train ran is dated before the park, so its date can't tell)."""
+    unjudged work (a fix committed while the train ran is dated before the park, so its date can't tell). T-10747: `git`
+    is a caller's batched reader (_LaneReads), so a list of lanes costs one pass, not a process each."""
     kind, at, _ = _stop(b)
     if kind not in _STOP_KINDS or not b.meta.get("lane"):
         return False
+    git = git or functools.partial(_git, timeout=10)
     if b.meta.get("lane_stop_tip"):
-        return _git(b.meta["lane"], "rev-parse", "HEAD", timeout=10).stdout.strip() == b.meta["lane_stop_tip"]
-    last = _git(b.meta["lane"], "log", "-1", "--format=%ct", timeout=10).stdout.strip()
+        return git(b.meta["lane"], "rev-parse", "HEAD").stdout.strip() == b.meta["lane_stop_tip"]
+    last = git(b.meta["lane"], "log", "-1", "--format=%ct").stdout.strip()
     return float(last or 0) <= at + 2
 
 
@@ -2393,6 +2395,90 @@ def unbuilt_causes(p, briefs=None):
     return {b.id: ("changes_asked", "") for b in (c.load_briefs(p) if briefs is None else briefs) if unbuilt_changes(p, b)}
 
 
+class _LaneReads:
+    """T-10747: the git reads stop_causes and awaiting_merge ask of each lane, answered from a fixed number of git passes
+    instead of one process per lane per question (200 accepted lanes: ~1,300 calls, 19 s). One `worktree list` gives every
+    lane's tip; one `log --no-walk` their commit times; one `log tips --not main bases` per distinct set of bases says
+    which tips are ahead; a clean tree comes from finished_lanes' kept facts while the lane's tip and index stat still match
+    them. Nothing outlives the object: each call of stop_causes builds its own, so a lane that moved since is read again
+    (`fresh` also skips the kept clean tree). It is a callable shaped like `git(path, *args)`: the questions it knows answer
+    from the passes, every other call (a lane not in the list, a failed pass, a question of another shape) goes to git."""
+
+    def __init__(self, p, briefs, fresh=False):
+        self.p, self.fresh = p, fresh
+        self.lanes = {os.path.realpath(b.meta["lane"]): b for b in briefs if b.meta.get("lane")}
+        self._real = functools.partial(_git, timeout=10)
+        self._tips = self._times = self._facts = self._main_head = None
+        self._walks = {}
+
+    @functools.cached_property
+    def main(self):  # asked on first use: a caller with nothing to read spawns no git
+        return c.main_worktree(self.p.root) or self.p.root
+
+    def head(self):
+        """Main's HEAD sha, asked once; "" when git can't say."""
+        if self._main_head is None:
+            self._main_head = self._real(self.main, "rev-parse", "HEAD").stdout.strip()
+        return self._main_head
+
+    def tips(self):
+        if self._tips is None:
+            self._tips = {r: t for r, t in c.worktree_heads(self.main).items() if r in self.lanes}
+        return self._tips
+
+    def times(self):
+        """{tip sha: commit time} of every lane tip, one `log --no-walk`; {} when the pass failed."""
+        if self._times is None:
+            self._times = {}
+            tips = sorted(set(self.tips().values()))
+            got = self._real(self.main, "log", "--no-walk", "--format=%H %ct", *tips) if tips else None
+            if got is not None and not got.returncode:
+                for ln in got.stdout.splitlines():
+                    sha, _, ct = ln.partition(" ")
+                    if ct.strip().isdigit():
+                        self._times[sha] = int(ct)
+        return self._times
+
+    def ahead(self, b):
+        """True when the lane has commits past main's head and its bases, False when not, None when the batch can't say
+        (the caller asks git itself). The lanes are grouped by identical bases: one walk answers each group."""
+        tip, head = self.tips().get(os.path.realpath(b.meta["lane"])), self.head()
+        if not tip or not head:
+            return None
+        nots = (head, *c.lane_bases(b))
+        if nots not in self._walks:
+            group = sorted({t for r, x in self.lanes.items() if (t := self.tips().get(r)) and (head, *c.lane_bases(x)) == nots})
+            got = self._real(self.main, "log", "--format=%H", *group, "--not", *nots)
+            # a tip that main and its bases don't reach is itself in the walk: that is "ahead"
+            self._walks[nots] = None if got.returncode else (set(group), set(got.stdout.split()))
+        walk = self._walks[nots]
+        return tip in walk[1] if walk is not None and tip in walk[0] else None
+
+    def clean(self, b, tip):
+        """True when finished_lanes kept this lane's tree as clean at this very tip and index; else None (ask git)."""
+        if self.fresh:
+            return None
+        if self._facts is None:
+            self._facts = c.kept_lane_facts(self.p)
+        f, idx = self._facts.get(b.id) or {}, c._index_stat(b.meta["lane"])
+        return True if f.get("clean") is True and idx and f.get("sha") == tip and f.get("index") == idx else None
+
+    def __call__(self, path, *args, **kw):
+        b = self.lanes.get(os.path.realpath(path))
+        tip = self.tips().get(os.path.realpath(path)) if b is not None and not kw else None
+        if tip:
+            out = None
+            if args == ("rev-parse", "HEAD"):
+                out = tip + "\n"
+            elif args in (("log", "-1", "--format=%ct"), ("log", "-1", "--format=%ct", "HEAD")) and tip in self.times():
+                out = f"{self.times()[tip]}\n"
+            elif args in (("status", "--porcelain"), ("status", "--porcelain=v1", "-z", "-uall")) and self.clean(b, tip):
+                out = ""
+            if out is not None:
+                return subprocess.CompletedProcess(["git", *args], 0, out, "")
+        return self._real(path, *args, **kw)
+
+
 def stop_causes(p, briefs=None, fresh=False):
     """T-2354: {task id: (cause, detail)} for lanes whose builder came back without the work merged. A stopped process
     (this host) is proof it ended. A live one proves nothing (builder_proc is the main session's): it is a cause only
@@ -2421,7 +2507,7 @@ def stop_causes(p, briefs=None, fresh=False):
     if not cand:
         return {}
     out, idle, done, wall = {}, None, None, False
-    git = functools.partial(_git, timeout=10)
+    reads = git = _LaneReads(p, [b for b, _ in cand.values()], fresh)  # T-10747: every lane's answer in a fixed number of passes
     for tid, (b, state) in cand.items():
         kind, at, arg = _stop(b)
         if kind == "merged":
@@ -2440,7 +2526,7 @@ def stop_causes(p, briefs=None, fresh=False):
         # T-10182: a lead-session builder_proc is alive whatever the lane does: a returned builder whose lane has been quiet
         # past the stall limit (_quiet_past_limit) is ended too, so recover takes it up instead of leaving it "may be working"
         ended = state == "stopped" or (state == "alive" and kind not in _STOP_KINDS and _returned_since_launch(b)
-                                       and not _pilot_has_b(b) and (_quiet_since_return(b) or _quiet_past_limit(b, git))) or (
+                                       and not _pilot_has_b(b) and (_quiet_since_return(b, git) or _quiet_past_limit(b, git))) or (
             state == "alive" and kind not in _STOP_KINDS and _subagent_ended(p, b, git, fresh))  # T-7563: no return stamp
         if kind in _STOP_KINDS and (state == "stopped" or _reported_stop(p, b, kind, git, fresh) or (
                 (time.time() - at) / 60 >= _stall_limit() and _newest(b.meta["lane"], git) <= at + 2)):
@@ -2456,11 +2542,12 @@ def stop_causes(p, briefs=None, fresh=False):
         else:  # the process ended (T-2362): commits ahead of main on a clean tree wait on a merge, however fresh;
             # finished_lanes' 30 quiet minutes are for a builder that may still be at work, which an ended one isn't
             if done is None:
-                main = c.main_worktree(p.root) or p.root
-                done = git(main, "rev-parse", "HEAD").stdout.strip()
+                done = reads.head()
             nots = [done, *c.lane_bases(b)]  # T-4222, T-4348: the commits past the lane's cut and its base are its own
-            ahead = git(b.meta["lane"], "rev-list", "--count", "HEAD", "--not", *nots).stdout.strip() if done else ""
-            if ahead not in ("", "0") and not git(b.meta["lane"], "status", "--porcelain").stdout.strip():
+            ahead = reads.ahead(b) if done else False  # T-10747: from one walk per set of bases; None: git is asked
+            if ahead is None:
+                ahead = git(b.meta["lane"], "rev-list", "--count", "HEAD", "--not", *nots).stdout.strip() not in ("", "0")
+            if ahead and not git(b.meta["lane"], "status", "--porcelain").stdout.strip():
                 out[tid] = ("no_report", "")  # T-8697: committed on a clean tree, whatever the run's own stop was
                 continue
             wall = _usage_wall() if wall is False else wall
@@ -2657,24 +2744,26 @@ def _recovery_line(p, briefs, full):
                if asked else "")).strip()
 
 
-def awaiting_merge(p, briefs, quiet_min=30, fresh=False):
+def awaiting_merge(p, briefs, quiet_min=30, fresh=False, cause=None):
     """T-2038 and T-2354: finished lanes (commits, clean tree, quiet) that only wait on fm lane merge. One whose last
     merge conflicted or was refused is a recovery or a grant (recovery_line), not another merge to try. `fresh`
-    (T-4265): read past finished_lanes' 60 s answer."""
+    (T-4265): read past finished_lanes' 60 s answer. `cause` (T-10747): the stop_causes(p, briefs) answer the caller
+    already holds, read just before this call (never kept across a change a caller made): not computed again."""
     done = c.finished_lanes(p, briefs, quiet_min, fresh=fresh)
-    git = functools.partial(_git, timeout=10)
+    git = _LaneReads(p, [b for b in briefs if b.meta.get("lane") and os.path.isdir(b.meta["lane"])], fresh)
     moved = {b.id for b in briefs if b.meta.get("lane") and b.meta.get("lane_stop_tip")
              and _stop(b)[0] in _STOP_KINDS and _moved_past(b, _stop(b)[1], git)}
     if moved and quiet_min:  # T-7110: a park the lane got a commit past is looked at at quiet 0, not after the quiet window
         done = done + [i for i in c.finished_lanes(p, briefs, 0, fresh=fresh) if i in moved and i not in done]
     if not done:
         return []
-    cause = stop_causes(p, briefs)  # every lane, so finished_lanes' cache keeps one key
+    if cause is None:
+        cause = stop_causes(p, briefs)  # every lane, so finished_lanes' cache keeps one key
     by_id = {b.id: b for b in briefs}
 
     def held_back(i):  # T-3500: a park holds its lane out (a builder with no process record too)
         b = by_id.get(i)  # T-10000: a lease park is offered again once no other builder leases its change
-        return b is not None and parked(b) and not (_stop(b)[0] == "refused" and _stop(b)[2] == "leased"
+        return b is not None and parked(b, git) and not (_stop(b)[0] == "refused" and _stop(b)[2] == "leased"
                                                     and not _lease_held(p, b))
     return [i for i in done if cause.get(i, ("",))[0] not in ("merge_conflict", "red_after_merge", "guard_refused")
             and not held_back(i)]
@@ -15210,7 +15299,7 @@ def _returned_since_launch(b):
 _QUIET_MEMO = {}  # T-6982 review: {brief id: (its stamps, monotonic time, quiet)}; watch asks stopped() every tick
 
 
-def _quiet_since_return(b):
+def _quiet_since_return(b, git=None):
     """T-6982: _returned_quiet (nothing in the lane newer than the return, or its tree still at the return's tip). A
     returned in-process builder's session lives on, so watch asks every tick: the answer is kept 60 s per brief and its
     stamps (FM_STALL_CACHE_S, as _returned_park). A git that failed reads as not quiet (_newest's inf)."""
@@ -15222,7 +15311,7 @@ def _quiet_since_return(b):
     hit = _QUIET_MEMO.get(b.id)
     if hit and hit[0] == key and 0 <= time.monotonic() - hit[1] < ttl:
         return hit[2]
-    got = _returned_quiet(b, functools.partial(_git, timeout=10))
+    got = _returned_quiet(b, git or functools.partial(_git, timeout=10))  # T-10747: stop_causes' batched reads
     _QUIET_MEMO[b.id] = (key, time.monotonic(), got)
     return got
 

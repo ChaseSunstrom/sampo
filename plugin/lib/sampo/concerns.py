@@ -418,19 +418,26 @@ def _unlanded(p, bs):
     if refs.returncode != 0:  # branches unknown: no done lane can be read as landed
         return out | {b.id for b in done}
     branches = set(refs.stdout.split())
+    # T-10747: the lanes' tips, ahead-of-trunk walks and kept clean trees come from a fixed number of git passes, not four
+    # processes per lane (200 accepted lanes: 21 s); a lane the passes can't answer is asked of git as before
+    reads = slanes._LaneReads(p, [b for b in done if b.meta.get("lane") and os.path.isdir(b.meta["lane"])])
     for b in done:
         lane = b.meta.get("lane") or ""
         ref = "refs/heads/" + (b.meta.get("lane_branch") or f"foreman/{b.id}")
         here = bool(lane) and os.path.isdir(lane)
         if not here and ref not in branches:
             continue  # the lane was cleaned up after its merge: nothing of it is left to land
-        if not head or slanes.parked(b):
+        if not head or slanes.parked(b, reads):
             out.add(b.id)
             continue
         if here:
-            dirty = slanes._git(lane, "status", "--porcelain", timeout=10)
-            if _dirty(dirty):
+            if _dirty(reads(lane, "status", "--porcelain")):
                 out.add(b.id)
+                continue
+            ahead = reads.ahead(b)
+            if ahead is not None:
+                if ahead:
+                    out.add(b.id)
                 continue
         tip, cwd = ("HEAD", lane) if here else (ref, main)
         ahead = slanes._git(cwd, "rev-list", "--count", tip, "--not", head, *c.lane_bases(b), timeout=10)
