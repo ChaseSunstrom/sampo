@@ -474,6 +474,8 @@ class PluginParity(unittest.TestCase):
         src = read_text(os.path.join(PLUGIN, "lib", "sampo", "cli.py"))
         tiers = {m.group(1): m.group(2) for m in re.finditer(
             r'\badd\("([a-z][\w-]*)"[^\n]*?(?:\n[^\n]*?){0,6}?tier=\("([^"]+)"', src)}
+        from sampo import verbs  # T-10731: a verb a file in verbs/ declares has its tier there, not in cli.py
+        tiers.update(verbs.names(PLUGIN))
         docs = "".join(read_text(p) for p in glob.glob(os.path.join(PLUGIN, "commands", "*.md"))
                        + glob.glob(os.path.join(PLUGIN, "skills", "*", "SKILL.md"))
                        + glob.glob(os.path.join(PLUGIN, "skills", "*", "references", "*.md"))

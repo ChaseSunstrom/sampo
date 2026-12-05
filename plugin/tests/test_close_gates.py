@@ -1061,6 +1061,12 @@ class MergedTrunkLaneGates(TrainCase):
         with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
             self.assertEqual(len(cli._self_docs_gaps(lp, b)), 1)
 
+    def test_the_self_docs_gate_counts_a_lanes_new_verb_file(self):  # T-10731 review: a verb is one file in verbs/ now
+        tid = self.lane(1, "plugin/lib/sampo/verbs/zed.py")
+        lp, b = self.merged_lane(tid, "trunk.txt", "x\n")
+        with mock.patch.object(doctor, "check_self_docs", return_value=mock.Mock(status="FAIL", detail="stale")):
+            self.assertEqual(len(cli._self_docs_gaps(lp, b)), 1)
+
     def test_the_self_docs_gate_reads_the_lane_tree_it_is_given_not_the_running_checkout(self):
         tid = self.lane(1, "plugin/lib/sampo/cli.py")
         lp, b = self.merged_lane(tid, "trunk.txt", "x\n")

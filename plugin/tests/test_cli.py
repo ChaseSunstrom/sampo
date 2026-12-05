@@ -35,6 +35,8 @@ class HelpRegistrations(unittest.TestCase):
         sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
         with open(os.path.join(os.path.dirname(__file__), "..", "lib", "sampo", "cli.py"), encoding="utf-8") as f:
             sites = re.findall(r'\btier=\("[^"]+", (\d+)\)', f.read())
+        from sampo import verbs  # T-10731: a verb file's TIER is a site too (an alias is a name of its verb, not a site)
+        sites += [v.tier for v in verbs.declared()]
         commands = len({id(p) for p in sub.choices.values()})  # an alias (status) is its command's parser
         self.assertEqual(len(sites), commands - len(instr.TOOLS) + 1, "every registration site read")
         # T-5513: a position may tie (two sites can both say 760): the order is total anyway, ties by name, so every
@@ -179,7 +181,7 @@ class ParserOnce(unittest.TestCase):
         full = subs(cli.build_parser()).choices
         tiers = list(cli.HELP_TIERS)
         for name in full:
-            part = subs(cli._build_parser(only=name)).choices
+            part = subs(cli._with_land_keep(cli._build_parser(only=name))).choices  # the flags build_parser adds beside it
             self.assertEqual(set(part), {name, *(k for k, v in full.items() if v is full[name])}, name)
             self.assertEqual(shape(part[name]), shape(full[name]), name)
         self.assertEqual(cli.HELP_TIERS, tiers, "sampo help's tiers stay whole")
@@ -187,6 +189,188 @@ class ParserOnce(unittest.TestCase):
         with mock.patch.object(cli, "_PARSER", None), mock.patch.dict(cli._PARTS, clear=True):
             self.assertEqual(len(subs(cli._parser_for(["-p", "x", "next"])).choices), 1)
             self.assertEqual(len(subs(cli._parser_for(["nxet"])).choices), len(full), "a typo gets the whole parser")
+
+
+VERB_FILE = '''NAME = "{name}"
+TIER = ("Fixture tier", {order})
+HELP = "a fixture verb"
+FN = ("sampo.core", "now")
+
+
+def arguments(s):
+    s.add_argument("--{name}-flag", type=int, default=7)
+'''
+
+
+class VerbModules(unittest.TestCase):
+    """T-10731: a new verb is one file in plugin/lib/sampo/verbs/ (name, tier, help, handler, arguments), found by listing
+    the folder: cli._build_parser is never edited, so two lanes that each add a verb touch different files."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = os.path.join(self.tmp.name, "plugin", "lib", "sampo", "verbs")
+        os.makedirs(self.folder)
+        saved = list(cli.HELP_TIERS)
+        self.addCleanup(lambda: cli.HELP_TIERS.__setitem__(slice(None), saved))  # _build_parser rewrites the shared tiers
+
+    def put(self, stem, text=None, **kw):
+        with open(os.path.join(self.folder, stem + ".py"), "w", encoding="utf-8") as f:
+            f.write(VERB_FILE.format(name=kw.get("name", stem), order=kw.get("order", 1)) if text is None else text)
+
+    def patched(self):
+        from unittest import mock
+        from sampo import verbs
+        return mock.patch.object(verbs, "_folders", lambda: [self.folder])
+
+    def choices(self, ap):
+        return next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction)).choices
+
+    def test_a_verb_file_is_in_the_parser_the_tiers_and_the_scan_with_no_edit_to_build_parser(self):
+        from sampo import doctor, verbs
+        self.put("zed", order=5)
+        with self.patched():
+            full = cli._build_parser()
+            self.assertIn("zed", self.choices(full))
+            self.assertEqual(full.parse_args(["zed", "--zed-flag", "3"]).zed_flag, 3, "its own arguments")
+            self.assertEqual(full.parse_args(["zed"]).verb, "zed")
+            self.assertTrue(full.parse_args(["zed", "--json"]).json, "add's common flags too")
+            self.assertIn(("Fixture tier", "zed"), cli.HELP_TIERS)
+            part = cli._build_parser(only="state")
+            self.assertNotIn("zed", self.choices(part), "only= skips the others")
+            self.assertIn(("Fixture tier", "zed"), cli.HELP_TIERS, "the tiers stay whole")
+            self.assertEqual(list(self.choices(cli._build_parser(only="zed"))), ["zed"])
+        self.assertEqual(verbs.names(os.path.join(self.tmp.name, "plugin")), {"zed": "Fixture tier"})
+        from sampo import selfgate
+        plugin = os.path.join(self.tmp.name, "plugin")
+        self.assertEqual(selfgate._verbs(plugin), ["zed"], "the self-change gate's verb count, with no cli.py in the tree")
+        with open(os.path.join(plugin, "lib", "sampo", "cli.py"), "w") as f:
+            f.write('s = add("old", f, tier=("t", 1))\n')
+        self.assertEqual(selfgate._verbs(plugin), ["old", "zed"], "and beside the ones cli.py registers")
+        self.assertEqual(doctor._fm_verbs_of(os.path.join(self.tmp.name, "plugin")), {"zed"},
+                         "the doctor's scan of a lane's tree finds it, cli.py or not")
+
+    def test_a_verb_file_that_cannot_be_read_as_one_is_an_error_never_a_missing_verb(self):
+        # adversary review: my-tool.py (a name no module has), a link and an oversize file were skipped with no word
+        from sampo import verbs
+        self.put("zed", order=5)
+        for name, make in (("my-tool.py", lambda p: open(p, "w").close()),
+                           ("linked.py", lambda p: os.symlink(os.path.join(self.folder, "zed.py"), p)),
+                           ("huge.py", lambda p: open(p, "w").write("#" * (verbs._MAX_BYTES + 1)))):
+            with self.subTest(name=name):
+                path = os.path.join(self.folder, name)
+                make(path)
+                with self.patched(), self.assertRaises(verbs.VerbError) as cm:
+                    verbs.declared()
+                self.assertIn(name, str(cm.exception))
+                os.remove(path)
+        with self.patched():
+            self.assertEqual([v.name for v in verbs.declared()], ["zed"], "the folder is fine again")
+
+    def test_an_alias_is_a_name_of_the_verb_listed_in_its_tier(self):
+        from sampo import verbs
+        self.put("zed", VERB_FILE.format(name="zed", order=5) + "ALIASES = ('zedd',)\n")
+        with self.patched():
+            full = cli._build_parser()
+            self.assertIs(self.choices(full)["zedd"], self.choices(full)["zed"])
+            self.assertEqual(self.choices(full)["zed"].parse_args(["--zed-flag", "2"]).zed_flag, 2)
+            self.assertIn("zedd", dict(cli.HELP_TIERS)["Fixture tier"].split(), "help's tiers name every command once")
+            self.assertEqual(sorted(self.choices(cli._build_parser(only="zedd"))), ["zed", "zedd"])
+        self.assertEqual(verbs.names(os.path.join(self.tmp.name, "plugin")), {"zed": "Fixture tier", "zedd": "Fixture tier"})
+
+    def test_the_scan_reads_the_literals_and_never_runs_the_file(self):
+        from sampo import verbs
+        self.put("lazyone", VERB_FILE.format(name="lazyone", order=2) + "raise SystemExit('imported: lane code ran')\n")
+        self.put("_private", "NAME = 'hidden'\nTIER = ('x', 1)\n")
+        self.put("broken", "def arguments(:\n")
+        self.put("dyn", "import os\nNAME = os.environ['X']\nTIER = ('x', 1)\n")
+        self.assertEqual(verbs.names(os.path.join(self.tmp.name, "plugin")), {"lazyone": "Fixture tier"})
+        self.assertEqual(verbs.names(os.path.join(self.tmp.name, "nowhere")), {}, "no folder: no verbs")
+
+    def test_a_repeated_name_or_a_missing_or_malformed_literal_is_a_clear_error_never_a_silent_drop(self):
+        from sampo import verbs
+        self.put("one", name="same")
+        self.put("two", name="same")
+        with self.patched(), self.assertRaisesRegex(verbs.VerbError, r"same.*two\.py.*one\.py|same.*one\.py.*two\.py"):
+            verbs.declared()
+        os.remove(os.path.join(self.folder, "two.py"))
+        for text, want in ((VERB_FILE.format(name="x", order=1).replace("TIER", "TIERS"), "TIER"),
+                           (VERB_FILE.format(name="x", order=1).replace('NAME = "x"\n', ""), "NAME"),
+                           (VERB_FILE.format(name="x", order=1).replace('("Fixture tier", 1)', '"flat"'), "TIER"),
+                           (VERB_FILE.format(name="Bad Name", order=1), "NAME"),
+                           (VERB_FILE.format(name="x", order=1).replace("def arguments", "arguments = 3\ndef _a"), "arguments"),
+                           ("def broken(:\n", "bad.py")):
+            self.put("bad", text)
+            with self.patched(), self.assertRaisesRegex(verbs.VerbError, want):
+                verbs.declared()
+        self.put("bad", VERB_FILE.format(name="x", order=1) + "ALIASES = ['same']\n")  # one.py's verb is `same`
+        with self.patched(), self.assertRaisesRegex(verbs.VerbError, "same repeats"):  # an alias is a name too
+            verbs.declared()
+
+    def test_a_verb_the_parser_already_has_is_refused_by_name(self):
+        from sampo import verbs
+        self.put("state")
+        with self.patched(), self.assertRaises((verbs.VerbError, argparse.ArgumentError)):
+            cli._build_parser()
+
+    def test_two_lanes_that_each_add_a_verb_file_merge_with_no_conflict_and_the_folder_parses_with_both(self):
+        import subprocess
+        from sampo import verbs
+        repo = os.path.join(self.tmp.name, "repo")
+        os.makedirs(os.path.join(repo, "verbs"))
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_AUTHOR_NAME="t",
+                   GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+        def git(*a):
+            return subprocess.run(["git", "-C", repo, *a], env=env, capture_output=True, text=True, check=True).stdout
+
+        git("init", "-q", "-b", "main")
+        with open(os.path.join(repo, "verbs", "__init__.py"), "w") as f:
+            f.write("# the folder\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        for lane, name in (("lane-a", "aaa"), ("lane-b", "bbb")):
+            git("checkout", "-q", "-b", lane, "main")
+            with open(os.path.join(repo, "verbs", name + ".py"), "w") as f:
+                f.write(VERB_FILE.format(name=name, order=3))
+            git("add", "-A")
+            git("commit", "-q", "-m", name)
+        git("checkout", "-q", "lane-a")
+        git("merge", "--no-ff", "-q", "-m", "merge", "lane-b")  # check=True: a conflict raises here
+        self.folder = os.path.join(repo, "verbs")
+        with self.patched():
+            self.assertEqual(sorted(v.name for v in verbs.declared()), ["aaa", "bbb"])
+            ap = cli._build_parser()
+        self.assertTrue({"aaa", "bbb"} <= set(self.choices(ap)))
+
+    def test_the_real_folder_declares_what_its_files_say_and_dev_moved_into_it(self):
+        from sampo import verbs
+        plugin = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+        plugin = os.path.dirname(plugin)
+        read = verbs.names(plugin)
+        self.assertEqual({v.name for v in verbs.declared()} | {a for v in verbs.declared() for a in v.aliases}, set(read),
+                         "the ast scan and the import agree")
+        self.assertEqual(read["dev"], "Every task")
+        from sampo import selfaware, selfgate
+        self.assertIn("verb:dev", selfaware.catchers(), "a hint may name it")
+        self.assertIn("dev", selfgate._verbs(plugin))
+        with open(os.path.join(plugin, "lib", "sampo", "cli.py"), encoding="utf-8") as f:
+            self.assertNotIn('add("dev"', f.read(), "the verb is registered by its file, not by _build_parser")
+        a = cli.build_parser().parse_args(["dev", "--once", "--interval", "2"])
+        self.assertEqual((a.verb, a.once, a.interval, a.fn.module), ("dev", True, 2.0, "sampo.new"))
+
+    def test_the_folder_listing_adds_little_to_a_parser_build(self):
+        import time
+        from sampo import verbs
+        self.put("zed")
+        with self.patched():
+            verbs.declared()
+            t = time.perf_counter()
+            for _ in range(20):
+                verbs.declared()
+            per = (time.perf_counter() - t) / 20
+        self.assertLess(per, 0.02, f"declared() took {per * 1000:.1f} ms a call")
 
 
 class SummaryCount(ForemanTestCase):  # T-5883 (T-6708): the land summary's landed count matches its Train rows after a restart

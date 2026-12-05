@@ -1,6 +1,6 @@
 ---
 name: debug-test
-description: Use whenever you debug, a test fails, a run crashes or a bug comes back: reproduce, root cause, fix.
+description: Use whenever you debug, a test fails, a run crashes or a bug returns: reproduce, root cause, fix.
 ---
 
 # Sampo: debug a failure

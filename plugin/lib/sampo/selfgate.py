@@ -709,13 +709,15 @@ def _footprint(plugin, sizes):
 
 def _verbs(plugin):
     """T-2363: the fm verbs a tree's fmcli registers (its add("name", …) lines), as fmgenesis._lean counts them."""
+    from sampo import verbs  # T-10731: and the verbs its lib/sampo/verbs/ files declare, read with ast
+    own = set(verbs.names(plugin))
     for rel in (("lib", "sampo", "cli.py"), ("lib", "fmcli.py")):  # T-2748: a tree from before the move has fmcli.py
         try:
             with open(os.path.join(plugin, *rel), encoding="utf-8", errors="replace") as f:
-                return sorted(set(re.findall(r'(?<![.\w])add\("([a-z][\w-]*)"', f.read())))
+                return sorted(own | set(re.findall(r'(?<![.\w])add\("([a-z][\w-]*)"', f.read())))
         except OSError:
             continue
-    return []
+    return sorted(own)
 
 
 def _hook_modules(plugin):

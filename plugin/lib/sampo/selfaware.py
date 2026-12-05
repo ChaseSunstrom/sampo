@@ -518,6 +518,8 @@ def catchers():
                 out.update({f"{pre}:{n}": pre for n in re.findall(rx, f.read())})
         except OSError:
             pass
+    from sampo import verbs  # T-10731: a verb a file in verbs/ declares is a catcher too
+    out.update({f"verb:{n}": "verb" for n in verbs.own_names()})
     return out
 
 

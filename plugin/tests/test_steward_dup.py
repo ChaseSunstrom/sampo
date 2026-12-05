@@ -318,7 +318,9 @@ class Dup(SampoTestCase):
         import re
         with open(os.path.join(os.path.dirname(__file__), "..", "lib", "sampo", "cli.py")) as f:
             src = f.read()
-        self.assertEqual(len(re.findall(r'\badd\(\s*"steward"', src)), 1)
+        from sampo import verbs  # T-10731: a verb file in verbs/ registers it too
+        plugin = os.path.join(os.path.dirname(__file__), "..")
+        self.assertEqual(len(re.findall(r'\badd\(\s*"steward"', src)) + ("steward" in verbs.names(plugin)), 1)
 
     def test_the_command_runs_through_the_cli(self):
         a, b = self.task(LOGIN), self.task(LOGIN_REWORDED)

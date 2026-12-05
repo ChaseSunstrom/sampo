@@ -1,6 +1,6 @@
 ---
 name: skill-writing
-description: Use whenever you write, change or review a skill: its triggers, size, test and a with/without check.
+description: Use whenever you write, change or review a skill: its triggers, size, test, with/without check.
 ---
 
 # Sampo: write a skill

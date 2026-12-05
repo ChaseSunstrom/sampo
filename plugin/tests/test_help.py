@@ -49,7 +49,7 @@ class Help(ForemanTestCase):
             return out
 
         with mock.patch.object(gettext, "translation", wraps=gettext.translation) as looked:
-            raw = helps(cli._build_parser())
+            raw = helps(cli._with_land_keep(cli._build_parser()))  # build_parser adds the land flags beside it (T-6801)
             self.assertTrue(looked.called, "the unbound build looks a catalog up per message")
             looked.reset_mock()
             with mock.patch.object(cli, "_PARSER", None), mock.patch.dict(cli._PARTS, clear=True):

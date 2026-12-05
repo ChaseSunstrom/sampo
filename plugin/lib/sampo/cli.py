@@ -3652,7 +3652,8 @@ def _self_docs_gaps(p, b, view=None, tree=None):
     are judged (T-10070: accept passes the lane's path; a close judges p.root), never the running checkout's MASTER.md."""
     from sampo import doctor
     base = c.lane_base(p.root, b) if c.git_root(p.root) else None  # T-7297: a lane that merged trunk: its own change only
-    if not base or not any(f == "plugin/lib/sampo/cli.py" or f.startswith("plugin/skills/")
+    # T-10731 review: a verb is also one file in plugin/lib/sampo/verbs/, so a change there is judged too
+    if not base or not any(f == "plugin/lib/sampo/cli.py" or f.startswith(("plugin/skills/", "plugin/lib/sampo/verbs/"))
                            for f in (view or _own_view(p, b, base)).files):
         return []
     root = tree or p.root
@@ -11892,10 +11893,6 @@ def _build_parser(only=None):
             "with words, can Sampo do X? answered from the commands' help")
     s.add_argument("--all", action="store_true", help="the same: every command (fm --help: the everyday ones)")
     s.add_argument("words", nargs="*", help="a question in plain words: the commands whose help answers it")
-    s = add("dev", lazy("sampo.new", "cmd_dev"), tier=("Every task", 99), help="the contributor's loop: when a tracked file "
-            "changes, sampo check --affected runs the tests linked to it; --once runs it now (T-1554)")
-    s.add_argument("--once", action="store_true", help="run sampo check --affected once and exit with its code")
-    s.add_argument("--interval", type=float, help="seconds between looks at the files (default 1)")
     s = add("codemod", lazy("sampo.smithmod", "cmd_codemod"), tier=("Every task", 160), help="rename OLD NEW or sub PATTERN "
             "REPL across the repo's tracked text files: a diff first, --apply writes it (T-1554)")
     s.add_argument("words", nargs="*", metavar="rename OLD NEW|sub PATTERN REPL [PATH…]")
@@ -14936,6 +14933,8 @@ def _build_parser(only=None):
     s.add_argument("--tries", type=int, default=6, help="looks at a busy pane before giving up")
     s = add("uninstall-user", lazy("sampo.setup", "cmd_uninstall"), tier=("Internal (hooks and installer)", 1340), help="undo install-user from the manifest")
     s.add_argument("--dry-run", action="store_true")
+    from sampo import verbs  # T-10731: a new verb is a file in plugin/lib/sampo/verbs/, never another edit to this function
+    verbs.register(add, lazy, tiered)
     by_title = {}
     # T-5513: a tie in position is ordered by name, not by which command registered first
     for _, title, name in sorted(tiered, key=lambda t: (t[0], t[2])):

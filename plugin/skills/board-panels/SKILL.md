@@ -1,6 +1,6 @@
 ---
 name: board-panels
-description: "Use whenever a diagram, dashboard or architecture overview is drawn: panels of the repo's real parts."
+description: "Use whenever a diagram, dashboard or architecture overview is drawn: panels of the repo's parts."
 ---
 
 # Sampo: board panels

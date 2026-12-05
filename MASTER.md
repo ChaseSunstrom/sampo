@@ -80,6 +80,7 @@ The plugin itself: CLI, hooks, rules, skills, agents, tests.
 One line per module, so two changes to different modules never touch the same line (T-1713).
 
 - `sampo/auto_evidence.py` (T-7934: `sampo task auto`, evidence, finish and commit in one call) [→ files-lib-3](docs/map/files-lib-3.md)
+- `sampo/verbs` (T-10731: a new verb is one file here, `verbs/NAME.py`, never an edit of cli.py's `_build_parser`) [→ files-lib-3](docs/map/files-lib-3.md)
 - 3D checks offline (T-1530, `fmscene`): an animation may target `camera`… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmtidy._prune_exam_work` (T-2568: `sampo tidy --apply` removes… [→ files-lib-1](docs/map/files-lib-1.md)
 - `sampo log NAME [DATA]` (T-2244): a session's note, recorded as event `log`… [→ files-lib-1](docs/map/files-lib-1.md)
@@ -107,7 +108,7 @@ One line per module, so two changes to different modules never touch the same li
 - Taste follow-ups (T-1672, `fmtaste`): `sampo looks roll` draws the look of the… [→ files-lib-1](docs/map/files-lib-1.md)
 - Upstream watch (T-1391, `fmscout`): a stale skill source whose remote HEAD… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmagents` (`sampo agents list|install|uninstall codex|gemini|opencode`: `list`… [→ files-lib-1](docs/map/files-lib-1.md)
-- `fmahead` (T-4662, foresight part A of T-4185: `sampo ahead [--tick] [--json]`, `sampo/ahead.py`. A local model… [→ files-lib-1](docs/map/files-lib-1.md)
+- `fmahead` (T-4662, foresight part A of T-4185: `sampo ahead [--tick] [--json]`, `sampo/ahead.py`. A local model… [→ files-lib-7](docs/map/files-lib-7.md)
 - `fmambient` (`sampo check ambient on`: the affected tests run detached after… [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmanergy` (T-2563, gen-2 moonshot: anergy for permission prompts [→ files-lib-1](docs/map/files-lib-1.md)
 - `fmobjections` (T-3276: `sampo audit ahead ID` ranks ledger `finding` events (rejected and this task's left out… [→ files-lib-1](docs/map/files-lib-1.md)
@@ -353,7 +354,7 @@ One line per module, so two changes to different modules never touch the same li
 - `fmtoolproof` (T-2372: a task that ran `sampo new tool` or `sampo mcp new`… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtrain` (T-3405: shim for the old import path, kept for two releases (T-2742); the module is `sampo.train`) [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmcontrol` (T-7045: shim for the old import path, kept for two releases (T-2742); the module is `sampo.control`) [→ files-lib-3](docs/map/files-lib-3.md)
-- `sampo/connectors/` (T-10529, c1 of T-10492: the connector registry, the connect verb (`sampo connect add|list|show|kinds`) and the fake kind; a new package with no old import path to keep) [→ files-lib-7](docs/map/files-lib-7.md)
+- `sampo/connectors/` (T-10529, c1 of T-10492: the connector registry, the `sampo connect` verb (`sampo connect add|list|show|kinds`) and the fake kind; a new package with no old import path to keep) [→ files-lib-7](docs/map/files-lib-7.md)
 - `fmtraces` (T-2995: green exam Smith runs as training data: the journal kept beside… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtrials` (T-1059: a self-change as a pre-registered trial, graded by the… [→ files-lib-8](docs/map/files-lib-8.md)
 - `fmtriggers` (`sampo triggers [--days N] [--json]`, T-2276; T-3877 `sampo.skillroute`: a project skill under `.claude/skills` gets its routing row in the project's skill_triggers.json (in its .sampo folder) from `sampo new skill`, and `sampo doctor`'s skill routing row measures its requests like Sampo's): capture events… [→ files-lib-8](docs/map/files-lib-8.md)

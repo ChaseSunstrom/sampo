@@ -3857,6 +3857,7 @@ def _lean(root):
     """T-2359: (metrics, verbs) of the Rune tree at root: fmdoctor.footprint's always-on chars and the fm verbs
     fmcli registers (its add("name", …) lines); None outside a Rune tree."""
     from sampo import doctor
+    from sampo import verbs as verb_files
     plugin = os.path.join(root, "plugin")
     rules, cli = c.rules_path(plugin), os.path.join(plugin, "lib", "sampo", "cli.py")
     if not os.path.isfile(cli):  # T-2748: a tree from before the move registers its verbs in lib/fmcli.py
@@ -3864,7 +3865,7 @@ def _lean(root):
     if not (os.path.isfile(rules) and os.path.isfile(cli)):
         return None
     with open(cli, encoding="utf-8", errors="replace") as f:
-        verbs = sorted(set(re.findall(r'(?<![.\w])add\("([a-z][\w-]*)"', f.read())))
+        verbs = sorted(set(re.findall(r'(?<![.\w])add\("([a-z][\w-]*)"', f.read())) | set(verb_files.names(plugin)))  # T-10731
     return dict(doctor.footprint(rules, plugin), verbs=len(verbs)), verbs
 
 
@@ -4091,7 +4092,7 @@ def _lean_at_seed(p, n):
     if not rev:
         return None
     clis = ("plugin/lib/sampo/cli.py", "plugin/lib/fmcli.py")  # T-2748: before the move the verbs sat in fmcli.py
-    want = ("plugin/rules", "plugin/skills", "plugin/agents", "plugin/commands") + clis
+    want = ("plugin/rules", "plugin/skills", "plugin/agents", "plugin/commands", "plugin/lib/sampo/verbs") + clis  # T-10731
     have = set(subprocess.run(g + ["ls-tree", "--name-only", rev, "plugin/", "plugin/lib/", "plugin/lib/sampo/"],
                               capture_output=True, text=True, timeout=10).stdout.split())
     paths = [w for w in want if w in have]

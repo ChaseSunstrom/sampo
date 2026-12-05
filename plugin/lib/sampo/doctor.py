@@ -2151,14 +2151,16 @@ def _fm_commands(plugin=None):
 
 def _fm_verbs_of(plugin):
     """The top-level verbs the cli.py under `plugin` registers: the string first argument of each add(...) call in its
-    _build_parser, read with ast (never imported); empty when the file is missing or does not parse."""
+    _build_parser, read with ast (never imported); empty when the file is missing or does not parse. T-10731: and the
+    verbs its lib/sampo/verbs/ files declare (verbs.names, the same literals read with ast)."""
     import ast
+    from sampo import verbs
+    out = set(verbs.names(plugin))
     try:
         with open(os.path.join(plugin, "lib", "sampo", "cli.py"), encoding="utf-8") as f:
             tree = ast.parse(f.read())
     except (OSError, SyntaxError, ValueError):
-        return set()
-    out = set()
+        return out
     for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_build_parser"):
         for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
             first = call.args[0] if call.args else None
