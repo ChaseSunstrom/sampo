@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The builder brief lists the repo-shape classes already red on the trunk base, with sha and age, from the train's cache and with no run (T-10645).
 - Builder worktrees under the main checkout take a git merge and stay hidden from git status; a lane resume refuses before it stops the builder when a gate would refuse it (T-6653).
 - Unknown verbs and flags name their home (task --priority, bus --all, lane --status, concerns list); finished lanes read the parsed builder return; a review in progress holds its lane; a security lane needs an adversary audit before it lands (T-6807).
 - Sampo: pulse --wait and task wait share one poll helper; a pre-round map-room note; a class blamed on another lane in the next round stops the train; a landed local return runs the repo-shape scans on its tip (T-6808).
