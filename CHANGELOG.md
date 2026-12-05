@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Runner crash: load_briefs iterates _BRIEF_MEMO while a pool thread writes it (RuntimeError: dictionary changed size during iteration; the runner died 2026-12-02 11:02) (T-10111).
 - Add a request-to-start metric: UTC stamps on fm run lines, a per-minute runnable/free/live jsonl, a top-blocking-class status line (T-10412).
 - place _fresh_run in the trunk-path and red-excuse tables (T-10727).
 - The drive names no lane the weekly cutoff would refuse: hooks.lanes_free reads lanes.weekly_cutoff_hold, the brief's own rule (T-10756).
