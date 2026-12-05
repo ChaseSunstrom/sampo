@@ -2030,10 +2030,12 @@ def paused_hooks():
 _FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in ')
 
 
-def _stale(err):
+def _stale(err, gone=True):
     """T-1139: the error's last frame in Sampo's code shows a line the file no longer has there (the code changed
-    since: a half-written edit, a bug already fixed)."""
+    since: a half-written edit, a bug already fixed). `gone`: the answer for a frame whose file can't be read (T-10817:
+    the fallback check passes False, so only a file that is there and shows another line excuses a fallback)."""
     frames = [(m.group(1), int(m.group(2)), i) for i, ln in enumerate(err) if (m := _FRAME.match(ln))
+              and (gone or os.path.isabs(m.group(1)))
               and os.path.realpath(m.group(1)).startswith(os.path.realpath(PLUGIN) + os.sep)]
     if not frames:
         return False
@@ -2043,7 +2045,7 @@ def _stale(err):
         with open(path, encoding="utf-8", errors="replace") as f:
             now = f.read().splitlines()
     except OSError:
-        return True
+        return gone
     return bool(shown) and (n > len(now) or now[n - 1].strip() != shown)
 
 
@@ -2100,17 +2102,23 @@ _FALLBACK_TREES = {"committed library": "committed library (HEAD)", "fmguard": "
 
 def check_hook_fallback():
     """T-5089: a hook that fell back in the last 24h is a FAIL naming the tree that answered and the error: the calls
-    were answered, so nothing else shows that the live tree is broken."""
-    found = []
+    were answered, so nothing else shows that the live tree is broken. T-10817: a fallback whose last frame in Sampo's
+    code shows a line that file no longer has there (_stale, as check_hook_errors reads it) is counted, not failed: the
+    code changed since (a guard bug fixed at 15:25 kept doctor, and every close that needs a green full check, red until
+    its 24 h ran out)."""
+    found, stale = [], 0
     for entry in recent_hook_errors():
         event = (entry[0].split(" ") + [""])[1]
         last = next((l.strip() for l in reversed(entry[1:]) if l.strip()), "")
         m = _HOOK_FALLBACK.match(entry[0])
-        if m:
+        if m and _stale(entry, gone=False):
+            stale += 1
+        elif m:
             tree = _FALLBACK_TREES.get(m["library"] or m["module"], m["library"])
             found.append((event, tree, m["exc"] or last or "no traceback logged"))
     if not found:
-        return Result("hooks on fallback", "PASS", "no hook fell back in the last 24h")
+        return Result("hooks on fallback", "PASS", "no hook fell back in the last 24h" + (
+            f" ({stale} from code changed since)" if stale else ""))
     event, tree, error = found[-1]
     return Result("hooks on fallback", "FAIL", f"{len(found)} fallback(s) in the last 24h; latest: {c.plain(event)} "
                                                f"used the {c.plain(tree)}; error: {c.fit(c.plain(error), 200)} "

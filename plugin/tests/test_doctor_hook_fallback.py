@@ -47,6 +47,19 @@ class HookFallback(ForemanTestCase):
         r = d.check_hook_fallback()
         self.assertEqual((r.name, r.status), ("hooks on fallback", "PASS"), r.detail)
 
+    def test_a_fallback_from_code_that_changed_since_is_counted_not_failed(self):
+        # T-10817: a guard bug fixed at 15:25 kept doctor red, and with it every close that needs a green full check,
+        # until its 24 h ran out: a fallback whose last frame in Sampo's code no longer matches the file is stale
+        moved = ("Traceback (most recent call last):\n"
+                 f"  File \"{os.path.realpath(d.__file__)}\", line 1, in check_bash\n    a line this file no longer has\n"
+                 "UnboundLocalError: cannot access local variable 'e' where it is not associated with a value")
+        self.log("PreToolUse the working copy of fmguard failed; using the committed guard (HEAD):\n" + moved)
+        r = d.check_hook_fallback()
+        self.assertEqual((r.name, r.status), ("hooks on fallback", "PASS"), r.detail)
+        self.assertIn("1 from code changed since", r.detail)
+        self.log("PreToolUse the working copy of fmguard failed; using the committed guard (HEAD):\n" + TB)
+        self.fails("committed guard (HEAD)", "NameError")  # a fallback the code still has stays a FAIL
+
     def test_no_log_or_only_other_lines_pass(self):
         self.passes()
         self.log("Stop " + TB, "PreToolUse slow hook (ms): import 900",
