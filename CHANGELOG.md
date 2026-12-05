@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- capture_once matches a stored key hash; trunk_red_file stamps meta trunk_red (T-7746).
 - An Agent-tool builder lane with no builder_returned stamp never counts as stopped: its… (T-7563).
 - Say how many files a cut list left out (T-6814).
 - sampo code plan gate and PERF close hardened (loud override parse, baseline probe, clause remap on re-plan, replan fallback gated, timed gain required, already-passing criteria refused) and placebench compares times as times with no row without a logged close (T-6746).
