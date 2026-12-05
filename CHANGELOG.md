@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Native fast path answers a repeat Read without Python, footprint caps shrink Sampo's disk use, doctor names why sampo-fast is missing, bench hooks prints the per-tool share (T-6699).
 - stop_causes and the concerns fold read every lane in a fixed number of git passes (T-10747).
 - Review depth reads the deterministic checks: a clean small lane keeps adversary alone (T-10461).
 - The drive's Stop nag leaves out merged tasks that only wait for a land's close and says the rest once per land (T-10477).
