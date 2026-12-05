@@ -993,6 +993,15 @@ class RiskDepthPrep(HookCase):
         got = self.lenses_of("S", "plugin/lib/sampo/guard.py")
         self.assertEqual([x for x in got["lenses"] if x != "self"], FIVE)
 
+    def test_risk_depth_checks_prep_a_clean_docs_lane_lists_adversary_alone(self):  # T-10461
+        got = self.lenses_of("S", "docs/guide.md", "new words\n")
+        self.assertEqual([x for x in got["lenses"] if x != "self"], ["adversary"])
+        self.assertEqual(got["model"], "haiku")
+
+    def test_risk_depth_checks_prep_a_pre_audit_finding_keeps_the_lenses(self):  # T-10461
+        got = self.lenses_of("S", "docs/guide.md", "new words\n<<<<<<< HEAD\n")  # a conflict marker is a finding
+        self.assertEqual([x for x in got["lenses"] if x != "self"], ["intent", "adversary"])
+
     def test_risk_depth_gate_prep_an_explicit_lens_overrides_the_map(self):
         got = self.lenses_of("S", "plugin/lib/sampo/app.py", "x = 1\n", "--lens", "edge")
         self.assertEqual(got["lenses"], ["edge"])

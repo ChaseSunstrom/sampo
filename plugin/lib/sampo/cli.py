@@ -3362,6 +3362,15 @@ def _tests_linked(p, b, files):
         return {}
 
 
+def _checks_clean(found, linked, files):
+    """T-10461: True when the deterministic checks of a change passed, for lanes.review_depth's checks_clean: the
+    pre-audit `found` list was read and is empty, and each code file (not a doc, not in a tests folder) has a green
+    linked test in `linked` (_tests_linked). No files, or a found list that wasn't read (None), is no clean result: False."""
+    if found is None or found or not files:
+        return False
+    return all(linked.get(f) for f in files if not c.DOC.search(f) and not c._TEST_DIR.search(f))
+
+
 def _task_tier(p, b, touches, diff):
     """T-5715: (process tier, why) of the change b's close judges: its touched files and the one diff _task_view read. A
     diff that can't be read leaves the stamped tier or else the claimed one (nothing to measure) with no reasons, so
@@ -10984,9 +10993,11 @@ def cmd_audit(args):
     # combined reviewer brief for the one group it owes
     from sampo import lanes, sinks
     linked = _tests_linked(p, b, files)
-    depth = lanes.review_depth(b, files, r.stdout, p=p, tests_linked=linked)
     # T-6168: the performance lens and an empty NUMBERS line on a hot path, for any review prep (not only the pilot's)
     speed_note, speed_finds = lanes.speed_review(files, lambda: lanes.lane_numbers(b))
+    # T-10461: clean deterministic checks (no pre-audit finding of any kind, a green linked test per code file) trim a small lane to adversary
+    depth = lanes.review_depth(b, files, r.stdout, p=p, tests_linked=linked,
+                               checks_clean=_checks_clean(list(found) + speed_finds + ([speed_note] if speed_note else []), linked, files))
     args.depth = depth  # `audit run` reads the map's model from the namespace it passed
     ptier, ptier_why = depth["ptier"], depth["why"]
     one_group = c.audit_groups(b.tier, depth["scored"]) == [{"self"}]  # the gate's tier, not the floored one

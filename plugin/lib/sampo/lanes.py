@@ -5003,6 +5003,7 @@ def reviewer_findings(msg, cap=30, fixes=False):
 DEPTH_LENSES = {"trivial": ("intent", "adversary"), "small": ("intent", "adversary"),
                 "normal": ("intent", "adversary", "edge"), "risky": c.DEFAULT_LENSES}
 DEPTH_MODEL = {"trivial": "haiku", "small": "haiku", "normal": "haiku", "risky": "haiku"}  # T-6101: haiku by default
+CHECKS_CLEAN_LINES = 80  # T-10461: the diff cap (changed lines) under which clean checks trim a small lane's review; core.process_tier's small-M cap
 # a path with a whole segment or name stem of guard(s), hook(s), secret(s), auth, exec(s), land or landlock (set off by a
 # slash, dot, dash, underscore or the path's ends): what gates, hooks, secrets, login, command running and the land touch.
 # authors.py, landing/ and execution.py are other words. Prose and a tests folder's files never count here.
@@ -5067,7 +5068,7 @@ def floor_for(p, files, task=None):
     return [f for f in want if f in hit]
 
 
-def review_depth(b, files, diff, p=None, tests_linked=None):
+def review_depth(b, files, diff, p=None, tests_linked=None, checks_clean=None):
     """T-5841: how deep brief b's review of this change goes, as {"ptier", "scored", "full", "lenses", "model", "why"}
     (scored: the process tier before the floors, the one the close gate follows; full: SAMPO_REVIEW_DEPTH=full). Pure on its inputs
     (p only feeds the derived floor, floor_for; none reads no findings). The lenses come from the process tier
@@ -5075,7 +5076,11 @@ def review_depth(b, files, diff, p=None, tests_linked=None):
     DEFAULT_LENSES order; the model is DEPTH_MODEL, haiku at every tier, T-6101). Floors: a protected path (guard, hooks,
     secrets, auth, exec, land; a doc or a tests-folder file is not one) or a SECURITY task is risky; a file a finding on a
     trivial or small lane named is normal at least; SAMPO_REVIEW_DEPTH=full gives all five lenses on haiku whatever the tier
-    says."""
+    says. T-10461: checks_clean is the caller's word that the deterministic checks passed (green linked tests, an empty
+    pre-audit); only True counts, None and False leave the lenses above. On a trivial or small lane (after the floors,
+    so a protected path, SECURITY or a past finding has already raised it) whose diff is at most CHECKS_CLEAN_LINES
+    changed lines, a clean result drops intent and edge: those checks answer what the two lenses ask. The adversary
+    lens is the one that reads for what checks cannot see: adversary always runs, at every tier."""
     files = [str(f) for f in (files or [])]
     ptier, why = c.ptier_now(b, files if files or diff else None, diff, tests_linked)
     why, scored = list(why), ptier
@@ -5093,7 +5098,13 @@ def review_depth(b, files, diff, p=None, tests_linked=None):
         return {"ptier": ptier, "scored": scored, "full": True, "lenses": list(c.DEFAULT_LENSES),
                 "model": DEPTH_MODEL["risky"], "why": ["SAMPO_REVIEW_DEPTH=full"] + why}
     ptier = ptier if ptier in DEPTH_LENSES else "risky"  # a tier this map doesn't know reviews in full
-    return {"ptier": ptier, "scored": scored, "full": False, "lenses": list(DEPTH_LENSES[ptier]),
+    lenses = list(DEPTH_LENSES[ptier])
+    if checks_clean is True and ptier in ("trivial", "small"):  # T-10461: `is True`: a truthy list or string is no clean result
+        n = len(c._changed_lines(diff))
+        if n <= CHECKS_CLEAN_LINES:
+            lenses = ["adversary"]
+            why = [f"deterministic checks clean: green tests, no pre-audit finding, {n} changed lines (cap {CHECKS_CLEAN_LINES})"] + why
+    return {"ptier": ptier, "scored": scored, "full": False, "lenses": lenses,
             "model": DEPTH_MODEL[ptier], "why": why}
 
 

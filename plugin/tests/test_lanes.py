@@ -12012,6 +12012,131 @@ class ReviewDepthDoc(unittest.TestCase):
         self.assertNotIn("sonnet", doc, "no tier, and not the full-depth switch, is named on sonnet")
 
 
+class ReviewDepthChecks(ForemanTestCase):
+    """T-10461: review_depth reads the deterministic checks. A small or trivial lane whose checks are clean (green linked
+    tests, an empty pre-audit, a diff within CHECKS_CLEAN_LINES) drops intent and edge: adversary always runs. A protected
+    path, a SECURITY task, a past finding's floor and SAMPO_REVIEW_DEPTH=full keep their lenses; no checks result
+    (None or False) leaves today's lenses."""
+
+    SRC, SRC_TEST, DOC = "plugin/lib/sampo/app.py", "plugin/tests/test_app.py", "docs/guide.md"
+    FIVE = list(c.DEFAULT_LENSES)
+
+    def setUp(self):
+        super().setUp()
+        saved = {k: os.environ.pop(k, None) for k in ("SAMPO_REVIEW_DEPTH", "FOREMAN_REVIEW_DEPTH", "FOREMAN_PROCESS_TIER")}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in saved.items()])
+
+    @staticmethod
+    def patch(path, n=3):
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,{n} @@\n"
+                + "".join(f"+value_{i} = {i}\n" for i in range(n)))
+
+    @staticmethod
+    def doc_patch(path):
+        return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n-old words\n+new words\n"
+
+    @staticmethod
+    def task(tier="S", type_="FIX", scope=("plugin/lib/sampo/app.py",)):
+        return c.Brief.new("T-0001", "Fix login", type_, tier, now="2026-01-01T00:00:00Z", scope=list(scope))
+
+    def depth(self, b, files, diff, **kw):
+        return slanes.review_depth(b, files, diff, **kw)
+
+    def test_a_clean_small_docs_lane_runs_adversary_alone(self):
+        for tier in ("S", "M"):
+            with self.subTest(tier=tier):
+                got = self.depth(self.task(tier), [self.DOC], self.doc_patch(self.DOC), checks_clean=True)
+                self.assertEqual((got["ptier"], got["lenses"], got["model"]), ("trivial", ["adversary"], "haiku"))
+                self.assertTrue(any("deterministic checks clean" in w for w in got["why"]), got["why"])
+
+    def test_a_clean_small_code_lane_runs_adversary_alone(self):
+        got = self.depth(self.task("S"), [self.SRC], self.patch(self.SRC), checks_clean=True)
+        self.assertEqual((got["ptier"], got["lenses"]), ("small", ["adversary"]))
+        got = self.depth(self.task("M"), [self.SRC], self.patch(self.SRC), tests_linked={self.SRC: [self.SRC_TEST]},
+                         checks_clean=True)
+        self.assertEqual((got["ptier"], got["lenses"]), ("small", ["adversary"]))
+
+    def test_no_checks_result_leaves_todays_lenses(self):
+        cases = ((self.task("S"), [self.DOC], self.doc_patch(self.DOC)), (self.task("S"), [self.SRC], self.patch(self.SRC)))
+        for b, files, diff in cases:
+            for kw in ({}, {"checks_clean": None}, {"checks_clean": False}):
+                with self.subTest(files=files, kw=kw):
+                    self.assertEqual(self.depth(b, files, diff, **kw)["lenses"], ["intent", "adversary"])
+
+    def test_a_protected_path_or_security_task_keeps_all_five(self):
+        for path in ("plugin/lib/sampo/guard.py", "plugin/lib/sampo/hooks.py", "src/auth/login.py", "plugin/lib/sampo/land.py"):
+            with self.subTest(path=path):
+                got = self.depth(self.task("S", scope=(path,)), [path], self.patch(path), tests_linked={path: ["t"]},
+                                 checks_clean=True)
+                self.assertEqual(got["lenses"], self.FIVE)
+        got = self.depth(self.task("S", "SECURITY"), [self.DOC], self.doc_patch(self.DOC), checks_clean=True)
+        self.assertEqual(got["lenses"], self.FIVE)
+
+    def test_adversary_runs_at_every_tier_and_normal_and_risky_are_not_trimmed(self):
+        cases = {"trivial": (self.task("M"), [self.DOC], self.doc_patch(self.DOC)),
+                 "small": (self.task("S"), [self.SRC], self.patch(self.SRC)),
+                 "normal": (self.task("M"), [self.SRC], self.patch(self.SRC)),  # no linked test
+                 "risky": (self.task("L"), [self.SRC], self.patch(self.SRC))}
+        want = {"trivial": ["adversary"], "small": ["adversary"], "normal": ["intent", "adversary", "edge"], "risky": self.FIVE}
+        for name, (b, files, diff) in cases.items():
+            for clean in (True, False, None):
+                with self.subTest(tier=name, checks_clean=clean):
+                    got = self.depth(b, files, diff, checks_clean=clean)["lenses"]
+                    self.assertIn("adversary", got)
+                    self.assertEqual(got, want[name] if clean else self.depth(b, files, diff)["lenses"])
+
+    def test_a_diff_over_the_cap_is_not_trimmed(self):
+        big = self.patch(self.SRC, slanes.CHECKS_CLEAN_LINES + 1)
+        self.assertEqual(self.depth(self.task("S"), [self.SRC], big, checks_clean=True)["lenses"], ["intent", "adversary"])
+        edge = self.patch(self.SRC, slanes.CHECKS_CLEAN_LINES)
+        self.assertEqual(self.depth(self.task("S"), [self.SRC], edge, checks_clean=True)["lenses"], ["adversary"])
+
+    def test_a_stored_normal_floor_is_not_trimmed(self):
+        b = self.task("S")
+        b.meta["ptier"] = "normal"
+        self.assertEqual(self.depth(b, [self.SRC], self.patch(self.SRC), checks_clean=True)["lenses"],
+                         ["intent", "adversary", "edge"])
+
+    def test_the_full_depth_switch_overrides_clean_checks(self):
+        os.environ["SAMPO_REVIEW_DEPTH"] = "full"
+        got = self.depth(self.task("S"), [self.DOC], self.doc_patch(self.DOC), checks_clean=True)
+        self.assertEqual((got["full"], got["lenses"]), (True, self.FIVE))
+
+    def test_only_a_true_result_trims(self):  # a truthy non-bool (a list, a string) is not a clean result
+        for val in ([], ["x"], "yes", 1):
+            with self.subTest(val=val):
+                self.assertEqual(self.depth(self.task("S"), [self.SRC], self.patch(self.SRC), checks_clean=val)["lenses"],
+                                 ["intent", "adversary"])
+
+    def test_the_gate_groups_stay_covered_by_the_trimmed_lenses(self):
+        for tier, files, diff, linked in (("S", [self.DOC], self.doc_patch(self.DOC), {}), ("S", [self.SRC], self.patch(self.SRC), {}),
+                                          ("M", [self.SRC], self.patch(self.SRC), {self.SRC: [self.SRC_TEST]})):
+            with self.subTest(tier=tier, files=files):
+                b = self.task(tier)
+                ran = set(self.depth(b, files, diff, tests_linked=linked, checks_clean=True)["lenses"])
+                for group in c.required_audits(b, files, diff, linked):
+                    self.assertTrue(group == {"self"} or group & ran, f"gate asks {group}, depth ran {ran}")
+
+    def test_the_docstring_names_the_checks_rule(self):
+        self.assertIn("checks_clean", slanes.review_depth.__doc__)
+        self.assertIn("adversary always runs", slanes.review_depth.__doc__)
+
+
+class ChecksCleanFromPrep(ForemanTestCase):
+    """T-10461: the caller's two facts (an empty pre-audit, a green linked test per code file) become checks_clean."""
+
+    def test_clean_needs_an_empty_pre_audit_and_a_linked_test_for_each_code_file(self):
+        f = slanes_cli._checks_clean
+        self.assertTrue(f([], {}, ["docs/a.md"]))
+        self.assertTrue(f([], {"plugin/lib/x.py": ["plugin/tests/test_x.py"]}, ["plugin/lib/x.py", "plugin/tests/test_x.py"]))
+        self.assertFalse(f(["TODO left"], {}, ["docs/a.md"]), "a pre-audit finding")
+        self.assertFalse(f([], {}, ["plugin/lib/x.py"]), "a code file with no linked test")
+        self.assertFalse(f([], {"plugin/lib/x.py": []}, ["plugin/lib/x.py"]), "a linked list that is empty")
+        self.assertFalse(f([], {}, []), "no files: nothing measured")
+        self.assertFalse(f(None, {}, ["docs/a.md"]), "an unread pre-audit is no clean result")
+
+
 import test_lane_land as tll  # noqa: E402  (T-6322: its case class, not its tests, is the base here)
 
 
