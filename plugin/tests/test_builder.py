@@ -315,6 +315,16 @@ class Contract(_Tasks):
         self.fm("focus", tid, cwd=wt)
         return tid, wt
 
+    def review(self, tid):
+        """T-10752: the lane pilot's adversary review on the lane's tree, marked [review] (T-6537): a SECURITY lane (its
+        diff touches a sensitive path) lands only on one, and the review hold runs before the guard's own refusal."""
+        from sampo import cli
+        from sampo import core as c
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.add_audit("adversary", "read the diff as an attacker", "ok", tree=c.worktree_id(cli.task_root(p, b)), review=True)
+        c.save_brief(p, b)
+
     def test_a_builder_cant_close_its_task_or_hand_itself_back(self):
         tid, wt = self.lane("Close it")
         for args in (["task", "finish", tid, "--audit", "self: ok"], ["task", "done", tid],
@@ -471,6 +481,7 @@ class Contract(_Tasks):
             f.write("k: v\n")
         git(wt2, "add", "config")
         git(wt2, "commit", "-qm", "writes a secret")
+        self.review(sneaky)  # T-10752: reviewed at its tip, so the refusal below is the guard's, not the review hold's
         p = self.fm("lane", "merge", sneaky, check=False)
         self.assertNotEqual(p.returncode, 0, "fm is no way around the guard")
         self.assertIn("credentials", p.stderr)
@@ -513,6 +524,7 @@ class Contract(_Tasks):
         tid, wt = self.lane("Mover")
         git(wt, "mv", "config/secrets.yaml", "notes.txt")
         git(wt, "commit", "-qm", "moves the secret")
+        self.review(tid)  # T-10752: reviewed at its tip, so the refusal below is the guard's, not the review hold's
         p = self.fm("lane", "merge", tid, check=False)
         self.assertNotEqual(p.returncode, 0, "a rename is a delete of the old path")
         self.assertIn("credentials", p.stderr)
@@ -558,7 +570,13 @@ class Contract(_Tasks):
         # T-0408 (JARVIS): before each fm lane rm the session deleted __pycache__ and .pytest_cache by hand (and hit the
         # guard doing it); a test run's caches are rebuilt on the next run, never anyone's work
         with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
-            f.write(".pytest_cache/\nnode_modules/\n.env\ntarget/\n")
+            f.write(".pytest_cache/\n.env\n")
+        # T-10752 (T-7834 round 2): build folders are hidden by a .gitignore the repo commits, which forks with the lane;
+        # a rule only in the clone's info/exclude is the lane's own, so its folders would count as work
+        with open(os.path.join(self.repo, ".gitignore"), "w") as f:
+            f.write("node_modules/\ntarget/\n")
+        git(self.repo, "add", ".gitignore")
+        git(self.repo, "commit", "-qm", "ignore build folders")
         tid, wt = self.lane("Caches only")
         for d in (".pytest_cache/v/cache", "node_modules/x", "target/debug", "voltc/target/release"):  # T-0833: builds
             os.makedirs(os.path.join(wt, d))
