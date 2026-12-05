@@ -5,6 +5,7 @@ the messages". Each check reads state and at most one git call; lines() caches t
 next_for (sampo next and the drive's line) shows it in every state, not only when idle."""
 import calendar
 import collections
+import contextlib
 import glob
 import json
 import os
@@ -291,6 +292,40 @@ LIVE += (overrun_line,)  # its own line: another lane's live check joins the tup
 WAIT_MIN, RATE_H = 5, 2  # T-3478: lanes waiting before the rate is worth a line; the window it is measured over
 
 
+def _trunk_red_hold(p):
+    """T-10749: (trunk's HEAD, the repo-shape classes red on it, sorted) from the kept verdicts alone, else None: the
+    base-shape entry kept for HEAD when it lists red classes; with none kept for HEAD (each merge moves it), the open
+    trunk-red FIXes' classes that the last kept entry (any sha) still lists. An entry for HEAD that is green, or no entry
+    and no FIX, is no hold. One meta read, one rev-parse, no run: a land started on a red trunk spent 35 min of alone
+    probes blaming lanes. No HEAD (git failed or timed out) is no hold: the land starts as before."""
+    from sampo import train
+    head = c._git(c.main_worktree(p.root) or p.root, "rev-parse", "HEAD", timeout=5).strip()
+    if not head:
+        return None
+    last = c.read_meta(p).get(train.LIVE_SHAPE_BASE)
+    last = [x for x in last["red"] if isinstance(x, str)] if isinstance(last, dict) and isinstance(last.get("red"), list) else []
+    kept = train._base_shape_cached(p, head)
+    red = set(kept) if kept is not None else set(last) & train._fix_classes(p)
+    return (head, sorted(red)) if red else None
+
+
+def _trunk_red_fix(p, head, classes):
+    """T-10749: the id of the open trunk-red FIX that holds `classes` (None when none could be filed). Classes no open
+    FIX names are filed once as one urgent FIX (train._trunk_red_capture, keyed on the set: a second call finds it open
+    and files none); an open one below urgent is raised, as a land that waits on it should not wait behind other work."""
+    from sampo import cli, train
+    if missing := sorted(set(classes) - train._fix_classes(p)):
+        train._trunk_red_capture(p, head, missing)  # never raises: a failed capture is logged and leaves no FIX
+    fixes = sorted((b for b in c.load_briefs(p) if b.status not in c.CLOSED and isinstance(b.meta.get("trunk_red"), list)
+                    and {x for x in b.meta["trunk_red"] if isinstance(x, str)} & set(classes)),  # a hand-edited id is no class
+                   key=lambda b: str(b.meta.get("created") or ""))
+    for b in fixes:
+        if b.meta.get("priority") != "urgent":
+            with contextlib.suppress(Exception):  # a raise that fails leaves the FIX as filed: the hold still stands
+                cli.mutate(p, b.id, lambda x: x.meta.update(priority="urgent"), "trunk_red_raised", {"classes": classes[:20]})
+    return fixes[0].id if fixes else None
+
+
 def landing_rate(p, briefs, now):
     """T-3478: finished lanes waiting on a merge, the landings of the last RATE_H hours (minutes each) and the hours
     the pile takes to clear at that rate: 'why is this taking so long just to push?' was asked with ~50 waiting at
@@ -303,6 +338,21 @@ def landing_rate(p, briefs, now):
     landed = {e.get("task") for e in c.ledger_events(p, ("lane_merge",), since=since)
               if str(e.get("ts", "")) >= since and not (e.get("data") or {}).get("undone")}
     if not landed:
+        try:  # T-10749: a read that fails is no hold (the land starts as before), never an error that drops the line
+            held = _trunk_red_hold(p)
+        except Exception:  # noqa: BLE001
+            held = None
+        if held:  # trunk's own shape classes are red: a train would only blame lanes for them
+            head, red = held
+            try:
+                fix = _trunk_red_fix(p, head, red)
+            except Exception:  # noqa: BLE001: the hold stands without a FIX id, and says so
+                fix = None
+            names = c.joinmore([c.fit(c.plain(k), 100) for k in red], 4)
+            return Hit(f"{len(waiting)} finished lanes wait and none landed in the last {RATE_H} h, but trunk's own repo-shape "
+                       f"classes are red ({names}): no land started → " +
+                       (f"finish the trunk-red FIX {fix} first, then {c.merge_hint(waiting)}" if fix else "file the trunk-red FIX first (the capture failed)"),
+                       tell=True, level=len(red))
         # T-4118: starts a land (a second one returns at once: "a land is already running")
         return Hit(f"{len(waiting)} finished lanes wait and none landed in the last {RATE_H} h → {c.merge_hint(waiting)}",
                    action=_fm("lane", "land"))

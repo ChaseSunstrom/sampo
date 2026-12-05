@@ -200,6 +200,59 @@ class SelfCheck(ForemanTestCase):
         with mock.patch.object(slanes, "awaiting_merge", return_value=waiting[:4]):
             self.assertIsNone(selfcheck.landing_rate(self.p, [], time.time()), "a short pile says nothing")
 
+    def _trunk_red_fixes(self):
+        return [b for b in c.load_briefs(self.p) if b.meta.get("trunk_red") and b.status not in c.CLOSED]
+
+    def _shape_entry(self, sha, red):
+        from sampo import train
+        c.update_meta(self.p, **{train.LIVE_SHAPE_BASE: {"sha": sha, "red": list(red), "tests": []}})
+
+    def test_the_landing_self_act_holds_while_trunks_own_shape_set_is_red(self):
+        # T-10749: 65 lanes, 35 min of alone probes blaming lanes for trunk's reds in test_docs / test_rename_aliases:
+        # the 5+ waiting, none landed branch started `sampo lane land` with trunk's last shape verdict red
+        from unittest import mock
+        from sampo import lanes as slanes
+        waiting = [f"T-00{n:02d}" for n in range(10, 16)]
+        self._shape_entry(self.git("rev-parse", "HEAD"), ["test_docs.PluginFiles", "test_rename_aliases.RenameAliases"])
+        with mock.patch.object(slanes, "awaiting_merge", return_value=waiting):
+            hit = selfcheck.landing_rate(self.p, [], time.time())
+            self.assertIsNone(hit.action, "no land starts on a red trunk")
+            self.assertTrue(hit.tell)
+            fixes = self._trunk_red_fixes()
+            self.assertEqual(len(fixes), 1)
+            self.assertEqual(fixes[0].meta.get("priority"), "urgent")
+            for text in ("test_docs.PluginFiles", "test_rename_aliases.RenameAliases", fixes[0].id, "6 finished lanes wait"):
+                self.assertIn(text, hit)
+            again = selfcheck.landing_rate(self.p, [], time.time())
+            self.assertIsNone(again.action)
+            self.assertEqual(len(self._trunk_red_fixes()), 1, "the second call files no second FIX")
+
+    def test_an_open_trunk_red_fix_the_last_entry_still_lists_holds_the_land_at_a_newer_head(self):
+        # T-10749: each merge moves HEAD and voids the HEAD-keyed entry; the FIX still open on a class the last kept (older)
+        # entry lists is the same hold, and a FIX whose class went green there, or no entry and no FIX, starts the land
+        from unittest import mock
+        from sampo import eco, lanes as slanes
+        waiting = [f"T-00{n:02d}" for n in range(10, 16)]
+        old = "0" * 40
+        with mock.patch.object(slanes, "awaiting_merge", return_value=waiting):
+            self.assertEqual(selfcheck.landing_rate(self.p, [], time.time()).action[-2:], ["lane", "land"], "no entry, no FIX")
+            fix, _ = eco.trunk_red_file(self.p, "Trunk red: test_docs.Agents\n\nred.", "Trunk red: test_docs.Agents",
+                                        ["test_docs.Agents"])
+            self.assertNotEqual(fix.meta.get("priority"), "urgent")
+            self.assertEqual(selfcheck.landing_rate(self.p, [], time.time()).action[-2:], ["lane", "land"], "a FIX, no entry")
+            self._shape_entry(old, ["test_docs.Agents"])
+            hit = selfcheck.landing_rate(self.p, [], time.time())
+            self.assertIsNone(hit.action)
+            self.assertIn(fix.id, hit)
+            self.assertEqual(len(self._trunk_red_fixes()), 1, "it joins the open FIX, files none")
+            self.assertEqual(c.find_brief(self.p, fix.id).meta.get("priority"), "urgent", "a lower FIX is raised")
+            self._shape_entry(old, ["test_map.Tree"])
+            self.assertEqual(selfcheck.landing_rate(self.p, [], time.time()).action[-2:], ["lane", "land"],
+                             "the FIX's class is no longer in the entry")
+            self._shape_entry(self.git("rev-parse", "HEAD"), [])
+            self.assertEqual(selfcheck.landing_rate(self.p, [], time.time()).action[-2:], ["lane", "land"],
+                             "trunk's HEAD was judged green: the open FIX is stale")
+
     def test_finished_lanes_never_accepted_for_days_are_named_with_the_oldest_and_what_to_do(self):
         # T-4938: 49 lanes 5-12 days old held commits nobody accepted; no check, so no train and no line anywhere
         from unittest import mock
