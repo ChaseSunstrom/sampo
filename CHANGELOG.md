@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Drive-skip gates trust a FOREMAN_DRIVE_TASK name only with a per-session run window the pilot records; a lane or the headless pilot can no longer run sampo ship; the compact hook redacts a secret in a command name (T-8319).
 - SECURITY: the state guard reads a relative script after a static cd from that folder, and asks after a dynamic cd, pushd or popd (T-8155).
 - Map: card ranking bullet is no second fmcallcards key (T-8287).
 - guard: close three fuzz escapes (heredoc backtick arithmetic, subscript held across a continuation, heredoc nested in a substitution) (T-7974).
