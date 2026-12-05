@@ -155,6 +155,71 @@ def _per100(a, n):
     return round(100.0 * a / n, 1) if n else None
 
 
+# T-10504: the rate by how long the session had run and how often it was compacted, from the rows already booked.
+AGE_BANDS = (("<1h", 3600), ("1-4h", 4 * 3600), ("4-12h", 12 * 3600), ("12h+", None))  # name, exclusive upper edge in seconds
+COMPACTION_BANDS = ("0", "1", "2", "3+")
+AGE_DAYS = 30       # the age tables and the steer_age measure read the messages of this many days
+
+
+def _count(v):
+    """A stamp a row carries (age_s, compactions): a non-negative number, else None (a bool or junk is no stamp)."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _band_of(age):
+    return next(name for name, hi in AGE_BANDS if hi is None or age < hi)
+
+
+def _bands(names, got):
+    return [{"band": k, "read": len(got.get(k, ())), "avoidable": sum(1 for r in got.get(k, ()) if r["avoidable"]),
+             "per100": _per100(sum(1 for r in got.get(k, ()) if r["avoidable"]), len(got.get(k, ())))} for k in names]
+
+
+def by_age(rs, since=None):
+    """[{band, read, avoidable, per100}] for each of AGE_BANDS, over the read rows from `since`. A row's age is its stamp
+    (age_s: seconds from the transcript's first line); a row booked before the stamp existed is placed by its time after
+    the first booked row of its session in `rs` (coarse: that row may itself be mid-session)."""
+    first = {}
+    for r in rs:
+        t = _epoch(r.get("at"))
+        if t is not None and (r.get("session") not in first or t < first[r.get("session")]):
+            first[r.get("session")] = t
+    got = {}
+    for r in read_rows(rs):
+        if r["at"] < (since or ""):
+            continue
+        age = _count(r.get("age_s"))
+        if age is None:
+            t = _epoch(r["at"])
+            age = None if t is None or r.get("session") not in first else t - first[r.get("session")]
+        if age is not None:
+            got.setdefault(_band_of(age), []).append(r)
+    return _bands([n for n, _ in AGE_BANDS], got)
+
+
+def by_compactions(rs, since=None):
+    """[{band, read, avoidable, per100}] for 0, 1, 2 and 3+ compactions before the message. A row booked before the
+    stamp existed has no count and is in none."""
+    got = {}
+    for r in read_rows(rs):
+        n = _count(r.get("compactions"))
+        if n is not None and r["at"] >= (since or ""):
+            got.setdefault(COMPACTION_BANDS[min(int(n), 3)], []).append(r)
+    return _bands(COMPACTION_BANDS, got)
+
+
+def age_trend(bands):
+    """The rate of the oldest age band with MIN_TREND read minus that of the youngest such band, from by_age's bands:
+    {"youngest", "oldest", "diff" (points per 100), "trend": up | flat | down (FLAT_PTS, as the windows' trend)}, or None
+    when fewer than two bands have MIN_TREND read."""
+    ok = [b for b in bands if b["read"] >= MIN_TREND]
+    if len(ok) < 2:
+        return None
+    d = round(100.0 * ok[-1]["avoidable"] / ok[-1]["read"] - 100.0 * ok[0]["avoidable"] / ok[0]["read"], 1)  # the rounded figure decides, as the measure shows it
+    return {"youngest": ok[0]["band"], "oldest": ok[-1]["band"], "diff": d,
+            "trend": "up" if d >= FLAT_PTS else "down" if d <= -FLAT_PTS else "flat"}
+
+
 def _window(rs, t, days):
     since, mid = c.iso(t - days * 86400), c.iso(t - 2 * days * 86400)
     now = [r for r in rs if r["at"] >= since]
@@ -178,6 +243,9 @@ def _build(everything, newest=True):
     t = c.clock().timestamp()
     out = {"windows": {k: _window(rs, t, d) for k, d in WINDOWS.items()}, "messages": len(rs),
            "unread": sum(1 for r in everything if r.get("unread")), "roots": roots()}
+    since = c.iso(t - AGE_DAYS * 86400)
+    out["by_age"], out["by_compactions"] = by_age(everything, since), by_compactions(everything, since)
+    out["age_trend"] = age_trend(out["by_age"])
     if newest:  # the words of a steer are the user's: a machine-wide view never carries them
         out["newest"] = [{k: r.get(k) for k in ("at", "root", "missed_thought", "text")}
                          for r in sorted((r for r in rs if r["avoidable"]), key=lambda r: r["at"], reverse=True)[:3]]
@@ -226,6 +294,14 @@ def _lines(label, r):
     names = r["roots"]
     for k, v in w["7d"]["by_root"].items():
         out.append(f"    {k:<4}{names.get(k, {}).get('name', k):<20} {v} per 100")
+    for title, key in ((f"by session age ({AGE_DAYS}d)", "by_age"), (f"by compactions before the message ({AGE_DAYS}d)", "by_compactions")):
+        if any(b["read"] for b in r.get(key, ())):
+            out.append(f"  {title}:")
+            out += [f"    {b['band']:<6}{b['avoidable']:>3} avoidable of {b['read']:>4} read: "
+                    + (f"{b['per100']} per 100" if b["read"] else "nothing read") for b in r[key]]
+    t = r.get("age_trend")
+    if t:
+        out.append(f"  rate {t['trend']} with session age: {t['oldest']} is {t['diff']:+g} points per 100 on {t['youngest']}")
     return out
 
 
@@ -460,6 +536,7 @@ def _session(path, done, horizon):
     from sampo import claude
     sid = os.path.basename(path)[:-6]
     last, earlier, found, entry, twins = "", [], [], "", {}
+    first_t, compactions = None, 0  # T-10504: the transcript's first timestamp, and the summaries seen so far
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f):
             try:
@@ -469,13 +546,20 @@ def _session(path, done, horizon):
             if not isinstance(e, dict):
                 continue
             entry = entry or e.get("entrypoint") or ""
-            if e.get("isSidechain") or e.get("isCompactSummary"):
+            if first_t is None and e.get("timestamp"):
+                first_t = _epoch(_at(e["timestamp"]))  # read as a row's `at` is, so the two are on one clock
+            if e.get("isSidechain"):
+                continue
+            if e.get("isCompactSummary"):
+                compactions += 1
                 continue
             k = 0
             for ev in claude._events(n, e):
                 if ev["kind"] == "text":
                     last = ev["text"]
                 elif ev["kind"] == "user":
+                    if _summary(ev["text"]):  # a summary the program wrote without the flag: still one compaction
+                        compactions += 1
                     text = _human(ev["text"])
                     if not text:
                         continue
@@ -489,7 +573,8 @@ def _session(path, done, horizon):
                     twins.setdefault(sig, []).append(t if t is not None else 0)
                     if (sid, key) not in done and at >= horizon:
                         found.append({"session": sid, "uuid": key, "at": at, "text": text, "said": last,
-                                      "earlier": earlier[-_EARLIER_N:]})
+                                      "earlier": earlier[-_EARLIER_N:], "compactions": compactions,
+                                      "age_s": 0 if t is None or first_t is None else max(0, int(t - first_t))})
                     earlier.append(text)
     return [] if claude.kind_of(entry) == "headless" else found
 
@@ -510,6 +595,9 @@ def _memo(p):
 def _row(case, model, got):
     text = _text160(case["text"])
     base ={"session": case["session"], "uuid": case["uuid"], "at": case["at"], "model": model, "text": text}
+    for k in ("age_s", "compactions"):  # T-10504: where in the session's life the message came (a case built by hand has none)
+        if isinstance(case.get(k), int):
+            base[k] = case[k]
     return dict(base, **got) if got else dict(base, unread=True)
 
 

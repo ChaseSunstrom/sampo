@@ -1,6 +1,6 @@
 """T-3845: `sampo scorecard [--json]`: the direction's measures (research/direction.md section 8, the user's standing
 direction of 2026-11-08, T-3839), each a number with a bar and a pass or fail mark, read model-free from what Sampo
-already records. The seven:
+already records. The eight:
 
   user asks not landed      the user's own open asks (selfcheck.open_asks): how many and how old the oldest is
   landed not shipped        commits since the last sampo ship (selfcheck.unshipped_read): the oldest one's age
@@ -8,6 +8,8 @@ already records. The seven:
   agent CPU share           the sessions' share of the machine now (cpu.series, the samples the self-check keeps)
   tokens per closed task    the last TOKENS_DAYS days' input-equivalent spend (cost.task_costs) over the tasks closed
   steers per day            the avoidable steers the meter read in the last STEERS_DAYS days (steermeter.rate) a day
+  steers rising with age    T-10504: the avoidable-steer rate of the oldest session-age band over the youngest's, in points
+                            per 100 messages (steermeter.age_trend, the last AGE_DAYS days); fails at FLAT_PTS or more
   Kalevala towers climbing  the share of opened towers past their first generation (rune.towers)
 
 The bars are the named constants below, set from the direction's table; a measure that cannot be read (no ship ref, no
@@ -23,6 +25,7 @@ import time
 
 from sampo import core as c
 from sampo import selfcheck
+from sampo import steermeter
 
 # The bars. Each is what the direction asks for, not what the machine does today: a bar the numbers sit past is the point.
 ASKS_OLDEST_H = 24  # no ask of the user's open longer than a day
@@ -32,15 +35,16 @@ LANES_WAITING_MAX = selfcheck.WAIT_MIN - 1  # under the count at which the self-
 TOKENS_TTL_S = 86400  # the tick reads the spend at most this old
 TOKENS_DAYS, TOKENS_PER_TASK_MAX = 7, 6_000_000  # input-equivalent tokens (cost.weighted) per task closed in the window
 STEERS_DAYS, STEERS_PER_DAY_MAX = 7, 3.0  # avoidable steers a day: the user should not need to say it
+STEER_AGE_RISE_MAX = steermeter.FLAT_PTS  # points per 100: a rise with session age of this much is "up" (a bar of "<": the rise itself fails)
 TOWERS_CLIMBING_MIN = 50.0  # percent of the opened towers past their first generation
 GAP_S = 1800  # ticks closer together than this are one tick (the Stop hook's sweep runs the tick as well as the timer)
 DRIFT_TICKS, REFILE_TICKS = 2, 24  # misses in a row that make a task; a closed one is asked again after this many more
 LABELS = {"asks": "user asks not landed", "shipped": "landed not shipped", "lanes": "lanes waiting",
           "cpu": "agent CPU share", "tokens": "tokens per closed task", "steers": "steers per day",
-          "towers": "Kalevala towers climbing"}
+          "steer_age": "steers rising with session age", "towers": "Kalevala towers climbing"}
 # T-8442: the command to look at for a backlog measure past its bar, named in the verb's line and in the drift task
 # (asks names its own: sampo concerns lists only the steer meter's concerns, so an ask counted from briefs names the brief)
-ACTIONS = {"shipped": "`sampo ship`, which needs the publish grant", "steers": "`sampo steers`"}
+ACTIONS = {"shipped": "`sampo ship`, which needs the publish grant", "steers": "`sampo steers`", "steer_age": "`sampo steers`"}
 
 
 def _num(v):
@@ -129,6 +133,16 @@ def steers(p, briefs, now):
             "detail": f"{avoidable} avoidable of {read} read in {STEERS_DAYS} days"}
 
 
+def steer_age(p, briefs, now):
+    """T-10504: how far the avoidable-steer rate of the oldest session-age band sits above the youngest's (points per
+    100 messages, the steer meter's own bands over the last AGE_DAYS days). n/a until two bands have MIN_TREND read."""
+    sm = steermeter
+    t = sm.age_trend(sm.by_age(sm.rows(p), c.iso(now - sm.AGE_DAYS * 86400)))
+    if t is None:
+        return {"value": None, "detail": f"fewer than two session-age bands with {sm.MIN_TREND} messages read in {sm.AGE_DAYS} days"}
+    return {"value": t["diff"], "detail": f"avoidable steers per 100 messages: {t['oldest']} sessions {t['diff']:+g} points on {t['youngest']} sessions"}
+
+
 def towers(p, briefs, now):
     from sampo import rune
     rows = [t for t in rune.towers(p) if t["name"] != "root"]
@@ -143,6 +157,7 @@ def towers(p, briefs, now):
 MEASURES = (("asks", asks, ASKS_OLDEST_H, "<=", "h"), ("shipped", shipped, SHIP_OLDEST_H, "<=", "h"),
             ("lanes", lanes, LANES_WAITING_MAX, "<=", ""), ("cpu", cpu, None, "<=", "%"),
             ("tokens", tokens, TOKENS_PER_TASK_MAX, "<=", "tokens"), ("steers", steers, STEERS_PER_DAY_MAX, "<=", "/day"),
+            ("steer_age", steer_age, STEER_AGE_RISE_MAX, "<", "pts"),
             ("towers", towers, TOWERS_CLIMBING_MIN, ">=", "%"))
 
 
@@ -160,7 +175,7 @@ def compute(p, now=None, fresh=False):
         bar = got.pop("bar", bar)
         act = got.pop("action", ACTIONS.get(name))
         v = got.get("value")
-        ok = None if v is None else (v <= bar if op == "<=" else v >= bar)
+        ok = None if v is None else (v <= bar if op == "<=" else v < bar if op == "<" else v >= bar)
         row = {"name": name, "label": LABELS[name], "value": v, "bar": bar, "op": op, "unit": unit, "ok": ok, **got}
         if ok is False and act:  # T-8442: only a measure past its bar names the command to look at
             row["action"] = act

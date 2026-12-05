@@ -22,7 +22,7 @@ def ago(hours):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-NAMES = ["asks", "shipped", "lanes", "cpu", "tokens", "steers", "towers"]
+NAMES = ["asks", "shipped", "lanes", "cpu", "tokens", "steers", "steer_age", "towers"]
 
 
 class Scorecard(ForemanTestCase):
@@ -60,7 +60,7 @@ class Scorecard(ForemanTestCase):
         for r in rows:
             self.assertEqual(set(r) - {"action"}, {"name", "label", "value", "bar", "op", "unit", "ok", "detail"} | ({"count"} if r["name"] == "asks" else set()), r)
             self.assertIn(r["ok"], (True, False, None))
-            self.assertIn(r["op"], ("<=", ">="))
+            self.assertIn(r["op"], ("<=", ">=", "<"))
             self.assertIsInstance(r["bar"], (int, float))
 
     def test_the_verb_prints_each_measure_with_a_bar_and_a_mark_and_json_too(self):
