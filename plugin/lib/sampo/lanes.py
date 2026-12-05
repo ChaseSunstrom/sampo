@@ -2860,6 +2860,23 @@ def brief_to_merge_p90(p, now=None):
     return last[max(0, math.ceil(0.9 * len(last)) - 1)], len(last)
 
 
+def weekly_cutoff_hold(p, priority, resume_branch=None):
+    """T-10756 (T-6221's rule, one function for the brief's gate and the drive's hook): None, or (hours to the weekly cap,
+    its burn rate in %/h, the p90 minutes a lane takes from brief to merge, how many landed lanes that read) when a NEW
+    lane of this priority would be stranded: the cap is projected in less than the p90 plus CUTOFF_MARGIN_MIN. An urgent
+    task and a resume (finishing work, not starting it) pass, as does an unknown reading or rate. The ledger is scanned
+    only once a projection exists, so a hook with no reading does no scan."""
+    from sampo import budget
+    if resume_branch is not None or priority == "urgent":
+        return None
+    rate = budget.weekly_rate()
+    left = budget.hours_to_cap(budget.rate_limits().get("seven_day"), rate)
+    if left is None:
+        return None
+    p90, n = brief_to_merge_p90(p)
+    return (left, rate, p90, n) if left * 60 < p90 + CUTOFF_MARGIN_MIN else None
+
+
 def never_accepted(p, briefs, now=None):
     """T-4938: [(task id, age in seconds)], oldest first, of finished lanes (awaiting_merge: commits past trunk, clean,
     quiet) that carry no check_state and no accepted_at and whose last commit is ORPHAN_H hours old. Such a lane never
@@ -9205,7 +9222,6 @@ def _need_verify(b):
 def _launch_holds(p, b, args, resume_branch, waiting):
     """T-6221, T-4938, T-3964, T-6210, T-5411: the holds a brief of b waits on (the weekly usage cutoff, the land backlog,
     the unmerged cap), raised as builder_brief raises them. A resume reads them before it stops or removes anything (T-6370)."""
-    from sampo import budget
     hold = land_backlog_cap()
     why = (getattr(args, "why", None) or "").strip()
     # T-5411: kith marked 37 tasks blocked on these refusals; a blocked task needs a hand unblock after the land, a planned one
@@ -9217,20 +9233,18 @@ def _launch_holds(p, b, args, resume_branch, waiting):
     queue = [] if resume_branch is not None and not _merged_in_head(c.main_worktree(p.root) or p.root, b.id) else waiting
     # T-6221: a new lane that cannot merge before the weekly cap cuts the sessions off is stranded mid-flight (uncommitted
     # work, an unreviewed tip): held beside the backlog hold; urgent work, a recovery or resume finishes work, so it passes
-    rate = budget.weekly_rate()
-    left = budget.hours_to_cap(budget.rate_limits().get("seven_day"), rate)
-    if left is not None and resume_branch is None and b.priority != "urgent":
-        p90, n = brief_to_merge_p90(p)
-        if left * 60 < p90 + CUTOFF_MARGIN_MIN:
-            known = f"p90 of the last {n} landed lanes" if n else "no lane has landed yet, so the default"
-            msg = (f"the weekly cap is projected in {left:.1f} h at {rate:g}%/h: a lane briefed now needs about {p90:.0f} "
-                   f"min to merge ({known}) plus {CUTOFF_MARGIN_MIN} min, and would be stranded when usage runs out; "
-                   f"finish the lanes in flight first (sampo next)")
-            if why:
-                print(f"sampo: {b.id} briefed inside the usage cutoff ({left:.1f} h to the cap, the p90 is {p90:.0f} min): "
-                      f"{why}", file=sys.stderr)
-            else:
-                raise _batch_refusal(c.PolicyError(f"{msg}, or give a reason (sampo lane brief {b.id} --why REASON); {stay}"))
+    cut = weekly_cutoff_hold(p, b.priority, resume_branch)
+    if cut:
+        left, rate, p90, n = cut
+        known = f"p90 of the last {n} landed lanes" if n else "no lane has landed yet, so the default"
+        msg = (f"the weekly cap is projected in {left:.1f} h at {rate:g}%/h: a lane briefed now needs about {p90:.0f} "
+               f"min to merge ({known}) plus {CUTOFF_MARGIN_MIN} min, and would be stranded when usage runs out; "
+               f"finish the lanes in flight first (sampo next)")
+        if why:
+            print(f"sampo: {b.id} briefed inside the usage cutoff ({left:.1f} h to the cap, the p90 is {p90:.0f} min): "
+                  f"{why}", file=sys.stderr)
+        else:
+            raise _batch_refusal(c.PolicyError(f"{msg}, or give a reason (sampo lane brief {b.id} --why REASON); {stay}"))
     ucap = unmerged_max()  # T-10336: SAMPO_UNMERGED_MAX
     # T-6210: past the hard bar (the unmerged cap, the refusal below) the gate prints only that refusal, never a pass line first
     if hold < len(queue) < ucap and b.priority != "urgent":  # T-4938: finishing beats starting; urgent work drains the pile

@@ -9401,9 +9401,13 @@ def _stop(pl):
         out["systemMessage"] = ("Sampo: this turn ended so Claude Code reloads the Sampo UI you changed; the drive "
                                 "picks up by itself (type continue if it doesn't)")
     elif waiting_on and "train" in waiting_on:  # T-4692: no focus now: lane, review or read-only work meanwhile
+        try:  # T-10756: no lane brief is named while the brief would refuse one (the weekly cutoff, a full cap)
+            briefable = lanes_free(briefs, p)
+        except Exception:
+            briefable = True
         out["systemMessage"] = (f"Sampo: a train holds the checkout (typically up to {JOB_TYPICAL_MIN['train']} min): no task "
-                                "is focused meanwhile; do lane briefs, reviews of returned lanes or read-only research, and "
-                                "the drive continues when it ends (type continue to go on now)")
+                                f"is focused meanwhile; do {'lane briefs, ' if briefable else ''}reviews of returned lanes or "
+                                "read-only research, and the drive continues when it ends (type continue to go on now)")
     elif waiting_on:
         out["systemMessage"] = (f"Sampo: the drive waits for background work ({', '.join(waiting_on)}) and continues "
                                 f"when it finishes (type continue to go on now)")
@@ -10952,8 +10956,15 @@ def lanes_free(briefs, p=None):
         dead = slanes._stalled_ids(p, live)
         live = [b for b in live if b.id not in dead]
     # T-0465: a strained host takes no builder lane; T-4158: Sampo's own niced gate runs aren't that strain
-    return len(live) < cap and len(out) - len([b for b in out if b.id not in done]) \
-        < slanes.unmerged_max() and not c.host_strain(nice_free=True, sample=False)  # T-4277: a hook never samples /proc
+    if not (len(live) < cap and len(out) - len([b for b in out if b.id not in done]) \
+            < slanes.unmerged_max() and not c.host_strain(nice_free=True, sample=False)):  # T-4277: a hook never samples /proc
+        return False
+    # T-10756: the brief refuses a new lane the weekly cap would strand (T-6221): the drive names no lane it would refuse;
+    # read last (the caps above are free), and an unreadable reading never holds (budget.hours_to_cap)
+    try:
+        return not (p and slanes.weekly_cutoff_hold(p, "normal", None))
+    except Exception:
+        return True
 
 
 def _economy(p=None):
