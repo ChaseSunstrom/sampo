@@ -10756,3 +10756,93 @@ class LaneSessionEditMain(HookCase):
         self.assertIsNone(ctx.confine, "the main session visiting an agent-<id> worktree stays unconfined")
         ctx, vp, act = hooks._guard_ctx({"tool_name": "Edit", "tool_input": {}, "cwd": agent_lane, "agent_id": "a1"}, fmguard)
         self.assertEqual(ctx.confine, (agent_lane, os.path.realpath(self.repo)), "the subagent's own call is confined")
+
+
+class DriveMergedWait(HookCase):
+    """T-10477: the drive's Stop nag names a task a land left for a hand close only when it needs the session: one whose lane
+    tip is on trunk or in the running train waits only for the land's own close, and what is named is said once per land."""
+    SD = {"drive": True, "paused": False, "active": None, "queue": [], "inbox": [], "autonomy": "full", "pending": []}
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = self.project()
+
+    def left(self, title, lane_less=False, tip_on_trunk=False):
+        """An active task a land left for a hand close: its Log holds the land's 'left active' line."""
+        from sampo import lanes
+        tid = self.task(title, focus=False)
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "active"
+        if lane_less:
+            b.meta["hand_close"] = c.now()
+        else:
+            b.meta["lane"] = os.path.join(self.tmp, f"lane-{tid}")
+            if tip_on_trunk:  # a branch at trunk's HEAD, reviewed at that tip: lanes.landed says merged
+                sha = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                     text=True).stdout.strip()
+                subprocess.run(["git", "-C", self.repo, "branch", f"foreman/{tid}", sha], check=True, capture_output=True)
+                b.meta["reviewed_tip"] = sha
+        b.append_log(f"{lanes.LEFT_MARK}uncommitted work in the lane")
+        c.save_brief(self.p, b)
+        return tid
+
+    def push(self, g, landing=False, hold=None, queue=()):
+        """One Stop's drive push with the land's locks stood in for; the reason it says, or None."""
+        from sampo import hooks, lanes, train as strain
+        sd = dict(self.SD, queue=list(queue))
+        pl = {"session_id": "sess-1"}
+        with mock.patch.object(hooks, "_headless", return_value=False), \
+                mock.patch.object(hooks, "_train_live", return_value=bool(hold)), \
+                mock.patch.object(strain, "landing", return_value=landing), \
+                mock.patch.object(strain, "train_hold", return_value=hold), \
+                mock.patch.object(hooks, "_running", return_value=[]), \
+                mock.patch.object(lanes, "stop_causes", return_value={}), \
+                mock.patch.object(lanes, "unbuilt_causes", return_value={}):
+            return hooks._drive_push(self.p, sd, c.load_briefs(self.p), pl, g)
+
+    def said(self, r):
+        return json.dumps(r) if r else ""
+
+    def test_a_merged_open_task_is_left_out_of_the_nag_while_a_land_runs(self):
+        tid = self.left("merged", tip_on_trunk=True)
+        g = {"drive": {}}
+        self.assertIn(tid, self.said(self.push(g)), "no land: the hand close is named, as before")
+        g = {"drive": {}}
+        self.assertNotIn(tid, self.said(self.push(g, landing=True)), "the land's close is all it waits for")
+
+    def test_a_lane_less_hand_close_is_left_out_while_a_land_runs(self):
+        tid = self.left("hand closed", lane_less=True)
+        self.assertNotIn(tid, self.said(self.push({"drive": {}}, landing=True)))
+
+    def test_a_task_in_the_running_trains_lanes_is_left_out(self):
+        tid = self.left("in the train")
+        hold = {"pid": 7, "root": self.repo, "lanes": [tid], "at": 1000.0, "held": 5.0}
+        self.assertNotIn(tid, self.said(self.push({"drive": {}}, hold=hold)))
+
+    def test_a_task_off_trunk_and_out_of_the_train_stays_named_once_per_land(self):
+        tid = self.left("needs a hand")
+        hold = {"pid": 7, "root": self.repo, "lanes": ["T-9999"], "at": 1000.0, "held": 5.0}
+        g = {"drive": {}}
+        self.assertIn(tid, self.said(self.push(g, hold=hold)))
+        self.assertNotIn(tid, self.said(self.push(g, hold=hold)), "the same set, the same land: said once")
+        work = [c.brief_summary(c.find_brief(self.p, self.task("queued", focus=False)))]
+        self.push(g, hold=hold, queue=work)  # a Stop with a task in hand
+        self.assertNotIn(tid, self.said(self.push(g, hold=hold)), "a task in hand between two Stops does not re-arm it")
+        later = dict(hold, pid=8, at=2000.0)
+        self.assertIn(tid, self.said(self.push(g, hold=later)), "the next land is a new one")
+
+    def test_a_stopped_lane_is_still_named_during_a_land(self):
+        from sampo import lanes
+        self.left("hand close")
+        with mock.patch.object(lanes, "_recovery_line", return_value="T-9 (merge conflict): resolve it"):
+            r = self.said(self.push({"drive": {}}, landing=True))
+        self.assertIn("T-9 (merge conflict)", r)
+
+    def test_hand_close_line_with_no_skip_prints_the_old_text_and_skip_drops_a_task(self):
+        from sampo import lanes
+        tid = self.left("hand closed", lane_less=True)
+        briefs = c.load_briefs(self.p)
+        line = lanes.hand_close_line(briefs)
+        self.assertTrue(line.startswith("Left active by a land, to close by hand once fixed: " + tid + " ("), line)
+        self.assertEqual(lanes.hand_close_line(briefs, skip={tid}), "")

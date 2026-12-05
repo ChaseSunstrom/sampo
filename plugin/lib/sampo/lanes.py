@@ -2541,26 +2541,56 @@ def parked_pipeline(p, b):
 LEFT_MARK = "land --merged: left active: "  # train._note_left's Log line: the reason a land left a task active
 
 
-def hand_close_line(briefs):
-    """T-7900: the active tasks a land left for a hand close, named once in sampo next with their reason (the newest
-    Log line train._note_left wrote on each brief; a task that closes drops out by itself). At most 3 and the count."""
+def hand_closes(briefs, skip=()):
+    """T-7900: [(task id, its reason)] of the active tasks a land left for a hand close, by id (the newest Log line
+    train._note_left wrote on each brief; a task that closes drops out by itself). `skip`: ids left out (T-10477)."""
     waiting = []
     for b in sorted(briefs, key=lambda x: c.id_num(x.id)):
-        if b.status in c.CLOSED or not (b.meta.get("lane") or b.meta.get("hand_close")):  # T-9304: a lane-less hand close too
+        if b.id in skip or b.status in c.CLOSED or not (b.meta.get("lane") or b.meta.get("hand_close")):  # T-9304: a lane-less hand close too
             continue
         mark = f"left for a hand close {b.id}: "  # T-9304: lanes.remove's line for a merged task
         left = [x for x in b.section("Log").splitlines() if LEFT_MARK in x or mark in x]
         if left:  # the newest such line: a later steer or note in the Log does not hide it
             line = left[-1]
-            waiting.append(f"{b.id} ({c.fit((line.split(LEFT_MARK, 1)[1] if LEFT_MARK in line else line.split(mark, 1)[1]), 90)})")
+            waiting.append((b.id, c.fit((line.split(LEFT_MARK, 1)[1] if LEFT_MARK in line else line.split(mark, 1)[1]), 90)))
+    return waiting
+
+
+def hand_close_line(briefs, skip=()):
+    """T-7900: the active tasks a land left for a hand close, named once in sampo next with their reason. At most 3 and
+    the count. T-10477: `skip` are ids the caller knows need nothing (hand_close_idle)."""
+    waiting = [f"{t} ({why})" for t, why in hand_closes(briefs, skip)]
     if not waiting:
         return ""
     named = ", ".join(waiting[:3]) + (f" and {len(waiting) - 3} more" if len(waiting) > 3 else "")
     return f"Left active by a land, to close by hand once fixed: {named}"
 
 
-def recovery_line(p, briefs, full):
-    return " ".join(x for x in (_recovery_line(p, briefs, full), pm_stuck_line(p), hand_close_line(briefs)) if x)
+def hand_close_idle(p, briefs, train_lanes=()):
+    """T-10477: the ids among the hand-close tasks that wait only for a land's own close: their merge is on trunk (a
+    lane-less hand close is one by construction: lanes.remove writes it for a merged task; a lane's tip is on trunk:
+    landed) or they are lanes of the train that runs now (train_lanes). Never raises: a git read that fails leaves the
+    task named, as before (fails toward saying it)."""
+    idle = set()
+    main = c.main_worktree(p.root) or p.root
+    for tid, _why in hand_closes(briefs):
+        if tid in train_lanes:
+            idle.add(tid)
+            continue
+        b = next(x for x in briefs if x.id == tid)
+        try:
+            if b.meta.get("lane"):
+                if landed(main, b):
+                    idle.add(tid)
+            elif b.meta.get("hand_close"):
+                idle.add(tid)
+        except Exception:
+            continue
+    return idle
+
+
+def recovery_line(p, briefs, full, skip=()):
+    return " ".join(x for x in (_recovery_line(p, briefs, full), pm_stuck_line(p), hand_close_line(briefs, skip)) if x)
 
 
 def _pilot_has(p, tid):

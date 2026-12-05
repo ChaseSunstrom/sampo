@@ -10446,16 +10446,24 @@ def _drive_push(p, sd, briefs, pl, g, saved=True):
         # fresh. A Stop with nothing listed and nothing dated skips the scan: it has nothing to date
         d["since"] = since = {k: since.get(k, now) for k in scan()[0]}
         d["since_at"] = now
-    recovery, key = "", []
+    recovery, key, land = "", [], ""
     if not work and full and not scope:  # T-2354: a lane that stopped before its merge has one recovery: do it
         try:
-            recovery = slanes.recovery_line(p, briefs, False)  # T-3163: the short form (fm lane recover prints the launch)
+            skip = set()
+            if live or _land_live(p):  # T-10477: a land or train runs: a task whose merge is on trunk or in it waits only
+                hold = strain.train_hold(p)  # for the land's own close (nothing to do), and what is named is said once per land
+                land = f"{hold['pid']}@{hold['at']}" if hold else "land"
+                skip = slanes.hand_close_idle(p, briefs, (hold or {}).get("lanes") or ())
+            recovery = slanes.recovery_line(p, briefs, False, skip)  # T-3163: the short form (fm lane recover prints the launch)
             key = sorted(f"{t}:{v[0]}" for t, v in slanes.stop_causes(p, briefs).items() if v[0] != "no_report")
+            key += [f"hand:{t}" for t, _ in slanes.hand_closes(briefs, skip)] + ([f"land:{land}"] if land else [])
         except Exception:  # a lane that can't be read never traps or ends the drive
             recovery = ""
     if not recovery:
-        d.pop("recover", None)  # nothing pending: the same stop later is a new one, so the cap block is reached
-    elif d.get("recover") != key:  # said once per set of stopped lanes (the cause keys)
+        # T-10477: a Stop with a task in hand, between two Stops of one land, is no empty one: its said set stays said
+        if not (work and any(str(k).startswith("land:") for k in d.get("recover") or ())):
+            d.pop("recover", None)  # nothing pending: the same stop later is a new one, so the cap block is reached
+    elif d.get("recover") != key:  # said once per set of stopped lanes (the cause keys), per land
         if not saved:
             return None
         d["recover"] = key
