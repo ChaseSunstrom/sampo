@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- Say how many files a cut list left out (T-6814).
 - sampo code plan gate and PERF close hardened (loud override parse, baseline probe, clause remap on re-plan, replan fallback gated, timed gain required, already-passing criteria refused) and placebench compares times as times with no row without a logged close (T-6746).
 - Native fast path answers a repeat Read without Python, footprint caps shrink Sampo's disk use, doctor names why sampo-fast is missing, bench hooks prints the per-tool share (T-6699).
 - stop_causes and the concerns fold read every lane in a fixed number of git passes (T-10747).
