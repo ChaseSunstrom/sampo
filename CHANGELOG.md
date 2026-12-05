@@ -12,6 +12,7 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- place _fresh_run in the trunk-path and red-excuse tables (T-10727).
 - The drive names no lane the weekly cutoff would refuse: hooks.lanes_free reads lanes.weekly_cutoff_hold, the brief's own rule (T-10756).
 - test_selfgate: the cross-host test imports selfgate and pins the replay, not the bench (T-10588).
 - With no lane live, the run pool now waits once for the scoped heads a lane gap held to come due again (PLAN_RETRY) and plans them, instead of ending the run on a 'planned again in N min' promise; FOREMAN_PLAN_RETRY sets the wait for tests (T-10009).
