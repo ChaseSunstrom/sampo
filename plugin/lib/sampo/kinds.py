@@ -15,8 +15,9 @@ from collections import namedtuple  # not a dataclass: core imports this on ever
 POLICIES = ("ask", "auto")
 CODE = ("RESEARCH", "CLEAN", "PERFORMANCE", "SECURITY", "FIX", "FEATURE")  # core's own kinds: no entry here, always auto
 _OFFICE = (".docx", ".xlsx", ".xlsm")  # sampo check office reads these
-_GLOB = re.compile(r"[*?\[\]{}]")
-_OWN_VERIFY = re.compile(r"\s*—\s*verify with\b.*$", re.I)
+# patterns as strings: re caches each on first use, so importing this module (the hooks do) compiles none (LazyPatterns)
+_GLOB = r"[*?\[\]{}]"
+_OWN_VERIFY = r"(?i)\s*—\s*verify with\b.*$"
 _SEED = "git show --stat --format= HEAD | grep -q ."  # no path named: the last commit changed a file
 
 
@@ -80,7 +81,7 @@ def policy(kind, meta=None):
 def _path(scopes):
     """The first scope that names one file (no glob, no line break), else None."""
     for s in scopes or ():
-        if isinstance(s, str) and s.strip() and not _GLOB.search(s) and "\n" not in s and "\0" not in s:
+        if isinstance(s, str) and s.strip() and not re.search(_GLOB, s) and "\n" not in s and "\0" not in s:
             s = s.strip()
             return "./" + s if s.startswith("-") else s  # not an option to test or grep
     return None
@@ -106,6 +107,6 @@ def fill(b, done_when=(), scopes=()):
     k = get(b.type)
     if not k or b.acceptance():
         return False
-    text = _OWN_VERIFY.sub("", " ".join(" ".join(map(str, done_when or ())).split())).strip()
+    text = re.sub(_OWN_VERIFY, "", " ".join(" ".join(map(str, done_when or ())).split())).strip()
     b.add_ac(text or k.done_when, verify_for(k.name, scopes))
     return True

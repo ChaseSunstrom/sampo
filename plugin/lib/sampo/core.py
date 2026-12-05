@@ -5734,7 +5734,7 @@ _STEP_RE = lazy(r"^(\d+)\.\s+\[([ xX])\]\s+((?:\S|\s+(?!<- CURRENT\s*$)(?=\S))*)
 _AC_RE = lazy(r"^-\s+\[([ xX])\]\s+((?:\S|\s+(?=\S))*)\s*$")
 _HYPO_RE = lazy(r"^- H(\d+) \[(open|ruled out|confirmed)\] (.*)$")
 _EV_RE = lazy(r"^-\s+\((step|ac)\s+(\d+)\)")
-_LINE_BREAK = re.compile(r"[\r\n\x0b\x0c\x1c-\x1e\x85  ]")  # str.splitlines' breaks: an audit's text is one line
+_LINE_BREAK = lazy(r"[\r\n\x0b\x0c\x1c-\x1e\x85  ]")  # str.splitlines' breaks: an audit's text is one line
 _AUDIT_RE = lazy(r"^-\s+\(audit\s+([a-z]+)\)")
 _TREE_MARK = lazy(r"\[tree ([0-9a-f]+)\]")
 # T-6158: a ✗ run on the base where no test ran at all is no red proof: pytest's exit 5, run.py's "no test matches <name>"
@@ -6461,8 +6461,8 @@ class Brief:
             raise ValueError(f"unknown audit lens {lens!r}; one of {', '.join(AUDIT_LENSES)}")
         # every character str.splitlines breaks on (U+2028, a bare CR, ...) is one space: Brief.evidence() reads the record back
         # with splitlines, so a break inside a reviewer's text would make its fake audit line a second, real one (T-6187 review)
-        how = defang(_unmarked(re.sub(_LINE_BREAK, " ", redact(str(how))).replace("`", "'").strip()))
-        result = defang(_unmarked(re.sub(_LINE_BREAK, " ", redact(str(result))).strip()))
+        how = defang(_unmarked(_LINE_BREAK.sub(" ", redact(str(how))).replace("`", "'").strip()))
+        result = defang(_unmarked(_LINE_BREAK.sub(" ", redact(str(result))).strip()))
         mark = f" [tree {tree}]" if tree else ""
         tag = " [review]" if review else ""
         self._append_line("Verification evidence", f"- (audit {lens}){tag} `{how}` → {result}{mark} ({ts or now()})")
@@ -9664,15 +9664,17 @@ def _verify_scope(cmd):
     and in_scope both read it, so they cannot disagree). The folder is the one the first `.py` path token is in (the
     runner, `plugin/tests/run.py`, or a test, `plugin/tests/test_x.py::C`; `./` is the same folder), joined under a leading
     `cd DIR &&` when the path is relative to it; a command that names no folder (a bare `test_x`) gives None. The modules
-    are the test module tokens (`test_x`, `-p test_x*.py`, ...), but a `.py` path token names one only when no module came
-    before it: a second path widens nothing. A `-k` word and a glob with nothing after `test_` name no module."""
+    are the test module tokens (`test_x`, `-p test_x*.py`, ...), but a `.py` path token names one only when no bare module
+    token came before it: `run.py test_x path/test_y.py` names test_x alone (T-6675), while `pytest a/test_x.py
+    a/test_y.py` names both (paths only: each one is a test file pytest runs). A `-k` word and a glob with nothing after
+    `test_` name no module."""
     try:
         toks = shlex.split(cmd or "")
     except ValueError:
         toks = (cmd or "").split()
     toks = [w for t in toks for w in (t.split() if re.search(r"\s", t) else [t])]  # `bash -c 'a && b'` is one token
     cd = next((toks[n + 1] for n, t in enumerate(toks[:-1]) if t == "cd"), None)
-    folder, mods = None, []
+    folder, mods, bare = None, [], False
     for n, t in enumerate(toks):
         path = t.partition("::")[0]
         is_path = path.endswith(".py") and "/" in path
@@ -9681,9 +9683,10 @@ def _verify_scope(cmd):
         # ponytail: a glob with nothing after `test_` (test_*, test_*_*) names no module: it would match every test
         m = _OWN_MOD.match(t)
         if not m or t.startswith("-") or (n and toks[n - 1] == "-k") \
-                or m.group(1).replace("*", "").replace("?", "").strip("_") == "test" or (is_path and mods):
+                or m.group(1).replace("*", "").replace("?", "").strip("_") == "test" or (is_path and bare):
             continue
         mods.append(m.group(1))
+        bare = bare or not is_path
     if cd and not cd.startswith("/"):
         folder = posixpath.normpath(posixpath.join(cd, folder or ""))
     return folder, mods
@@ -12296,7 +12299,7 @@ PROOF_KINDS["claimed"] = _kind(_need_claimed, "{cmd}")
 
 
 # T-3039: the whole line Sampo writes as provenance; the brief keeps the mark in meta, never the line in Raw request
-_NOTE_LINE = re.compile(r"(?m)^[ \t>]*(?:\((?:noticed by an agent|a follow-up captured on )[^\n]*\)|Captured by (?:fm|sampo) check[^\n]*)[ \t]*(?:\n|\Z)")
+_NOTE_LINE = lazy(r"(?m)^[ \t>]*(?:\((?:noticed by an agent|a follow-up captured on )[^\n]*\)|Captured by (?:fm|sampo) check[^\n]*)[ \t]*(?:\n|\Z)")
 
 
 def strip_provenance(text):
@@ -12306,7 +12309,7 @@ def strip_provenance(text):
     return clean.strip(), n > 0
 
 
-_NOTE_LEGACY = re.compile(r"(?m)^[ \t>]*\((?:noticed by an agent|a follow-up captured on )|"
+_NOTE_LEGACY = lazy(r"(?m)^[ \t>]*\((?:noticed by an agent|a follow-up captured on )|"
                           r"Captured by (?:fm|sampo) check: the gates are red")  # the wording Sampo wrote before the filter
 
 
@@ -13333,7 +13336,7 @@ def _plan_scope(scope):
 
 FN_CODE_EXT = (".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".rb", ".java", ".kt",
                ".swift", ".c", ".h", ".cc", ".cpp", ".cs", ".php", ".sh", ".bash")  # T-9349: a plan on one names its functions
-FN_NAME = re.compile(r"[A-Za-z_$][\w$.]*|\*")  # a function name (Class.method too); "*" is the whole file
+FN_NAME = lazy(r"[A-Za-z_$][\w$.]*|\*")  # a function name (Class.method too); "*" is the whole file
 
 
 def plan_functions(fns, scope):

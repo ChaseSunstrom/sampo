@@ -12114,8 +12114,9 @@ def pm_wait(p, main, lane_ids=None):
         _pm_sweep_reverts(p, main)
 
 
-def _pm_excused(p, main, recs, lane_ids):
-    """T-9079: the shas among `recs` ({sha: red or conflict record}) a land of `lane_ids` may pass: a record whose every
+def _pm_lanes_excused(p, main, recs, lane_ids):
+    """T-9079 (renamed 2026-12-05: a later lane added a second `_pm_excused`, for one record, which shadowed this one and
+    made every _pm_check with open records raise TypeError): the shas among `recs` ({sha: red or conflict record}) a land of `lane_ids` may pass: a record whose every
     class (none a "suite exit": nothing names a class there) run.py still shows red on trunk now (train._known_red), that
     no lane owns (train._lane_own: a lane that edits a red class's test may be adding to it), while every class the lanes'
     newest standing close refusals name as failing is among the excused classes (a lane that adds other red is held). set()
@@ -12147,7 +12148,7 @@ def _pm_excused(p, main, recs, lane_ids):
 
 def _pm_check(p, main, lane_ids=None):
     """The hold on every land while a landed merge is red or its revert failed (a PolicyError naming each such record).
-    T-9079: with `lane_ids` (the tasks this land merges) a red or conflict record is excused when _pm_excused says so; ship
+    T-9079: with `lane_ids` (the tasks this land merges) a red or conflict record is excused when _pm_lanes_excused says so; ship
     and the red auto-revert call with none and stay strict."""
     bad, waiting, conflicted, open_recs = [], False, False, {}
     for sha, r in pm_records(p).items():
@@ -12167,7 +12168,7 @@ def _pm_check(p, main, lane_ids=None):
         # T-5518: so is a conflict whose trunk moved since it was last checked
         if waiting or pm_conflict_due(p, main):
             pm_spawn(p, main)
-        passed = _pm_excused(p, main, open_recs, list(lane_ids or ()))
+        passed = _pm_lanes_excused(p, main, open_recs, list(lane_ids or ()))
         bad = [f"{r['task']} ({sha[:9]}, {r['state']}: {r.get('classes') or 'see the ledger'})"
                for sha, r in open_recs.items() if sha not in passed]
         waiting = any(r["state"] == "red" for sha, r in open_recs.items() if sha not in passed)

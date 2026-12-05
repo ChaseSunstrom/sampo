@@ -117,9 +117,9 @@ FM_STORING = tuple(dict.fromkeys(("task", "intake", "check", "smoke", "notify", 
 # test scans the sources for a verb literal missing from it
 _FM_OPT_WORDS = frozenset({"--user", "--cmd"} | {f for vs in FM_CMD_FLAGS.values() for f in vs})  # T-7328: an option word
 # that stores or runs a command (FM_CMD_FLAGS, --user --cmd), matched on the shell's words (quotes and escapes gone)
-_FM_FLAG_RE = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(f) for f in _FM_OPT_WORDS) + r")(?![\w-])")  # the raw text:
+_FM_FLAG_RE = lazy(r"(?<![\w-])(?:" + "|".join(re.escape(f) for f in _FM_OPT_WORDS) + r")(?![\w-])")  # the raw text:
 # a $(…), a backtick or a ${…} can make an option word the words never show (T-7328: the second review)
-_FILL_RE = re.compile(r"[*?\[\]{}$`(]|[+@!]\(")  # a word the shell may fill in at run time (a glob, brace, $, extglob)
+_FILL_RE = lazy(r"[*?\[\]{}$`(]|[+@!]\(")  # a word the shell may fill in at run time (a glob, brace, $, extglob)
 
 
 def _open_verb(words):
@@ -2844,7 +2844,7 @@ _UNSET_PARAM = (r"\$\{\w+:?[-=+]" + _DEFAULT_WORD + r"\}"  # ${Z:-w}, ${Z=w}, ${
 _ANSI_QUOTED = r"\$'(?:[^'\\]|\\.)*'"  # $'…': its escapes decode as bash decodes them (_ansi_c_body)
 _BARE_WORD = lazy(r"""(?:'[^'\s]*'|"(?:[^"$`\\\s]|""" + _UNSET_PARAM + r""")*"|\\\S|""" + _ANSI_QUOTED + r"""|"""
                   + _UNSET_PARAM + r"""|[\w./:@%+,=-])+""")
-_BARE_PIECE = re.compile(r"(" + _ANSI_QUOTED + r")|\"([^\"]*)\"|'([^']*)'|\\(.)|" + _UNSET_PARAM)  # '…' is data as it is
+_BARE_PIECE = lazy(r"(" + _ANSI_QUOTED + r")|\"([^\"]*)\"|'([^']*)'|\\(.)|" + _UNSET_PARAM)  # '…' is data as it is
 
 
 def _unset_value(t, env=None):

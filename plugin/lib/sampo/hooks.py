@@ -3902,7 +3902,7 @@ def user_prompt_submit(pl):
 
 # T-10498 (T-4131): the session promise ledger. The Stop hook keeps a reply's closing "Next: X" line in one small file per
 # session; the next prompt says "you said X next" once, unless a tool ran meanwhile. Files only: no call out of the process.
-_NEXT_LINE = re.compile(r"(?i)^[\s>*_#-]*next\b[\s*_]*[:：][\s*_]*(\S.*)$")
+_NEXT_LINE = c.lazy(r"(?i)^[\s>*_#-]*next\b[\s*_]*[:：][\s*_]*(\S.*)$")
 PROMISE_TEXT = 110     # characters of the line kept (PROMPT_BUDGET is 400 for the whole prompt note)
 PROMISE_EVENTS_TAIL = 262144  # the most of events.jsonl one prompt reads for the tool check
 
@@ -6767,10 +6767,10 @@ def _is_bash(pl):
 
 
 # T-5306: a plain destination only: no variable, substitution, glob, tilde or escape the shell would read differently
-_CD_LEAD = re.compile(r"""\s*cd\s+(?:--\s+)?("[^"$`\\]+"|'[^']+'|[^\s"'$`\\;&|<>()*?\[\]{}~!#]+)\s*(?:&&|;)\s*""")
+_CD_LEAD = c.lazy(r"""\s*cd\s+(?:--\s+)?("[^"$`\\]+"|'[^']+'|[^\s"'$`\\;&|<>()*?\[\]{}~!#]+)\s*(?:&&|;)\s*""")
 # the rest of the line must be plain words: no quote, escape, expansion or group (c\d, c""d, $'\143d' spell cd), no cd-like
 # word, and no option that moves the folder (env --chdir=, -C DIR, --working-directory): the text is no walk of the shell
-_CD_ELSEWHERE = re.compile(r"[\\$\"'`(){}]|(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])|(?<!\S)(?:-C|-D|--chdir|--working-directory|--directory)")
+_CD_ELSEWHERE = c.lazy(r"[\\$\"'`(){}]|(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])|(?<!\S)(?:-C|-D|--chdir|--working-directory|--directory)")
 
 
 def _cd_lane_allow(p, pl, cwd, fmguard):
@@ -8798,7 +8798,7 @@ def _overlaps(a, b):
 
 
 _TESTISH = c.lazy(r"(?i)(?:^|[\s/=])(?:test|tests|pytest|unittest|check|spec|jest|vitest|rspec|nextest)\b")
-_TEST_WRAP = re.compile(r"^(?:(?:nice|env|time|exec|timeout)(?: +-\S+| +\d+(?:\.\d+)?[smhd]?)* +)+")  # what runs a command
+_TEST_WRAP = c.lazy(r"^(?:(?:nice|env|time|exec|timeout)(?: +-\S+| +\d+(?:\.\d+)?[smhd]?)* +)+")  # what runs a command
 _INTERPRETERS = c.lazy(r"python[0-9.]*|node|bun|deno|bash|sh|ruby|perl|php")
 
 
@@ -8874,7 +8874,7 @@ def _runner_evidence(pl, p, act, cmd):
                     session=pl.get("session_id"))
 
 
-_ZERO_TESTS = re.compile(r"(?mi)^Ran 0 tests?\b|\bno tests ran\b|\bcollected 0 items\b|^0 passed\b")
+_ZERO_TESTS = c.lazy(r"(?mi)^Ran 0 tests?\b|\bno tests ran\b|\bcollected 0 items\b|^0 passed\b")
 
 
 def _run_seen(pl, p, act, cmd, ok, here, pre, why):

@@ -14,9 +14,10 @@ import os
 import re
 import shlex
 import stat
-import subprocess
 
 from sampo import core as c
+
+subprocess = c.subprocess  # core's stand-in: imported on first use, so a hook that loads this module for a plain Bash call loads no subprocess (test_core.LaterImports)
 
 MIN_RUNS, MIN_TASKS, MIN_STEP_TASKS = 3, 2, 3
 _EVIDENCE_CMD = re.compile(r"^-\s+(?:\((?:step|ac)\s+\d+\)\s+)?`([^`]*)` →")

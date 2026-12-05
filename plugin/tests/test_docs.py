@@ -647,6 +647,21 @@ class OutputStyle(unittest.TestCase):
 
 
 class PluginFiles(unittest.TestCase):
+    def test_no_library_module_defines_a_top_level_name_twice(self):
+        # 2026-12-05: two lanes each added lanes._pm_excused (T-9079's for a land's records, a later one for one record);
+        # both merged clean, the second def shadowed the first, and every _pm_check with an open record raised TypeError
+        import ast
+        import collections
+        import glob
+        twice = []
+        for f in sorted(glob.glob(os.path.join(PLUGIN, "lib", "**", "*.py"), recursive=True)):
+            with open(f, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read(), f)
+            seen = collections.Counter(n.name for n in tree.body
+                                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+            twice += [f"{os.path.relpath(f, PLUGIN)}: {k}" for k, v in sorted(seen.items()) if v > 1]
+        self.assertEqual(twice, [], "a later def of the same name replaces the first: rename one")
+
     def test_settings_only_supported_keys(self):
         settings = read_json(os.path.join(PLUGIN, "settings.json"))
         self.assertTrue(set(settings) <= {"agent", "subagentStatusLine"})

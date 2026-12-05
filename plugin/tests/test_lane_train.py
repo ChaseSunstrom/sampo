@@ -791,7 +791,7 @@ class Train(TrainCase):
         self.assertEqual(prio, [False, True])
         asked = []
 
-        def shape(path, wall=None, classes=None, priority=False, failed=None):
+        def shape(path, wall=None, classes=None, priority=False, failed=None, tests=None):  # tests: T-6681's own modules
             asked.append(priority)
             return "green", ""
         with mock.patch.object(train, "_shape_run", side_effect=shape), \

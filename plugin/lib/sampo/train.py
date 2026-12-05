@@ -3245,11 +3245,13 @@ def _run(p, main, ids, defer_verify=False, judged=None, stack=None):
         notes += seen
         left.append((b.id, why)) if why else cands.append((b, tip))
     t1 = time.monotonic()
-    # T-5542, T-6808: a lane whose map growth overruns the room before round one is left out (it never merges), and
-    # the lanes after it take no room from it; the merge's own cap check (_over_cap, T-4980, T-5381) still guards the rest
+    # T-5542, T-6808: a lane whose map growth overruns the room before round one is named here, a note only: the merge's
+    # own cap check (_over_cap) decides, since it can land the lane by moving its module bullet to the next shard (T-5381)
+    # and otherwise leaves it out before any gate (T-4980). (2026-12-05: leaving it out here, as T-6808 did, kept T-5381's
+    # lanes out: test_lane_train's two map tests went red on trunk.)
     if cands:
-        cands, over_room = room_left_out(cands, _map_budget(p, main, base, cands))
-        left += over_room
+        for i, why in _map_budget(p, main, base, cands):
+            print(f"sampo lane land: {i}: map room note: {why} (the merge's cap check decides)", file=sys.stderr, flush=True)
     if not cands:
         raise _none("nothing to merge: ", left)
     from sampo import mapmerge
