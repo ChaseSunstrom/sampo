@@ -111,7 +111,7 @@ REVIEWED = {
               "belongs to, for tidy's footprint; listing only", "sampo/tidy.py::_run_cache_rows"),
     **_review("mixed", "the function writes the state folder (FOREMAN_HOME, XDG_STATE_HOME: sandboxed in a test) or a temp "
               "folder it makes; the real home is only read, or it is the temporary HOME the function sets for a child",
-              "sampo/cli.py::_attachment", "sampo/cli.py::_sign_receipt", "sampo/cli.py::cmd_audit",
+              "sampo/cli.py::_attachment", "sampo/cli.py::_sign_receipt",  # cmd_audit's read moved to design_shots (T-10811)
               "sampo/demo.py::cmd_release_check", "sampo/mcp.py::cmd_new",
               "sampo/replay.py::cmd_replay", "sampo/smith.py::install_warning", "sampo/tidy.py::check_global",
               "sampo/hooks.py::_big_read_rewrite"),  # T-5911: expands a Read's path to test it; its writes go to the state folder
@@ -178,6 +178,22 @@ REVIEWED = {
               "and reads it; nothing is written (T-8475)", "sampo/custompanels.py::_file_data"),
     **_review("read", "runs the user's own panel command (a user panel only, never a repo's) with the config folder as its cwd, "
               "and reads its output; Sampo writes nothing of its own (T-8475)", "sampo/custompanels.py::_cmd_data"),
+    # T-10811: the 104-lane merge (2026-12-04) brought these in untested; each was read before it was placed here
+    **_review("read", "expands a screenshot name a brief quotes, skips any under a dot-folder, and keeps the ones that exist "
+              "for the design reviewer to look at; nothing is opened for writing (T-6187)", "sampo/cli.py::design_shots"),
+    **_review("read", "makes a child's FOREMAN_STATE, FOREMAN_HOME, XDG_STATE_HOME, HOME and temp-dir values absolute so a "
+              "child started in / reads the paths its parent did; it opens nothing (T-6343)", "sampo/core.py::detached_env"),
+    **_review("read", "expands an edit's ~/ target so the edit hooks judge the file it really names; the hook only compares "
+              "the path (T-3935)", "sampo/hooks.py::_edit_path"),
+    **_review("read", "lists the agent transcript folders (CLAUDE_CONFIG_DIR first) to read which outside scripts sessions "
+              "ran; nothing is written there (T-3935)", "sampo/repeats.py::_all_folders"),
+    **_review("read", "the home folder is only the upward walk's stop when looking for the git repo a script sits in "
+              "(T-3935)", "sampo/repeats.py::_in_repo"),
+    **_review("read", "expands a ~/ word of a recorded command to the script path it names, which is then only read and "
+              "compared (T-3935)", "sampo/repeats.py::_expand"),
+    **_review("write", "returns the test runner's cache folder (XDG_CACHE_HOME first) whose old timing files sampo tidy "
+              "removes; the tests point XDG_CACHE_HOME at their own temp folder (helpers) (T-5948)",
+              "sampo/tidy.py::run_cache_dir"),
 }
 
 

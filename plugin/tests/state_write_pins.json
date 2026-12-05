@@ -149,12 +149,6 @@
 ],
 1
 ],
-"sampo/cli.py::cmd_audit": [
-[
-"expanduser"
-],
-1
-],
 "sampo/core.py::_account": [
 [
 "getpwuid"
@@ -977,6 +971,48 @@
 1
 ],
 "sampo/watchdog.py::overnight": [
+[
+"expanduser"
+],
+1
+],
+"sampo/cli.py::design_shots": [
+[
+"expanduser"
+],
+1
+],
+"sampo/core.py::detached_env": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_edit_path": [
+[
+"expanduser"
+],
+1
+],
+"sampo/repeats.py::_all_folders": [
+[
+"expanduser"
+],
+1
+],
+"sampo/repeats.py::_in_repo": [
+[
+"expanduser"
+],
+1
+],
+"sampo/repeats.py::_expand": [
+[
+"expanduser"
+],
+1
+],
+"sampo/tidy.py::run_cache_dir": [
 [
 "expanduser"
 ],
