@@ -764,11 +764,12 @@ class LanePilot(PilotCase):
                 got = real(argv, **kw)
             started.append(popen.call_args[0][0])
             return got
-        with mock.patch.dict(c._DETACH_CACHE, {"scope": scope[0]}), mock.patch.object(pilotsig, "_start", side_effect=start), \
+        with mock.patch.dict(c._SCOPE_KEEP, {scope[0]: ["--expand-environment=no"]}), \
+                mock.patch.dict(c._DETACH_CACHE, {"scope": scope[0]}), mock.patch.object(pilotsig, "_start", side_effect=start), \
                 mock.patch.object(c, "reap_later", side_effect=lambda proc: proc), \
                 mock.patch.object(cpu, "guard_argv", side_effect=lambda argv, owned: ["lane-memory", *argv]):
             self.assertEqual(pilotsig.resolve(self.p, TID), child.pid)
-            self.assertEqual(started[0][:5], [*scope, "lane-memory"], "the scope is outermost")
+            self.assertEqual(started[0][:6], [*scope, "--expand-environment=no", "lane-memory"], "the scope is outermost")
             self.assertEqual(started[0][-3:], ["sampo.pilotsig", TID, "resolve"])
             c._DETACH_CACHE["scope"] = None
             start(["pilot"], scope=True)

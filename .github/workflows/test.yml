@@ -73,6 +73,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: git identity for the tests' commits
         run: git config --global user.name CI && git config --global user.email ci@example.invalid
+      - name: Install pytest for the test-digest card fixture
+        run: python3 -m pip install --disable-pip-version-check pytest==8.4.2
       - name: suite (no claude needed; the e2e roundtrip and hook bench stay local)
         run: python3 plugin/tests/run.py --shard ${{ matrix.shard }}/${{ matrix.experimental && 10 || 12 }} --deadline ${{ matrix.experimental && 3480 || 1380 }} --timeout ${{ matrix.experimental && 900 || 480 }}
         env:

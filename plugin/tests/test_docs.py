@@ -1653,7 +1653,12 @@ class Site(unittest.TestCase):
         stats = read_json(os.path.join(self.ROOT, "site", "data", "stats.json"))
         stats.update(read_json(os.path.join(self.ROOT, "site", "data", "bench.json")))
         text = body(stats)
-        for words in ("24 dangerous", "both sides pass", "more", "6 of 6", "3 of 6", "compact"):
+        cases = [c for d in stats["duels"] if d["name"] in ("quality", "hard-haiku") for c in d["cases"]]
+        self.assertTrue(cases)
+        ours, bare = (sum(bool(c[arm]["pass"]) for c in cases) for arm in ("foreman", "bare"))
+        quality = ("both sides pass everything" if ours == bare == len(cases)
+                   else f"Sampo passed {ours} of {len(cases)} and Claude Code {bare}")
+        for words in ("24 dangerous", quality, "more", "6 of 6", "3 of 6", "compact"):
             self.assertIn(words, text)
 
     def test_the_why_section_is_computed_from_the_data(self):
@@ -1669,7 +1674,7 @@ class Site(unittest.TestCase):
                            {"name": "long", "history": [long_(3, 1, 0.3, 0.2), long_(2, 2, 0.3, 0.2)], "cases": [{}]}]}
         _, _, body = next(p for p in pages.PAGES if p["slug"] == "benchmarks")["blocks"][0]
         text = body(stats)
-        for words in ("9 dangerous", "stopped 7", "other 2", "none of 11", "20% more with Sonnet",
+        for words in ("9 dangerous", "stopped 7", "other 2", "none of 11", "both sides pass everything", "20% more with Sonnet",
                       "50% more with Haiku", "5 of 6", "3 of 6", "50% more there"):
             self.assertIn(words, text)
         # T-1254: per session that passed every test, Foreman cost 1.8 / 5 = $0.360 and Claude Code 1.2 / 3 = $0.400

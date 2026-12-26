@@ -776,7 +776,7 @@ class App(AppBase):
         def which(name):
             path = os.path.join(self.bin, name)
             return path if os.path.exists(path) else None
-        with mock.patch.object(cpu.shutil, "which", which):
+        with mock.patch.object(cpu.shutil, "which", which), mock.patch.dict(os.environ, XDG_CONFIG_HOME=""):
             cpu.when("Rocket League", "40", lambda data, text: (data, text))
         with open(os.path.join(self.tmp, ".config", "systemd", "user", cpu.APP_UNIT)) as f:
             self.assertIn(f'ExecStart="{os.path.join(self.bin, "sampo")}" cpu watch', f.read())
