@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 318" width="880" height="318" role="img" aria-label="Quick start: a table of 4 rows (Then, How): Ask for something; Watch it first; See where things stand; Let it run. Its text follows">
 <title>Quick start: a table of 4 rows (Then, How): Ask for something; Watch it first; See where things stand; Let it run. Its text follows</title>
-<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#46526a}.b{font-weight:600;fill:#0f1722}.i{fill:#0f1722}.d{fill:#5b6679}.h{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600;letter-spacing:.08em}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#0f1722}.k{fill:#9a6a00;fill-opacity:.11;stroke:#9a6a00;stroke-opacity:.38}</style>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#46526a}.b{font-weight:600;fill:#0f1722}.i{fill:#0f1722}.d{fill:#5b6679}.h{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600;letter-spacing:.08em}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#0f1722}.k{fill:#0a7ea8;fill-opacity:.11;stroke:#0a7ea8;stroke-opacity:.38}</style>
 <rect x="0.5" y="0.5" width="879" height="317" fill="#f6f7f9" stroke="#d5dce7"/>
 <rect x="1" y="1" width="878" height="37" fill="#ffffff"/>
 <path d="M0.5 38H879.5M0.5 66H879.5" stroke="#d5dce7"/>
-<rect x="14" y="11" width="24.4" height="17" fill="#9a6a00"/>
-<text x="19" y="23.5" font-size="11" class="h" style="fill:#ffffff">02</text>
+<rect x="14" y="11" width="24.4" height="17" fill="#0a7ea8"/>
+<text x="19" y="23.5" font-size="11" class="h" style="fill:#ffffff">01</text>
 <text x="50.4" y="23.5" font-size="11.5" class="h i">QUICK START</text>
-<text x="864" y="23.5" font-size="10.5" class="h" text-anchor="end" style="fill:#9a6a00">4 ROWS</text>
+<text x="864" y="23.5" font-size="10.5" class="h" text-anchor="end" style="fill:#0a7ea8">4 ROWS</text>
 <text x="46" y="56" font-size="10" class="h d">THEN</text>
 <text x="231.2" y="56" font-size="10" class="h d">HOW</text>
 <text x="14" y="91.5" font-size="10.5" class="h d">01</text>

@@ -47,6 +47,12 @@ unattended turn at a time. `sampo smith runners` lists the ones Smith knows, whi
 - The claude sessions Smith starts load none of your plugins, MCP servers or hooks, only the Ward. `lean = false` in
   code.toml turns that off.
 
+## Finding failures in noisy checks
+
+When progress messages hide the first diagnostic, Smith keeps a short excerpt of the redacted check output. The excerpt can include a TypeScript, Go, Rust or C/C++ error and its file and line. The check still runs in the usual environment and its exit status determines whether it passed. The location is a hint. Review the actual error before editing.
+
+For example, a TypeScript error at `web/cart.ts(103,14)` can scroll out of the last 20 lines. Smith now includes the error and a searchable `web/cart.ts:103` reference. [Local model measurements](measurements.md#finding-a-failure-in-a-log) include the cases the models still missed.
+
 ## Benchmarks that call Claude
 
 A benchmark, eval or comparison that would call a Claude model refuses until you type `! sampo claude-bench on` in your

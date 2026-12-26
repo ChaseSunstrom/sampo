@@ -25,9 +25,51 @@
     b.addEventListener("click", function () {
       var text = document.getElementById(b.getAttribute("data-copy")).textContent;
       var done = function () { b.textContent = "Copied"; b.setAttribute("data-done", ""); setTimeout(function () { b.textContent = "Copy"; b.removeAttribute("data-done"); }, 1800); };
-      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {}); else done();
+      var select = function () {
+        var range = document.createRange();
+        range.selectNodeContents(document.getElementById(b.getAttribute("data-copy")));
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+        b.textContent = "Selected";
+        setTimeout(function () { b.textContent = "Copy"; }, 1800);
+      };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, select); else select();
     });
   });
+
+  var tour = document.getElementById("factory");
+  if (tour && tour.classList.contains("factory-tour")) {
+    var views = tour.querySelectorAll("[data-view]");
+    var current = views[0];
+    var phone = matchMedia("(max-width: 600px)");
+    var scheme = matchMedia("(prefers-color-scheme: dark)");
+    function showView() {
+      var mode = root.getAttribute("data-theme") || (scheme.matches ? "dark" : "light");
+      views.forEach(function (link) {
+        link.href = "assets/docs/factory-" + link.dataset.view + (phone.matches ? "-phone" : "") + "-" + mode + ".png";
+        if (link === current) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      });
+      var label = current.querySelector("b").textContent;
+      var photo = tour.querySelector("img");
+      photo.alt = "Factory " + label + " with sample data from Northwind Labs";
+      photo.src = current.href;
+      tour.querySelector("figcaption b").textContent = label;
+      tour.querySelectorAll("figure a").forEach(function (link) { link.href = current.href; });
+    }
+    views.forEach(function (link) {
+      link.addEventListener("click", function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
+        event.preventDefault();
+        current = link;
+        showView();
+      });
+    });
+    if (toggle) toggle.addEventListener("click", showView);
+    scheme.addEventListener("change", showView);
+    phone.addEventListener("change", showView);
+    showView();
+  }
 
   /* T-10349: the features index's filter. The build writes it hidden and every link already shown; here it appears and
      narrows the rows by what's typed (a page's name, its line, the verbs it shows). Nothing is loaded, nothing stored. */

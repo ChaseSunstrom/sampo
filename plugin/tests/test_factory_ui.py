@@ -35,7 +35,8 @@ TREE_STREAM = [{"ts": "2026-12-01T09:00:00Z", "kind": "lane.new", "lane": "api-1
                {"ts": "2026-12-01T09:20:00Z", "kind": "lane.commit", "lane": "api-1", "sha": "a1b2c3d", "subject": "T-2001: the route"},
                {"ts": "2026-12-01T09:45:00Z", "kind": "lane.new", "lane": "web-1", "task": "T-2002", "stage": "review"},
                {"ts": "2026-12-01T10:10:00Z", "kind": "lane.land", "lane": "api-1"}]
-SERVED_PAGES = ("signin", "org", "machines", "sessions", "tasks", "lanes", "trains", "claims", "costs", "deployments", "providers")
+SERVED_PAGES = ("signin", "org", "machines", "sessions", "tasks", "lanes", "trains", "claims", "costs", "deployments",
+                "providers", "projects", "pipeline", "queue")
 SERVED_SIZES = ((1440, 900), (390, 844))
 SERVED_SCHEMES = ("dark", "light")
 # T-12280: one shot of the Floor per look, scheme and width, committed under design/shots/looks; FACTORY_LOOK_SHOTS=DIR

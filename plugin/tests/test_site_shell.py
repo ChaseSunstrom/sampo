@@ -23,7 +23,7 @@ COVERED = {"Kalevala: it improves itself": "kalevala", "By the numbers": "benchm
            "Verifies": "proof", "Shows what happened": "tools", "Runs unattended": "drive",
            "Learns a fix once": "learning", "Changes many spots": "tools", "Improves itself": "learning",
            "Proves migrations, data and releases": "proof", "Runs incidents": "self-running", "Checks infra files": "proof",
-           "Finds problems unasked": "initiative", "Improves itself, per aspect": "kalevala", "Stays light": "speed",
+           "Finds problems unasked": "initiative", "Improves itself, per aspect": "kalevala", "Stays light": "speed", "Hook timings": "speed",
            "Runs on every machine": "machines", "It bets on its plans": "judgment"}
 # README headings that are not a feature -> why no features page covers them
 NOT_A_FEATURE = {"What it does": "the overview; the landing's hero says it", "How it works": "the landing's own section",
@@ -76,7 +76,15 @@ class OneShell(unittest.TestCase):
 
     def test_the_panel_page_shows_the_factory_and_the_pane_and_kalevala_has_a_page(self):
         panel = read_text(os.path.join(self.out, "features", "panel.html"))
-        for picture in ("factory-lanes-light.png", "factory-lanes-dark.png", "claude-code.png"):  # T-12236: the board's own page is retired
+        import build
+        home = read_text(os.path.join(self.out, "index.html"))
+        for view, _, _ in build.FACTORY_VIEWS:
+            self.assertIn(f'data-view="{view}"', home)
+            for suffix in ("", "-phone"):
+                for theme in ("dark", "light"):
+                    name = f"factory-{view}{suffix}-{theme}.png"
+                    self.assertTrue(os.path.isfile(os.path.join(self.out, "assets", "docs", name)), name)
+        for picture in ("factory-org-light.png", "factory-org-dark.png", "factory-lanes-light.png", "factory-lanes-dark.png", "claude-code.png"):  # T-12236: the board's own page is retired
             self.assertIn(f"assets/docs/{picture}", panel)
             self.assertTrue(os.path.isfile(os.path.join(self.out, "assets", "docs", picture)), picture)
         self.assertIn("kalevala-dark.svg", read_text(os.path.join(self.out, "features", "kalevala.html")))

@@ -82,7 +82,7 @@ def ledger(state, kinds):
                 typ, tier = tasks.get(e.get("task"), ("FEATURE", "S"))
                 typ = typ if typ in TYPES else "FEATURE"
                 done_by_day[day(ts)][typ] += 1
-                tiers[tier] += 1
+                tiers[tier if tier in ("S", "M", "L") else "other"] += 1
                 types[typ] += 1
             elif ev == "guard_block":
                 guard[str(data.get("category") or "other")] += 1
@@ -109,7 +109,7 @@ def ledger(state, kinds):
                    "lessons_shown": totals["lesson_shown"]},
         "daily": [{"day": d, **{t: done_by_day[d][t] for t in TYPES}, "lanes": lanes_by_day[d],
                    "evidence": evidence_by_day[d]} for d in days],
-        "tiers": {k: tiers[k] for k in ("S", "M", "L")},
+        "tiers": {k: tiers[k] for k in ("S", "M", "L", "other") if k != "other" or tiers[k]},
         "types": {t: types[t] for t in TYPES},
         "guard": dict(guard.most_common(8)),
         "findings": {"lenses": dict(lenses.most_common(6)), "severity": dict(severities.most_common(4))},
@@ -622,7 +622,11 @@ def main():
                     "generation's bench run) and keep every other figure in stats.json")
     ap.add_argument("--tree", action="store_true", help="refresh only what is counted from this checkout (tests, stack "
                     "cards, releases) and keep every other figure; reads no Sampo state")
+    ap.add_argument("--activity", action="store_true", help="update ledger aggregates and checkout counts only, "
+                    "preserving the published experiments and decisions")
     a = ap.parse_args()
+    if sum((a.activity, a.tree, a.models_only)) > 1:
+        ap.error("choose one refresh mode")
     old = {}
     if os.path.isfile(OUT):
         with open(OUT, encoding="utf-8") as f:
@@ -630,6 +634,17 @@ def main():
     if a.tree:
         new = save({**old, "releases": releases(), "cards": cards(), "code": code_counts()})
         print(f"wrote {OUT}: {new['code'].get('tests')} tests, {sum(new['cards'].values())} stack cards")
+        return
+    if a.activity:
+        state = a.state or state_dir()
+        if not old.get("generated") or not state or not os.path.isfile(os.path.join(state, "ledger.jsonl")):
+            sys.exit("--activity needs a published snapshot and a Sampo ledger")
+        activity = ledger(state, None)
+        if not activity["daily"]:
+            sys.exit("no daily activity in ledger")
+        save({**old, **activity, "cards": cards(), "code": code_counts(),
+              "snapshot_date": old.get("snapshot_date", old["generated"]), "generated": datetime.date.today().isoformat()})
+        print(f"Updated counts through {activity['daily'][-1]['day']}")
         return
     bench_rows, bench_frozen, bench_proj = model_rows()  # T-10347: the Pages site's model bench, published as a snapshot
     models_bench = keep_model_history(old.get("models_bench"), model_snapshot(bench_rows, bench_frozen, bench_proj))

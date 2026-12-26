@@ -8,131 +8,48 @@
 
 <p align="center"><i>formerly Foreman</i></p>
 
-<p align="center"><b>Sampo does the work on its own.</b><br>
-It finds what your repo needs, plans it, builds it in parallel lanes, proves it,<br>
-lands it through a merge train and ships it, without you prompting, waiting or checking.<br>
-The discipline layer for coding agents: Claude Code, Codex, Gemini CLI, opencode, or its own <code>sampo smith</code> on any model.</p>
-
 <p class="hero-banner" align="center"><b>Your coding agent, with a smith on the job.</b><br>
-Plans, builds, proves and lands its own work. <a href="https://chasesunstrom.github.io/sampo/"><b>Site</b></a> ·
-<a href="#quick-start"><b>Quick start</b></a></p>
-
-<p align="center"><a href="https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml"><img src="https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml/badge.svg" alt="tests"></a></p>
+Plan work in Git, run tasks in parallel worktrees and review the commands behind each change.<br>
+A discipline layer for coding agents including Claude Code, Codex, Gemini CLI, opencode and Sampo’s own <code>smith</code>.</p>
 
 <p align="center">
-  <a href="#quick-start"><b>Install</b></a> ·
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="https://chasesunstrom.github.io/sampo/#factory"><b>Factory tour</b></a> ·
+  <a href="docs/factory.md"><b>Connect a machine</b></a> ·
   <a href="#how-it-works"><b>How it works</b></a> ·
-  <a href="#kalevala-it-improves-itself"><b>Kalevala</b></a> ·
-  <a href="#the-ward"><b>The Ward</b></a> ·
-  <a href="#features"><b>Features</b></a> ·
   <a href="docs/README.md"><b>Docs</b></a> ·
   <a href="https://chasesunstrom.github.io/sampo/"><b>Site</b></a>
 </p>
 
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="plugin/web/factory/design/shots/served/lanes-1440-dark.png">
-  <img src="plugin/web/factory/design/shots/served/lanes-1440-light.png" width="960" alt="The Factory's Lanes page: a glass side bar with every page, four counts (in train, building, review, parked) and a table of eight builder lanes, each with its task, stage, step, model, machine and running time">
-</picture></p>
-<p align="center"><sub>The Factory, Sampo's web page, with a made-up team's data. <a href="#where-you-see-it">How to start it</a>.</sub></p>
-
-## What it does
+<p align="center"><a href="https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml"><img src="https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml/badge.svg" alt="tests"></a></p>
 
 <p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/what-it-does-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="demo/figures/what-it-does-light.svg">
-  <img src="demo/figures/what-it-does-dark.svg" width="880" alt="What it does: a table of 9 rows (Sampo, So that): Finds the work; Plans before it edits; Builds in parallel; Lands in one gate run; Proves it; Ships it; Improves itself; Guards bypass mode; Stays cheap. Its text follows">
+  <source media="(prefers-color-scheme: dark)" srcset="plugin/web/factory/design/shots/served/org-1440-dark.png">
+  <img src="plugin/web/factory/design/shots/served/org-1440-light.png" width="960" alt="Factory Overview with six active sessions across three projects, two blocked lanes, a task in focus and an offline machine">
 </picture></p>
-<details><summary>As text</summary>
-
-| Sampo | So that |
-|---|---|
-| **Finds the work** | `sampo find` ranks bugs, untested code, slow paths and stale docs with no model; `sampo scout` files work nobody asked for. Plain words work too. |
-| **Plans before it edits** | Every request becomes a brief: type, size, what done means and the command that proves it. No brief, no edit. |
-| **Builds in parallel** | Each task gets a lane: its own git worktree and a builder agent that writes the failing test first. `sampo lane max` sets how many run at once. |
-| **Lands in one gate run** | The merge train takes up to 8 finished lanes, runs the tests they reach once, names a red run's culprit and lands the rest. |
-| **Proves it** | Evidence is a command Sampo ran and recorded, never a sentence. Nothing closes without its audits. |
-| **Ships it** | Green work fast-forwards main; `sampo ship` pushes it and `sampo ci-watch` turns a red CI run into a fix task. |
-| **Improves itself** | Kalevala runs a Rune tower per aspect that rewrites its own process each generation, kept only when it scores better on the exam. |
-| **Guards bypass mode** | A fail-closed Ward stops wide deletes, force-pushes, credential reads and `curl \| sh`, and snapshots work before git throws it away. |
-| **Stays cheap** | A rule before a local model, a local model before a cloud one; only the tests a change reaches; hooks under their time budget; `sampo budget` caps spend. |
-
-</details>
-
-## How it works
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/loop-dark.svg">
-  <img src="docs/assets/diagrams/loop-light.svg" width="960" alt="The loop in five numbered panels: your words, sampo find and sampo scout become a T-NNNN brief; the brief fans out to three lanes, each a builder in its own worktree; the lanes feed one merge train; green work goes to task finish and sampo ship; lessons from the ship feed the next round of finding">
-</picture></p>
-
-Every request, however terse, goes round the same loop, and so does work nobody asked for:
-
-- **Brief.** Intake turns words or findings into a brief: its type, its size (S, M or L), what done means with the command that proves it, and the steps.
-- **Build.** `sampo lane brief` hands each task to a builder in its own worktree; edits wait for the brief, and every command passes the Ward.
-- **Land.** `sampo lane land` merges finished lanes through the train below; each landed task closes through `sampo task finish`'s checks.
-- **Learn.** Lessons, fixes and decisions are recorded, and the next queued task starts by itself.
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/merge-train-dark.svg">
-  <img src="docs/assets/diagrams/merge-train-light.svg" width="860" alt="Lanes and the merge train: four lanes, each a worktree on its own foreman/T-NNNN branch, merge in order in a scratch integration worktree and run the gates once; red names the culprit from the gate's own output and parks it while the rest land; green fast-forwards main, closes each task and runs the full suite in the background">
-</picture></p>
-
-Builders never touch each other's files. The train merges finished lanes in a scratch worktree, never in main, and runs only the tests the batch reaches. A red run parks its culprit, not the batch.
-
-## Kalevala: it improves itself
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/kalevala-dark.svg">
-  <img src="docs/assets/diagrams/kalevala-light.svg" width="880" alt="Kalevala: towers for initiative, efficiency, self-repair and 23 more aspects, each from a sealed gen-0, and the shared moons, lessons and steers all feed one generation: a seed of up to eight missions, built as tasks in lanes, critiqued and scored on Louhi's seeded exam, selected only if it beats its parent, then reviewed and swept">
-</picture></p>
-
-Sampo is built by Sampo, and so is the way it builds. Kalevala runs one Rune tower per aspect (26 for Sampo itself), each climbing generation after generation and rewriting its own seed, missions and lenses.
-
-A rewrite stays only if it closes more exam scenarios than its parent, and what one tower learns, every tower reads.
-
-<details><summary><b>Start your own towers</b></summary>
-
-```bash
-sampo rune draft "your goal" > GEN0.md   # drafts the goal; read the file and change what is wrong
-sampo rune init --file GEN0.md           # seals it for good
-sampo kalevala start                     # opens a tower for each aspect
-sampo kalevala step                      # runs one round; sampo kalevala status lists the towers
-```
-
-A round starts at most four paid Claude sessions, each capped at $8 on Opus or $4 on Sonnet, inside the day's budget (`sampo budget`). They wait until you type `! sampo claude-bench on`.
-
-</details>
-
-<details><summary>The names</summary>
-
-They come from the Kalevala. Ilmarinen the smith forged the Sampo, the mill that makes by itself: that is **Smith**, the task loop that plans, builds and proves. Väinämöinen sang runes that made things: **Rune**, the tower that writes itself toward a goal. Louhi set impossible tasks: **Louhi**, the exam. The stolen sun and moon were forged anew: **Moons**, the ideas worth forging. Lost words were fetched back from the underworld: **Underworld**, the not-yet ledger. And the **Ward** guards.
-
-</details>
-
-## By the numbers
-
-Sampo builds itself, so its own history is the plainest measure. Drawn from git by `python3 demo/readme_figures.py --refresh`.
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/chart-closed-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="demo/figures/chart-closed-light.svg">
-  <img src="demo/figures/chart-closed-dark.svg" width="410" alt="Tasks first committed per day over the last 30 days, from git log">
-</picture>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/chart-tests-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="demo/figures/chart-tests-light.svg">
-  <img src="demo/figures/chart-tests-dark.svg" width="410" alt="Test functions in the suite over time, from git grep at each date">
-</picture></p>
-
-`sampo cost --all-in` splits your own bill by kind of session.
+<p align="center"><sub>Factory Overview · Northwind Labs is a sample team. <a href="plugin/web/factory/design/shots/served/org-390-light.png">Phone view</a> · <a href="docs/factory.md#finding-active-work">Find your work</a></sub></p>
 
 ## Quick start
 
+[1.2.52-rc.1](https://github.com/ChaseSunstrom/sampo/releases/tag/v1.2.52-rc.1) is a prerelease. These instructions follow `main`. Check [CI results](https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml) before unattended use.
+
+**Try it without installing.** Use Git and Python 3.12.7 or newer (except 3.13.0) on Linux, macOS or WSL.
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ChaseSunstrom/sampo/main/install.sh | bash
+git clone https://github.com/ChaseSunstrom/sampo.git
+cd sampo
+./plugin/bin/sampo demo
 ```
 
-`fm` still works as an alias.
+Watch Sampo reproduce a bug, verify the fix and commit it in a temporary repository. The demo cleans up on exit and uses no model API.
+
+**Install** with your current permission mode after [reviewing the installer](INSTALL.md).
+
+```bash
+./install.sh --no-bypass
+```
+
+Open a fresh terminal and run `sampo doctor`. `fm` still works as an alias. To see active sessions in your browser, [connect the Factory](docs/factory.md#open-the-factory).
 
 Or from inside Claude Code:
 
@@ -182,10 +99,10 @@ Nothing found for a missing tool or skill? Build it: `sampo new tool NAME` write
 
 - **Having Claude install it for you?** Tell it: "install Sampo following https://github.com/ChaseSunstrom/sampo/blob/main/INSTALL.md". [INSTALL.md](INSTALL.md) has it explain the defaults and ask before each change.
 
-**Private repo** (uses your `gh` login):
+**With the GitHub CLI** (uses your `gh` login):
 
 ```bash
-gh repo clone ChaseSunstrom/sampo ~/.claude/sampo && ~/.claude/sampo/install.sh
+gh repo clone ChaseSunstrom/sampo ~/.claude/sampo && ~/.claude/sampo/install.sh --no-bypass
 ```
 
 **In your shell:** the first session puts `sampo` on your PATH in `~/.local/bin`; `sampo doctor` gives the line for your profile if a new terminal can't find it. `eval "$(sampo complete --shell bash)"` in `~/.bashrc` (or `--shell zsh`) completes commands, options and live task ids.
@@ -221,6 +138,99 @@ gh repo clone ChaseSunstrom/sampo ~/.claude/sampo && ~/.claude/sampo/install.sh
 Each step prints ✓ when it's done, • with the reason when it skipped, and ! when it needs you. To pick up an install or update, run `/reload-plugins` in Claude Code; after a plugin move (`sampo migrate plugins`), restart Claude Code instead.
 
 </details>
+
+## What it does
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/what-it-does-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="demo/figures/what-it-does-light.svg">
+  <img src="demo/figures/what-it-does-dark.svg" width="880" alt="What it does: a table of 9 rows (Sampo, So that): Finds the work; Plans before it edits; Builds in parallel; Lands in one gate run; Proves it; Ships it; Improves itself; Guards bypass mode; Stays cheap. Its text follows">
+</picture></p>
+<details><summary>As text</summary>
+
+| Sampo | So that |
+|---|---|
+| **Finds the work** | `sampo find` ranks bugs, untested code, slow paths and stale docs with no model; `sampo scout` files work nobody asked for. Plain words work too. |
+| **Plans before it edits** | A task brief specifies its type, size, acceptance criteria and how to check the work. |
+| **Builds in parallel** | Each task gets a lane: its own git worktree and a builder agent that writes the failing test first. `sampo lane max` sets how many run at once. |
+| **Lands in one gate run** | The merge train takes up to 8 finished lanes, runs the tests they reach once, names a red run's culprit and lands the rest. |
+| **Proves it** | Sampo records commands, exit codes and output so you can inspect the evidence for a change. |
+| **Ships it** | Green work fast-forwards main; `sampo ship` pushes it and `sampo ci-watch` turns a red CI run into a fix task. |
+| **Improves itself** | Kalevala runs a Rune tower per aspect that rewrites its own process each generation, kept only when it scores better on the exam. |
+| **Guards bypass mode** | The Ward checks supported commands for destructive actions and can snapshot work before a Git operation. |
+| **Stays cheap** | Track model costs, use rules for routine decisions and cap spend with `sampo budget`. |
+
+</details>
+
+## How it works
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/loop-dark.svg">
+  <img src="docs/assets/diagrams/loop-light.svg" width="960" alt="The loop in five numbered panels: your words, sampo find and sampo scout become a T-NNNN brief; the brief fans out to three lanes, each a builder in its own worktree; the lanes feed one merge train; green work goes to task finish and sampo ship; lessons from the ship feed the next round of finding">
+</picture></p>
+
+Start from a request, the queue or a repository finding.
+
+- **Brief.** Intake turns words or findings into a brief: its type, its size (S, M or L), what done means with the command that proves it, and the steps.
+- **Build.** `sampo lane brief` hands each task to a builder in its own worktree; edits wait for the brief, and every command passes the Ward.
+- **Land.** `sampo lane land` merges finished lanes through the train below; each landed task closes through `sampo task finish`'s checks.
+- **Learn.** Lessons, fixes and decisions are recorded, and the next queued task starts by itself.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/merge-train-dark.svg">
+  <img src="docs/assets/diagrams/merge-train-light.svg" width="860" alt="Lanes and the merge train: four lanes, each a worktree on its own foreman/T-NNNN branch, merge in order in a scratch integration worktree and run the gates once; red names the culprit from the gate's own output and parks it while the rest land; green fast-forwards main, closes each task and runs the full suite in the background">
+</picture></p>
+
+Each builder gets a Git worktree. The merge train combines changes in a scratch worktree and checks the batch for regressions.
+
+## Kalevala: it improves itself
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagrams/kalevala-dark.svg">
+  <img src="docs/assets/diagrams/kalevala-light.svg" width="880" alt="Kalevala: towers for initiative, efficiency, self-repair and 23 more aspects, each from a sealed gen-0, and the shared moons, lessons and steers all feed one generation: a seed of up to eight missions, built as tasks in lanes, critiqued and scored on Louhi's seeded exam, selected only if it beats its parent, then reviewed and swept">
+</picture></p>
+
+Sampo is built by Sampo, and so is the way it builds. Kalevala runs one Rune tower per aspect (26 for Sampo itself), each climbing generation after generation and rewriting its own seed, missions and lenses.
+
+A rewrite stays only if it closes more exam scenarios than its parent, and what one tower learns, every tower reads.
+
+<details><summary><b>Start your own towers</b></summary>
+
+```bash
+sampo rune draft "your goal" > GEN0.md   # drafts the goal; read the file and change what is wrong
+sampo rune init --file GEN0.md           # seals it for good
+sampo kalevala start                     # opens a tower for each aspect
+sampo kalevala step                      # runs one round; sampo kalevala status lists the towers
+```
+
+A round starts at most four paid Claude sessions, each capped at $8 on Opus or $4 on Sonnet, inside the day's budget (`sampo budget`). They wait until you type `! sampo claude-bench on`.
+
+</details>
+
+<details><summary>The names</summary>
+
+They come from the Kalevala. Ilmarinen the smith forged the Sampo, the mill that makes by itself: that is **Smith**, the task loop that plans, builds and proves. Väinämöinen sang runes that made things: **Rune**, the tower that writes itself toward a goal. Louhi set impossible tasks: **Louhi**, the exam. The stolen sun and moon were forged anew: **Moons**, the ideas worth forging. Lost words were fetched back from the underworld: **Underworld**, the not-yet ledger. And the **Ward** guards.
+
+</details>
+
+## By the numbers
+
+From November 1 through December 24, 2026, the development ledger recorded **2,917 distinct completed tasks**, **31,173 evidence events** and **2,331 lane merges**. [See the snapshot](site/data/stats.json) and [counting methods](docs/measurements.md).
+
+Git charts count first mentions of task IDs and `def test_` lines. The December 26 count of **46,054 definitions** differs from [tests run by CI](https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml).
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/chart-closed-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="demo/figures/chart-closed-light.svg">
+  <img src="demo/figures/chart-closed-dark.svg" width="410" alt="First mentions of task IDs in daily commit subjects from November 26 through December 25, 2026">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="demo/figures/chart-tests-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="demo/figures/chart-tests-light.svg">
+  <img src="demo/figures/chart-tests-dark.svg" width="410" alt="Source lines starting with def test_ over time, ending at 46,054 on December 26, 2026">
+</picture></p>
+
+`sampo cost --all-in` splits your own bill by kind of session.
 
 ## Talking to it
 
@@ -260,7 +270,7 @@ Work runs in the order CLEAN → PERFORMANCE → SECURITY → FIX → FEATURE, a
   <img src="site/assets/diagrams/guard-light.svg" width="880" alt="The Ward: every command passes the Ward hook first; tests, builds and in-scope edits run; commands that would discard uncommitted work are snapshotted first; dangerous ones are refused with how to grant them">
 </picture></p>
 
-Sampo is built for bypass mode (no tool-call prompts), which the installer offers to turn on. What still stops a dangerous command is Sampo's Ward hook, plus 11 deny rules for the truly catastrophic cases.
+Keep permission prompts on while evaluating the prerelease. [Ward coverage](docs/ward.md) depends on the host and installed hooks.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="demo/figures/the-ward-dark.svg">
@@ -306,7 +316,7 @@ A blocked command says how to authorize it. Before a command throws uncommitted 
 | **Checks infra files** | Dockerfiles, compose, Terraform, Helm, Kubernetes, CI workflows, shell, systemd units: each through its own validator on a copy, offline; no validator installed, unproven | `sampo prove --infra` |
 | **Finds problems unasked** | Untested code, undeclared imports, SQL built from input, slow loops, flaky tests, stale docs, leaked keys: no model, worst first; proven on a copy, or named by you with a command that shows it or a line no test guards | `sampo find --rank [--ladder]` (tools: trusted only), `sampo find --proven`/`--undo`, `sampo prove --capture N`/`--docs`/`--at FILE:LINE`, `/sampo:initiative` |
 | **Improves itself, per aspect** | Kalevala: a Rune tower per aspect, generations toward one goal you write; a rewrite stays only if it closed more exam scenarios | `sampo kalevala status` · `sampo rune step` |
-| **Stays light** | Only the Ward and write validators run in line; every hook call stays under its budget (the chart below) | `sampo doctor` |
+| **Stays light** | Compare hook times with their budgets and inspect slower calls | `sampo doctor` |
 | **Runs on every machine** | Devices over ssh in Sampo Desktop; Remote Control with `sampo serve`; headless `sampo run`; `sampo projects` across a machine; fixes in `.sampo/fixes.md` through git; `sampo fleet` claims and `sampo share` lessons; no accounts and no central server unless you host the Factory | `sampo projects` · `sampo serve` |
 
 </details>
@@ -315,7 +325,7 @@ A blocked command says how to authorize it. Before a command throws uncommitted 
 
 **It bets on its plans.** An M or L plan states `Choice N (NN%)`, and `sampo outcomes --judgment` scores those bets later. `sampo lane race T` builds two options side by side. A one-way step that is also ambiguous waits for you.
 
-**Stays light.** Only the Ward and the write validators run in a call's path; everything else records in the background or once per turn. The hooks tank on the pane's details page shows it live; this is each hook's p95 time against its budget:
+**Hook timings.** The hooks tank shows session timings. These p95 measurements are from November 5, 2026.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="demo/figures/chart-hooks-dark.svg">
@@ -327,7 +337,7 @@ A blocked command says how to authorize it. Before a command throws uncommitted 
 
 **In Claude Code**, the `sampo-ui` mod draws Sampo live: a pane beside the chat, a tree of this session's calls, compact rows and a status line.
 
-`/fm` opens the pane on its map: the task in focus, with a station for each part of Sampo (`g` picks the next one). `p` turns to the board, ten panels sized to the dock, then to the details, then back. [Its pages and keys](docs/claude-code.md).
+`/fm` opens the map. Press `p` for the board or details. [Pages and keys](docs/claude-code.md).
 
 <p align="center"><img src="docs/assets/screens/claude-code.png" width="960" alt="Claude Code with the sampo-ui mod, mid-task on a seeded bug: the chat as a tree of compact rows (the one-line diff, the evidence, the new test), the pane beside it on its board page with FIX T-0001 verifying in its header and ten panels in a two-column grid (the merge train into main, the CPU by kind, the loop's brief, the models called, the sampo commands run, the state folder, the session), a live tree of this session's calls with time bars, and the status line with model, context, spend and the task"></p>
 <p align="center"><sub>A real session, recorded by <code>demo/record_live.py</code> in a throwaway repo (<a href="demo/live.mp4">the whole 30-second run, MP4</a>). The pane is on its second page, the board, as it was on 8 November 2026 (Sampo 1.2.51), before the map page came.</sub></p>
@@ -339,7 +349,7 @@ A blocked command says how to authorize it. Before a command throws uncommitted 
   <img src="docs/assets/screens/smith-tui-light.svg" width="880" alt="sampo smith tui after a closed run adding a --json flag to todo.py: plan and three steps checked off on the track, the activity log, three passing checks, the changed files as bars, a time chart per step and tokens per call">
 </picture></p>
 
-**In the browser**, the Factory shows the tasks, lanes, trains, costs and settings of every machine you add, on your own machine. `sampo factory install` starts it on Linux with systemd. The first time, make its organization before that:
+**In the browser**, open **Overview** for current work. On Linux with systemd, `sampo factory install` starts the hub and agent. Create the organization once and keep the owner token private.
 
 ```bash
 sampo factory token new --org Acme --member Sam   # once: makes the organization and its owner, prints a token
@@ -347,9 +357,9 @@ sampo factory install                             # starts the hub and this mach
 sampo factory open                                # opens the page, signed in
 ```
 
-On macOS, or without systemd, `sampo factory serve` serves the page until Ctrl-C. [How to run it](docs/factory.md).
+[Setup without systemd](docs/factory.md#without-systemd) · [Missing work](docs/factory.md#if-the-factory-looks-empty)
 
-**Everywhere else**, every view reads the same `sampo … --json`: Sampo Desktop, `sampo mcp` and your own scripts.
+**Everywhere else**, use Sampo’s JSON commands or run `sampo mcp` to read project state from an MCP client.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/assets/diagrams/architecture-dark.svg">
@@ -387,11 +397,11 @@ Unattended runs are sandboxed by default, and a project's checks can run in its 
 
 ### Smith: any model, Sampo's loop
 
-`sampo smith "make calc.add add"` runs Sampo's loop without Claude Code, on whatever model you have: a local server (Ollama, LM Studio, llama.cpp, vLLM), a profile in `$SAMPO_HOME/models.json`, or a cloud whose API key is set (`sampo smith models` lists them).
+`sampo smith "make calc.add add"` runs on a local or cloud model. `sampo smith models` lists available profiles.
 
-Or it hands each step to a coding CLI you already have: claude, codex, gemini, aider or another from `sampo smith runners`.
+`sampo smith runners` lists supported coding CLIs.
 
-Every edit and command goes past Sampo's Ward first, and the task closes and commits only when its checks pass. [How a run works](docs/smith.md).
+Smith records checks as it works. [How a run works](docs/smith.md).
 
 <details><summary>What to ask it</summary>
 
@@ -410,6 +420,8 @@ Real runs of each kind are on the [Smith page](https://chasesunstrom.github.io/s
 
 ### Model layer: models advise, proof decides
 
+The first diagram illustrates routing. The accuracy chart shows a November 10, 2026 experiment on held-out projects. [Read the measurement notes](docs/measurements.md).
+
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="demo/figures/model-scene-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="demo/figures/model-scene-light.svg">
@@ -422,7 +434,7 @@ Real runs of each kind are on the [Smith page](https://chasesunstrom.github.io/s
   <img src="demo/figures/chart-models-dark.svg" width="560" alt="How often each model picks a task's type right on projects it never saw (leave one project out), scored from a local bench log and kept in demo/figures/data.json">
 </picture></p>
 
-A fixed rule answers first, then a local model, then a cloud one, and never a cloud one from a sensitive project. A model's answer counts only after the exam showed that it beats the rule, and no Ward or evidence gate asks a model. [The model layer](docs/smith.md#the-model-layer).
+Routing can use a rule, a local model or a cloud model. [Choose and evaluate a model](docs/hands.md).
 
 ## When not to use Sampo
 
@@ -522,7 +534,7 @@ python3 demo/record_live.py [--from-cast]                       # re-record Clau
 
 `sampo release-check` runs every fence marked `bash runnable` in this file and MASTER.md, each in a throwaway home. That is hygiene, not a sandbox: such a fence can still reach any file and the network.
 
-The figures are real. `sampo readme diagram docs/assets/diagrams/NAME.json` draws a diagram from its spec, the Factory picture is a screen its own tests take, and `sampo readme check README.md` holds them to their files, sizes and private text.
+[Measurement and capture instructions](docs/measurements.md) explain how to refresh the Factory screenshots, dates and charts. `sampo readme diagram docs/assets/diagrams/NAME.json` renders an illustration from its spec. `sampo readme check README.md` checks the linked artwork.
 
 ```
 BUILD_PROMPT.md       the spec Sampo was built from

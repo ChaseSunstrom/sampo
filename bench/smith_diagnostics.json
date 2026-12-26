@@ -1,0 +1,507 @@
+{
+  "date": "2026-12-26",
+  "baseline": "e9e8c9ee42f86d48a7a50a5557061d5de870a545",
+  "models": {
+    "lfm3:1.7b": {
+      "local_id": "6adbd51f10db",
+      "before": [
+        {
+          "case": "typescript",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 229,
+          "elapsed_ms": 100,
+          "load_ms": 16
+        },
+        {
+          "case": "go",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 229,
+          "elapsed_ms": 51,
+          "load_ms": 1
+        },
+        {
+          "case": "rust",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 229,
+          "elapsed_ms": 36,
+          "load_ms": 1
+        },
+        {
+          "case": "clang",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 229,
+          "elapsed_ms": 38,
+          "load_ms": 1
+        },
+        {
+          "case": "tsx",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 229,
+          "elapsed_ms": 36,
+          "load_ms": 1
+        },
+        {
+          "case": "node",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 229,
+          "elapsed_ms": 43,
+          "load_ms": 1
+        },
+        {
+          "case": "pytest",
+          "chars": 127,
+          "correct": false,
+          "prompt_tokens": 81,
+          "elapsed_ms": 48,
+          "load_ms": 5
+        },
+        {
+          "case": "unittest",
+          "chars": 147,
+          "correct": false,
+          "prompt_tokens": 84,
+          "elapsed_ms": 49,
+          "load_ms": 1
+        },
+        {
+          "case": "short",
+          "chars": 42,
+          "correct": false,
+          "prompt_tokens": 49,
+          "elapsed_ms": 36,
+          "load_ms": 1
+        },
+        {
+          "case": "absent",
+          "chars": 582,
+          "correct": true,
+          "prompt_tokens": 229,
+          "elapsed_ms": 34,
+          "load_ms": 1
+        }
+      ],
+      "after": [
+        {
+          "case": "typescript",
+          "chars": 169,
+          "correct": false,
+          "prompt_tokens": 92,
+          "elapsed_ms": 26,
+          "load_ms": 1
+        },
+        {
+          "case": "go",
+          "chars": 186,
+          "correct": true,
+          "prompt_tokens": 95,
+          "elapsed_ms": 66,
+          "load_ms": 1
+        },
+        {
+          "case": "rust",
+          "chars": 180,
+          "correct": true,
+          "prompt_tokens": 94,
+          "elapsed_ms": 56,
+          "load_ms": 1
+        },
+        {
+          "case": "clang",
+          "chars": 165,
+          "correct": true,
+          "prompt_tokens": 90,
+          "elapsed_ms": 70,
+          "load_ms": 1
+        },
+        {
+          "case": "tsx",
+          "chars": 157,
+          "correct": false,
+          "prompt_tokens": 89,
+          "elapsed_ms": 31,
+          "load_ms": 1
+        },
+        {
+          "case": "node",
+          "chars": 156,
+          "correct": true,
+          "prompt_tokens": 87,
+          "elapsed_ms": 69,
+          "load_ms": 1
+        },
+        {
+          "case": "pytest",
+          "chars": 127,
+          "correct": false,
+          "prompt_tokens": 81,
+          "elapsed_ms": 53,
+          "load_ms": 9
+        },
+        {
+          "case": "unittest",
+          "chars": 147,
+          "correct": false,
+          "prompt_tokens": 84,
+          "elapsed_ms": 34,
+          "load_ms": 1
+        },
+        {
+          "case": "short",
+          "chars": 42,
+          "correct": false,
+          "prompt_tokens": 49,
+          "elapsed_ms": 45,
+          "load_ms": 1
+        },
+        {
+          "case": "absent",
+          "chars": 582,
+          "correct": true,
+          "prompt_tokens": 229,
+          "elapsed_ms": 37,
+          "load_ms": 1
+        }
+      ]
+    },
+    "qwen3.5-4b-32k:latest": {
+      "local_id": "49144205011e",
+      "before": [
+        {
+          "case": "typescript",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 161,
+          "load_ms": 3
+        },
+        {
+          "case": "go",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 67,
+          "load_ms": 1
+        },
+        {
+          "case": "rust",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 60,
+          "load_ms": 1
+        },
+        {
+          "case": "clang",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 89,
+          "load_ms": 1
+        },
+        {
+          "case": "tsx",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 95,
+          "load_ms": 4
+        },
+        {
+          "case": "node",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 76,
+          "load_ms": 1
+        },
+        {
+          "case": "pytest",
+          "chars": 127,
+          "correct": true,
+          "prompt_tokens": 87,
+          "elapsed_ms": 144,
+          "load_ms": 5
+        },
+        {
+          "case": "unittest",
+          "chars": 147,
+          "correct": true,
+          "prompt_tokens": 91,
+          "elapsed_ms": 132,
+          "load_ms": 1
+        },
+        {
+          "case": "short",
+          "chars": 42,
+          "correct": true,
+          "prompt_tokens": 53,
+          "elapsed_ms": 134,
+          "load_ms": 1
+        },
+        {
+          "case": "absent",
+          "chars": 582,
+          "correct": true,
+          "prompt_tokens": 251,
+          "elapsed_ms": 89,
+          "load_ms": 1
+        }
+      ],
+      "after": [
+        {
+          "case": "typescript",
+          "chars": 169,
+          "correct": true,
+          "prompt_tokens": 102,
+          "elapsed_ms": 132,
+          "load_ms": 3
+        },
+        {
+          "case": "go",
+          "chars": 186,
+          "correct": true,
+          "prompt_tokens": 105,
+          "elapsed_ms": 154,
+          "load_ms": 1
+        },
+        {
+          "case": "rust",
+          "chars": 180,
+          "correct": true,
+          "prompt_tokens": 104,
+          "elapsed_ms": 148,
+          "load_ms": 1
+        },
+        {
+          "case": "clang",
+          "chars": 165,
+          "correct": true,
+          "prompt_tokens": 100,
+          "elapsed_ms": 158,
+          "load_ms": 1
+        },
+        {
+          "case": "tsx",
+          "chars": 157,
+          "correct": true,
+          "prompt_tokens": 100,
+          "elapsed_ms": 156,
+          "load_ms": 6
+        },
+        {
+          "case": "node",
+          "chars": 156,
+          "correct": true,
+          "prompt_tokens": 93,
+          "elapsed_ms": 167,
+          "load_ms": 1
+        },
+        {
+          "case": "pytest",
+          "chars": 127,
+          "correct": true,
+          "prompt_tokens": 87,
+          "elapsed_ms": 149,
+          "load_ms": 2
+        },
+        {
+          "case": "unittest",
+          "chars": 147,
+          "correct": true,
+          "prompt_tokens": 91,
+          "elapsed_ms": 164,
+          "load_ms": 1
+        },
+        {
+          "case": "short",
+          "chars": 42,
+          "correct": true,
+          "prompt_tokens": 53,
+          "elapsed_ms": 150,
+          "load_ms": 1
+        },
+        {
+          "case": "absent",
+          "chars": 582,
+          "correct": true,
+          "prompt_tokens": 251,
+          "elapsed_ms": 86,
+          "load_ms": 1
+        }
+      ]
+    },
+    "mimo-v2.6:9b": {
+      "local_id": "c0436a396e19",
+      "before": [
+        {
+          "case": "typescript",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 12562,
+          "load_ms": 12075
+        },
+        {
+          "case": "go",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 68,
+          "load_ms": 2
+        },
+        {
+          "case": "rust",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 65,
+          "load_ms": 1
+        },
+        {
+          "case": "clang",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 83,
+          "load_ms": 1
+        },
+        {
+          "case": "tsx",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 62,
+          "load_ms": 1
+        },
+        {
+          "case": "node",
+          "chars": 582,
+          "correct": false,
+          "prompt_tokens": 251,
+          "elapsed_ms": 67,
+          "load_ms": 1
+        },
+        {
+          "case": "pytest",
+          "chars": 127,
+          "correct": true,
+          "prompt_tokens": 87,
+          "elapsed_ms": 199,
+          "load_ms": 1
+        },
+        {
+          "case": "unittest",
+          "chars": 147,
+          "correct": true,
+          "prompt_tokens": 91,
+          "elapsed_ms": 153,
+          "load_ms": 1
+        },
+        {
+          "case": "short",
+          "chars": 42,
+          "correct": true,
+          "prompt_tokens": 53,
+          "elapsed_ms": 171,
+          "load_ms": 1
+        },
+        {
+          "case": "absent",
+          "chars": 582,
+          "correct": true,
+          "prompt_tokens": 251,
+          "elapsed_ms": 98,
+          "load_ms": 1
+        }
+      ],
+      "after": [
+        {
+          "case": "typescript",
+          "chars": 169,
+          "correct": true,
+          "prompt_tokens": 102,
+          "elapsed_ms": 150,
+          "load_ms": 1
+        },
+        {
+          "case": "go",
+          "chars": 186,
+          "correct": true,
+          "prompt_tokens": 105,
+          "elapsed_ms": 153,
+          "load_ms": 1
+        },
+        {
+          "case": "rust",
+          "chars": 180,
+          "correct": true,
+          "prompt_tokens": 104,
+          "elapsed_ms": 146,
+          "load_ms": 1
+        },
+        {
+          "case": "clang",
+          "chars": 165,
+          "correct": true,
+          "prompt_tokens": 100,
+          "elapsed_ms": 165,
+          "load_ms": 4
+        },
+        {
+          "case": "tsx",
+          "chars": 157,
+          "correct": true,
+          "prompt_tokens": 100,
+          "elapsed_ms": 165,
+          "load_ms": 1
+        },
+        {
+          "case": "node",
+          "chars": 156,
+          "correct": true,
+          "prompt_tokens": 93,
+          "elapsed_ms": 183,
+          "load_ms": 4
+        },
+        {
+          "case": "pytest",
+          "chars": 127,
+          "correct": true,
+          "prompt_tokens": 87,
+          "elapsed_ms": 182,
+          "load_ms": 4
+        },
+        {
+          "case": "unittest",
+          "chars": 147,
+          "correct": true,
+          "prompt_tokens": 91,
+          "elapsed_ms": 179,
+          "load_ms": 1
+        },
+        {
+          "case": "short",
+          "chars": 42,
+          "correct": true,
+          "prompt_tokens": 53,
+          "elapsed_ms": 162,
+          "load_ms": 5
+        },
+        {
+          "case": "absent",
+          "chars": 582,
+          "correct": true,
+          "prompt_tokens": 251,
+          "elapsed_ms": 129,
+          "load_ms": 4
+        }
+      ]
+    }
+  }
+}

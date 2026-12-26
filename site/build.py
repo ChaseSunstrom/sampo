@@ -407,8 +407,9 @@ def moons_html(rows):
 
 
 HERO_CTA_MARK = "<!-- hero-cta: build.py fills the install and features links (T-7899) -->"
-HERO_CTA = ('<div class="hero-cta"><a class="plate" href="#install">Install Sampo</a>'
-            '<a class="btn2" href="features/index.html">Every feature</a></div>')  # relative links only: the hero has no https
+HERO_CTA = ('<div class="hero-cta"><a class="plate" href="#install">Get started</a>'
+            '<a class="btn2" href="#factory">See the Factory</a>'
+            '<a class="tour-all" href="features/index.html">All features <span aria-hidden="true">→</span></a></div>')
 PROVING_MARK = "<!-- proving: build.py fills the section from stats.json's proving rows, or drops it when there are none (T-5385) -->"
 PROVING_OPEN = '<section class="sec proving" id="proving" aria-labelledby="prove-h">'
 
@@ -486,7 +487,9 @@ def proving_html(data):
     if _n(par.get("rows")):
         parts.append(f"{_n(par.get('rows')):g} local shadow builds graded by the lane's own tests")
     return (f'<p class="eyebrow">Benchmarks</p>\n    <h2 id="prove-h">Measured against Claude, <em>one graded run at a time</em></h2>\n'
-            f'    <p class="intro">{" and ".join(parts)}. {says}</p>\n'
+            f'    <p class="intro">{" and ".join(parts)}. {says} '
+            'These historical runs cover different subsets of scenarios. Compare methods within the same run. '
+            '<a href="features/benchmarks.html">More benchmarks</a>.</p>\n'
             f'    <div class="prove"><ol class="prove-arms">{bars}</ol>'
             + (f'<div class="prove-runs"><p class="prove-cap">Pairs: each run\'s arms side by side</p>'
                f'<ol class="prove-pairs">{pairs}</ol>'
@@ -529,14 +532,33 @@ def dials(items, note):
 
 # T-2903, T-3996: the main nav, once, for every page (label, path from the site root). Seven links: the landing's own
 # sections are a scroll away on it, and every part of Sampo has its page under Features (T-3111: Works, the gallery)
-NAV = (("How it works", "index.html#how"), ("Features", "features/index.html"), ("Benchmarks", "features/benchmarks.html"),
+NAV = (("Factory", "index.html#factory"), ("Features", "features/index.html"), ("Benchmarks", "features/benchmarks.html"),
        ("Kalevala", "genesis/index.html"), ("Cards", "cards.html"), ("Works", "works.html"), ("Install", "index.html#install"))
 GITHUB = "https://github.com/ChaseSunstrom/sampo"
 ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X")
 DOC_PICTURES = ("diagrams/kalevala-light.svg", "diagrams/kalevala-dark.svg", "diagrams/merge-train-light.svg",
                 "diagrams/merge-train-dark.svg", "screens/claude-code.png", "screens/smith-tui-light.svg", "screens/smith-tui-dark.svg")
 # T-4331: the Factory's own test screens (a made-up team), so the picture is as current as the page it shows
-FACTORY_PICTURES = {f"factory-lanes-{t}.png": f"plugin/web/factory/design/shots/served/lanes-1440-{t}.png" for t in ("light", "dark")}
+FACTORY_VIEWS = (
+    ("org", "Overview", "See active sessions, blocked lanes and the next task across machines."),
+    ("projects", "Projects", "Find the machine reporting each repo and check which projects you registered."),
+    ("queue", "Queue", "Preview the next tasks on each machine and compare them with the total waiting."),
+    ("lanes", "Lanes", "Follow parallel builds through review and into the merge train."),
+)
+FACTORY_PICTURES = {
+    f"factory-{view}{suffix}-{theme}.png": f"plugin/web/factory/design/shots/served/{view}-{width}-{theme}.png"
+    for view, _, _ in FACTORY_VIEWS for width, suffix in ((1440, ""), (390, "-phone")) for theme in ("light", "dark")
+}
+
+
+def factory_tour():
+    """Without JavaScript, each view still links directly to a full-size capture."""
+    links = []
+    for view, title, summary in FACTORY_VIEWS:
+        current = ' aria-current="true"' if not links else ""
+        links.append(f'<a href="assets/docs/factory-{view}-dark.png" data-view="{view}"{current}>'
+                     f'<b>{title}</b><span>{summary}</span></a>')
+    return "\n".join(links)
 
 
 def nav_links(up, here="", landing=False):
@@ -1073,6 +1095,7 @@ def fill_record(page, stats, rows):
     for key, value in (("lanes", record.num(record.need(stats, "totals", "lanes_merged"))),
                        ("blocks", record.num(record.need(stats, "totals", "guard_blocks"))),
                        ("asof", record.long_date(record.need(stats, "generated"))),
+                       ("activity_end", record.long_date((stats.get("daily") or [{}])[-1].get("day", stats["generated"]))),
                        ("moons", str(len(rows))), ("kinds", record.kinds(stats)), ("gauges", record.gauges(stats)),
                        ("ledger", record.ledger(stats))):
         page = page.replace("{{" + key + "}}", value)
@@ -1142,7 +1165,8 @@ def build(out):
                        ("hero-cta", HERO_CTA_MARK)):  # review: a lost mark shipped a hero with no proof
         if mark not in page:
             raise SystemExit(f"build.py: site/index.html lost the {what} mark: {mark}")
-    totals, asof = stats.get("totals") or {}, str(stats.get("generated") or "")
+    totals = stats.get("totals") or {}
+    asof = (stats.get("daily") or [{}])[-1].get("day") or stats.get("generated") or ""
     sys.path.insert(0, os.path.join(ROOT, "plugin", "lib"))  # T-1283: fm code tui draws its own picture
     from sampo import smithtui
     from sampo import replay
@@ -1162,6 +1186,7 @@ def build(out):
     page = page.replace(MOONS_MARK, moons_html(moon_rows), 1)
     page = fill_proving(page, stats.get("proving") or {})  # T-5385: the benchmarks section, or none when no run is graded
     page = fill_record(page, stats, moon_rows)  # T-4842: the readings, gauges, ledger and the chart's total
+    page = page.replace("{{factory_tour}}", factory_tour())
     page = page.replace(HERO_CTA_MARK, HERO_CTA, 1)  # T-7899: the hero's install and features links
     if note := stale_note(stats.get("generated")):
         print("build.py: warning: " + note, file=sys.stderr)

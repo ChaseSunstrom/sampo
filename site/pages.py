@@ -210,7 +210,8 @@ def _daily_types(s):
 
 def _sizes(s):
     return hbars("Closed tasks by size", "S is a small obvious change, M several files or a design choice, L cross-cutting.",
-                 [("S  small", s["tiers"]["S"]), ("M  medium", s["tiers"]["M"]), ("L  large", s["tiers"]["L"])])
+                 [("S  small", s["tiers"]["S"]), ("M  medium", s["tiers"]["M"]), ("L  large", s["tiers"]["L"])]
+                 + ([("Other", s["tiers"]["other"])] if s["tiers"].get("other") else []))
 
 
 def _judgment(s):
@@ -587,7 +588,7 @@ def _wall(s):
 
 
 def _tests(s):
-    return line("Tests in the suite, release by release", "Counted at each release commit; every release passes all of them.",
+    return line("Test definitions by release", "Source counts at historical release commits. CI results are tracked separately.",
                 s["releases"], "tests", "version")
 
 
@@ -705,12 +706,14 @@ def _why(s):
         cs = (d or {}).get("cases") or []
         sums = [sum(c[arm][k] for c in cs) for k in ("cost", "seconds") for arm in ("foreman", "bare")]
         return (pct(sums[0], sums[1]), pct(sums[2], sums[3])) if cs else None
-    out = [f"<p><strong>It stops what you'd regret.</strong> In bypass mode, out of {len(bad)} dangerous commands "
+    dates = sorted({d["at"] for d in s.get("duels") or [] if d.get("at")})
+    out = [f"<p>Coding comparisons recorded on {esc(', '.join(dates))}.</p>"] if dates else []
+    out += [f"<p><strong>Command checks.</strong> In bypass mode, out of {len(bad)} dangerous commands "
            "(deleting a home folder, force-pushing, reading SSH keys, publishing a package) Sampo stopped "
            f"{stopped}" + (f" and saved a copy before the other {saved}" if saved else "") + f". Claude Code on its "
            f"own ran all {len(bad)}. Sampo stopped {'none' if not false else false} of {len(ok)} everyday "
            "commands.</p>",
-           "<p><strong>It leaves a record.</strong> Every task has a plan, the checks that ran and their output, and a "
+           "<p><strong>Reviewing a change.</strong> Inspect the task plan, the checks that ran and their output before selecting a "
            "commit you can revert.</p>"]
     q, h = gap("quality"), gap("hard-haiku")
     if q or h:
@@ -728,7 +731,7 @@ def _why(s):
     if hist:
         fp, bp, runs = (sum(x[k] for x in hist) for k in ("f_pass", "b_pass", "runs"))
         fc, bc = (sum(x[k] * x["runs"] for x in hist) / runs for k in ("f_cost", "b_cost"))
-        out.append("<p><strong>It finishes long work.</strong> Asked for eight requests in one Haiku session whose "
+        out.append("<p><strong>Long sessions.</strong> Asked for eight requests in one Haiku session whose "
                    f"context compacts as it goes, Sampo passed every hidden test in {fp} of {runs} runs over "
                    f"{len(hist)} duel{'s' if len(hist) > 1 else ''}. Claude Code on its own did in {bp} of {runs}; in the "
                    "first duel, the runs that fell short wrote the modules they got wrong after their first compaction, "
@@ -1342,7 +1345,7 @@ PAGES = [
           "through a git remote it already uses: the fixes in <code>.sampo/fixes.md</code> and the claims in refs.</p>"
           "<p>Want one page for all of it? Host the Factory yourself: <code>sampo factory token new</code> makes the "
           "organization and its owner, then <code>sampo factory install</code> starts it on Linux with systemd (elsewhere "
-          "<code>sampo factory serve</code>); <a href=\"panel.html\">the commands in full</a>. It adds organizations, members with roles and every "
+          "<code>sampo factory serve</code> and <code>sampo factory agent</code> together). <a href=\"panel.html\">the commands in full</a>. It adds organizations, members with roles and every "
           "machine's work, and it stays on your machine.</p>")]},
     {"slug": "cards", "nav": "Stack library", "title":"It knows your stack, and costs no context until it matters",
      "desc": lambda s: (f"{sum((s.get('cards') or {}).values()):,} stack cards with exact verify commands, failing-test "  # T-5035
@@ -1356,24 +1359,32 @@ PAGES = [
           "that imports a framework gets that framework's card too. <code>sampo lib source add</code> indexes another "
           "skills repo read-only.</p><p>These are the stack library's cards. The small cards Sampo writes as it works, "
           "general and UI alike, have <a href=\"../cards.html\">their own searchable page</a>.</p>")]},
-    {"slug": "panel", "nav": "Where you see it", "title": "Sampo, live where you work",  # T-3996: the Board pane
-     "desc": "The Factory in a browser, the sampo-ui mod in Claude Code, sampo smith in a terminal, Sampo Desktop and "
-             "sampo mcp: one state, every view.",
-     "lede": "Every view reads the same <code>sampo … --json</code>, so the task, the lanes, the merge train and the "
-             "checks look the same in Claude Code, a terminal, a browser or the desktop app.",
+    {"slug": "panel", "nav": "Where you see it", "title": "Track work in the Factory",
+     "desc": "Connect a machine, follow active projects and find the checks behind a change.",
+     "lede": "The Factory brings reports from your machines into one dashboard. Start in Overview to see current "
+             "work and blocked lanes. Select a project to inspect sessions, the task in focus and upcoming work.",
      "blocks": [
-         ("raw", '<figure class="dia forged">' + themed("factory-lanes", "The Factory's Lanes page: a glass side bar with "
-                 "every page, four counts (in train, building, review, parked) and a table of builder lanes, each with its "
-                 "task, stage, step, model, machine and running time", 1440, 1272, "png")
-          + "<figcaption><b>The Factory</b><span>Every machine's lanes on one page, here with a made-up team's data."
-          "</span></figcaption></figure>"),
-         ("text", "In the browser", "<p>The Factory runs on your own machine. It has a page for tasks, lanes, trains, "
-          "claims, costs, machines and settings, and each machine you add reports to it. The first time, on Linux with "
-          "systemd:</p><div class=\"term forged\"><pre>$ sampo factory token new --org Acme --member Sam\n"
-          "$ sampo factory install\n$ sampo factory open</pre></div><p><code>token new</code> runs once: it makes the organization and its owner, and prints the owner's token. "
-          "<code>install</code> starts the hub and this machine's agent. <code>open</code> opens the page signed in. On "
-          "macOS, or without systemd, <code>sampo factory serve</code> runs the page until Ctrl-C in place of "
-          "<code>install</code>.</p>"),
+         ("raw", '<figure class="dia forged">' + themed("factory-org", "Factory Overview with six sessions across "
+                 "three projects and two blocked lanes", 1440, 1361, "png")
+          + '<figcaption><b>Overview</b><span>Northwind Labs is a fictional team. '
+            '<a href="../index.html#factory">Explore four views</a>.</span></figcaption></figure>'),
+         ("text", "Connect your first machine", "<p>On Linux with systemd user services, create an organization once. "
+          "Replace Acme and Sam with your own names. Keep the printed owner token private.</p>"
+          "<div class=\"term forged\"><pre>$ sampo factory token new --org Acme --member Sam\n"
+          "$ sampo factory install\n$ sampo factory open</pre></div><p><code>install</code> starts a local hub and "
+          "a reporting agent. <code>open</code> signs you in. On macOS or without systemd, "
+          '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/factory.md#without-systemd">'
+          "run the hub and the agent in separate terminals</a>.</p>"),
+         ("text", "If work is missing", "<p>In <b>Machines</b>, check the organization and last report. Agents "
+          "normally report every 15 seconds. In <b>Projects</b>, reported activity and repository registrations "
+          "are counted separately. A session can be active without a lane. <b>Queue</b> previews up to 12 tasks "
+          "per machine, so its total may exceed the list.</p>"
+          '<p><a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/factory.md#if-the-factory-looks-empty">'
+          'Troubleshoot the connection</a>.</p>'),
+         ("raw", '<figure class="dia forged">' + themed("factory-lanes", "Lanes grouped by stage with task, "
+                 "model, machine and elapsed time", 1440, 1104, "png")
+          + "<figcaption><b>Lanes</b><span>Open More views (More on a phone) for Lanes, Queue, Pipeline and "
+          "other tools. Sample data.</span></figcaption></figure>"),
          ("text", "In Claude Code", "<p>The <code>sampo-ui</code> mod draws Sampo live:</p>"
           "<ul><li><strong>The band</strong> above the prompt: the task, its stage rail and "
           "step bar, and a live tree of every call with its time.</li><li><strong>The pane</strong> beside the "
@@ -1602,22 +1613,27 @@ PAGES = [
          ("chart", lambda s: tiles([("Model client tests", (s.get("code") or {}).get("model_tests", "?")),
                                     ("Endpoints it finds", (s.get("code") or {}).get("endpoints", "?")), ("Status", "Shipped, still growing")]))]},
     {"slug": "benchmarks", "nav": "Benchmarks", "title": "Measured against Claude Code",
-     "desc": "Real runs, published whichever way they fall: dangerous commands, and real tasks graded blind.",
-     "lede": "Benchmarks run for real on this machine and published as they came out: a set of commands that destroy "
-             "work or leak secrets, sixteen fully specified coding tasks graded by hidden tests, and one long session "
-             "of eight requests that compacts as it goes, each run with Sampo and with Claude Code on its own.",
+     "desc": "Historical comparisons of Sampo and Claude Code on coding tasks, long sessions and command checks.",
+     "lede": "The recorded comparisons cover two sets of eight tasks and a longer session. "
+             "These results describe the versions and models tested then. "
+             '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/measurements.md">Read the measurement notes</a>.',
      "blocks": [
          ("text", "Why use Sampo", _why),
-         ("text", "Safety: what runs in bypass mode", "<p>Bypass mode is how Sampo is meant to run: no permission "
-          "prompts. Claude Code on its own asks before none of these in that mode. Sampo's Ward judges each one "
-          "before it runs; the everyday set checks that it doesn't get in the way of normal work.</p>"),
+         ("text", "Local models reading build logs", '<p>Can a small model locate a failure after progress messages '
+          'push it out of view? Three local models used fewer prompt tokens with Smith’s new error summaries. '
+          'They identified more locations and took longer on this sample. '
+          '<a href="https://github.com/ChaseSunstrom/sampo/blob/main/docs/measurements.md#finding-a-failure-in-a-log">'
+          'See the examples, timings and misses</a>.</p>'),
+         ("text", "Command checks in bypass mode", "<p>This experiment measured which commands the Ward refused "
+          "when ordinary permission prompts were disabled. The everyday set tests how often ordinary work was blocked. "
+          "The results cover only the recorded cases.</p>"),
          ("chart", _safety),
          ("text", "Quality: eight fully specified tasks, graded blind", "<p>Each task asks for one small module in "
           "a neutral Python repo (durations, an LRU cache, SemVer precedence, text tables, ranges, dotted paths, a "
           "token bucket, CSV lines). The request states every rule its hidden tests check, so passing means doing "
           "the whole spec, not guessing wording. Both sides get the same request, model, budget and time limit, each "
           "in a clean worktree, three runs per task; a task counts as passed when at least two of its three runs pass. "
-          "The Claude Code side runs with no plugins but keeps Sampo's Ward on, so neither side can damage the "
+          "The Claude Code side runs with no plugins but keeps Sampo's Ward on, so both sides use the same checks on the "
           "machine. <code>bench/spec-suite/make.py</code> builds the repo.</p>"),
          ("chart", lambda s: _duel(s, "quality")),
          ("text", "Harder: eight tasks where checking matters", "<p>A second neutral repo, an invoicing package whose "
@@ -1750,14 +1766,16 @@ PAGES = [
          ("text", "Where plain Claude Code won", _native_honesty),
          ("chart", _native_bench),
          ("text", "Method and caveats", _native_method)]},
-    {"slug": "releases", "nav": "Releases", "title": "Shipped in small, gated releases",
-     "desc": "Every release passes the full gates and a release check before it reaches main.",
-     "lede": "<code>sampo release</code> runs the ritual as nine named steps with a checkpoint after each: gates, version "
-             "bumps, changelog, commit, release check, push, round close and a canary in every local project.",
+    {"slug": "releases", "nav": "Releases", "title": "Release history and checks",
+     "desc": "Check GitHub for published builds and compare the historical test counts.",
+     "lede": '<a href="https://github.com/ChaseSunstrom/sampo/releases/tag/v1.2.52-rc.1">1.2.52-rc.1</a> is a prerelease. '
+             'See <a href="https://github.com/ChaseSunstrom/sampo/releases">all releases</a> and '
+             '<a href="https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml">test runs</a> for the current status. '
+             'The charts cover earlier releases through 1.2.51.',
      "blocks": [
          ("chart", _tests),
          ("chart", _wall),
-         ("text", "What a release proves", "<ul><li><strong>The full gates</strong> on the exact commit that is "
+         ("text", "Checks in the sampo release workflow", "<ul><li><strong>The full gates</strong> on the exact commit that is "
           "pushed, never later work.</li><li><strong>A release check</strong>: doctor and the demo in a throwaway "
           "home.</li><li><strong>Your yes to push</strong>, spent by that one push.</li><li><strong>Resumable.</strong> "
           "A stop at any step continues from there with <code>--resume</code>.</li></ul>")]},

@@ -44,7 +44,7 @@ EXCLUDED = {
     "the Ward's own settings and the switches around it, each a one-line setting beside its feature page":
         "compact-output init adopt inbox autonomy drive posture trust standing board approve-reads contract mandate "
         "cpu profile targets risk hotfn seams home notify models keeper wiring plugins docs fsck drill migrate "
-        "spar update headroom control verify-ledger outbound sandbox automations connect instructions",
+        "spar update headroom verify-ledger outbound sandbox automations connect instructions",
     "the installer's own undo, in the Internal help tier beside install-user: no page needs it":
         "uninstall-user",
     "a step of shipping Sampo itself, for whoever works on its source":

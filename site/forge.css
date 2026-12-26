@@ -952,3 +952,65 @@ html.rest .forge *,html.rest .forge ::before,html.rest .forge ::after{animation-
   .forge :is(.glass, .hero-copy) { backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); }
   .forge .hero-copy .glass { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--pane-2); } /* one blur deep */
 }
+
+/* Keep the opening copy clear of the moving forge and the strike control near the anvil. */
+.forge .hero .hero-cta { position: relative; z-index: 3; gap: 12px; }
+.forge .hero .lede { max-width: 50ch; color: var(--f-ink); }
+.forge .hero .struck { line-height: 1.08; }
+.forge .hero .anvil { position: absolute; bottom: 4%; right: var(--f-gutter); z-index: 3; font-size: 14px; }
+.forge .hero .anvil[hidden] { display: none; }
+.forge .tour-all, .forge .tour-guide, .forge .factory-tour figcaption a { font: 600 15px/1.4 var(--font-text); color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+.forge .factory-tour, .forge #install { scroll-margin-top: 8px; }
+.forge #install code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.forge #install .install { align-items: flex-start; margin: 16px 0; }
+.forge #install h2 { margin-top: 24px; }
+.forge .factory-tour {
+  position: relative; display: grid; grid-template-columns: minmax(285px, 1fr) minmax(0, 2.15fr);
+  align-items: center; gap: clamp(28px, 5vw, 96px); margin: auto; max-width: 1720px;
+  border-block: 1px solid var(--edge); padding: clamp(48px, 6vw, 100px) var(--f-gutter);
+}
+.forge .factory-tour h2 { margin: 12px 0 24px; font-size: clamp(38px, 4vw, 68px); }
+.forge .tour-views { display: grid; gap: 5px; }
+.forge .tour-views a {
+  padding: 12px 18px; display: grid; gap: 3px; text-decoration: none;
+  border-left: 3px solid var(--edge); color: var(--f-ink);
+}
+.forge .tour-views b { font: 600 18px/1.4 var(--font-text); }
+.forge .tour-views span { font: 400 15px/1.45 var(--font-text); }
+.forge .tour-views a:is(:hover,[aria-current]) { background: var(--pane-2); border-color: var(--accent); }
+.forge .tour-views a[aria-current] b { color: var(--accent); }
+.forge .tour-guide { display: inline-block; margin-top: 24px; }
+.forge .factory-tour figure { margin: 0; padding: 8px; border: 1px solid var(--edge); border-radius: 20px; background: var(--pane); }
+.forge .tour-preview {
+  display: block; cursor: zoom-in; overflow: hidden; border-radius: 12px;
+  height: clamp(445px, 47vw, 730px); background: var(--pane-2);
+}
+.forge .tour-preview img { display: block; width: 100%; height: auto; }
+.forge .factory-tour figcaption {
+  display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 14px 10px 6px; color: var(--f-ink); font: 400 14px/1.45 var(--font-text);
+}
+@media (max-width: 900px) {
+  .forge .hero { padding-top: 0; }
+  .forge .hero .scene { margin-top: 0; }
+  .forge .hero .struck { font-size: clamp(30px, 9.35vw, 68px); }
+  .forge .hero .lede { order: 0; margin-top: 18px; font-size: 17px; line-height: 1.5; }
+  .forge .hero .anvil { bottom: 15px; }
+  .forge .hero .hero-cta { gap: 10px; }
+  .forge .hero .hero-cta a { padding: 0 14px; font-size: 15px; }
+  .forge .hero .tour-all { display: none; }
+  .forge .factory-tour { display: flex; flex-direction: column; gap: 20px; padding-block: 36px; }
+  .forge .tour-copy { display: contents; }
+  .forge .factory-tour :is(.eyebrow,h2,nav,figure) { width: 100%; margin: 0; }
+  .forge .tour-guide { order: 1; margin: 0; }
+  .forge .tour-views { grid-template-columns: repeat(4, 1fr); gap: 0; }
+  .forge .tour-views a { padding: 10px 0; text-align: center; border: 0; border-bottom: 3px solid var(--edge); }
+  .forge .tour-views b { font-size: clamp(13px, 3.7vw, 17px); }
+  .forge .tour-views span { display: none; }
+  .forge .tour-preview { height: 54vw; }
+}
+@media (max-width: 600px) {
+  .forge .tour-preview { height: min(122vw, 62svh); }
+  .forge .factory-tour figure { max-width: 408px; }
+}

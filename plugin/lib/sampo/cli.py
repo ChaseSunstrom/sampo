@@ -1769,17 +1769,40 @@ def _finding_run(p, run, timeout):
     return c.run_command(p.root, run, timeout if timeout > 0 else None, pipefail=True)
 
 
+# Source diagnostics near the top of verbose compiler and test output are easily
+# lost behind progress messages. Only inspect the already redacted text.
+_CHECK_LOCATION = re.compile(
+    r"^([\w./\\-]+\.\w+)(?:\((\d+),\d+\)|:(\d+)(?::\d+)?)\s*(?::|\s+-)\s*"
+    r"(?:(?:fatal )?error\b|(?:got|want|expected|assert|undefined)\b)", re.I)
+_CHECK_RUST = re.compile(r"^error(?:\[E\d+\])?:\s")
+_CHECK_ARROW = re.compile(r"^-->\s+([\w./\\-]+\.\w+):(\d+):\d+")
+
+
 def _smith_failure(output, tail):
     """Keep one diagnostic from the already redacted check when the footer hides it."""
     if output.rstrip() == tail:
         return tail
-    name = location = detail = ""
+    name = location = detail = source = ""
     for raw in output.splitlines():
-        line = raw.strip()[:320]
-        if line.startswith(("FAIL: ", "ERROR: ", "(fail) ", "✗ ", "FAILED ")) and not line.startswith("FAILED ("):
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw[:640]).strip()[:320]
+        if detail and _CHECK_RUST.match(detail):
+            if arrow := _CHECK_ARROW.match(line):
+                detail += "\n" + line[:160]
+                source = f"{arrow[1]}:{arrow[2]}"
+            break
+        if line.startswith(("FAIL: ", "ERROR: ", "(fail) ", "✗ ", "FAILED ", "--- FAIL: ")) and not line.startswith("FAILED ("):
             if name or detail:
                 break
             name, location = line[:200], ""
+        elif match := _CHECK_LOCATION.match(line):
+            if not detail:
+                detail, location = line, ""
+                source = f"{match[1]}:{match[2] or match[3]}"
+            break
+        elif _CHECK_RUST.match(line):
+            if detail:
+                break
+            detail, location = line, ""
         elif not detail and re.match(r'File ".+", line \d+|[\w./-]+\.py:\d+', line):
             location = line[:160]
         elif not detail and re.match(r"(?:E\s+)?(?:[\w.]+(?:Error|Exception):|assert |Expected:)", line):
@@ -1792,7 +1815,10 @@ def _smith_failure(output, tail):
     parts = [s for s in (name, location, detail) if s]
     if not (name or detail) or all(s in tail for s in parts):
         return tail
-    return "\n".join([*parts, "…", "\n".join(tail.splitlines()[-3:])[-240:]])
+    parts.extend(("…", "\n".join(tail.splitlines()[-3:])[-240:]))
+    if source:  # Finish with a searchable file:line regardless of compiler syntax.
+        parts.append(f"First failure: {source}")
+    return "\n".join(parts)
 
 
 def _checked_block_reason(p, cur, text, until=None, *, runner=False):

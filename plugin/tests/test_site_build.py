@@ -623,7 +623,22 @@ class TrueNumbers(unittest.TestCase):
                                      code_counts=lambda: {"tests": 9}, releases=lambda: [{"version": "1"}], **never), \
                     mock.patch.object(sys, "argv", ["stats.py", "--tree"]), contextlib.redirect_stdout(io.StringIO()):
                 stats.main()
-        self.assertEqual(wrote, [{**old, "cards": {"new": 2}, "code": {"tests": 9}, "releases": [{"version": "1"}]}])
+            self.assertEqual(wrote, [{**old, "cards": {"new": 2}, "code": {"tests": 9}, "releases": [{"version": "1"}]}])
+            # The activity refresh reads the ledger but preserves earlier experiment and decision snapshots.
+            with open(os.path.join(d, "ledger.jsonl"), "w", encoding="utf-8") as f:
+                for task in ("T-123", "T-123", "T-234"):
+                    f.write(json.dumps(dict(event="task_done", task=task, ts="2026-01-03T10:00:00Z")) + "\n")
+            never.pop("ledger")
+            with mock.patch.multiple(stats, OUT=out, save=lambda s: wrote.append(s) or s, cards=lambda: {"new": 2},
+                                     briefs=lambda _: {"T-123": ("FIX", "X"), "T-234": ("FIX", "S")},
+                                     code_counts=lambda: {"tests": 9}, **never), \
+                    mock.patch.object(sys, "argv", ["stats.py", "--activity", "--state", d]), contextlib.redirect_stdout(io.StringIO()):
+                stats.main()
+            self.assertEqual(wrote[1]["totals"]["tasks_done"], 2)
+            self.assertEqual(wrote[1]["tiers"], {"S": 1, "M": 0, "L": 0, "other": 1})
+            self.assertEqual(wrote[1]["snapshot_date"], old["generated"])
+            self.assertEqual(wrote[1]["decisions"], old["decisions"])
+            self.assertEqual(wrote[1]["releases"], old["releases"])
 
 
 class TitleCard(ForemanTestCase):

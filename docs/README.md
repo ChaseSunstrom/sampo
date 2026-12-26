@@ -1,6 +1,8 @@
 # Sampo's documents
 
-Start with the [README](../README.md). These pages go deeper, one subject each.
+- [Try Sampo in a temporary repository](../README.md#quick-start) or [review the installer](../INSTALL.md).
+- [Explore the dashboard](https://chasesunstrom.github.io/sampo/#factory), [connect your first machine](factory.md#open-the-factory) or [find missing work](factory.md#if-the-factory-looks-empty).
+- [Check releases](https://github.com/ChaseSunstrom/sampo/releases) and [see how the counts and screenshots were produced](measurements.md).
 
 ## Guides
 

@@ -1,6 +1,6 @@
 # Factory security review (T-10509)
 
-Code id: 5fb456ee632acbd2a7687b0d26aa664223f82cda204fd092684c9b3dc363eaf5
+Code id: 0ccc40c742a312f29ff7080ea80b63f7f63f5aafc5a8381b635f310341b1e14e
 
 What the hub exposes, what protects it and what does not. File names are under `plugin/lib/sampo/factory/` unless a path is
 given. A sentence here that the code no longer bears out is a fault: correct it with the change that made it false.
@@ -523,4 +523,12 @@ given. A sentence here that the code no longer bears out is a fault: correct it 
   * The works.py renderer requests grayscale text coverage so LCD color fringes cannot distort the contrast
     reading. The isolated browser keeps its existing environment and network restrictions. The threshold is unchanged.
   * I checked the rename and draft in Chromium and reproduced the LCD contrast problem. Existing residuals
+    and the separate owner review still apply.
+- 2026-12-26 (T-12210): Author review of the screenshot and CLI changes for 0ccc40c742a3 against 5fb456ee632a.
+  * I checked the desktop
+    and phone captures in both themes against the fictional test hub, including Projects, Pipeline and Queue.
+    The sign-in fields are empty. The capture run used no live organization, user session or enrollment token.
+  * In the shared CLI, Smith now summarizes the first redacted compiler or test error for a failed check.
+    It does not execute diagnostic text, change exit codes or affect Factory commands or enrollment.
+  * No change to handlers, permissions, listeners, authentication or browser code in the Factory. Existing limits
     and the separate owner review still apply.

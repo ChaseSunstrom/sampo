@@ -1,24 +1,54 @@
 # Sampo Factory
 
-The Factory is the self-hosted hub for organizations, teams, machines and the work they run. Its design and security
-gate live in [factory-security.md](factory-security.md); this page is how to run it.
+The **hub** serves the dashboard and stores reports. An **agent** on each connected machine sends the work it sees about every 15 seconds. A browser can sign in to an empty hub before any agent has reported.
+
+[Open the Factory](#open-the-factory) · [Find active work](#finding-active-work) · [Troubleshoot missing work](#if-the-factory-looks-empty) · [Security and review](factory-security.md)
 
 ## Open the Factory
 
-From a checkout of this repo, on the machine that runs the Factory:
+Install [Sampo](../README.md#quick-start) first. Run the following steps as the user who runs Sampo, with the same home and data settings. On a new hub, replace the example names and create the organization **once**. Save the printed owner token privately. For an existing store, use `sampo factory org list` to check the organization.
 
-```
-sampo factory token new --org Acme --member Sam     # once: creates org Acme with Sam as its owner, prints a token
-sampo factory serve                                  # serves http://127.0.0.1:8080/ until Ctrl-C
+```bash
+sampo factory token new --org Acme --member Sam
 ```
 
-1. Open `http://127.0.0.1:8080/` in a browser.
-2. In another terminal run `sampo factory open`: it opens the page signed in, with nothing to paste. The page then holds a
-   session cookie that scripts cannot read. (Or paste the token printed by `token new`, which is shown once, and press
-   Sign in.)
-3. **Overview**, **Projects**, **Tasks** and **Machines** are always close at hand. The desktop sidebar
-   also shows **Sessions** and **Costs**. Open **More views** (**More** on a phone) for the other tools.
-   Each has a description and a link you can bookmark.
+### Linux with systemd user services
+
+```bash
+sampo factory install
+sampo factory open
+```
+
+For a local loopback hub with one organization, install can enroll the current machine from the local store. Use `sampo factory install --org Acme` to choose between organizations. Check **Machines** for a recent report, then **Overview** for active work.
+
+### Without systemd
+
+On macOS or a machine without systemd user services, keep both processes running. In the first terminal, start the local hub.
+
+```bash
+sampo factory serve
+```
+
+In a second terminal, open the browser and start the agent. The Bash example uses a hidden prompt for the **machine enrollment token** printed by `token enroll`. Keep the owner token for signing in. The parentheses limit the environment variable to the subshell.
+
+```bash
+sampo factory open
+sampo factory token enroll --org Acme
+(
+  read -r -s -p "Machine enrollment token " SAMPO_FACTORY_ENROLLMENT_TOKEN
+  printf '\n'
+  export SAMPO_FACTORY_ENROLLMENT_TOKEN
+  sampo factory agent --hub http://127.0.0.1:8080
+)
+```
+
+On subsequent starts, run `sampo factory serve` and `sampo factory agent --hub http://127.0.0.1:8080` in separate terminals. The agent reuses its saved machine token. Ctrl-C stops the foreground process in each terminal.
+
+### Sign in and navigate
+
+`sampo factory open` opens a one-time sign-in link. On the local hub you can also open `http://127.0.0.1:8080/` and sign in with your owner token. Keep sign-in links and tokens out of screenshots and logs.
+
+**Overview**, **Projects**, **Tasks** and **Machines** are always close at hand. The desktop sidebar also shows **Sessions** and **Costs**. Open **More views** (**More** on a phone) for the other tools. Each has a description and a link you can bookmark.
 
 Options:
 
@@ -79,8 +109,8 @@ Options:
   every such job is refused. A docker logs job reads only a container a Factory deploy started.
 - `sampo factory install` (T-12236) defaults to two local user units, `sampo-factory-hub.service` (the hub) and
   `sampo-factory-agent.service` (this machine's agent), reloads systemd and starts them. It needs `systemctl --user`.
-  The agent is enabled once this machine has enrolled: run `sampo factory agent` once with the hub URL and an
-  enrollment token in the environment, or set the token in the shell that runs install. Install stops and disables the
+  A fresh local agent can enroll from the hub store. For a remote hub, provide an enrollment token on the first run.
+  Install stops and disables the
   old live page service (`sampo-live.service`) only after the Factory's store holds this machine's live rows.
 - For a hub on another machine, use `sampo factory install --hub https://factory.example`. This installs
   only the agent. Upgrade the hub first. Installation checks its HTTPS session and verifies its identity before
@@ -140,6 +170,15 @@ Known gap: an environment that belongs to no machine has nothing to run its depl
 
 ## Finding active work
 
+These are real browser captures of the **Glass** interface with a fictional organization. The [tour](https://chasesunstrom.github.io/sampo/#factory) also shows **Lanes**. Open a screenshot at full size to read the smaller labels.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../plugin/web/factory/design/shots/served/org-390-dark.png">
+  <source media="(max-width: 600px)" srcset="../plugin/web/factory/design/shots/served/org-390-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../plugin/web/factory/design/shots/served/org-1440-dark.png">
+  <img src="../plugin/web/factory/design/shots/served/org-1440-light.png" width="960" alt="Overview shows three projects, six sessions and two blocked lanes in the Northwind Labs fixture">
+</picture>
+
 The Glass overview starts with **Current work**. Select a project to see the tasks in focus, sessions, jobs,
 upcoming tasks and lanes that its machines reported. A session in the main checkout can appear before a
 builder creates a lane or makes a commit. The same task number can exist in several projects. Following
@@ -150,10 +189,24 @@ are the organization's records for repository access. When there is work and the
 **Set up projects and teams** to manage access. Viewing a report never creates a registration. An unavailable
 feed is identified separately so you can still see the records from the other one.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../plugin/web/factory/design/shots/served/projects-390-dark.png">
+  <source media="(max-width: 600px)" srcset="../plugin/web/factory/design/shots/served/projects-390-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../plugin/web/factory/design/shots/served/projects-1440-dark.png">
+  <img src="../plugin/web/factory/design/shots/served/projects-1440-light.png" width="960" alt="The three projects reporting work and the two registered projects are counted separately">
+</picture>
+
 **Tasks** groups counts by status. A task can contribute to more than one count. Active counts lanes in
 working stages, while Sessions counts live sessions on connected machines. **Queue** shows the backlog
 total and previews up to 12 tasks per machine. Each machine takes one task at a time from each project,
 keeping each project's own order. The preview doesn't change what builders run.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../plugin/web/factory/design/shots/served/queue-390-dark.png">
+  <source media="(max-width: 600px)" srcset="../plugin/web/factory/design/shots/served/queue-390-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../plugin/web/factory/design/shots/served/queue-1440-dark.png">
+  <img src="../plugin/web/factory/design/shots/served/queue-1440-light.png" width="960" alt="Queue shows 20 tasks waiting with a shorter preview of upcoming work">
+</picture>
 
 In **Needs attention**, pending decisions come first. A machine at 90% memory or disk use, a reached
 daily cap, failing tests and blocked lanes also appear here. A CPU warning means the one-minute load has
@@ -176,6 +229,19 @@ hour uses your browser's local time. The chart lines up machine reports by times
 the day of the newest spend report and lists how many reports were from a different day. Estimated charges
 count toward the cap and are disclosed separately. After a failed refresh, **Retry** reads the failed feed
 again while the last report stays visible.
+
+## If the Factory looks empty
+
+| Symptom | Check |
+|---|---|
+| **Machines** is empty | Check the selected organization and run `sampo factory org list` on the hub. Start a reporting agent or use the local install above. A browser sign-in only connects the browser. |
+| Machine offline or last report stale | Allow a reporting interval. On Linux run `systemctl --user status sampo-factory-hub.service sampo-factory-agent.service` on the relevant machines. With foreground processes check both terminals. Upgrade the hub before its agents. |
+| A repo appears under **Projects** but has no registration | **Current work** comes from machine reports. Use **Set up projects and teams** to manage repository access. |
+| A local session appears in Sampo but no project is visible | Check that the agent runs as the same user with the same Sampo home. Check the hub URL and state folder. Clear any search or project filter. |
+| Sessions are active but **Lanes** is empty | Start with **Overview → Current work** or **Sessions**. A main-checkout session can run without a parallel builder. |
+| **Queue** shows fewer rows than the total | The preview is capped per machine. Open the relevant project and compare with `sampo` in its checkout. |
+
+For the local services, `journalctl --user -u sampo-factory-agent.service -n 40` shows recent agent messages. Keep private paths and sign-in details out of shared logs.
 
 ## The pipeline, and steering it (T-12761)
 

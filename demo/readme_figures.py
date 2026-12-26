@@ -519,7 +519,7 @@ def measure_closed(root, today, days=30):
     pts = [[(today - datetime.timedelta(days=days - 1 - i)).isoformat(), 0] for i in range(days)]
     for p in pts:
         p[1] = count.get(p[0], 0)
-    return {"kind": "columns", "title": "Tasks first committed per day", "sub": "each task id's first commit, git log",
+    return {"kind": "columns", "title": "First mentions of task IDs", "sub": "daily commit subjects, git log",
             "points": pts}
 
 
@@ -539,7 +539,7 @@ def measure_tests(root, today, every=4):
         if d >= today:
             break
         d += datetime.timedelta(days=every)
-    return {"kind": "area", "title": "Tests in the suite", "sub": "def test_ in plugin/tests, git grep", "unit": "tests",
+    return {"kind": "area", "title": "Test definitions", "sub": "def test_ in plugin/tests, git grep", "unit": "definitions",
             "points": pts}
 
 

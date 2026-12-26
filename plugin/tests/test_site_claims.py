@@ -73,9 +73,9 @@ class SiteClaims(ForemanTestCase):
             ("stack cards", rf"{NUM} stack cards", [cards], home + feats + ("features/cards.html",)),
             ("cards in areas", rf"{NUM} cards in {NUM} areas", [cards, areas], ("features/cards.html",)),
             ("areas", rf"{NUM} areas", [areas], home + ("features/cards.html",)),
-            ("tasks planned", rf"{NUM} tasks planned", [tasks], home),
+            ("tasks completed", rf"{NUM} tasks completed", [tasks], home),
             ("tasks done", rf"tasks done {NUM}", [tasks], home),
-            ("tests", rf"{NUM} tests in the gate", [s["code"]["tests"]], home),
+            ("tests", rf"{NUM} test definitions in the source tree", [s["code"]["tests"]], home),
             ("lanes merged", rf"{NUM} lanes merged", [t["lanes_merged"]], home),
             ("blocked commands", rf"{NUM} commands blocked", [t["guard_blocks"]], home),
             ("moonshots", rf"{NUM} moonshots", [len(self.moons)], home),
@@ -118,7 +118,7 @@ class SiteClaims(ForemanTestCase):
         spans = [re.compile(p) for _, p, _, _ in self.claims()]
         count = (rf"(?:{WORD}|\d[\d,]*\+?|[Oo]ver (?:a |one )?(?:thousand|hundred)|(?:a |one )?(?:thousand|hundred)s?|thousands|"
                  r"hundreds|[Mm]ore than \d[\d,]*|[Oo]ver \d[\d,]*|[Nn]early \d[\d,]*)")
-        nouns = r"(?:stack cards|cards in \d+ areas|areas|feature pages|moonshots|tests in the gate|lanes merged|tasks planned|audit lenses)"
+        nouns = r"(?:stack cards|cards in \d+ areas|areas|feature pages|moonshots|test definitions in the source tree|lanes merged|tasks completed|audit lenses)"
         loose = re.compile(rf"\b{count} {nouns}")
         for rel, text in self.pages.items():
             covered = [m.span() for p in spans for m in p.finditer(text)]
@@ -129,7 +129,7 @@ class SiteClaims(ForemanTestCase):
     def test_no_source_types_a_count_by_hand(self):
         """pages.py and the two page sources hold no count of a noun stats.json, genesis.json or PAGES already gives."""
         typed = re.compile(r"(?i)\b(?:over |more than |nearly )?(?:\d[\d,]*\+?|a thousand|thousand|hundreds?|" + WORD + ") "
-                           r"(?:stack cards|areas|feature pages|moonshots|tests in the gate|lanes merged|tasks planned)\b")
+                           r"(?:stack cards|areas|feature pages|moonshots|test definitions in the source tree|lanes merged|tasks completed)\b")
         for rel in ("site/pages.py", "site/index.html", "site/genesis/index.html"):
             for n, line in enumerate(read_text(os.path.join(ROOT, rel)).splitlines(), 1):
                 self.assertIsNone(typed.search(line), f"{rel}:{n} types a count the build knows: {typed.search(line)}")

@@ -3,7 +3,11 @@
 If a person asked you to install Sampo, follow these steps in order. Ask before each change to their machine; don't
 assume yes. The command it installs is `sampo`; `fm` still works as an alias for it.
 
-1. **Check the basics.** Sampo needs Linux, macOS or WSL (not native Windows), `git` and Python 3.12.7 or newer as
+For a demo without installation, use the [quick start](README.md#quick-start). These instructions track `main`.
+[1.2.52-rc.1](https://github.com/ChaseSunstrom/sampo/releases/tag/v1.2.52-rc.1) is a prerelease.
+Check [the current test runs](https://github.com/ChaseSunstrom/sampo/actions/workflows/test.yml) before unattended use.
+
+1. **Check the basics.** Sampo needs Linux, macOS or WSL (not native Windows), `git` and Python 3.12.7 or newer (except 3.13.0) as
    `python3`; Claude Code (`claude`) is optional. Run `uname -s`, `git --version`, `python3 --version` and
    `claude --version`: without Claude Code the installer skips its plugin and settings, puts `sampo` on PATH and wires
    Codex, Gemini CLI or opencode if they're installed.
@@ -18,14 +22,13 @@ assume yes. The command it installs is `sampo`; `fm` still works as an alias for
    - install the sampo-ui mod: a status band and dashboard pane (skip with `--no-mod`);
    - wire Sampo into `~/.claude`: a status line wrapper, deny rules for catastrophic commands, a marked block in
      `~/.claude/CLAUDE.md`, a rules file link, and a `~/.local/bin/fm` link (skip all of it with `--no-wiring`);
-   - ask whether to make `bypassPermissions` the default permission mode. Sampo is built for bypass mode: its Ward
-     blocks dangerous commands instead of Claude Code asking about every one. Use `--bypass` to turn it on without the
-     question or `--no-bypass` to keep the current mode. Running non-interactively, the installer can't ask, so
-     without `--bypass` the mode stays as it was.
+   - ask whether to make `bypassPermissions` the default permission mode. `--no-bypass` keeps the current mode
+     and skips the question. `--bypass` disables ordinary Claude Code permission prompts. Review [the Ward](docs/ward.md)
+     and the active settings before changing permission mode.
    The installer records its settings so `plugin/uninstall.sh` in the installation directory can undo them.
 
 3. **Ask which of those they want**, and build the command from the answers, for example
-   `curl -fsSL https://raw.githubusercontent.com/ChaseSunstrom/sampo/main/install.sh | bash -s -- --no-plugins --bypass`.
+   `bash install.sh --no-plugins --no-bypass` from the directory containing the reviewed script.
    Run it only after they agree. The options (`install.sh --help` prints the same):
 
    | Flag | What it does |

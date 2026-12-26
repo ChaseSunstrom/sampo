@@ -131,6 +131,23 @@ class CriterionEvidence(Budget):
             self.assertNotIn("second", out)
             self.assertNotIn("other", out)
             self.assertTrue(out.endswith("FAILED (failures=2)"))
+        for details, source in (
+                ("lib/parse.ts(49,7): error TS2322: expected string", "lib/parse.ts:49"),
+                ("src/a.tsx:42:8 - error TS2554: wrong number of arguments", "src/a.tsx:42"),
+                ("--- FAIL: TestSum (0.00s)\nsum_test.go:72: got 0, want 4", "sum_test.go:72"),
+                ("error[E0308]: mismatched types\n--> src/math.rs:8:19", "src/math.rs:8"),
+                ("src/math.cpp:22:4: error: expected expression", "src/math.cpp:22")):
+            out = _smith_failure(details + "\nother.go:1: got 0, want 9\n" + tail, tail)
+            self.assertIn(details, out)
+            self.assertNotIn("other.go", out)
+            self.assertIn("FAILED (failures=2)", out)
+            self.assertTrue(out.endswith(f"First failure: {source}"))
+        colored = "\x1b[31merror[E0308]\x1b[0m: mismatch\n --> a.rs:1:2\nerror: other\n --> b.rs:3:4\n"
+        out = _smith_failure(colored + tail, tail)
+        self.assertIn("error[E0308]: mismatch\n--> a.rs:1:2", out)
+        self.assertNotIn("b.rs", out)
+        self.assertLess(len(out), len(colored + tail))
+        self.assertEqual(_smith_failure("src/ok.ts:7:4: info: compiled\n" + tail, tail), tail)
 
     def test_a_long_noisy_check_keeps_its_counterexample_above_the_footer(self):
         import subprocess

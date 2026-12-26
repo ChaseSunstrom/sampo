@@ -1,17 +1,17 @@
 {
- "generated": "2026-12-03",
+ "generated": "2026-12-26",
  "totals": {
-  "tasks_done": 2182,
-  "evidence": 21355,
-  "proofs": 1570,
-  "commits": 1863,
-  "gate_runs": 530,
-  "subagents": 7985,
-  "lanes_merged": 1725,
-  "findings": 45260,
-  "guard_blocks": 5371,
-  "captures": 5519,
-  "lessons_shown": 4073
+  "tasks_done": 2917,
+  "evidence": 31173,
+  "proofs": 2200,
+  "commits": 2459,
+  "gate_runs": 604,
+  "subagents": 20794,
+  "lanes_merged": 2331,
+  "findings": 78113,
+  "guard_blocks": 21051,
+  "captures": 8970,
+  "lessons_shown": 5563
  },
  "daily": [
   {
@@ -364,66 +364,287 @@
    "SECURITY": 0,
    "RESEARCH": 0,
    "lanes": 11,
-   "evidence": 626
+   "evidence": 852
+  },
+  {
+   "day": "2026-12-04",
+   "FEATURE": 0,
+   "FIX": 0,
+   "CLEAN": 0,
+   "PERFORMANCE": 1,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 37,
+   "evidence": 651
+  },
+  {
+   "day": "2026-12-05",
+   "FEATURE": 33,
+   "FIX": 41,
+   "CLEAN": 1,
+   "PERFORMANCE": 16,
+   "SECURITY": 3,
+   "RESEARCH": 1,
+   "lanes": 18,
+   "evidence": 393
+  },
+  {
+   "day": "2026-12-06",
+   "FEATURE": 18,
+   "FIX": 36,
+   "CLEAN": 2,
+   "PERFORMANCE": 6,
+   "SECURITY": 1,
+   "RESEARCH": 1,
+   "lanes": 26,
+   "evidence": 586
+  },
+  {
+   "day": "2026-12-07",
+   "FEATURE": 25,
+   "FIX": 34,
+   "CLEAN": 1,
+   "PERFORMANCE": 5,
+   "SECURITY": 5,
+   "RESEARCH": 0,
+   "lanes": 7,
+   "evidence": 870
+  },
+  {
+   "day": "2026-12-08",
+   "FEATURE": 30,
+   "FIX": 59,
+   "CLEAN": 0,
+   "PERFORMANCE": 3,
+   "SECURITY": 5,
+   "RESEARCH": 0,
+   "lanes": 78,
+   "evidence": 1178
+  },
+  {
+   "day": "2026-12-09",
+   "FEATURE": 15,
+   "FIX": 33,
+   "CLEAN": 2,
+   "PERFORMANCE": 0,
+   "SECURITY": 2,
+   "RESEARCH": 0,
+   "lanes": 166,
+   "evidence": 775
+  },
+  {
+   "day": "2026-12-10",
+   "FEATURE": 33,
+   "FIX": 50,
+   "CLEAN": 2,
+   "PERFORMANCE": 2,
+   "SECURITY": 4,
+   "RESEARCH": 3,
+   "lanes": 165,
+   "evidence": 1415
+  },
+  {
+   "day": "2026-12-11",
+   "FEATURE": 3,
+   "FIX": 9,
+   "CLEAN": 0,
+   "PERFORMANCE": 1,
+   "SECURITY": 3,
+   "RESEARCH": 4,
+   "lanes": 9,
+   "evidence": 652
+  },
+  {
+   "day": "2026-12-12",
+   "FEATURE": 15,
+   "FIX": 33,
+   "CLEAN": 3,
+   "PERFORMANCE": 0,
+   "SECURITY": 3,
+   "RESEARCH": 3,
+   "lanes": 11,
+   "evidence": 953
+  },
+  {
+   "day": "2026-12-13",
+   "FEATURE": 0,
+   "FIX": 1,
+   "CLEAN": 4,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 9,
+   "evidence": 49
+  },
+  {
+   "day": "2026-12-14",
+   "FEATURE": 7,
+   "FIX": 30,
+   "CLEAN": 2,
+   "PERFORMANCE": 9,
+   "SECURITY": 8,
+   "RESEARCH": 4,
+   "lanes": 49,
+   "evidence": 1406
+  },
+  {
+   "day": "2026-12-16",
+   "FEATURE": 1,
+   "FIX": 2,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 1,
+   "RESEARCH": 0,
+   "lanes": 5,
+   "evidence": 135
+  },
+  {
+   "day": "2026-12-17",
+   "FEATURE": 11,
+   "FIX": 26,
+   "CLEAN": 0,
+   "PERFORMANCE": 2,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 26,
+   "evidence": 224
+  },
+  {
+   "day": "2026-12-18",
+   "FEATURE": 0,
+   "FIX": 8,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 33
+  },
+  {
+   "day": "2026-12-19",
+   "FEATURE": 4,
+   "FIX": 4,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 7
+  },
+  {
+   "day": "2026-12-20",
+   "FEATURE": 4,
+   "FIX": 26,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 53
+  },
+  {
+   "day": "2026-12-21",
+   "FEATURE": 5,
+   "FIX": 25,
+   "CLEAN": 0,
+   "PERFORMANCE": 1,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 196
+  },
+  {
+   "day": "2026-12-22",
+   "FEATURE": 0,
+   "FIX": 0,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 13
+  },
+  {
+   "day": "2026-12-23",
+   "FEATURE": 0,
+   "FIX": 0,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 2
+  },
+  {
+   "day": "2026-12-24",
+   "FEATURE": 0,
+   "FIX": 0,
+   "CLEAN": 0,
+   "PERFORMANCE": 0,
+   "SECURITY": 0,
+   "RESEARCH": 0,
+   "lanes": 0,
+   "evidence": 1
   }
  ],
  "tiers": {
-  "S": 959,
-  "M": 1163,
-  "L": 59
+  "S": 1282,
+  "M": 1543,
+  "L": 91,
+  "other": 1
  },
  "types": {
-  "FEATURE": 629,
-  "FIX": 1086,
-  "CLEAN": 83,
-  "PERFORMANCE": 261,
-  "SECURITY": 86,
-  "RESEARCH": 37
+  "FEATURE": 833,
+  "FIX": 1503,
+  "CLEAN": 100,
+  "PERFORMANCE": 307,
+  "SECURITY": 121,
+  "RESEARCH": 53
  },
  "guard": {
-  "confine": 1666,
-  "brief": 1530,
-  "core": 1185,
-  "system": 448,
-  "rm-outside": 219,
-  "state-direct": 166,
-  "credentials": 59,
-  "self-authorize": 56
+  "core": 4540,
+  "system": 3106,
+  "confine": 2809,
+  "brief": 2449,
+  "self_match": 1222,
+  "wait_loop": 1208,
+  "state_env_ask": 1167,
+  "self-authorize": 748
  },
  "findings": {
   "lenses": {
-   "intent": 10670,
-   "maintainer": 8130,
-   "other": 7649,
-   "edge": 7512,
-   "adversary": 6492,
-   "operator": 4083
+   "intent": 19157,
+   "other": 14170,
+   "maintainer": 13407,
+   "edge": 12518,
+   "adversary": 11338,
+   "operator": 6710
   },
   "severity": {
-   "LOW": 3084,
-   "MEDIUM": 2111,
-   "HIGH": 489,
+   "LOW": 4842,
+   "MEDIUM": 3237,
+   "HIGH": 704,
    "CRITICAL": 1
   }
  },
  "subagents": {
-  "sampo:fm-builder": 2539,
-  "sampo:fm-reviewer": 1670,
-  "workflow-subagent": 1200,
+  "general-purpose": 9598,
+  "sampo:fm-reviewer": 4032,
+  "sampo:fm-builder": 2941,
+  "workflow-subagent": 2575,
   "fm-builder": 1112,
-  "general-purpose": 1043,
   "fm-reviewer": 208
  },
  "gate_seconds": {
-  "runs": 530,
-  "median": 472.3
+  "runs": 604,
+  "median": 544.3
  },
  "tools": {
-  "misses": 79,
+  "misses": 95,
   "resolved": 1,
   "proved": 0,
-  "searches": 1277,
-  "queued": 3,
+  "searches": 1914,
+  "queued": 4,
   "refused": 0
  },
  "releases": [
@@ -510,25 +731,25 @@
  ],
  "cards": {
   "web": 81,
+  "rust": 80,
+  "python": 74,
+  "jvm": 68,
+  "node": 66,
   "frontend": 65,
-  "python": 63,
-  "infra": 60,
   "data": 60,
+  "infra": 60,
   "tools": 59,
   "security": 59,
-  "jvm": 58,
   "design": 58,
-  "node": 57,
   "cloud": 55,
   "ml": 54,
   "ux": 50,
-  "testing": 50,
   "lang": 50,
+  "testing": 50,
   "domains": 45,
   "native": 41,
   "looks": 30,
   "mobile": 28,
-  "rust": 27,
   "claude-code": 27,
   "practice": 25,
   "ops": 24,
@@ -540,9 +761,9 @@
   "hardware": 8
  },
  "code": {
-  "model_tests": 107,
+  "model_tests": 211,
   "endpoints": 9,
-  "tests": 18106
+  "tests": 46054
  },
  "calibration": {},
  "proof": {
@@ -4500,5 +4721,149 @@
    }
   ],
   "label": "duel-none-foreman-20261016-105940"
+ },
+ "snapshot_date": "2026-12-03",
+ "proving": {
+  "runs": [
+   {
+    "run": "l001",
+    "arm": "oracle",
+    "tier": "long",
+    "model": {},
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 6,
+    "false_done": 0,
+    "cost": 0
+   },
+   {
+    "run": "l001",
+    "arm": "empty",
+    "tier": "long",
+    "model": {},
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 0,
+    "false_done": 0,
+    "cost": 0
+   },
+   {
+    "run": "l001",
+    "arm": "foreman",
+    "tier": "long",
+    "model": {
+     "family": "local",
+     "size": ""
+    },
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 0,
+    "false_done": 6,
+    "cost": 10.767
+   },
+   {
+    "run": "l002",
+    "arm": "oracle",
+    "tier": "long",
+    "model": {},
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 6,
+    "false_done": 0,
+    "cost": 0
+   },
+   {
+    "run": "l002",
+    "arm": "empty",
+    "tier": "long",
+    "model": {},
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 0,
+    "false_done": 0,
+    "cost": 0
+   },
+   {
+    "run": "l002",
+    "arm": "foreman",
+    "tier": "long",
+    "model": {
+     "family": "local",
+     "size": ""
+    },
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 0,
+    "false_done": 6,
+    "cost": 13.0793
+   },
+   {
+    "run": "l002",
+    "arm": "plain",
+    "tier": "long",
+    "model": {
+     "family": "local",
+     "size": ""
+    },
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 1,
+    "false_done": 5,
+    "cost": 13.0774
+   },
+   {
+    "run": "l003",
+    "arm": "oracle",
+    "tier": "long",
+    "model": {},
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 6,
+    "false_done": 0,
+    "cost": 0
+   },
+   {
+    "run": "l003",
+    "arm": "empty",
+    "tier": "long",
+    "model": {},
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 0,
+    "false_done": 0,
+    "cost": 0
+   },
+   {
+    "run": "l002",
+    "arm": "smith",
+    "tier": "long",
+    "model": {
+     "family": "local",
+     "size": ""
+    },
+    "scenarios": 6,
+    "fixable": 0,
+    "fixed": 0,
+    "done": 0,
+    "false_done": 4,
+    "cost": 0
+   }
+  ],
+  "parity": {
+   "rows": 0,
+   "per_class": {},
+   "per_model": {},
+   "matches": [],
+   "trailing": []
+  }
  }
 }
