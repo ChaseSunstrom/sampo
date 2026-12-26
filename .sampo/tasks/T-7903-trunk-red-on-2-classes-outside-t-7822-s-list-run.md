@@ -127,7 +127,6 @@ none: no docs describe the export redaction or the shot recipe
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7666 [FIX M, planned, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forg…
-- T-6231 [FIX M, blocked, 3 steps] Baseline red after T-6184: 11 classes still fail on trunk 542a38fa7 (ship refused 00:23)
 - T-6707 [FIX M, blocked, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
 - decision 2026-11-27: ExcuseSitesKnownRed allow-lists _land_trains and retry_left
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_outside.py

@@ -84,6 +84,15 @@ class PlanTier(Env):
                       ["docs/map"], ["docs/guide/*.md", "plugin/tests/test_x.py"]):
             self.assertEqual(c.plan_ptier(brief("M", scope))[0], "trivial", scope)
 
+    def test_agent_steering_files_are_not_docs_in_a_plan(self):  # T-5715 review 3: they steer agents, so never the light gate
+        for scope in (["CLAUDE.md"], ["AGENTS.md", "docs/guide.md"], ["skills/x/README.md"],
+                      ["plugin/templates/CLAUDE.lite.md"], ["docs/skills/helper"]):  # T-5715 review 6
+            self.assertNotEqual(c.plan_ptier(brief("M", scope))[0], "trivial", scope)
+
+    def test_production_code_in_a_spec_folder_is_not_a_test_in_a_plan(self):  # T-5715 review 4 (MEDIUM): close says code
+        for scope in (["plugin/spec/payload.py"], ["spec/app.py", "docs/guide.md"]):
+            self.assertNotEqual(c.plan_ptier(brief("M", scope))[0], "trivial", scope)
+
 
 class PlanGate(Env):
     def test_a_docs_or_tests_scope_m_plan_with_no_readings_or_options_passes(self):

@@ -128,7 +128,6 @@
 - Novelty: 4
 - Needs: M-19
 - Unblocks: none
-- Kill: Run the detector over 12 months of Foreman's own patches per module; pass if it flags the guard's shell parser (T-0170 to T-0190, T-1928, T-1937, T-2629) before T-2668 while flagging at most 2 of the next 10 most-patched modules, fail otherwise.
 - Stage: idea
 
 ### M-11 · Auction the queue by calibrated yield and Kelly-size each stake
@@ -662,7 +661,7 @@
 - Novelty: 5
 - Needs: the harness as the server's parent (this box's ptrace scope 1 lets a process trace only its descendants), so it runs only on services Sampo started; a heap walker injected with `sys.remote_exec`; an agent-written state translator with a round-trip check (Python heap to Rust state and back) on sampled heaps; a per-connection quiescent point and an SCM_RIGHTS handover; shadow agreement on mirrored traffic before the swap; a rollback that hands the sockets back if the adult disagrees in its first minute.
 - Unblocks: none
-- Kill: Before the run, write a 400-line Python HTTP cart server that keeps everything in memory (sessions, carts, a token-bucket rate limiter, an LRU cache, a monotonic order counter) and has no serialization code. Give `claude -p` its source, 3 hours and a $30 cap to grow the Rust body and the translator. Then launch the server as a child of the experiment script, drive it with 200 keep-alive connections sending 20,000 requests from a fixed seed (the same seed runs against an untouched copy as the reference), and trigger the metamorphosis at request 10,000. Pass: afterwards no Python process serves, the binary links no Python runtime (ldd and a symbol scan), no connection was reset and no request failed, and responses 10,001–20,000 are byte-identical to the reference apart from fields named nondeterministic before the run. Fail on any reset, any differing response, or any restart.
+- Kill: Before the run, write a 400-line Python HTTP cart server that keeps everything in memory (sessions, carts, a token-bucket rate limiter, an LRU cache, a monotonic order counter) and has no serialization code. Give `claude -p` its source, 3 hours and a $N cap to grow the Rust body and the translator. Then launch the server as a child of the experiment script, drive it with 200 keep-alive connections sending 20,000 requests from a fixed seed (the same seed runs against an untouched copy as the reference), and trigger the metamorphosis at request 10,000. Pass: afterwards no Python process serves, the binary links no Python runtime (ldd and a symbol scan), no connection was reset and no request failed, and responses 10,001–20,000 are byte-identical to the reference apart from fields named nondeterministic before the run. Fail on any reset, any differing response, or any restart.
 - Stage: idea
 
 ### M-52 · Run a live process backwards an hour with no checkpoint, losing only what it erased

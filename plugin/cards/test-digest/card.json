@@ -1,0 +1,78 @@
+{
+  "name": "test-digest",
+  "kind": "py",
+  "kinds": [
+    "exam:bug"
+  ],
+  "read": true,
+  "purpose": "Diagnose one saved pytest, unittest, Sampo or cargo test log. Give explicit sources for numbered frames. Only mode=run with a named Python test and explicit runner executes tests in a confined copy. Diagnostic output does not verify task completion.",
+  "examples": [
+    "which tests fail and why",
+    "show every failing test with its message",
+    "digest the test output",
+    "summarise the pytest run",
+    "what failed in the test run",
+    "the counts of the test run and each failure",
+    "read the cargo test panic log",
+    "the unittest output: which assertion failed",
+    "the saved test log"
+  ],
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "enum": [
+          "log",
+          "run"
+        ],
+        "default": "log"
+      },
+      "log": {
+        "type": "string",
+        "format": "path",
+        "maxLength": 300,
+        "description": "saved output relative to the checkout"
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "path"
+        },
+        "maxItems": 64,
+        "description": "additional project files to include for test imports and source frames"
+      },
+      "target": {
+        "type": "string",
+        "format": "path",
+        "pattern": ".*\\.py",
+        "description": "one Python test module path for mode=run"
+      },
+      "runner": {
+        "type": "string",
+        "enum": [
+          "unittest",
+          "pytest"
+        ],
+        "description": "choose explicitly, no fallback between test frameworks"
+      },
+      "k": {
+        "type": "string",
+        "maxLength": 200,
+        "description": "optional class or test name filter for the selected runner"
+      }
+    }
+  },
+  "files": [
+    "$target",
+    "$log",
+    "$sources"
+  ],
+  "hand_patterns": [
+    "\\b(pytest|unittest|cargo test|plugin/tests/run\\.py)\\b[^\\n]*\\|[ \\t]{0,16}(tail|head|grep|sed|awk)\\b",
+    "\\b(pytest|unittest|cargo test|plugin/tests/run\\.py)\\b[^\\n]*>[ \\t]{0,16}\\S+\\.(log|txt|out)\\b",
+    "\\bgrep\\b[^\\n|]*(FAILED|FAIL:|ERROR:|panicked|AssertionError|Traceback)[^\\n|]*\\.(log|out|txt)\\b"
+  ],
+  "suggest": false
+}

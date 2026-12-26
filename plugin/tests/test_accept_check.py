@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -26,7 +27,234 @@ from sampo import core as c
 from sampo import train
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FRESH = "2026-06-01T00:00:00Z"  # after OLD, the lane commit's date: a run at its tip
+
+
+class T6707DirtyLaneCountsIgnoredOutput(unittest.TestCase):
+    """T-6707 review: git status omits ignored files, so a criterion's ignored output (out/result) passed accept's dirty
+    check and ran on a tree that is not the tip. Such output makes the lane dirty; scratch and rebuilt folders do not."""
+
+    def lane(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(["git", "init", "-q", d], check=True, capture_output=True, timeout=60)
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("out/\n__pycache__/\n")
+        return d
+
+    def test_ignored_output_a_criterion_reads_makes_the_lane_dirty(self):
+        d = self.lane()
+        os.makedirs(os.path.join(d, "out"))
+        with open(os.path.join(d, "out", "result"), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        self.assertTrue(train._dirty_lane(d))
+
+    def test_a_scratch_or_rebuilt_folder_is_not_dirty(self):
+        d = self.lane()
+        os.makedirs(os.path.join(d, "__pycache__"))
+        with open(os.path.join(d, "__pycache__", "x.pyc"), "w", encoding="utf-8") as f:
+            f.write("x")
+        self.assertEqual(train._dirty_lane(d), "")
+
+    def test_a_rebuilt_folder_in_a_subfolder_is_not_dirty(self):  # T-6707 review: plugin/tests/__pycache__/ is ignored too
+        d = self.lane()
+        os.makedirs(os.path.join(d, "plugin", "tests", "__pycache__"))
+        with open(os.path.join(d, "plugin", "tests", "__pycache__", "x.pyc"), "w", encoding="utf-8") as f:
+            f.write("x")
+        self.assertEqual(train._dirty_lane(d), "")
+
+    def test_a_guard_script_cache_in_state_is_not_dirty(self):  # T-6707 review: the guard writes state/guard-scripts.json
+        d = self.lane()
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("state/\n")
+        os.makedirs(os.path.join(d, "state"))
+        with open(os.path.join(d, "state", "guard-scripts.json"), "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        self.assertEqual(train._dirty_lane(d), "")
+
+    def test_t6707_review_an_ignored_secret_in_a_cache_named_folder_is_dirty(self):  # the lanes' policy: build/.env is work
+        d = self.lane()
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("build/\n")
+        os.makedirs(os.path.join(d, "build"))
+        with open(os.path.join(d, "build", ".env"), "w", encoding="utf-8") as f:
+            f.write("TOKEN=x\n")
+        self.assertNotEqual(train._dirty_lane(d), "", "an ignored secret is the lane's work, never a rebuilt cache")
+
+
+class HiddenIndexEdits(unittest.TestCase):
+    def test_the_gate_refuses_hidden_edits_without_changing_the_index(self):
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as d:
+                def git(*args):
+                    return subprocess.run(["git", "-C", d, *args], check=True, capture_output=True, timeout=30).stdout
+
+                git("init", "-q")
+                name = "two words.py"
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write("first")
+                git("add", name)
+                git("-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit", "-qm", "initial")
+                self.assertFalse(train._dirty_lane(d))
+                git("update-index", "--" + flag, "--", name)
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write("other")
+                before = git("ls-files", "-v")
+                self.assertFalse(git("status", "--porcelain"))
+                why = train._dirty_lane(d)
+                self.assertIn(name, why)
+                self.assertIn(flag, why)
+                self.assertEqual(git("ls-files", "-v"), before)
+                git("update-index", "--no-" + flag, "--", name)
+                self.assertIn(name, train._dirty_lane(d))  # status may quote paths containing spaces
+
+    def test_index_read_failure_is_not_clean(self):
+        clean = subprocess.CompletedProcess([], 0, "")
+        unreadable = subprocess.CompletedProcess([], 128, "")
+        with mock.patch.object(train, "_git", side_effect=[clean, unreadable]):
+            self.assertIn("index", train._dirty_lane("."))
+
+
+class PluginTestOutputIsNotDirty(T6707DirtyLaneCountsIgnoredOutput):  # T-13244
+    """T-13244: a mod's own test run (`claude plugin test`) writes .claude-plugin/types/ and a one-line tsconfig.json beside
+    the mod; batch 9's accept refused its lane for them. They are regenerated each run: not the lane's work. A tsconfig.json
+    with anything else in it is the mod's source and still dirty."""
+    test_ignored_output_a_criterion_reads_makes_the_lane_dirty = None  # the parent's own cases run in the parent class
+    test_a_scratch_or_rebuilt_folder_is_not_dirty = None
+    test_a_rebuilt_folder_in_a_subfolder_is_not_dirty = None
+    test_a_guard_script_cache_in_state_is_not_dirty = None
+    test_t6707_review_an_ignored_secret_in_a_cache_named_folder_is_dirty = None
+
+    def mod(self, tsconfig):
+        d = self.lane()
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("mods/ui/.claude-plugin/types/\nmods/ui/tsconfig.json\n")
+        types = os.path.join(d, "mods", "ui", ".claude-plugin", "types", "claude-code")
+        os.makedirs(types)
+        with open(os.path.join(types, "index.d.ts"), "w", encoding="utf-8") as f:
+            f.write("export {}\n")
+        with open(os.path.join(d, "mods", "ui", "tsconfig.json"), "w", encoding="utf-8") as f:
+            f.write(tsconfig)
+        return d
+
+    def test_a_mods_test_kit_output_is_deleted_so_the_lane_is_clean(self):
+        from sampo import lanes
+        d = self.mod('{\n  "extends": "./.claude-plugin/types/tsconfig.json"\n}\n')
+        self.assertNotEqual(train._dirty_lane(d), "", "still the lane's until deleted: nothing hidden there is skipped")
+        self.assertEqual(sorted(lanes.drop_plugin_test_output(d)), ["mods/ui/.claude-plugin/types/", "mods/ui/tsconfig.json"])
+        self.assertEqual(train._dirty_lane(d), "")
+        self.assertFalse(os.path.exists(os.path.join(d, "mods", "ui", ".claude-plugin", "types")))
+
+    def test_the_land_sweep_drops_it_before_its_dirty_check(self):
+        # T-13244: accept was fixed; the sweep's own dirty check (land's left-out lanes) must drop the output too. The
+        # sweep's probe is a closure of _merged_lanes, so the call is checked in its source, as a wiring test.
+        import ast
+        with open(train.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        sweep = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_merged_lanes")
+        calls = [ast.unparse(n.func) for n in ast.walk(sweep) if isinstance(n, ast.Call)]
+        self.assertIn("_lanes.drop_plugin_test_output", calls)
+        self.assertLess(
+            min(n.lineno for n in ast.walk(sweep) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("drop_plugin_test_output")),
+            min(n.lineno for n in ast.walk(sweep) if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("_worktree_dirty")))
+
+    def test_an_untracked_file_beside_ignored_output_in_types_is_kept_and_named(self):
+        from sampo import lanes  # batch 10 adversary review: only the paths git calls ignored are deleted
+        d = self.lane()
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("*.log\n")
+        types = os.path.join(d, "mods", "ui", ".claude-plugin", "types")
+        os.makedirs(types)
+        for name, text in (("x.log", "out\n"), ("notes.txt", "a builder's file\n")):
+            with open(os.path.join(types, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.assertEqual(lanes.drop_plugin_test_output(d), ["mods/ui/.claude-plugin/types/x.log"])
+        self.assertTrue(os.path.exists(os.path.join(types, "notes.txt")))
+        self.assertEqual(train._dirty_lane(d), "mods/ui/.claude-plugin/types/notes.txt")
+
+    def test_an_ignored_carriage_return_name_is_not_a_tracked_newline_name(self):
+        from sampo import lanes
+        d = self.lane()
+        rel = "mods/ui/.claude-plugin/types/"
+        os.makedirs(os.path.join(d, rel))
+        kept, ignored = rel + "a\nb.log", rel + "a\rb.log"
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("a?b.log\n")
+        for name in (kept, ignored):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write("fixture")
+        subprocess.run(["git", "-C", d, "add", "-f", "--", kept], check=True)
+        subprocess.run(["git", "-C", d, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "tracked newline"], check=True)
+        self.assertEqual(lanes.drop_plugin_test_output(d), [ignored])
+        self.assertTrue(os.path.exists(os.path.join(d, kept)))
+        self.assertFalse(os.path.exists(os.path.join(d, ignored)))
+
+    def test_a_quoted_name_is_read_raw_so_its_escaped_twin_is_kept(self):
+        from sampo import lanes  # review round 2: git C-quotes a tab name; the escaped text names another, untracked file
+        d = self.lane()
+        with open(os.path.join(d, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("a?b.log\ncaf*.log\n")  # the tab name and the accented one are ignored; the backslash-t one is not
+        types = os.path.join(d, "mods", "ui", ".claude-plugin", "types")
+        os.makedirs(types)
+        for name in ("a\tb.log", "a\\tb.log", "café.log"):
+            with open(os.path.join(types, name), "w", encoding="utf-8") as f:
+                f.write("x\n")
+        gone = lanes.drop_plugin_test_output(d)
+        self.assertEqual(sorted(gone), sorted(["mods/ui/.claude-plugin/types/a\tb.log", "mods/ui/.claude-plugin/types/café.log"]))
+        self.assertFalse(os.path.exists(os.path.join(types, "a\tb.log")))
+        self.assertFalse(os.path.exists(os.path.join(types, "café.log")))
+        self.assertTrue(os.path.exists(os.path.join(types, "a\\tb.log")), "the untracked escaped twin is the lane's: kept")
+
+    def test_a_template_prefix_cannot_discard_a_longer_config(self):
+        from sampo import lanes
+        text = lanes._PLUGIN_TSCONFIG + " " * 32 + "// maintained here\n"
+        d = self.mod(text)
+        self.assertNotIn("mods/ui/tsconfig.json", lanes.drop_plugin_test_output(d))
+        with open(os.path.join(d, "mods", "ui", "tsconfig.json"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
+        self.assertEqual(train._dirty_lane(d), "mods/ui/tsconfig.json")
+
+    def test_a_hand_written_tsconfig_is_kept_and_still_the_lanes_work(self):
+        from sampo import lanes
+        d = self.mod('{\n  "extends": "./.claude-plugin/types/tsconfig.json",\n  "compilerOptions": {"strict": true}\n}\n')
+        lanes.drop_plugin_test_output(d)
+        self.assertTrue(os.path.exists(os.path.join(d, "mods", "ui", "tsconfig.json")))
+        self.assertEqual(train._dirty_lane(d), "mods/ui/tsconfig.json")
+
+
+class T6707CheckAliveNeedsAStart(unittest.TestCase):
+    """T-6707 review: a check_ticks of 0 (no start time recorded yet, read right after spawn) is no start time: a live pid
+    is alive, a dead one is not; a recorded start time must match the pid's."""
+
+    def test_a_recorded_zero_start_is_alive_for_a_live_pid(self):
+        self.assertTrue(train._check_alive({"check_pid": str(os.getpid()), "check_ticks": "0"}))
+
+    def test_a_recorded_start_that_does_not_match_the_pid_is_not_alive(self):
+        self.assertFalse(train._check_alive({"check_pid": str(os.getpid()), "check_ticks": "1"}))
+
+    def test_a_recorded_start_that_matches_the_pid_is_alive(self):
+        self.assertTrue(train._check_alive({"check_pid": str(os.getpid()),
+                                            "check_ticks": str(train._ticks(os.getpid()))}))
+
+
+class T5701CheckRecordKeepsNoZeroStart(unittest.TestCase):
+    """T-5701 (T-4286 close review): a check record never keeps a 0 start time. A 0 read after the spawn is a process
+    already gone, so the record keeps no pid either: a later process that takes the number is not the check, and
+    stop_check never signals it."""
+
+    def test_a_check_whose_process_is_already_gone_records_no_pid_or_start(self):
+        proc = subprocess.Popen(["true"])
+        proc.wait()
+        self.assertEqual(train._start_record(proc.pid), {"check_pid": None, "check_ticks": None})
+        self.assertFalse(train._check_alive(train._start_record(proc.pid)))
+
+    def test_a_live_check_records_its_pid_and_start_time(self):
+        rec = train._start_record(os.getpid())
+        self.assertEqual(rec, {"check_pid": os.getpid(), "check_ticks": train._ticks(os.getpid())})
+        self.assertTrue(train._check_alive({k: str(v) for k, v in rec.items()}))
+
+
+FRESH ="2026-06-01T00:00:00Z"  # after OLD, the lane commit's date: a run at its tip
 STALE = "2025-12-01T00:00:00Z"  # before it
 CMD = c.repo_shape_cmd()  # a clean run's command: the repo-shape modules the train judges (T-10628: not the old four classes)
 ASKED_ROW = [["self", "read the diff", "no findings"]]
@@ -43,6 +271,9 @@ def stub(exit_code=0, failed=(), cut_off=False, text=None, **extra):
 class AcceptCase(LandCase):
     def lane(self, *a, checked=False, **k):  # T-4767: accept's own tests start from a lane with no run on record
         return super().lane(*a, checked=checked, **k)
+
+    def green_at_an_older_tip(self, tid):  # T-6369: a green check recorded at another tip; accept must not trust it
+        cli.mutate(self.p, tid, lambda b: b.meta.update(check_state="green", check_tip="1" * 40), "x", {})
 
     def setUp(self):
         super().setUp()
@@ -67,13 +298,13 @@ class AcceptCase(LandCase):
             self.record_run(tid, run)
         return tid
 
-    def record_run(self, tid, ts, cmd=CMD, result="✓ 10 tests"):
+    def record_run(self, tid, ts, cmd=CMD, result="exit 0 · 10 tests / OK"):
         b = c.find_brief(self.p, tid)
-        b.add_evidence(c.AFFECTED_LABEL + cmd, result, step=1, ts=ts, ran=True)
+        b.add_evidence(c.AFFECTED_LABEL + cmd, result, step=1, affected=True, ts=ts, ran=True)
         c.save_brief(self.p, b)
 
-    def accept(self, tid, no_check=False):
-        args = types.SimpleNamespace(audit=ASKED_ROW, json=False, no_check=no_check)
+    def accept(self, tid, no_check=False, no_land=False, unattended=True):  # T-13392: the pipeline's accept lands by default
+        args = types.SimpleNamespace(audit=ASKED_ROW, json=False, no_check=no_check, no_land=no_land, unattended=unattended)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             train.accept(self.p, c.find_brief(self.p, tid), self.repo, args)
@@ -133,6 +364,31 @@ class Lenses(AcceptCase):
 
 
 class Starts(AcceptCase):
+    def test_a_lane_that_changes_during_criteria_cannot_inherit_the_audit(self):
+        for i, change in enumerate(("worktree", "commit"), 1):
+            with self.subTest(change=change):
+                tid = self.lane(i, f"f{i}.txt", when=OLD, reviewed=False)
+                before = self.brief(tid).audits()
+
+                def move(b, path, slug):
+                    self.assertEqual(slug, self.p.slug)
+                    if change == "commit":
+                        subprocess.run(["git", "-C", path, "commit", "--allow-empty", "-qm", "another tip"], check=True)
+                    else:
+                        with open(os.path.join(path, "late.py"), "w") as f:
+                            f.write("unreviewed = True\n")
+                    return []
+
+                with mock.patch.object(train, "_criteria_red", side_effect=move), c.git_seen():
+                    with self.assertRaisesRegex(c.PolicyError, "changed during review"):
+                        self.accept(tid)
+                b = self.brief(tid)
+                self.assertEqual(b.audits(), before)
+                self.assertFalse(b.meta.get("reviewed_tip"))
+                self.assertFalse(b.meta.get("accepted_tip"))
+                self.assertEqual(self.spawned, [])
+                self.land_started.assert_not_called()
+
     def test_a_stale_run_starts_the_check_detached_and_accept_returns_at_once(self):  # starts
         tid = self.a_lane(1, run=STALE)
         out = self.accept(tid)
@@ -178,6 +434,15 @@ class Green(AcceptCase):
         self.land_started.assert_called_once()
         self.assertIn("check green", self.brief(tid).section("Log"))
 
+    def test_a_green_check_child_leaves_one_accepted_event_the_replay_reads_and_an_unrounded_stamp(self):  # T-13915
+        tid = self.a_lane(1, run=STALE)
+        self.accept(tid)
+        self.assertEqual(self.child(tid, 1, stub(0)), 0)
+        events = c.ledger_events(self.p, ("accepted",), task=tid)
+        self.assertEqual(len(events), 1, events)  # one accept, one 'accepted' event: what ledgerreplay reads
+        stamp = self.meta_of(tid)["accepted_at"]
+        self.assertNotEqual(float(stamp), round(float(stamp), 1), "accepted_at is stored unrounded")
+
     def test_a_green_check_joins_a_running_land_without_starting_another(self):  # green
         tid = self.a_lane(1)
         self.accept(tid)
@@ -185,6 +450,69 @@ class Green(AcceptCase):
             self.child(tid, 1, stub(0))
         self.assertEqual(self.queued(), [tid])
         self.land_started.assert_not_called()
+
+
+class NoLand(AcceptCase):  # T-12610: accept --no-land queues the lane and starts no background land
+    def test_no_land_queues_a_fresh_lane_and_starts_no_land(self):
+        tid = self.a_lane(1, run=FRESH)
+        out = self.accept(tid, no_land=True)
+        self.assertEqual(self.queued(), [tid], out)
+        self.land_started.assert_not_called()
+        self.assertIn("no land started", out)
+
+    def test_no_land_green_check_queues_but_its_process_starts_no_land(self):
+        tid = self.a_lane(1, run=STALE)
+        self.accept(tid, no_land=True)
+        self.assertEqual(self.child(tid, 1, stub(0)), 0)
+        self.assertEqual(self.queued(), [tid])
+        self.land_started.assert_not_called()
+
+    def test_a_plain_accept_after_no_land_starts_the_land_again(self):
+        tid = self.a_lane(1, run=FRESH)
+        self.accept(tid, no_land=True)
+        self.land_started.assert_not_called()
+        self.accept(tid)
+        self.land_started.assert_called_once()
+
+
+class LeadAccept(AcceptCase):  # T-13392: a lead's accept queues its lane and starts no land, so its merge is never refused by one
+    def test_a_lead_accept_queues_the_lane_and_starts_no_land(self):
+        tid = self.a_lane(1, run=FRESH)
+        out = self.accept(tid, unattended=False)
+        self.assertEqual(self.queued(), [tid], out)
+        self.land_started.assert_not_called()
+        self.assertIn("no land started", out)
+        self.assertFalse(train.train_live(self.p), "no land holds the train lock for the lead's merge")
+
+    def test_a_lead_accept_with_a_green_check_starts_no_land_either(self):
+        tid = self.a_lane(1, run=STALE)
+        self.accept(tid, unattended=False)
+        self.assertEqual(self.child(tid, 1, stub(0)), 0)
+        self.assertEqual(self.queued(), [tid])
+        self.land_started.assert_not_called()
+
+    def test_an_unattended_accept_still_starts_the_land(self):
+        tid = self.a_lane(1, run=FRESH)
+        self.accept(tid, unattended=True)
+        self.land_started.assert_called_once_with(self.p, self.repo, [tid], approved=False)
+
+    def test_the_lane_pilot_accepts_unattended(self):  # the pilot's accept is the pipeline's: its argv carries --unattended
+        from sampo import breaker, lanepilot
+        argv = []
+
+        class Stop(Exception):
+            pass
+
+        def popen(cmd, **kw):
+            argv.extend(cmd)
+            raise Stop()
+
+        with mock.patch.object(lanepilot.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(breaker, "stage", side_effect=lambda *a, **k: contextlib.nullcontext(
+                    types.SimpleNamespace(remaining=lambda: 60, limit=60))):
+            with self.assertRaises(Stop):
+                lanepilot._accept("T-1", self.repo)
+        self.assertIn("--unattended", argv)
 
 
 class Running(AcceptCase):
@@ -266,6 +594,22 @@ class CutOff(AcceptCase):
         self.assertEqual(self.meta_of(tid)["check_state"], "cut_off")
         self.assertIn("cut off or ended without a result twice", train._check_hold(self.brief(tid), self.tip(1), self.repo))
         self.assertEqual(len(self.spawned), 2)
+
+    def test_a_check_with_no_command_to_run_is_held_and_the_line_names_the_command_to_set(self):  # T-14658: a hand merge too
+        from sampo import cli
+        tid = self.a_lane(1)
+        self.accept(tid)
+        said = "import sys; sys.exit('sampo: no affected-tests command: sampo check affected CMD')"
+        self.child(tid, 1, [sys.executable, "-c", said], tries=2)
+        log = os.path.join(self.tmp, "check.log")
+        with open(log, "w") as f:
+            f.write("sampo: " + str(cli.NoAffectedRunner("no affected-tests command: sampo check affected '<cmd>'")) + "\n")
+        b = self.brief(tid)
+        b.meta["check_log"] = log
+        why = train._check_hold(b, self.tip(1), self.repo)
+        self.assertIn("this repo names no affected-tests command", why)
+        self.assertIn("sampo check affected '<cmd", why)
+        self.assertNotIn("cut off", why)
 
     def test_a_check_that_printed_no_result_counts_as_cut_off(self):  # cut_off
         tid = self.a_lane(1)
@@ -366,6 +710,35 @@ class LiveLauncher(AcceptCase):
         self.assertNotIn("not queued", self.accept(tid, no_check=True), "the next accept reviews the new tip")
         self.assertIn(tid, c.finished_lanes(self.p, c.load_briefs(self.p), 0, fresh=True))
 
+    def test_refused_tip_records_review_but_explains_the_park_before_another_accept(self):
+        from sampo import lanes
+        tid = self.launched()
+        self.unstamp(tid)
+        tip = self.git("rev-parse", "HEAD", cwd=os.path.join(self.tmp, "lane1"))
+        lanes.stop_mark(self.p, tid, "refused", tip=tip)
+        out = self.accept(tid, no_check=True)
+        self.assertIn("parked by an earlier land", out)
+        self.assertIn("refused", out)
+        self.assertIn(tip[:12], out)
+        self.assertNotIn("not a finished lane", out)
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.meta_of(tid).get("reviewed_tip"), tip)
+        self.assertNotIn("accepted_tip", self.meta_of(tid))
+
+    def test_an_accept_names_the_lenses_a_reviewer_read_at_its_tip_and_never_a_self_audit(self):  # T-14038
+        tid = self.launched()
+        tip = self.git("rev-parse", "HEAD", cwd=os.path.join(self.tmp, "lane1"))
+        for from_main in (True, False):  # the lead by hand, then a builder from its own lane
+            with mock.patch.object(train, "_accept_from_main", return_value=from_main):
+                self.accept(tid, no_check=True)
+            self.assertTrue(self.brief(tid).audits())
+            self.assertEqual(self.meta_of(tid)["reviewed_ok"], [], "no reviewer read it: a later review reads it all")
+        b = self.brief(tid)
+        b.add_audit("edge", "claude review", "ok", tree=c.worktree_id(b.meta["lane"]), review=True)
+        c.save_brief(self.p, b)
+        self.accept(tid, no_check=True)
+        self.assertEqual(self.meta_of(tid)["reviewed_ok"], [f"edge:{tip}"])
+
     def test_an_accept_that_queues_nothing_leaves_no_accepted_at(self):  # T-4239: accepted_at means queued
         tid = self.launched()
         self.unstamp(tid)
@@ -377,6 +750,17 @@ class LiveLauncher(AcceptCase):
         self.assertEqual(self.queued(), [])
         self.assertNotIn("accepted_at", self.meta_of(tid))
         self.assertNotIn("accepted_tip", self.meta_of(tid), "T-5968 review 6: no queue, no review stamp a land could read")
+
+    def test_t6707_review_no_check_on_a_dirty_lane_runs_no_criterion_and_records_no_audit(self):  # T-6369: the tip, not the tree
+        tid = self.launched()
+        self.unstamp(tid)
+        with open(os.path.join(self.tmp, "lane1", "wip.txt"), "w") as f:
+            f.write("uncommitted\n")
+        with mock.patch.object(train, "_criteria_red", return_value=[]) as red:
+            out = self.accept(tid, no_check=True)
+        red.assert_not_called()
+        self.assertIn("not queued", out)
+        self.assertFalse(list(self.brief(tid).audits()), "a dirty tree records no audit: nothing is judged at its tip")
 
     def test_a_queued_accept_stamps_the_tip_it_reviewed(self):  # T-5968 review 6
         tid = self.launched()
@@ -415,9 +799,12 @@ class RepoShape(AcceptCase):
         self.assertEqual(argv[argv.index("check") + 1:][:1], ["--affected"])
         self.assertIn("--hold", argv)
         self.assertIn(f"--evidence", argv)
+        # T-10628: the sweeps follow (2026-12-04: three of them); T-5340 added the last three scans (LazyPatterns,
+        # StageClock, playbook Repo) to REPO_SHAPE without this expectation: T-14596 brings it up to date
         self.assertEqual(c.repo_shape_classes(), ("test_docs.PluginFiles", "test_left_out.LeftOut",
                                                   "test_rename_aliases.RenameAliases", "test_run.EnvClassified",
-                                                  *c.REPO_SWEEP))  # T-10628: the sweeps follow (2026-12-04: three of them)
+                                                  *c.REPO_SWEEP, "test_core.LazyPatterns", "test_hooks.StageClock",
+                                                  "test_playbook_check.Repo"))
         self.assertEqual(c.REPO_SWEEP[0], "test_run.ClosureReuse")
 
     def test_hold_adds_the_classes_to_an_affected_run_that_links_no_test(self):  # repo_shape
@@ -432,21 +819,67 @@ class RepoShape(AcceptCase):
         plain, _, _ = cli.affected(self.p, since="HEAD")
         self.assertFalse(plain and "PluginFiles" in plain, "a plain affected run is unchanged")
 
-    def test_hold_with_shape_green_leaves_the_classes_out_of_a_run_that_has_linked_tests(self):  # T-4563
-        """The shape modules ran green at this tip (they hold the classes), so the hold run keeps only the linked tests;
-        with no linked test the classes stay, so the run is never empty."""
+    def test_hold_runs_the_classes_outside_the_green_modules_with_or_without_links(self):  # T-14090
+        remaining = ("test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed",
+                     "test_core.LazyPatterns", "test_hooks.StageClock", "test_playbook_check.Repo")
+        covered = tuple(n for n in c.repo_shape_classes() if n.split(".")[0] in c.repo_shape_modules())
+        self.assertEqual(c.repo_shape_classes(), covered + remaining)
         os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
             f.write("# the runner\n")
         self.fm("check", "affected", "python3 -m pytest -q {tests}")
         only = ["plugin/tests/test_zz_shape.py"]
+        with open(os.path.join(self.repo, *only[0].split("/")), "w") as f:  # T-11715: a linked test that exists (build drops a missing one)
+            f.write("import unittest\n\n\nclass ZZ(unittest.TestCase):\n    def test_ok(self):\n        pass\n")
         cmd, tests, _ = cli.affected(self.p, since="HEAD", hold=True, only=only, shape_green=True)
         self.assertIn("test_zz_shape", cmd)
-        for name in c.repo_shape_classes():
-            self.assertNotIn(name, cmd)
-        cmd, _, _ = cli.affected(self.p, since="HEAD", hold=True, shape_green=True)  # nothing linked: the classes stay
-        for name in c.repo_shape_classes():
-            self.assertIn(name, cmd)
+        with self.subTest(linked=True):
+            self.assertEqual(cmd.split(" && ")[-1], c.repo_shape_cmd(remaining))
+        os.remove(os.path.join(self.repo, *only[0].split("/")))
+        cmd, _, _ = cli.affected(self.p, since="HEAD", hold=True, shape_green=True)
+        with self.subTest(linked=False):
+            self.assertEqual(cmd, c.repo_shape_cmd(remaining))
+        cmd, _, _ = cli.affected(self.p, since="HEAD", hold=True)
+        self.assertEqual(cmd, c.repo_shape_cmd(c.REPO_SHAPE), "no credit after a cut stage")
+
+    def test_hold_counts_an_independently_linked_whole_module_only_for_the_native_runner(self):
+        folder = os.path.join(self.repo, "plugin", "tests")
+        os.makedirs(folder, exist_ok=True)
+        for file in ("run.py", "test_train.py"):
+            with open(os.path.join(folder, file), "w") as f:
+                f.write("# fixture CLASS_IDS\n")
+        path = "plugin/tests/test_train.py"
+        runner = "python3 plugin/tests/run.py {names}"
+        for template, narrow in ((runner, False), (runner, True), ("python3 -m pytest -q {tests}", False)):
+            ids = {path: ["ExcuseSitesKnownRed"]} if narrow else {}
+            with self.subTest(template=template, narrow=narrow), mock.patch.object(cli, "_class_ids", return_value=ids):
+                self.fm("check", "affected", template)
+                cmd, _, _ = cli.affected(self.p, since="HEAD", hold=True, only=[path], shape_green=True)
+                linked, _, extra = cmd.partition(" && ")
+                self.assertIn("test_train::ExcuseSitesKnownRed" if narrow else "test_train", linked)
+                self.assertIn("test_core.LazyPatterns", extra)
+                self.assertEqual("test_train.ExcuseSitesKnownRed" in extra, template != runner)
+                self.assertEqual("test_train.EveryPathToTrunkIsReviewed" in extra, narrow or template != runner)
+
+    def test_shape_green_needs_the_held_lanes_own_tip_even_with_since(self):
+        tip = "a" * 40
+        brief = types.SimpleNamespace(meta={})
+        project = types.SimpleNamespace(root=self.repo, lane=self.repo)
+        args = types.SimpleNamespace(hold=True, shape_green=True, evidence="T-1")
+        with mock.patch.object(cli, "_held_lane_tip", return_value=tip), \
+                mock.patch.object(c, "find_brief", return_value=brief), \
+                mock.patch.object(cli, "affected", side_effect=StopIteration) as selection:
+            for args.since in (None, "HEAD"):
+                for recorded in (None, "b" * 40, tip):
+                    brief.meta["check_shape"] = recorded
+                    with self.assertRaises(StopIteration):
+                        cli._check_affected(project, args)
+                    self.assertIs(selection.call_args.kwargs["shape_green"], recorded == tip)
+                    self.assertIs(selection.call_args.kwargs["b"], None if args.since else brief)
+            args.evidence = None
+            with self.assertRaises(StopIteration):
+                cli._check_affected(project, args)
+            self.assertFalse(selection.call_args.kwargs["shape_green"])
 
     def a_template_in_its_own_folder(self):
         """A by-extension template that changes directory first (as the mod's runner does) and a changed test for it."""
@@ -700,7 +1133,7 @@ class Review(AcceptCase):
 
     def test_the_builder_brief_leaves_the_accept_check_to_the_main_thread(self):  # no_check
         # T-4514: the builder no longer runs the wide check (it doubled a 30 to 50 minute run); accept starts it
-        with open(os.path.join(c.PLUGIN_ROOT, "agents", "fm-builder.md"), encoding="utf-8") as f:
+        with open(os.path.join(c.PLUGIN_ROOT, "agents", "builder.md"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("Never run `sampo check --affected` or the full `sampo check`", text)
         self.assertIn("sampo lane accept", text)
@@ -753,6 +1186,42 @@ class Review(AcceptCase):
             f.write("a note\n")
         got = json.loads(self.fm("check", "--affected", "--json", "--since", "HEAD", check=False).stdout)
         self.assertEqual((got["exit"], got["cut_off"], got["failed"]), (0, False, []))
+
+
+class CheckAffectedDeadline(unittest.TestCase):
+    def test_check_affected_tail_ends_with_its_failing_classes_once_even_when_cut_off(self):
+        # T-6673: a long hub list must neither bury the names nor turn never-started jobs into failures.
+        failed = ["test_red.First", "test_red.Second"]
+        output = "".join(f"  failed class: {name}\n" for name in failed) + "diagnostic\n" * 60
+        record = dict(classes=4, classes_not_run=1, not_run=["test_wait.Pending"],
+                      failed=[{"class": name} for name in failed])
+        args = types.SimpleNamespace(timeout=30, evidence=None)
+
+        def selection(p, *, detail, **kwargs):
+            for i in range(30):
+                detail[f"hub{i}.py"] = dict(tests=["test_red.py"], symbols=["start"])
+            return "python3 plugin/tests/run.py test_red test_wait", ["test_red.py", "test_wait.py"], list(detail)
+
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state, \
+                mock.patch.object(cli, "affected", selection), \
+                mock.patch.object(cli, "_venv_env", return_value=({}, None)), \
+                mock.patch.object(cli, "_lane_cli", return_value={}), mock.patch.object(c, "load_briefs", return_value=[]), \
+                mock.patch.object(cli, "guard_stored"), mock.patch.object(cli, "_self_docs_affected", return_value=None), \
+                mock.patch.object(cli, "_gate_lines", return_value=[]), mock.patch.object(c, "load_scaled", return_value=30), \
+                mock.patch.object(c, "run_command", return_value=(124, output)), \
+                mock.patch.object(c, "run_record", return_value=record), mock.patch.object(cli, "out") as shown:
+            with open(os.path.join(state, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump({"ambient": False}, f)
+            self.assertEqual(cli._check_affected(c.Project("fixture", root, state), args), 1)
+        _, row, text = shown.call_args.args
+        self.assertEqual(row["failed"], failed)
+        self.assertIn("NOT_STARTED", text)
+        self.assertIn("not run: test_wait.Pending", text)
+        self.assertLess(text.index("hub hub29.py"), text.index("the full gates still decide"))
+        lines = [line.strip() for line in text.splitlines()]
+        self.assertEqual([line for line in lines if line in failed], failed)
+        self.assertEqual(lines[-3:-1], failed)
+        self.assertEqual(lines[-1], "verdict: red: test_red.First, test_red.Second; cut off: 3 of 4 ran")
 
 
 class CheckAffectedTail(AcceptCase):
@@ -901,6 +1370,12 @@ class Queued(AcceptCase):
         while time.time() < end and not done():
             time.sleep(0.05)
 
+    def test_accept_help_names_the_real_lane_check_default(self):  # T-13927
+        """T-13927: the help says the default is one per four CPUs (one or two), as train.lane_checks computes it."""
+        text = " ".join(self.fm("lane", "accept", "--help").stdout.split())  # argparse wraps the lines
+        self.assertNotIn("SAMPO_LANE_CHECKS (default 2)", text)
+        self.assertIn("SAMPO_LANE_CHECKS (default one per four", text)
+
     def test_three_accepts_with_one_slot_are_queued_and_run_one_check_at_a_time(self):  # queued
         tids = [self.a_lane(n, name=f"f{n}.txt") for n in (1, 2, 3)]
         for tid in tids:
@@ -916,7 +1391,7 @@ class Queued(AcceptCase):
         self.assertEqual([self.meta_of(t)["check_state"] for t in tids], ["green"] * 3)
 
     def test_with_two_slots_a_third_check_is_queued_behind_the_two_running(self):  # queued
-        os.environ.pop("SAMPO_LANE_CHECKS", None)  # the default: two at a time (restored by the setUp's patch)
+        os.environ["SAMPO_LANE_CHECKS"] = "2"  # this case needs two slots even on a small CPU allocation
         tids = [self.a_lane(n, name=f"f{n}.txt") for n in (1, 2, 3)]
         for tid in tids:
             self.accept(tid)
@@ -1013,6 +1488,285 @@ class QueuedFlag(AcceptCase):
             self.assertEqual(train.lane_checks(), 1)
 
 
+class T6369AcceptRunsCriteriaAtTip(AcceptCase):
+    """T-6369: every accept runs the task's criteria at the exact tip it accepts and refuses on red. A green check at an
+    older tip clears nothing (T-6313 was accepted with its criterion red and the land trained it)."""
+
+    def test_a_red_criterion_refuses_accept_though_a_green_check_is_at_an_older_tip(self):  # T-6369
+        tid = self.lane(1, "f1.txt", when=OLD, ac="false")
+        self.green_at_an_older_tip(tid)
+        with self.assertRaises(c.PolicyError) as e:
+            self.accept(tid)
+        self.assertIn("criterion 1", str(e.exception))
+        self.assertIn("`false`", str(e.exception))
+        self.assertEqual(self.spawned, [], "no check starts for a refused accept")
+        self.assertFalse(list(self.brief(tid).audits()), "nothing recorded when accept refuses")
+
+    def test_a_green_criterion_at_the_tip_lets_accept_go_on(self):  # T-6369
+        tid = self.lane(1, "f1.txt", when=OLD, ac="true")
+        self.green_at_an_older_tip(tid)
+        out = self.accept(tid)
+        self.assertEqual(len(self.spawned), 1, out)
+
+    def test_a_criterion_background_child_does_not_hold_accept(self):  # T-6707 review: no capture pipes for a criterion
+        tid = self.lane(1, "f1.txt", when=OLD, ac="sleep 3 & true")
+        self.green_at_an_older_tip(tid)
+        t0 = time.monotonic()
+        self.accept(tid)
+        self.assertLess(time.monotonic() - t0, 2.5, "accept waited on a background child's pipes")
+
+    def test_a_lane_checked_off_its_branch_tip_is_refused(self):  # T-6707 review: criteria run at HEAD, the record names the tip
+        import subprocess
+        tid = self.lane(1, "f1.txt", when=OLD, ac="true")
+        subprocess.run(["git", "-C", self.brief(tid).meta["lane"], "checkout", "-q", "--detach", "HEAD~1"], check=True,
+                       capture_output=True, timeout=60)
+        with self.assertRaises(c.PolicyError) as e:
+            self.accept(tid)
+        self.assertIn("branch tip", str(e.exception))
+        self.assertFalse(list(self.brief(tid).audits()), "nothing recorded when accept refuses")
+
+    def test_t6707_review_a_credential_file_in_the_lane_is_never_offered_a_git_clean(self):  # the message names no clean of a .env
+        tid = self.lane(1, "f1.txt", when=OLD, ac="true")
+        with mock.patch.object(train, "_dirty_lane", return_value="build/.env"), self.assertRaises(c.PolicyError) as e:
+            self.accept(tid)
+        self.assertNotIn("git clean -fX", str(e.exception))
+        self.assertIn("move it out of the lane", str(e.exception))
+
+
+class AcceptCriteriaEachOwnCap(AcceptCase):
+    """T-6633 review: no wall budget is shared by accept's criteria. Each one has its own cap (CRITERION_TIMEOUT): criteria
+    that each pass are not refused for their sum, and one past its own cap is red (accept refuses)."""
+
+    def test_criteria_that_each_pass_within_their_cap_are_not_refused_for_their_sum(self):  # T-6633 review
+        tid = self.lane(1, "f1.txt", when=OLD, ac="sleep 0.6 && sleep 0.6")
+        self.green_at_an_older_tip(tid)
+        with mock.patch.object(train, "CRITERION_TIMEOUT", 2):
+            self.accept(tid)
+        self.assertEqual(len(self.spawned), 1, "a passing criterion set is not refused")
+
+    def test_a_criterion_past_its_own_cap_is_cut_and_refuses_accept(self):  # T-6633 review
+        tid = self.lane(1, "f1.txt", when=OLD, ac="sleep 30")
+        t0 = time.monotonic()
+        with mock.patch.object(train, "CRITERION_TIMEOUT", 1), self.assertRaises(c.PolicyError) as e:
+            self.accept(tid)
+        self.assertLess(time.monotonic() - t0, 10, "accept waited out the criterion, not its cap")
+        self.assertIn("criterion 1", str(e.exception))
+        self.assertIn("timed out after 1 s", str(e.exception))
+        self.assertFalse(list(self.brief(tid).audits()), "nothing recorded when accept refuses")
+
+    def test_a_criterions_run_gets_the_accepts_cap_as_its_run_deadline(self):  # T-12565
+        # run.py's own default deadline is short (a few class timers); a land's slot yield (up to 600 s) spent it, and
+        # accept refused T-12175 twice on exit 124. The criterion's run takes accept's cap instead, as a gate's does.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        out = os.path.join(d, "dl")
+        tid = self.lane(1, "f1.txt", when=OLD, ac=f"printenv FM_RUN_DEADLINE > {out}")
+        self.green_at_an_older_tip(tid)
+        with mock.patch.dict(os.environ, {"FM_RUN_DEADLINE": "5"}):
+            self.accept(tid)
+        with open(out, encoding="utf-8") as f:
+            got = int(f.read().strip())
+        self.assertLess(got, train.CRITERION_TIMEOUT, "the run ends, naming its slow class, before accept kills it")
+        self.assertGreater(got, train.CRITERION_TIMEOUT // 2, "the accept's cap, not an inherited or a short default")
+
+    def test_a_criterions_run_takes_freed_slots_first_unless_told_not_to(self):  # T-12578
+        # an ordinary run yields its slots to a live land for 600 s; a criterion's run is one accept waits on (the land's
+        # next train takes the lane), so it takes freed slots first, as T-5589's accept check does. An explicit 0 is kept.
+        name = c.SLOT_PRIORITY
+        for n, (given, want) in enumerate(((None, "1"), ("0", "0")), 1):
+            with self.subTest(given=given):
+                d = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, d, True)
+                out = os.path.join(d, "prio")
+                tid = self.lane(n, f"f{n}.txt", when=OLD, ac=f"printenv {name} > {out}")
+                self.green_at_an_older_tip(tid)
+                env = {k: v for k, v in os.environ.items() if k != name}
+                if given is not None:
+                    env[name] = given
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.accept(tid)
+                with open(out, encoding="utf-8") as f:
+                    self.assertEqual(want, f.read().strip())
+
+
+class AdjacentCriteria(unittest.TestCase):
+    command = "python3 plugin/tests/run.py test_accept_check.CriterionDeadline"
+
+    def criteria(self, commands, reason="", missing=None):
+        brief = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: list(enumerate(commands, 1)))
+        with mock.patch.object(c, "no_such_tests", return_value=missing), \
+                mock.patch.object(train, "_criterion_status", return_value=reason) as run:
+            red = train._criteria_red(brief, HERE)
+        return red, [call.args[0] for call in run.call_args_list]
+
+    def test_one_fresh_selection_per_accept_attempt_with_all_criterion_numbers(self):
+        for cmd in (self.command, "python3 plugin/tests/run.py --deadline 90 test_a test_b.B"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.criteria([cmd] * 3), ([], [cmd]))
+                red, calls = self.criteria([cmd] * 3, "exit 1")
+                self.assertEqual(calls, [cmd])
+                self.assertEqual(red, [(i, cmd, "exit 1") for i in range(1, 4)])
+                self.assertEqual(self.criteria([cmd] * 2), ([], [cmd]))
+                self.assertEqual(self.criteria([cmd] * 2, missing=["missing"]),
+                                 ([(1, cmd, "missing"), (2, cmd, "missing")], []))
+
+    def test_no_sharing_past_a_boundary_or_for_general_shell_commands(self):
+        cmd = self.command
+        for middle in (None, "typed: note", "true", cmd + " test_x"):
+            with self.subTest(middle=middle):
+                self.assertEqual(self.criteria([cmd, middle, cmd])[1],
+                                 [cmd] + ([] if middle in (None, "typed: note") else [middle]) + [cmd])
+        for other in ("true", cmd + " && true", cmd + " -k word", cmd + " > log", "python3 plugin/tests/run.py"):
+            with self.subTest(other=other):
+                self.assertEqual(self.criteria([other, other])[1], [other, other])
+
+
+class CriterionDeadline(unittest.TestCase):
+    """T-12311: a criterion's child is told its deadline the way run_command tells one: FM_RUN_DEADLINE derived from
+    CRITERION_TIMEOUT, so run.py ends its own run past its 100 s default instead of exiting 124 under load. A deadline
+    the caller inherited, smaller or larger, is the caller's own run's: the criterion's cap wins (T-12565)."""
+
+    def child_deadline(self, inherited=None):
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, "echo ok")])
+        env = {k: v for k, v in os.environ.items() if k != "FM_RUN_DEADLINE"}
+        if inherited is not None:
+            env["FM_RUN_DEADLINE"] = inherited
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(train.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            self.assertEqual(train._criteria_red(b, HERE), [])
+        return popen.call_args.kwargs["env"].get("FM_RUN_DEADLINE")
+
+    def test_a_criterion_child_gets_its_deadline_from_the_criterion_cap(self):
+        self.assertEqual(self.child_deadline(), str(c.run_deadline(train.CRITERION_TIMEOUT)))
+        self.assertEqual(self.child_deadline(), "1170")
+
+    def test_a_smaller_inherited_deadline_is_the_callers_not_the_criterions(self):  # T-12565: a land's 5 s one went red
+        self.assertEqual(self.child_deadline("600"), "1170")
+        self.assertEqual(self.child_deadline("5"), "1170")
+
+    def test_a_larger_inherited_deadline_is_capped_at_the_criterion_budget_deadline(self):
+        self.assertEqual(self.child_deadline("5000"), "1170")
+
+    def child_slot_priority(self, inherited=None):
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, "echo ok")])
+        env = {k: v for k, v in os.environ.items() if k != c.SLOT_PRIORITY}
+        if inherited is not None:
+            env[c.SLOT_PRIORITY] = inherited
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(train.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
+            self.assertEqual(train._criteria_red(b, HERE), [])
+        return popen.call_args.kwargs["env"].get(c.SLOT_PRIORITY)
+
+    def test_a_criterion_child_gets_run_commands_slot_priority(self):  # T-12311 review: accept's criteria queue ahead
+        self.assertEqual(self.child_slot_priority(), "1")
+
+    def test_an_inherited_slot_priority_is_kept_for_the_criterion(self):  # T-12311 review: =0 opts out, as run_command keeps it
+        self.assertEqual(self.child_slot_priority("0"), "0")
+
+    def test_a_criterion_run_for_real_sees_the_deadline_and_the_default_would_be_red(self):  # T-12311 review: real bash
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, 'test "$FM_RUN_DEADLINE" = 1170')])
+        env = {k: v for k, v in os.environ.items() if k != "FM_RUN_DEADLINE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(train._criteria_red(b, HERE), [], "the child's shell reads 1170")
+        with mock.patch.dict(os.environ, {**env, "FM_RUN_DEADLINE": "100"}, clear=True):
+            self.assertEqual(train._criteria_red(b, HERE), [], "an inherited 100 s is the caller's: the child still reads 1170")
+
+
+class CriterionSlots(unittest.TestCase):
+    """T-13249: a criterion's run queues for a CPU slot like a gate (SLOT_PRIORITY=1 unless told otherwise), an inherited
+    low rank (the post-merge verify's SLOT_LOW=1, set on purpose) stays low, and a criterion red for lack of a slot says
+    how long its run.py waited for one: 2026-12-13 batch 9's accept read a slot-starved timeout as a red criterion."""
+
+    def run_criteria(self, output=b"", code=0, timeout=False, env=None):
+        """(red, child env) of one criterion whose child writes `output` to its stdout file and ends with `code`, or is
+        killed at the cap; a stand-in process, no test suite runs."""
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, "echo ok")])
+        seen = {}
+
+        def popen(*_a, **k):
+            if hasattr(k["stdout"], "write"):  # what run.py leaves in the criterion's output (none when it is DEVNULL)
+                k["stdout"].write(output)
+            seen.update(k)
+            proc = mock.Mock()
+            if timeout:
+                proc.wait.side_effect = [subprocess.TimeoutExpired("bash", train.CRITERION_TIMEOUT), 0]
+            else:
+                proc.wait.return_value = code
+            return proc
+
+        with mock.patch.dict(os.environ, env or {}, clear=True), \
+                mock.patch.object(train.subprocess, "Popen", side_effect=popen), mock.patch.object(c, "kill_group"):
+            red = train._criteria_red(b, HERE)
+        return red, seen["env"]
+
+    SUMMARY = b"; waited 900 s of 1100 s wall for a slot (82%), 900 s summed over jobs\n"
+
+    def test_criterion_keeps_only_the_last_output_window_without_spooling_to_disk(self):
+        # T-13699. The first summary must fall out of the window even with no newlines.
+        cmd = ("echo '; waited 100 s of 110 s wall for a slot'; head -c 4194304 /dev/zero; "
+               "echo '; waited 12 s of 30 s wall for a slot' >&2; exit 7")
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, cmd)])
+        with mock.patch.object(train.tempfile, "TemporaryFile", side_effect=AssertionError("unbounded output file")):
+            red = train._criteria_red(b, HERE)
+        self.assertEqual(len(red), 1)
+        self.assertIn("exit 7 (waited 12 s for a CPU slot", red[0][2])
+
+    def test_a_success_exit_cannot_mask_a_zero_test_run_or_a_failure_summary(self):
+        for summary in ("Ran 0 tests in 0.0s", "collected 0 items", "FAILED (failures=1)"):
+            with self.subTest(summary):
+                red, _ = self.run_criteria(output=summary.encode(), code=0)
+                self.assertTrue(red)
+                self.assertIn("output", red[0][2])
+        self.assertFalse(self.run_criteria(output=b"Ran 3 tests in 1s\nOK")[0])
+        self.assertFalse(self.run_criteria(output=b"")[0])
+
+    def test_real_criterion_stream_is_checked_even_when_the_process_exits_successfully(self):
+        # A wrapper can lose the exit status of its test runner. Exercise the real pipe,
+        # including a failure reported on stderr, independently of the mocked writer.
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [
+            (1, "printf 'Ran 0 tests in 0.0s\\nOK\\n'"),
+            (2, "printf 'FAILED (failures=1)\\n' >&2"),
+            (3, "printf 'Ran 3 tests in 1s\\nOK\\n'"),
+        ])
+        red = train._criteria_red(b, HERE)
+        self.assertEqual([index for index, _, _ in red], [1, 2])
+        self.assertIn("no tests ran", red[0][2])
+        self.assertIn("tests failed", red[1][2])
+
+    def test_continuous_output_still_hits_the_deadline(self):
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, "while true; do echo noise; done")])
+        with mock.patch.object(train, "CRITERION_TIMEOUT", 0.15):
+            start = time.monotonic()
+            red = train._criteria_red(b, HERE)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertIn("timed out", red[0][2])
+
+    def test_an_inherited_low_rank_is_kept_for_the_criterion(self):  # T-13249: the verify's low rank was set on purpose
+        _, env = self.run_criteria(env={c.SLOT_LOW: "1"})
+        self.assertIsNone(env.get(c.SLOT_PRIORITY), "low stays low: no gate rank added over it")
+        self.assertEqual(env.get(c.SLOT_LOW), "1")
+
+    def test_a_criterion_without_a_low_rank_still_gets_the_gate_rank(self):
+        _, env = self.run_criteria(env={})
+        self.assertEqual(env.get(c.SLOT_PRIORITY), "1")
+
+    def test_a_timeout_that_waited_for_slots_says_so(self):  # T-13249: a slot-starved cap is not a red criterion's cause
+        red, _ = self.run_criteria(output=self.SUMMARY, timeout=True, env={})
+        self.assertEqual(len(red), 1, "a timeout is still not green")
+        self.assertIn("timed out after 1200 s", red[0][2])
+        self.assertIn("waited 900 s for a CPU slot", red[0][2])
+
+    def test_an_exit_that_waited_for_slots_says_so(self):
+        red, _ = self.run_criteria(output=self.SUMMARY, code=124, env={})
+        self.assertEqual(len(red), 1)
+        self.assertIn("exit 124", red[0][2])
+        self.assertIn("waited 900 s for a CPU slot", red[0][2])
+
+    def test_a_timeout_with_no_slot_wait_reads_as_before(self):
+        red, _ = self.run_criteria(output=b"", timeout=True, env={})
+        self.assertEqual(red, [(1, "echo ok", "timed out after 1200 s")])
+
+
 class ChildPath(unittest.TestCase):
     """T-4455: the detached child is started with the trunk's lib on PYTHONPATH so `-m sampo.train` imports; what the
     child then runs (a lane's check, the ship's tests) must not inherit that entry: with it, every Python the tests
@@ -1076,8 +1830,8 @@ class SizedDeadline(ForemanTestCase):
                    "import os, sys, unittest\nsys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname("
                    "os.path.abspath(__file__)))))\nimport calc\n\n\nclass Calc(unittest.TestCase):\n    def test_add(self):\n"
                    "        self.assertEqual(calc.add(1, 2), 3)\n")
-        for i in range(4):
-            self.write(f"plugin/tests/test_other{i}.py", "import unittest\n\n\nclass Other(unittest.TestCase):\n"
+        for i in range(4):  # T-10996: a header naming a scope declares it, so the module is no standing rule
+            self.write(f"plugin/tests/test_other{i}.py", "# map-links: calc_later.py\nimport unittest\n\n\nclass Other(unittest.TestCase):\n"
                        "    def test_it(self):\n        pass\n")
         self.write(".gitignore", "__pycache__/\n")
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
@@ -1152,10 +1906,6 @@ class SizedDeadline(ForemanTestCase):
         self.assertEqual(seen, [1200], "the lane's own check and a bare run size the same way: cli.sized_limit")
 
 
-if __name__ == "__main__":  # T-4491: last, so every class above is defined when it runs
-    unittest.main()
-
-
 class OwnViewAdversary(AcceptCase):
     """T-5341: accept judges a lane's diff the way the close does, its own commits: trunk's sensitive files that the lane
     merged in are not the lane's to audit, its own sensitive change still is."""
@@ -1195,3 +1945,172 @@ class RefusedAcceptAsksAdversaryOnce(AcceptCase):
         adv = [g for g in gaps if "adversary" in g]
         self.assertEqual(len(adv), 1, gaps)
         self.assertTrue(adv[0].startswith("audit missing: adversary (security-sensitive: auth.py)"), gaps)
+
+
+class CriterionWaitsForRunningCheck(unittest.TestCase):
+    """T-12601: a criterion whose command is sampo check --affected, run by accept on a lane whose own check holds the
+    affected claim of the same tree, waits for that check (bounded by the criterion's deadline) instead of exiting 2 as
+    red. The claim is waited on only when the criterion asks for it (FOREMAN_CHECK_WAIT, which _criteria_red sets); a
+    plain second check is still refused at once with the holder's pid."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, "lane")
+        os.makedirs(self.root)
+        self.p = c.Project("proj", self.root, os.path.join(self.tmp, "state"))
+        os.makedirs(self.p.dir)
+
+    def hold(self, seconds):
+        """Another check of the same tree holds its affected claim for `seconds`, then lets it go."""
+        held = threading.Event()
+
+        def run():
+            with c.check_claim(self.p, "affected", log=None):
+                held.set()
+                time.sleep(seconds)
+        t = threading.Thread(target=run)
+        t.start()
+        self.addCleanup(t.join)
+        self.assertTrue(held.wait(10))
+
+    def test_a_check_asked_to_wait_gets_the_claim_once_the_running_check_is_over(self):
+        self.hold(1.0)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {"FOREMAN_CHECK_WAIT": "20"}):
+            with c.check_claim(self.p, "affected", log=None):
+                waited = time.monotonic() - start
+        self.assertGreater(waited, 0.5)
+        self.assertLess(waited, 10)
+
+    def test_the_wait_gives_up_at_its_deadline_and_refuses_with_the_holder(self):
+        self.hold(4.0)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {"FOREMAN_CHECK_WAIT": "0.5"}):
+            with self.assertRaises(c.PolicyError) as got:
+                with c.check_claim(self.p, "affected", log=None):
+                    self.fail("the claim was taken while another check held it")
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertIn("already running", str(got.exception))
+
+    def test_without_the_ask_a_second_check_is_refused_at_once(self):
+        self.hold(4.0)
+        start = time.monotonic()
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("FOREMAN_CHECK_WAIT", None)
+            with self.assertRaises(c.PolicyError):
+                with c.check_claim(self.p, "affected", log=None):
+                    self.fail("the claim was taken while another check held it")
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_a_criterion_runs_with_the_wait_asked_for(self):
+        # the criterion exits 0 only when the environment carries the wait, as its sampo check needs it
+        code = "import os,sys; sys.exit(0 if float(os.environ.get('FOREMAN_CHECK_WAIT') or 0) > 0 else 3)"
+        b = types.SimpleNamespace(id="T-1", meta={}, verify_cmds=lambda: [(1, f'"{sys.executable}" -c "{code}"')])
+        with mock.patch.object(c, "normalize_verify", side_effect=lambda path, cmd: (path, cmd, None)):
+            self.assertEqual(train._criteria_red(b, self.root), [])
+
+
+class CheckLockRetry(AcceptCase):
+    """T-5430: a lane check's own state writes wait out a busy project lock (a train's accept or a land holds it for
+    minutes) rather than ending the check: the check that already ran still ends green and queues its lane; a lock busy
+    past every window ends the check with one line on stderr and the record as it was, never a traceback out of it."""
+
+    def child_args(self, tid, argv):
+        return {"accept": {"project": [self.p.slug, self.p.root, self.p.dir, self.p.lane], "main": self.repo,
+                           "id": tid, "tip": self.tip(1), "tries": 1, "argv": argv, "since": None}}
+
+    def busy(self, n):
+        """cli.mutate raises LockTimeout for its first n check writes (the lock busy), then goes on as it does."""
+        real, seen = cli.mutate, []
+
+        def flaky(p, tid, fn, event, data=None, wait=None):
+            if event == "check":
+                seen.append(tid)
+                if len(seen) <= n:
+                    raise c.LockTimeout("project lock busy (holder: fm lane land)")
+            return real(p, tid, fn, event, data, wait)
+        return mock.patch.object(cli, "mutate", side_effect=flaky), seen
+
+    def test_a_green_check_whose_writes_hit_a_busy_lock_still_ends_green_and_queued(self):  # T-5430
+        tid = self.a_lane(1, run=STALE)
+        self.accept(tid)
+        patch, seen = self.busy(2)
+        err = io.StringIO()
+        with patch, contextlib.redirect_stderr(err), mock.patch.object(train, "_own_path_off"):
+            self.assertEqual(train._main(json.dumps(self.child_args(tid, stub(0)))), 0)
+        self.assertGreaterEqual(len(seen), 3, "the busy write was tried again after each busy window")
+        self.assertEqual(self.meta_of(tid)["check_state"], "green")
+        self.assertEqual(self.queued(), [tid])
+        self.assertIn("project lock is busy", err.getvalue())
+
+    def test_a_lock_busy_past_every_window_ends_the_check_with_a_line_and_the_record_intact(self):  # T-5430
+        tid = self.a_lane(1, run=STALE)
+        self.accept(tid)
+        before = self.meta_of(tid)["check_state"]
+        patch, _ = self.busy(10 ** 6)
+        err = io.StringIO()
+        with patch, mock.patch.object(train, "CHECK_LOCK_TRIES", 3), contextlib.redirect_stderr(err), \
+                mock.patch.object(train, "_own_path_off"):
+            rc = train._main(json.dumps(self.child_args(tid, stub(0))))  # no traceback out of the child
+        self.assertEqual(rc, 1)
+        self.assertIn("stayed busy for 3 window", err.getvalue())
+        self.assertEqual(self.meta_of(tid)["check_state"], before, "the record is as the last write left it")
+        self.assertEqual(self.queued(), [], "a check that could not record its green queues nothing")
+
+
+class CheckLockWait(AcceptCase):
+    """T-5430: the accept check child waits up to CHECK_LOCK_WAIT_S on the project lock for each of its writes, and
+    puts core.LOCK_WAIT back when it ends, however it ends."""
+
+    def test_the_accept_child_raises_the_lock_wait_while_it_runs_and_restores_it_after(self):  # T-5430
+        seen = []
+        saved = c.LOCK_WAIT
+        with mock.patch.object(train, "_accept_check_child", side_effect=lambda a: seen.append(c.LOCK_WAIT) or 0), \
+                mock.patch.object(train, "_own_path_off"):
+            self.assertEqual(train._main(json.dumps({"accept": {"id": "x"}})), 0)
+        self.assertGreaterEqual(seen[0], train.CHECK_LOCK_WAIT_S)
+        self.assertGreaterEqual(seen[0], 300)
+        self.assertEqual(c.LOCK_WAIT, saved)
+
+    def test_the_lock_wait_is_put_back_when_the_child_raises(self):  # T-5430
+        saved = c.LOCK_WAIT
+
+        def boom(a):
+            raise RuntimeError("boom")
+        with mock.patch.object(train, "_accept_check_child", side_effect=boom), mock.patch.object(train, "_own_path_off"):
+            with self.assertRaises(RuntimeError):
+                train._main(json.dumps({"accept": {"id": "x"}}))
+        self.assertEqual(c.LOCK_WAIT, saved)
+
+
+class CriteriaEnvCarriesTheLaneCargoFolder(unittest.TestCase):  # T-7062: accept's criteria get the lane's cargo env, as its gate
+    def test_criteria_red_passes_the_lane_cargo_env_to_each_criterion(self):
+        from unittest import mock
+        b = mock.Mock(id="T-1")
+        b.verify_cmds.return_value = [(1, "true")]
+        seen = {}
+
+        def status(cmd, cwd, env):
+            seen.update(env)
+            return None
+        with mock.patch.object(train.c, "cargo_lane_env", return_value={"CARGO_TARGET_DIR": "/lane/target"}) as cle, \
+                mock.patch.object(train.c, "no_such_tests", return_value=None), \
+                mock.patch.object(train.c, "normalize_verify", side_effect=lambda path, cmd: (path, cmd, None)), \
+                mock.patch.object(train, "_criterion_status", side_effect=status):
+            self.assertEqual(train._criteria_red(b, "/nonexistent-lane", "proj"), [])
+        self.assertEqual(seen.get("CARGO_TARGET_DIR"), "/lane/target")
+        self.assertEqual(cle.call_args[0][2], "proj")
+
+    def test_the_lane_lock_covers_every_editing_agent_not_only_the_builder(self):  # T-7062: a fixer's worktree is locked too
+        from unittest import mock
+        from sampo import hooks
+        with mock.patch.object(hooks.c, "find_project", return_value=None) as find:
+            hooks._lock_builder_lane({"agent_type": hooks.c.ns_names("fixer")[0], "agent_id": "a1"})
+            self.assertEqual(find.call_count, 1)
+            hooks._lock_builder_lane({"agent_type": "general-purpose", "agent_id": "a2"})
+            self.assertEqual(find.call_count, 1, "a non-editing agent is not locked")
+
+
+if __name__ == "__main__":  # T-4491: last, so every class above is defined when it runs
+    unittest.main()

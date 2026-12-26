@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/interaction.md "Spotlight and glow-border card".
+     One pointermove on the grid writes two custom properties (--mx, --my) on the card under the pointer. A soft light
+     (::before) and a one-pixel glowing edge (::after, a masked gradient ring) both read them. Keyboard focus lights the
+     card from its centre, so the effect is not pointer-only. Reduced motion and touch keep a composed, fixed glow. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotlight and glow-border card</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eeeae1, #101217);
+    --ink: light-dark(#1b1e24, #ecebe6);
+    --muted: light-dark(#565b65, #a0a5af);
+    --panel: light-dark(#fbf8f0, #181b22);
+    --line: light-dark(#d6cfc1, #2c303a);
+    --accent: light-dark(#b34a1a, #ffa36e);
+    --lamp: light-dark(rgb(179 74 26 / .14), rgb(255 163 110 / .16));
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 1.25rem 1rem; }
+  h1 { margin: 0 0 1rem; font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .9rem; padding: 0; margin: 0; list-style: none; }
+  .card { --mx: 30%; --my: 0%; position: relative; isolation: isolate; overflow: hidden; padding: 1.1rem 1.15rem; border-radius: 18px;
+          background: var(--panel); border: 1px solid var(--line); box-shadow: 0 10px 24px -18px rgb(0 0 0 / .6); outline: none; }
+  .card:nth-child(2) { border-radius: 4px 28px 4px 28px; box-shadow: 0 1px 0 var(--line); }
+  .card:nth-child(3) { border-radius: 28px 6px 28px 6px; box-shadow: 0 16px 30px -22px rgb(0 0 0 / .7); }
+  .card h2 { margin: 0 0 .3rem; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--muted); font-size: .95rem; }
+  .card::before, .card::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit; opacity: 0;
+                                transition: opacity .35s ease-out; }
+  .card::before { background: radial-gradient(260px circle at var(--mx) var(--my), var(--lamp), transparent 70%); }
+  .card::after { z-index: 1; padding: 1px; background: radial-gradient(200px circle at var(--mx) var(--my), var(--accent), transparent 72%);
+                 mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude;
+                 -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+  .card:hover::before, .card:hover::after, .card:focus-visible::before, .card:focus-visible::after { opacity: 1; }
+  .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .lead { grid-column: 1 / -1; }  /* one lead card over the row, not three alike */
+  /* Still state: no tracking; the light rests at the top left, visible without any pointer. */
+  @media (prefers-reduced-motion: reduce) {
+    .card::before, .card::after { transition: none; opacity: .75; }
+  }
+  @media (hover: none) { .card::before, .card::after { opacity: .75; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Spotlight and glow-border card</h1>
+  <ul class="grid" id="grid">
+    <li class="card lead" tabindex="0"><h2>Quiet ledger</h2><p>A faint light follows the pointer across the surface.</p></li>
+    <li class="card" tabindex="0"><h2>Edge case</h2><p>The border brightens only where the light is.</p></li>
+    <li class="card" tabindex="0"><h2>Focus too</h2><p>Tab here and the glow comes from the centre.</p></li>
+  </ul>
+</main>
+<script>
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const grid = document.getElementById("grid");
+// One listener for the grid; only the card under the pointer is read and written, two properties per event.
+grid.addEventListener("pointermove", e => {
+  if (reduce.matches || e.pointerType === "touch") return;
+  const card = e.target.closest(".card"); if (!card) return;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty("--mx", `${e.clientX - r.left}px`); card.style.setProperty("--my", `${e.clientY - r.top}px`);
+});
+// Keyboard focus lights the card from its centre; leaving puts the light back at rest.
+grid.addEventListener("focusin", e => { const c = e.target.closest(".card"); if (c && !reduce.matches) { c.style.setProperty("--mx", "50%"); c.style.setProperty("--my", "50%"); } });
+reduce.addEventListener("change", () => {
+  if (reduce.matches) grid.querySelectorAll(".card").forEach(c => { c.style.removeProperty("--mx"); c.style.removeProperty("--my"); });
+});
+</script>
+</body>
+</html>

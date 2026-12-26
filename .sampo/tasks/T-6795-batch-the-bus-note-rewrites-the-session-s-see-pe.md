@@ -54,7 +54,6 @@ Reading 1: do T-5301, T-5435 as one batch: one plan read, one gate run, one revi
 ## Approach (options → choice → why)
 1. use what exists: in bus.unread, compare the newest message t with the stored seen mark and call the existing write_atomic only when it is newer or no mark is stored; keep the same write path for the full-disk retry. fails if: the seen file is written from a second code path that bypasses the comparison. 2. do less: ship only T-5301 and close T-5435 as not done in this batch; likely outcome: the batch closes with the PreToolUse note builder still slow under disk load. 3. memoize the note builder result per tool call and leave the seen-mark logic as it is; fails if: the slow fsync still runs on every call because the seen-mark write is not removed. Choice 1 (75%): option 1 fixes the cause the brief names (the fsync on every call with no new mail), reuses the existing write path, and keeps the full-disk retry behaviour. Option 2 leaves T-5435 open, and option 3 does not touch the fsync.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/core.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6668, T-6689, T-6706, T-6725.
 ## Execution prompt
 ## Steps
 1. [x] T-5301: failing test: two unread() calls with no new mail write the seen file once (mtime and a write_atomic spy); new mail after them is shown once and marked

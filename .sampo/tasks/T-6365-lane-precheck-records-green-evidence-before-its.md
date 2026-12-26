@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-25T09:54:41Z
 updated: 2026-11-29T23:08:23Z
 asked: derived
-done_in: T-6670
 ---
 # Lane precheck records green evidence before its tree check (lanes.py ~1240, from…
 ## Raw request
@@ -28,6 +27,4 @@ done_in: T-6670
 ## Verification evidence
 ## Log
 - 2026-11-25T09:54:41Z created
-- 2026-11-26T01:50:16Z batched into T-6670
-- 2026-11-29T23:08:23Z done in T-6670 (batch)
 ## Follow-ups captured

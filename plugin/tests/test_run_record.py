@@ -53,6 +53,7 @@ def git(repo, *args):
 
 class Fixture(unittest.TestCase):
     """A scratch git repo holding run.py, a red test module and a green one; its cache is its own folder."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         self.top = os.path.realpath(tempfile.mkdtemp())
@@ -74,8 +75,9 @@ class Fixture(unittest.TestCase):
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "init")
         self.env = {k: v for k, v in os.environ.items() if k not in NESTED}
-        # T-4442: these count runs: a red class is not rerun because this host happens to be loaded
-        self.env.update(XDG_CACHE_HOME=self.cache, FOREMAN_SLOTS="0", FOREMAN_LOAD_RERUN="0")
+        # The inner runs measure local files, order, times and exact verdicts. Even with slots off a
+        # workers-first host can queue one tiny job behind the outer suite until admission expires.
+        self.env.update(XDG_CACHE_HOME=self.cache, FOREMAN_SLOTS="0", FOREMAN_LOAD_RERUN="0", SAMPO_WORKERS="0")
 
     def go(self, *argv, repo=None, **env):
         repo = repo or self.repo
@@ -105,6 +107,21 @@ class Fixture(unittest.TestCase):
 
 
 class Last(Fixture):
+    def test_partial_green_cannot_supply_a_complete_linked_receipt(self):
+        self.write("test_part.py", OK + "\n    def test_skip(self):\n        self.skipTest('unavailable')\n")
+        for name, partial in (("test_part", True), ("test_ok", False)):
+            result = self.go(name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rec = self.rec()
+            self.assertIs(rec["partial"], partial)
+            self.assertEqual(rec.get("partial_jobs", []), ["test_part.Ok"] if partial else [])
+            self.assertEqual(rec.get("n_partial", 0), int(partial))
+            self.assertNotIn("unavailable", str(rec.get("partial_jobs")))
+
+    def test_a_failed_run_keeps_its_job_even_when_the_job_is_a_whole_class(self):
+        self.assertEqual(self.go("test_red").returncode, 1)
+        self.assertEqual(self.rec()["failed_jobs"], ["test_red.Red"])
+
     def test_last_prints_a_red_run_s_class_test_and_assertion_and_runs_nothing(self):
         r = self.go("test_red")
         self.assertEqual(r.returncode, 1, r.stderr)
@@ -172,6 +189,54 @@ class Selection(Fixture):
         self.assertEqual(self.go("test_ok").returncode, 0)
         self.assertNotIn("whole-suite", self.go("--last").stdout)
 
+    def test_a_k_selection_says_how_many_of_the_tests_it_picked(self):  # T-4342
+        self.assertEqual(self.go("-k", "test_a").returncode, 0)
+        rec = self.rec()
+        self.assertEqual((rec["selected"], rec["of_tests"]), (1, 3))  # test_ok.Ok.test_a of the three discovered
+        self.assertIn("1 of 3 tests selected", self.go("--last").stdout)
+        self.assertEqual(self.go().returncode, 1)  # the whole suite is red: no selection count to show
+        self.assertNotIn("selected", self.rec())
+
+    def test_a_builder_k_run_reuses_its_trees_green_record_of_the_same_selection(self):  # T-6569
+        first = self.go("-k", "test_a", SAMPO_RUN_ORIGIN="builder")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        again = self.go("-k", "test_a", SAMPO_RUN_ORIGIN="builder")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("reused: green at", again.stderr)
+        self.assertRegex(again.stderr, r"\n\nOK\n")  # the evidence reader takes it as a green run (T-6569)
+        self.write("test_ok.py", OK.replace("Ok", "Fine"))  # the tree changed: its green says nothing now
+        changed = self.go("-k", "test_a", SAMPO_RUN_ORIGIN="builder")
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertNotIn("reused", changed.stderr)
+
+    def test_a_builder_selection_that_changed_the_tree_cannot_answer_after_restore(self):
+        original = RED.format(count=self.count)
+        self.write("test_ok.py", OK.replace("        pass", (
+            f"        with open({os.path.join(self.tests, 'test_red.py')!r}, 'a') as f:\n"
+            "            f.write('# changed during the check\\n')")))
+        first = self.go("-k", "test_a", SAMPO_RUN_ORIGIN="builder")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        with open(os.path.join(self.tests, "test_red.py")) as f:
+            self.assertEqual(f.read(), original + "# changed during the check\n")
+        self.write("test_red.py", original)
+        again = self.go("-k", "test_a", SAMPO_RUN_ORIGIN="builder")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("reused: green at", again.stderr)
+        record = self.rec()
+        self.assertTrue(record["tree"] and record["tree_end"])
+        self.assertNotEqual(record["tree"], record["tree_end"])
+        self.assertNotIn("selection_key", record)
+        with open(os.path.join(self.tests, "test_red.py")) as f:
+            self.assertEqual(f.read(), original + "# changed during the check\n")
+
+    def test_builder_selections_require_matching_start_and_end_records(self):
+        for end in (None, "", "a different tree", "tree"):
+            record = {"selection_key": "key", "tree": "tree", "ok": True, "ran": 1, "t": 1}
+            if end is not None:
+                record["tree_end"] = end
+            with self.subTest(end=end), mock.patch.object(run, "last_record", return_value=record):
+                self.assertEqual(bool(run.green_selection("repo", "key", "tree")), end == "tree")
+
     def test_a_k_selection_and_a_skip_list_are_selections_too(self):
         self.go("-k", "test_a")
         self.assertIn("selection: -k test_a", self.go("--last").stdout)
@@ -217,7 +282,7 @@ class Scope(Fixture):
         self.assertIn("test_red.Red.test_bad", any_tree.stdout)
 
     def test_a_run_that_never_read_the_tree_stores_the_path_and_no_content_id(self):  # finding 3c
-        self.go("-k", "test_a")  # -k: no cache, so no tree read
+        self.go("-k", "test_a", FOREMAN_NO_TEST_CACHE="1")  # -k with no cache: no tree read (T-6569 reads one for a builder's)
         rec = self.rec()
         self.assertFalse(rec["tree"])
         self.assertEqual(os.path.realpath(rec["worktree"]), self.repo)
@@ -259,6 +324,15 @@ class Scope(Fixture):
 
 class RunId(Fixture):
     CMD = "python3 plugin/tests/run.py test_red"
+
+    def test_record_fixtures_stay_local_even_on_a_workers_first_host(self):
+        from sampo import workers
+        with mock.patch.object(workers, "registry", return_value={"first": True, "workers": {}}) as registry:
+            self.assertTrue(workers.first_on({}))
+            registry.reset_mock()
+            self.assertFalse(workers.first_on(self.env))
+            self.assertIsNone(workers.open_pool(self.tests, env=self.env))
+            registry.assert_not_called()
 
     def test_a_record_carries_the_run_id_of_its_gate(self):  # finding 1
         self.go("test_red", SAMPO_TEST_RUN_ID="gate-a")
@@ -339,18 +413,50 @@ class Robust(Fixture):
             for k in NESTED:
                 if k not in env:
                     os.environ.pop(k, None)
-            for k, v in {"HERE": self.tests, **patches}.items():
+            # The helper resolves its library relative to this temporary
+            # checkout. Do not reuse it once the checkout has been removed.
+            st.enter_context(mock.patch.object(sys, "path", list(sys.path)))
+            for k, v in {"HERE": self.tests, "_SAMPO": [], **patches}.items():
                 st.enter_context(mock.patch.object(run, k, v))
             st.enter_context(mock.patch.object(run, "skipped", return_value=set()))
             st.enter_context(mock.patch.object(run, "run_one", side_effect=fake))
+            st.enter_context(mock.patch.object(run, "watch_parent"))
             st.enter_context(mock.patch.object(sys, "argv", ["run.py", "-j", "1", *argv]))
             st.enter_context(contextlib.redirect_stdout(io.StringIO()))
             st.enter_context(contextlib.redirect_stderr(err))
             code = run.main()
         return code, err.getvalue()
 
+    def test_a_cut_confirmation_is_neither_a_busy_host_nor_proof(self):
+        from sampo import cli
+        killed = "run.py: test_cut.Ok still running at the run's deadline (560s in): killed (T-1809)\n"
+        for stop in (run.NOT_STARTED, run.ADMISSION_STOP, killed, run.DEFERRED):
+            calls = []
+
+            def interrupted(cid, k, *args, **kwargs):
+                calls.append(cid)
+                if len(calls) == 1:
+                    return cid, 1, "AssertionError: once\n", 1, 0.1
+                self.assertIsNone(args[3], "a confirmation must run independently of another run")
+                return cid, int(stop != run.DEFERRED), stop, 0, 0.0
+
+            with self.subTest(stop=stop), mock.patch.dict(os.environ, {"FM_RUN_STOP_ON_RED": "1"}):
+                code, err = self.main({"test_cut": OK}, interrupted, ["test_cut", "--deadline", "560"])
+                self.assertEqual(calls, ["test_cut.Ok"] * 2)
+                self.assertEqual(code, 125, err)
+                self.assertIn("INCOMPLETE (unconfirmed failure)", err)
+                self.assertNotIn("run.py: stopped at its deadline", err)
+                self.assertNotIn("  failed class:", err)
+                self.assertIn("  not run class: test_cut.Ok", err)
+                rec = self.rec()
+                self.assertFalse(rec["ok"])
+                self.assertEqual(rec["unconfirmed"], {"test_cut.Ok": 1})
+                self.assertEqual((rec["n_failed"], rec["n_not_run"]), (0, 1))
+                self.assertTrue(c.incomplete_check("python3 plugin/tests/run.py", code, err, control=True))
+                self.assertIn("no hunk proved", cli._unchanged_red(code, err, 560))
+
     def test_a_record_that_cannot_be_written_never_changes_the_run_s_result(self):  # finding 4
-        ok = lambda cid, k, *rest: (cid,0, "", 1, 0.1)  # noqa: E731
+        ok = lambda cid, k, *rest, **kw: (cid,0, "", 1, 0.1)  # noqa: E731
         with mock.patch.object(run, "record_run", side_effect=RuntimeError("boom")):
             code, err = self.main({"test_boom": OK.replace("Ok", "Boom")}, ok, ["test_boom"])
         self.assertEqual(code, 0, err)
@@ -359,15 +465,39 @@ class Robust(Fixture):
         self.assertEqual(len(said), 1, err)
 
     def test_a_record_block_that_raises_before_writing_is_guarded_too(self):  # finding 4
-        ok = lambda cid, k, *rest: (cid,1, "FAIL: test_a (x.Y)\n" + "-" * 70 + "\nAssertionError: no\n", 1, 0.1)  # noqa: E731
+        ok = lambda cid, k, *rest, **kw: (cid,1, "FAIL: test_a (x.Y)\n" + "-" * 70 + "\nAssertionError: no\n", 1, 0.1)  # noqa: E731
         with mock.patch.object(run, "fail_entries", side_effect=ValueError("bad entries")):
             code, err = self.main({"test_boom": OK.replace("Ok", "Boom")}, ok, ["test_boom"])
         self.assertEqual(code, 1, err)
         self.assertIn("FAILED (1 classes: test_boom.Boom)", err)
         self.assertEqual(len([x for x in err.splitlines() if "record" in x and "bad entries" in x]), 1, err)
 
+    def test_short_admission_stop_survives_tail_and_never_prompts_a_larger_suite_deadline(self):
+        from sampo import cli
+        def cut(cid, k, *args, **kwargs):
+            return cid, 1, run.ADMISSION_STOP, 0, 0.0
+        code, err = self.main({"test_many": MANY}, cut, ["test_many", "--deadline", "560"])
+        self.assertEqual(code, 124, err)
+        self.assertIn("INCOMPLETE (worker or local admission deadline", err)
+        self.assertIn("not run (worker or local admission deadline): 60", err)
+        self.assertTrue(err.rstrip().endswith("run.py: stopped at its deadline"))
+        rec = self.rec()
+        self.assertEqual((rec["n_not_run"], rec["n_admission_stop"], rec["n_failed"]), (60, 60, 0))
+        # T-14607: cost and capacity readers consume the separate CPU log, not the last-run record.
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}):
+            row, = run.read_cpu_log(os.path.join(self.repo, ".git"))
+        self.assertEqual(row.get("run_id"), rec.get("run_id"))
+        self.assertEqual((row.get("n_not_run"), row.get("n_admission_stop"), row.get("n_failed")), (60, 60, 0))
+        self.assertIn("admission", self.go("--last").stdout)
+        line = cli.deadline_line(600, 560, rec, hold=True, evidence="T-1")
+        self.assertIn("admission", line)
+        self.assertIn("--hold --evidence T-1", line)
+        self.assertNotIn("--timeout 1200", line)
+        self.assertIn("--timeout 1200", cli.deadline_line(600, 560, dict(rec, n_admission_stop=59)))
+        self.assertIn("ended from outside", cli.deadline_line(600, 560, rec, code=143))
+
     def test_not_run_keeps_its_true_count_beside_the_capped_list(self):  # finding 7
-        cut = lambda cid, k, *rest: (cid,1, run.NOT_STARTED, 0, 0.0)  # noqa: E731
+        cut = lambda cid, k, *rest, **kw: (cid,1, run.NOT_STARTED, 0, 0.0)  # noqa: E731
         code, err = self.main({"test_many": MANY}, cut, ["test_many"])
         self.assertEqual(code, 124, err)
         rec = self.rec()
@@ -381,8 +511,54 @@ class Robust(Fixture):
         self.assertEqual(self.go("--last").returncode, 3)
 
 
+CUT = ("import time\nimport unittest\n\n\nclass Fast(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\n"
+       "class Quick(unittest.TestCase):\n    def test_b(self):\n        pass\n\n\n"
+       "class Slow(unittest.TestCase):\n    def test_c(self):\n        time.sleep(60)\n")
+
+
+class DeadlineRecord(Fixture):  # T-4497: run.py's class counts reach the cli's deadline line, end to end (no fake run_one)
+    def test_a_deadline_cut_run_writes_its_class_counts_and_the_line_reads_them(self):
+        self.write("test_cut.py", CUT)
+        got = self.go("test_cut", "--deadline", "4", "-j", "2")
+        self.assertIn("stopped at its deadline", got.stderr, got.stderr)
+        rec = self.rec()
+        self.assertEqual((rec["classes"], rec["classes_not_run"]), (3, 1), rec)
+        self.assertEqual(rec["n_not_run"], rec["classes_not_run"])
+        self.assertEqual(rec["not_run"], ["test_cut.Slow"], rec["not_run"])
+        from sampo import cli
+        self.assertEqual(cli.progress_of(rec), {"classes": 3, "not_run": 1})
+        line = cli.deadline_line(4, 4, rec)
+        self.assertIn("2 of 3 classes ran", line)
+        self.assertEqual(line.count("test_cut.Slow"), 1, "T-7692: a killed class is not also a slowest finished one: " + line)
+        self.assertTrue(rec["slow"], "the classes that finished are still named")
+
+    def test_a_job_killed_at_its_own_limit_is_counted_with_the_time_it_burned(self):  # T-14985
+        self.write("test_cut.py", CUT)
+        got = self.go("test_cut", "--timeout", "2", "-j", "2")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertRegex(got.stderr, r"(?m)^run\.py: [12] killed at their own time limit after 0\.\d min of test slots: test_cut\.Slow$")
+        rec = self.rec()  # a loaded host runs a killed class once more (T-3936): that kill cost its time too
+        self.assertEqual(rec["timed_out"]["jobs"], ["test_cut.Slow"] * rec["timed_out"]["n"])
+        self.assertGreaterEqual(rec["timed_out"]["s"], 2)
+        self.assertIn("killed at their own time limit", self.go("--last").stdout)
+        got = self.go("test_cut", "--deadline", "4", "-j", "2")
+        self.assertNotIn("time limit", got.stderr, "the run's deadline is not the class's limit")
+        self.assertNotIn("timed_out", self.rec())
+
+
 class Entries(unittest.TestCase):
     ERR = "FAIL: test_bad (test_x.Big.test_bad)\n" + "-" * 70 + "\nTraceback (most recent call last):\nAssertionError: x\n"
+
+    def test_deadline_separates_incomplete_classes_from_split_jobs(self):
+        rec = dict(ok=False, classes=5821, classes_not_run=4399, n_not_run=6079, not_run=["test_example.C.test_a"])
+        line, = run.record_lines(rec)
+        self.assertIn("4399 classes not run", line)
+        self.assertIn("6079 jobs", line)
+        self.assertNotIn("6079 classes", line)
+        admission, = run.record_lines(dict(rec, n_admission_stop=6079))
+        self.assertIn("admission deadline, 6079 jobs not run", admission)
+        del rec["classes_not_run"]
+        self.assertIn("6079 jobs not run", run.record_lines(rec)[0])
 
     def test_a_split_class_names_its_class_once(self):  # finding 6
         results = [("test_x.Big.test_bad", 1, self.ERR, 1, 0.1)]
@@ -391,6 +567,60 @@ class Entries(unittest.TestCase):
         line = run.record_lines({"ok": False, "t": 1, "failed": entries})[0]
         self.assertTrue(line.endswith("test_x.Big.test_bad: AssertionError: x"), line)
         self.assertNotIn("test_bad.test_bad", line)
+
+    def test_same_assertion_in_distinct_subtests_keeps_distinct_private_context(self):
+        def fail(value):
+            err = self.ERR.replace(".test_bad)\n", f".test_bad) (example='{value}')\n")
+            return run.failures("test_x.Big", err)[0]
+        a, b = fail("private-left"), fail("private-right")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, fail("private-left"))
+        self.assertNotIn("private-left", str(a))
+        self.assertEqual(a["first"], b["first"])
+        self.assertEqual(a["test"], "test_bad")
+        self.assertNotIn("subtest", run.failures("test_x.Big", self.ERR)[0])
+
+    def test_capped_failure_details_are_for_display_only(self):
+        full = run.failures("test_x.Big", self.ERR)
+        self.assertFalse(full[0].get("incomplete"))
+        many = ("=" * 70 + "\n").join([self.ERR] * (run.PER_CLASS + 1))
+        partial = run.failures("test_x.Big", many)
+        self.assertEqual(len(partial), run.PER_CLASS)
+        self.assertTrue(partial[0].get("incomplete"))
+        long_line = run.failures("test_x.Big", self.ERR.replace("Error: x", "Error: " + "z" * 400))
+        self.assertEqual(len(long_line[0]["first"]), 300)
+        self.assertFalse(long_line[0].get("incomplete"))
+        self.assertRegex(long_line[0]["assertion_sha256"], "^[0-9a-f]{64}$")
+        with mock.patch.object(run, "sampo_helper", return_value=None):
+            missing = run.failures("test_x.Big", self.ERR.replace("Error: x", "Error: " + "z" * 400))
+        self.assertTrue(missing[0].get("incomplete"))
+        self.assertTrue(run.record_failures(full * (run.FAILS_MAX + 1))["failed_truncated"])
+        self.assertEqual(len(run.record_failures(full * (run.FAILS_MAX + 1))["failed"]), run.FAILS_MAX)
+        self.assertFalse(run.record_failures(full)["failed_truncated"])
+
+    def test_partial_job_index_preserves_method_granularity_and_excludes_red_jobs(self):
+        row = ("test_x.Suite.test_one", 0, "OK (skipped=2, expected failures=1)\n", 4, .2)
+        jobs = []
+        note = run.partial_note([row, ("test_y.Other", 0, "OK (expected failures=1)", 1, .1),
+                                 ("test_z.Red", 1, "OK (skipped=1)", 1, .1),
+                                 ("test_z.Ok", 0, "OK", 1, .1)], jobs)
+        self.assertEqual(note, "; skipped=2; expected failures=2")
+        self.assertEqual(jobs, [row[0], "test_y.Other"])
+        self.assertEqual(run.record_partials(jobs), {"partial_jobs": jobs, "n_partial": 2})
+        for invalid in ([], ["test_x.X", "test_x.X"], ["test_x.X", "bad"], ["test_x." + "x" * 251],
+                        [f"test_x.X.test_{i}" for i in range(1025)]):
+            self.assertNotIn("partial_jobs", run.record_partials(invalid))
+
+    def test_job_names_outlive_the_detail_cap_without_adding_more_tracebacks(self):
+        names = [f"test_x.Big.test_{i}" for i in range(75)]
+        entries = [dict(run.failures("test_x.Big", self.ERR)[0], test=n.split(".")[-1]) for n in names]
+        rows = run.record_failures(entries, names)
+        self.assertEqual(len(rows["failed"]), run.FAILS_MAX)
+        self.assertTrue(rows["failed_truncated"])
+        self.assertEqual(rows["failed_jobs"], names)
+        self.assertIn("75 failed job IDs", run.record_lines({**rows, "t": 1})[-1])
+        for bad in (names + ["bad name"], names * 100, ["test_m.X." + "y" * 400]):
+            self.assertFalse(run.record_failures(entries, bad).get("failed_jobs"))
 
     def test_a_cpu_red_class_is_an_entry_without_a_test(self):
         (e,) = run.fail_entries([], lambda j: j, [("test_y.Slow", 31.0, 10.0, "6x its usual")])
@@ -439,6 +669,49 @@ class Records(Fixture):
     def folder(self):
         return run.runs_dir(os.path.join(self.repo, ".git"))
 
+    def test_run_record_is_synced_before_publish_and_directory_before_prune(self):
+        import stat
+
+        events = []
+        sync, replace = os.fsync, os.replace
+
+        def flush(fd):
+            info = os.fstat(fd)
+            if stat.S_ISDIR(info.st_mode):
+                events.append("directory")
+            else:
+                self.assertGreater(info.st_size, 0)
+                events.append("file")
+            sync(fd)
+
+        def publish(src, dst):
+            events.append("replace")
+            replace(src, dst)
+
+        common = os.path.join(self.repo, ".git")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}), \
+                mock.patch.object(run.os, "fsync", flush), mock.patch.object(run.os, "replace", publish), \
+                mock.patch.object(run, "prune_runs", side_effect=lambda _: events.append("prune")):
+            os.makedirs(self.folder(), exist_ok=True)
+            run.record_run(common, {"tree": "ok", "t": 1, "origin": "verify"}, costs={"test_x.C": 1})
+            self.assertEqual(run.last_record(common, tree="ok")["t"], 1)
+        expected = ["file", "replace"]
+        if hasattr(os, "O_DIRECTORY"):
+            expected.append("directory")
+        self.assertEqual(events, expected + ["replace", "prune"])  # optional class costs stay cheap
+
+    def test_failed_sync_leaves_the_last_valid_record_and_does_not_prune(self):
+        common = os.path.join(self.repo, ".git")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}):
+            run.record_run(common, {"tree": "ok", "t": 1})
+            before = os.listdir(self.folder())
+            with mock.patch.object(run.os, "fsync", side_effect=OSError("disk error")), \
+                    mock.patch.object(run, "prune_runs") as prune, self.assertRaisesRegex(OSError, "disk error"):
+                run.record_run(common, {"tree": "ok", "t": 2})
+            prune.assert_not_called()
+            self.assertEqual(os.listdir(self.folder()), before)
+            self.assertEqual(run.last_record(common, tree="ok")["t"], 1)
+
     def test_cap_keeps_the_newest_200_records(self):
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}):
             common = os.path.join(self.repo, ".git")
@@ -447,7 +720,8 @@ class Records(Fixture):
             names = sorted(os.listdir(self.folder()))
             self.assertEqual(len(names), 200)
             self.assertEqual(run.last_record(common, tree="t")["n"], 200)
-            self.assertEqual(json.load(open(os.path.join(self.folder(), names[0])))["n"], 1, "the oldest went")
+            with open(os.path.join(self.folder(), names[0]), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["n"], 1, "the oldest went")
 
     def test_the_newest_whole_suite_record_of_each_worktree_outlives_the_cap(self):  # finding 12
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.cache}):
@@ -586,7 +860,7 @@ class KnownRed(Fixture):
 
     def start(self, **env):
         with open(self.times, "w") as f:
-            json.dump(KR_TIMES, f)  # the order today: Big, Slow, Late
+            json.dump(KR_TIMES, f)  # the order by recorded time: Big, Slow, Late
         with contextlib.suppress(OSError):
             os.unlink(self.order)
         return subprocess.Popen([sys.executable, os.path.join(self.tests, "run.py"), "-j", "1", *KR_NAMES], text=True,
@@ -604,7 +878,7 @@ class KnownRed(Fixture):
     def test_known_red_first_names_the_verdict_before_the_rest_runs(self):
         code, err = self.run_all()  # today: the class red last, the verdict after everything else ran
         self.assertEqual(code, 1, err)
-        self.assertEqual(self.started(), ["Big", "Slow", "Late"])
+        self.assertEqual(self.started(), ["Big", "Slow", "Late"])  # no record yet: longest recorded time first
         self.assertNotIn("known red", err)
         open(self.arm, "w").close()  # Slow now waits for the verdict, and says whether it came in time
         p = self.start()
@@ -633,7 +907,7 @@ class KnownRed(Fixture):
         code, err = self.run_all()
         self.assertEqual(sorted(self.started()), ["Big", "Late", "Slow"], err)
         self.assertEqual(code, 1)
-        code, err = self.run_all(SAMPO_KNOWN_RED_MIN="0")  # the switch: today's order again, no line
+        code, err = self.run_all(SAMPO_KNOWN_RED_MIN="0")  # the switch: no known-red line, the recorded-time order
         self.assertEqual(self.started(), ["Big", "Slow", "Late"], err)
         self.assertNotIn("known red", err)
 
@@ -686,11 +960,37 @@ class KnownRed(Fixture):
         self.run_all()
         code, got, err = self.known(*asked)
         self.assertEqual((code, sorted(got)), (0, ["test_zlate.Late"]), err)
+        r = subprocess.run([sys.executable, os.path.join(self.tests, "run.py"), "--known-red-tests", "--known-red", "test_zlate.Late",
+                            "--known-red", "test_a_big.Big"], capture_output=True, text=True, cwd=self.repo, env=self.env, timeout=120)
+        tests = json.loads(r.stdout)
+        self.assertEqual(list(tests), ["test_zlate.Late"], r.stderr)
+        self.assertTrue(tests["test_zlate.Late"] and all(t.startswith("test_zlate.Late.test_") for t in tests["test_zlate.Late"]), tests)
         self.assertGreaterEqual(got["test_zlate.Late"], 0)
         self.assertEqual(self.known(*asked, SAMPO_KNOWN_RED_MIN="0")[:2], (0, {}), "the switch turns it off")
         self.write("data.txt", "two\n")  # an input of the class changed: its record says nothing of the new inputs
         git(self.repo, "commit", "-qam", "data changed")
         self.assertEqual(self.known(*asked)[:2], (0, {}))
+
+    def test_a_trunk_failure_is_compared_with_its_live_identity_without_losing_the_assertion(self):
+        from sampo import train
+        k = "test_zlate.Late"
+        self.run_all()
+        record = self.rec()
+        ids = []
+        train._shape_failures(record, [k], ids, None, self.repo)
+        self.assertEqual(len(ids), 1)
+        self.assertIn("#method", ids[0])
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            got = train._known_red_tests(self.repo, [k])
+            plain = train._known_red_tests(self.repo, [k], identities=False)
+        self.assertEqual(plain, {k: [k + ".test_late"]})
+        self.assertEqual(got, {k: ids})
+        self.assertTrue(train._base_covers(k, got[k], ids))
+        other = dict(record["failed"][0], first="AssertionError: new", text="AssertionError: new")
+        changed = []
+        train._shape_failures({"failed": [other]}, [k], changed, None, self.repo)
+        self.assertFalse(train._base_covers(k, got[k], changed))
+        self.assertNotIn("late and red", str(got))
 
     def test_the_known_red_reader_forgets_a_class_that_went_green_on_the_same_inputs(self):
         self.run_all()

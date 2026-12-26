@@ -63,5 +63,6 @@ counterexample.
 ## Findings
 
 - A crash between the land mark and the fast-forward leaves a landed-marked lane off trunk. The model's `Undo` is the
-  behaviour a fix should have. The code does not do that: `recover` removes a lane whose stamp is `merged`, without
-  the ancestry check that `landed()` makes. Tracked as a FIX task.
+  behaviour a fix should have. Fixed in T-8355: `recover_apply` checks `landed()` before it removes a lane stamped
+  `merged`; when the commits are not on trunk it undoes the stamp (a `lane_merge` undone event) and leaves the lane
+  for review, so it is no longer removed.

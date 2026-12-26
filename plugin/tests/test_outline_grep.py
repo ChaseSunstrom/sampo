@@ -145,6 +145,47 @@ class OutlineBrace(ForemanTestCase):
         self.assertEqual(got["def a"], (1, 3))
         self.assertEqual(got["def b"], (4, 6))
 
+    def outline_of(self, name, text):  # T-8157: a brace shape written to a file of its own (suffix and all)
+        from sampo import map as smap
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return {n: (a, b) for a, b, _d, n in smap.outline(path)[0]}
+
+    def test_brace_suffixes_cjs_and_mts_end_at_their_brace(self):  # T-8157: .cjs, .mts, .cts are brace languages too
+        self.assertEqual(self.outline_of("a.cjs", "function a() {\n  return 1;\n}\n")["function a"], (1, 3))
+        self.assertEqual(self.outline_of("a.mts", "function a() {\n  return 1;\n}\n")["function a"], (1, 3))
+        self.assertEqual(self.outline_of("a.cts", "function a() {\n  return 1;\n}\n")["function a"], (1, 3))
+
+    def test_brace_return_type_literal_is_read_past(self):  # T-8157: `): {` opens the type, the body's { is on line 4
+        got = self.outline_of("ret.mts", "export function f(x: number): {\n  a: number;\n  b: string;\n} {\n"
+                                         "  return { a: x, b: \"\" };\n}\nfunction g() {\n  return 2;\n}\n")
+        self.assertEqual(got["function f"], (1, 6))
+        self.assertEqual(got["function g"], (7, 9))
+
+    def test_brace_regex_literal_brackets_are_not_code(self):  # T-8157: /\(/g has one unbalanced paren
+        got = self.outline_of("re.js", "function g(s) {\n  return s.replace(/\\(/g, '');\n}\n"
+                                       "function h() {\n  return 1;\n}\n")
+        self.assertEqual(got["function g"], (1, 3))
+        self.assertEqual(got["function h"], (4, 6))
+
+    def test_brace_a_block_comment_or_template_across_lines_hides_its_braces(self):  # T-14983: state carries over lines
+        got = self.outline_of("multi.js", "function a() {\n  /* note\n   } */\n  return 1;\n}\n"
+                                          "function b() {\n  const t = `\n}\n`;\n  return 2;\n}\n")
+        self.assertEqual(got["function a"], (1, 5))  # the } inside the comment is no brace
+        self.assertEqual(got["function b"], (6, 11))  # nor the } inside the template literal
+
+    def test_brace_rust_where_clause_is_read_to_the_body(self):  # T-8157: two bounds, the body's { on line 5
+        got = self.outline_of("w.rs", "fn w(a: i32, b: i32) -> i32\nwhere\n    i32: Clone,\n    i32: Copy,\n{\n"
+                                     "    a.clone()\n}\nfn next() {\n    1\n}\n")
+        self.assertEqual(got["fn w"], (1, 7))
+        self.assertEqual(got["fn next"], (8, 10))
+
+    def test_brace_rust_bodiless_where_is_not_given_the_next_body(self):  # T-8157: a declaration's ';' still ends it
+        got = self.outline_of("d.rs", "fn decl(x: i32)\nwhere\n    i32: Clone;\nfn next() {\n    1\n}\n")
+        self.assertLess(got["fn decl"][1], 4)
+        self.assertEqual(got["fn next"], (4, 6))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,8 @@
 """T-4222 (big tiers part C1, T-4219): a big task has its own integration branch (big/<ID>, cut once from the build head,
 never pushed), its children's lanes are cut from it, and `sampo big run` hands out every ready child at once as a wave,
 capped by the free lane slots and the load gate, none twice. A task with no big parent gets the lane it gets today."""
+# map-links: plugin/lib/sampo/big.py plugin/lib/sampo/core.py plugin/lib/sampo/cli.py
+# map-links: plugin/lib/sampo/bigview.py plugin/lib/sampo/bus.py plugin/lib/sampo/lanes.py
 import argparse
 import contextlib
 import io
@@ -176,7 +178,7 @@ class Wave(Base):
         self.assertEqual([x["id"] for x in out["wave"]], [kids["c1"], kids["c2"]])
         self.assertEqual(out["branch"], f"big/{tid}")
         for x in out["wave"]:
-            self.assertIn('subagent_type: "sampo:fm-builder"', x["launch"])
+            self.assertIn('subagent_type: "sampo:builder"', x["launch"])
             self.assertIn('isolation: "worktree"', x["launch"])
             self.assertIn(self.tip(tid), self.brief_text(x["id"]))
             self.assertTrue(self.meta(x["id"]).get("builder"), "marked launched")
@@ -315,6 +317,23 @@ class Order(Base):
         last = self.run_json(tid)
         self.assertEqual([x["id"] for x in last["wave"]], [kids["c3"]])
         self.assertIn(self.tip(tid), self.brief_text(kids["c3"]), "the third lane starts from the branch with both landed")
+
+    def test_order_a_landed_child_is_not_briefed_when_git_cannot_read_the_branch(self):  # GR-1 (T-13937)
+        tid, kids = self.big()
+        self.run_json(tid)
+        self.land(tid, kids["c1"])
+        p, b = c.find_project(self.repo), c.find_brief(c.find_project(self.repo), kids["c1"])
+        real, seen = lanes._git, []
+
+        def fails(root, *args, **kw):  # a timeout of the ref's read says nothing about the branch
+            if args[:1] == ("rev-parse",) and args[-1] == f"refs/heads/big/{tid}":
+                seen.append(args)
+                return subprocess.CompletedProcess(args, 124, "", "timed out")
+            return real(root, *args, **kw)
+        args = argparse.Namespace(id=b.id, json=True, action="brief")
+        with unittest.mock.patch.object(lanes, "_git", fails), self.assertRaisesRegex(c.PolicyError, "can't say whether branch big/"):
+            lanes.builder_brief(p, b, args)
+        self.assertTrue(seen)
 
     def test_order_brief_ready_briefs_a_big_child_that_has_depends_on(self):  # T-5725 review round 2
         tid, kids = self.big()

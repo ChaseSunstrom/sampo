@@ -28,9 +28,6 @@
   Why: Several asks are performance work: the CPU panel peak of 438 cores, half a core of motion cost per session, eager regex compiles at import, and Board cold load of 10.8 s. Cards like `import-time`, `cpu-delta-sampler-check`, `hot-endpoint-timing` and `profile-top-n` would give every session facts instead of re-measuring by hand.
   Done when: `import-time` lists the top 10 import-cost modules and flags module-level `re.compile`, run on `hooks.py`.
 
-- **Ship security-sink cards (Semgrep-style rules)** — FEATURE — value 4 — effort M — risk low — category: security
-  Why: Reviews keep finding the same class: `outside.py:46` files unescaped model output as a source URL, and T-5379's guard has an over-broad match. Rule cards for untrusted-text sinks, over-broad argv matching and state-variable lists would catch these at edit time.
-  Done when: the `outside.py:46` pattern is flagged by a card and the fix passes it.
 
 - **Distil review-finding fixer cards from fix-round data** — FEATURE — value 4 — effort M — risk low — category: reviews
   Why: The user asked for fewer review fix rounds. Audit records hold the finding classes, and each frequent class (unescaped output, ok ignoring `joined`, import-time compile) becomes a card that detects and fixes it before the reviewer sees it. This differs from gate-fixers, which cover red trunk only.

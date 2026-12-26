@@ -49,6 +49,36 @@ const snap = (page, opts = {}) => page.screenshot(opts).catch(async e => {  // h
   return page.screenshot(opts);
 });
 const BOX_CAP = 200;  // per list: a feed of ten thousand rows is not a ten-thousand-box JSON
+const boxStat = { views: 0, ms: 0 };  // T-10064: what the boxes cost, one note at the end of the crawl
+// One view's boxes file: a stale one goes first; a profile with boxes: false skips the extraction (no file, no cost);
+// otherwise the extraction is timed and written when it came back. Null when none was taken.
+async function viewBoxes(page, p, stem) {
+  fs.rmSync(stem + ".boxes.json", { force: true });
+  if (p.boxes === false) return null;
+  const t0 = Date.now();
+  const boxes = await extractBoxes(page);
+  boxStat.views++; boxStat.ms += Date.now() - t0;
+  if (boxes) fs.writeFileSync(stem + ".boxes.json", JSON.stringify(boxes));
+  return boxes;
+}
+const BELOW_SCREENS = 3;  // T-10052: how many more screens of a tall page its second picture shows
+// T-10052: a view's screenshot is its first screen, while its boxes reach down the whole page. The rest of a page taller
+// than the screen goes in STEM-below.png, up to BELOW_SCREENS more. Returns how many boxes lie past both pictures (a taller
+// page still, or a pane that scrolls inside the page), so the note says what no picture shows.
+async function viewBelow(page, boxes, stem) {
+  const file = stem + "-below.png";
+  fs.rmSync(file, { force: true });  // an earlier run's never sits beside this view
+  let end = 0;
+  try {
+    const [w, h, tall] = await page.evaluate(() => [window.innerWidth, window.innerHeight, document.documentElement.scrollHeight]);
+    end = Math.min(tall, h * (1 + BELOW_SCREENS));
+    if (end > h + 1) await snap(page, { path: file, fullPage: true, clip: { x: 0, y: h, width: w, height: end - h } });
+    end = Math.max(end, h);
+  } catch (e) {
+    return 0;  // the page went away: the view keeps its first screen
+  }
+  return boxes ? [...boxes.dom, ...boxes.svg].filter(b => !b.fixed && b.y >= end).length : 0;
+}
 // T-8116: the visible boxes beside a screenshot, in CSS px and document space (scroll added back, so a page scrolled
 // down still reads from its top; a fixed box stays viewport-relative and says fixed), transform-aware through
 // getBoundingClientRect; SVG shapes also keep getBBox's local box. dpr says what a device pixel is. Null when the page
@@ -180,7 +210,9 @@ function seeAs(values) {  // in the page, before its scripts: the filter on <htm
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", put); else put();
 }
-const cvd = name => ({ setup: (ctx, page) => page.addInitScript(seeAs, matrix(CVD[name])) });
+// T-10064: the boxes cost 87 ms a view (a 400-row page at load 46, 2026-12-22: 1.2% of the crawl), so they stay on by
+// default. These profiles only recolour the page: their boxes would be the default run's again, so none are taken.
+const cvd = name => ({ boxes: false, setup: (ctx, page) => page.addInitScript(seeAs, matrix(CVD[name])) });
 function freeze() {  // in the page: CSS animations and transitions held still
   const put = () => {
     const s = document.createElement("style");
@@ -301,6 +333,26 @@ const PROFILES = {
 for (const [name, p] of Object.entries(PROFILES)) p.name = name;
 let stopFrames = false;
 
+// T-11582: a proof runs this crawl with FOREMAN_PROOF_ORIGIN, the project's own origin. Its pages may then load from that
+// origin alone: the route answers each request, and the resolver rule holds what a route never sees (a redirect, a
+// WebSocket) to the same host and port: the first rule that matches wins. Unset: nothing changes.
+const PROOF = process.env.FOREMAN_PROOF_ORIGIN || "";
+const originOf = u => { try { return new URL(u).origin; } catch { return ""; } };
+function proofLaunch(origin = PROOF) {
+  if (!origin) return {};
+  const own = originOf(origin) && new URL(origin), at = own && `${own.hostname}:${own.port || (own.protocol === "https:" ? 443 : 80)}`;
+  return { args: [`--host-resolver-rules=${at ? `MAP ${at} ${at}, ` : ""}MAP * ~NOTFOUND`] };
+}
+async function proofGuard(ctx, origin = PROOF) {  // called last: Playwright asks the newest route first, and this one falls back
+  if (!origin) return;
+  const own = originOf(origin);
+  await ctx.route("**/*", route => {
+    const url = route.request().url();
+    if ((own && originOf(url) === own) || /^(data|blob|about):/i.test(url)) return route.fallback();
+    return route.abort("blockedbyclient");
+  });
+}
+
 async function frames(browser) {  // the start page at each width × theme, then once under reduced motion
   const dir = path.join(run.out, "frames"), view = slug(new URL(run.url).pathname), junk = new Set();
   fs.mkdirSync(dir, { recursive: true });
@@ -310,6 +362,7 @@ async function frames(browser) {  // the start page at each width × theme, then
     const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, reducedMotion, ignoreHTTPSErrors: true });
     try {
       const page = await ctx.newPage();
+      await proofGuard(ctx);
       await page.goto(run.url, { waitUntil: "load", timeout: 30000 });
       await page.evaluate(() => document.fonts.ready.then(() => 0));
       const [wide = 0, tall = 0, text = ""] = await page.evaluate(() => [document.documentElement.scrollWidth,
@@ -362,11 +415,26 @@ async function main() {
   // T-0420: a frozen page leaves Playwright calls that never return; whatever happens, print what was found
   setTimeout(() => { notes.push(`stopped at the time limit after ${views.length} views`); finish(); }, DEADLINE + 15000 - Date.now());
   process.on("SIGTERM", () => process.exit(143));  // fm smoke's own limit: exiting runs Playwright's browser kill
+  // Use the same explicit browser as shot. Leave version selection to Playwright unless one was requested.
+  const chrome = process.env.FOREMAN_CHROME;
+  if (chrome === "none") {
+    console.log(JSON.stringify({ skipped: "browser disabled by FOREMAN_CHROME" }));
+    process.exit(0);
+  }
+  if (chrome) {
+    if (!path.isAbsolute(chrome)) throw new Error("FOREMAN_CHROME must be an absolute path");
+    try {
+      if (!fs.statSync(chrome).isFile()) throw new Error();
+      fs.accessSync(chrome, fs.constants.X_OK);
+    } catch {
+      throw new Error("FOREMAN_CHROME must name an executable file");
+    }
+  }
   let browser;
   try {
-    browser = await chromium.launch();
-  } catch (e) {  // an optional dependency, never installed from here: say what's missing and stop
-    if (!/Executable doesn't exist|playwright install/i.test(e.message)) throw e;
+    browser = await chromium.launch({ ...proofLaunch(), ...(chrome ? { executablePath: chrome } : {}) });
+  } catch (e) {  // A broken explicit choice is a failure. Only a missing optional download can skip a crawl.
+    if (chrome || !/Executable doesn't exist|playwright install/i.test(e.message)) throw e;
     console.log(JSON.stringify({ skipped: `no browser for this Playwright: ${e.message.split("\n")[0]}` }));
     process.exit(0);
   }
@@ -394,6 +462,7 @@ async function main() {
       if (!p.quiet && ours(r.url()) && !err.includes("ERR_ABORTED")) add(where, `request failed: ${new URL(r.url()).pathname} ${err}`);
     });
     if (p.setup) await p.setup(ctx, page);
+    await proofGuard(ctx);
     const t0 = Date.now();
     try {
       await page.goto(run.url, { waitUntil: "load", timeout: p.loadMs || 30000 });
@@ -448,12 +517,12 @@ async function main() {
       for (const f of found) p.quiet && f.startsWith("alert shown:") ? notes.push(`${where}: ${f}`) : add(where, f);
       await snap(page, { path: stem + ".png" });
       // T-8116: the boxes beside the screenshot; without them the view is reviewed from its PNG alone, and says so
-      fs.rmSync(stem + ".boxes.json", { force: true });  // a boxes file left by an earlier run never sits beside this PNG
-      const boxes = await extractBoxes(page);
+      const boxes = await viewBoxes(page, p, stem);  // a boxes file left by an earlier run never sits beside this PNG
       if (boxes) {
-        fs.writeFileSync(stem + ".boxes.json", JSON.stringify(boxes));
         if (boxes.capped) notes.push(`${where}: boxes capped at ${BOX_CAP} per list: the rest of the page's elements are not in them`);
-      } else notes.push(`${where}: boxes unavailable: screenshot-only review`);
+      } else if (p.boxes !== false) notes.push(`${where}: boxes unavailable: screenshot-only review`);
+      const unseen = await viewBelow(page, boxes, stem);
+      if (unseen) notes.push(`${where}: ${unseen} of the page's boxes lie below its pictures: no screenshot shows them`);
     };
     await withTimeout(check(), VIEW_MS);
     const tabs = [];
@@ -495,11 +564,12 @@ async function main() {
     if (ctx) ctx.close().catch(() => {});  // not awaited: a frozen renderer may never answer
     if (Date.now() > DEADLINE) { notes.push(`stopped at the time limit after ${views.length} views`); break; }
   }
+  if (boxStat.views) notes.push(`boxes: ${boxStat.views} views, ${boxStat.ms} ms of extraction`);  // T-10064
   await withTimeout(browser.close(), 10000).catch(() => {});
   finish();
 }
 
-module.exports = { PROFILES, SIZES, THEMES, FRAME_MAX_H, frames, outOfTime, slug, run, sampleMotion, extractBoxes,
+module.exports = { PROFILES, SIZES, THEMES, FRAME_MAX_H, frames, outOfTime, slug, run, sampleMotion, extractBoxes, viewBoxes, viewBelow, boxStat, proofGuard, proofLaunch,
                    state: { views, defects, notes, frame_findings: framed } };
 if (require.main === module) {
   main().catch(e => {

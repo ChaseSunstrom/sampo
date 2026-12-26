@@ -1,0 +1,346 @@
+[
+ {
+  "name": "md: headings with their sections, a fenced # line is no heading",
+  "files": {
+   "README.md": "# Tool\n\nIntro line.\n\n## Install\n\n```sh\n# not a heading\n```\n\n### Linux\nRun it.\n\n## Usage\nCall it.\n"
+  },
+  "inputs": {
+   "path": "README.md"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"kind\": \"md\"",
+   "\"lines\": 15",
+   "{\"name\": \"Install\", \"kind\": \"heading\", \"level\": 2, \"line\": 5, \"end_line\": 12}",
+   "{\"name\": \"Linux\", \"kind\": \"heading\", \"level\": 3, \"line\": 11, \"end_line\": 12}",
+   "{\"name\": \"Usage\", \"kind\": \"heading\", \"level\": 2, \"line\": 14, \"end_line\": 15}"
+  ]
+ },
+ {
+  "name": "rs: struct, impl, fn and mod with their blocks; a string brace and a comment don't count",
+  "files": {
+   "lib.rs": "pub struct Point {\n    pub x: i32,\n}\n\nimpl Point {\n    pub fn new(x: i32) -> Self {\n        Point { x }\n    }\n}\n\n// fn commented() {}\nfn total(p: &Point) -> i32 {\n    let s = \"}\";\n    p.x\n}\nmod tests;\n"
+  },
+  "inputs": {
+   "path": "lib.rs"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"kind\": \"rs\"",
+   "{\"name\": \"Point\", \"kind\": \"impl\", \"line\": 5, \"end_line\": 9}",
+   "{\"name\": \"new\", \"kind\": \"fn\", \"line\": 6, \"end_line\": 8}",
+   "{\"name\": \"total\", \"kind\": \"fn\", \"line\": 12, \"end_line\": 15}",
+   "{\"name\": \"tests\", \"kind\": \"mod\", \"line\": 16, \"end_line\": 16}"
+  ]
+ },
+ {
+  "name": "md: a YAML front matter block has no headings, its # lines are text",
+  "files": {
+   "notes.md": "---\ntitle: x\n# not\n---\n# Real\ntext\n"
+  },
+  "inputs": {
+   "path": "notes.md"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "{\"name\": \"Real\", \"kind\": \"heading\", \"level\": 1, \"line\": 5, \"end_line\": 6}"
+  ],
+  "facts_lacks": [
+   "\"name\": \"not\""
+  ]
+ },
+ {
+  "name": "rs: the commented-out fn is no item",
+  "files": {
+   "lib.rs": "pub struct Point {\n    pub x: i32,\n}\n\nimpl Point {\n    pub fn new(x: i32) -> Self {\n        Point { x }\n    }\n}\n\n// fn commented() {}\nfn total(p: &Point) -> i32 {\n    let s = \"}\";\n    p.x\n}\nmod tests;\n"
+  },
+  "inputs": {
+   "path": "lib.rs"
+  },
+  "expect": "facts",
+  "facts_lacks": [
+   "commented"
+  ]
+ },
+ {
+  "name": "sh: functions in both spellings, a # comment with a brace is no block",
+  "files": {
+   "build.sh": "#!/bin/sh\nbuild() {\n  echo \"}\"\n}\nclean () {  # remove output\n  rm -rf out\n}\nfunction deploy {\n  build\n}\necho done # not { a block\n"
+  },
+  "inputs": {
+   "path": "build.sh"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"kind\": \"sh\"",
+   "{\"name\": \"clean\", \"kind\": \"function\", \"line\": 5, \"end_line\": 7}",
+   "{\"name\": \"deploy\", \"kind\": \"function\", \"line\": 8, \"end_line\": 10}"
+  ]
+ },
+ {
+  "name": "js: function, class and arrow functions with their spans; a template literal brace is no block",
+  "files": {
+   "app.js": "export function total(items) {\n  return items.reduce((a, b) => a + b, 0);\n}\nclass Cart {\n  add(x) { this.items.push(x); }\n}\nconst double = (n) => n * 2;\nconst label = `}`;\n// function ignored() {\nexport default async function load() {\n  return 1;\n}\n"
+  },
+  "inputs": {
+   "path": "app.js"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"kind\": \"js\"",
+   "{\"name\": \"Cart\", \"kind\": \"class\", \"line\": 4, \"end_line\": 6}",
+   "{\"name\": \"double\", \"kind\": \"function\", \"line\": 7, \"end_line\": 7}",
+   "{\"name\": \"load\", \"kind\": \"function\", \"line\": 10, \"end_line\": 12}"
+  ]
+ },
+ {
+  "name": "json: top-level keys with the lines each value takes",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"scripts\": {\n    \"test\": \"run {x}\"\n  },\n  \"files\": [\n    \"a.js\",\n    \"b]\"\n  ],\n  \"version\": 2\n}\n"
+  },
+  "inputs": {
+   "path": "package.json"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"kind\": \"json\"",
+   "{\"name\": \"name\", \"kind\": \"key\", \"line\": 2, \"end_line\": 2}",
+   "{\"name\": \"scripts\", \"kind\": \"key\", \"line\": 3, \"end_line\": 5}",
+   "{\"name\": \"files\", \"kind\": \"key\", \"line\": 6, \"end_line\": 9}",
+   "{\"name\": \"version\", \"kind\": \"key\", \"line\": 10, \"end_line\": 10}"
+  ]
+ },
+ {
+  "name": "py: the count, and the outline is py-outline's",
+  "files": {
+   "app.py": "def f():\n    pass\n"
+  },
+  "inputs": {
+   "path": "app.py"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"lines\": 2",
+   "\"card\": \"py-outline\"",
+   "\"inputs\": {\"path\": \"app.py\"}"
+  ],
+  "facts_lacks": [
+   "\"symbols\""
+  ]
+ },
+ {
+  "name": "unknown extension: the count and size only",
+  "files": {
+   "notes.txt": "one\ntwo\nthree"
+  },
+  "inputs": {
+   "path": "notes.txt"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"lines\": 3",
+   "\"bytes\": 13",
+   "\"kind\": \"other\""
+  ],
+  "facts_lacks": [
+   "\"symbols\"",
+   "\"delegate\""
+  ]
+ },
+ {
+  "name": "directory: a pattern lists each file's count and size",
+  "expect": "facts",
+  "files": {
+   "docs/a.md": "# A\n\ntext\n",
+   "docs/b.json": "{\"k\": 1}\n"
+  },
+  "inputs": {
+   "path": "docs/*"
+  },
+  "facts_has": [
+   "\"kind\": \"dir\"",
+   "\"lines\": 4",
+   "\"bytes\": 19",
+   "{\"path\": \"docs/a.md\", \"kind\": \"md\", \"lines\": 3, \"bytes\": 10}",
+   "{\"path\": \"docs/b.json\", \"kind\": \"json\", \"lines\": 1, \"bytes\": 9}"
+  ]
+ },
+ {
+  "name": "a folder named without its pattern says how to list it",
+  "files": {
+   "docs/a.md": "# A\n"
+  },
+  "inputs": {
+   "path": "docs"
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "a folder is listed as docs/*"
+  ]
+ },
+ {
+  "name": "known-bad input: a path out of the worktree is refused",
+  "files": {},
+  "inputs": {
+   "path": "../outside.md"
+  },
+  "expect": "bad_input",
+  "error_has": [
+   "outside the worktree"
+  ]
+ },
+ {
+  "name": "known-bad input: a JSON file that doesn't parse names the problem",
+  "files": {
+   "bad.json": "{\"a\": 1,}\n"
+  },
+  "inputs": {
+   "path": "bad.json"
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "isn't valid JSON"
+  ]
+ },
+ {
+  "name": "plausible but wrong: a section that runs into the next heading of its level",
+  "files": {
+   "README.md": "# Tool\n\nIntro line.\n\n## Install\n\n```sh\n# not a heading\n```\n\n### Linux\nRun it.\n\n## Usage\nCall it.\n"
+  },
+  "inputs": {
+   "path": "README.md"
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "Install"
+  ],
+  "inject_facts": {
+   "path": "README.md",
+   "kind": "md",
+   "lines": 15,
+   "bytes": 97,
+   "symbols": [
+    {
+     "name": "Tool",
+     "kind": "heading",
+     "level": 1,
+     "line": 1,
+     "end_line": 15
+    },
+    {
+     "name": "Install",
+     "kind": "heading",
+     "level": 2,
+     "line": 5,
+     "end_line": 14
+    },
+    {
+     "name": "Usage",
+     "kind": "heading",
+     "level": 2,
+     "line": 14,
+     "end_line": 15
+    }
+   ]
+  }
+ },
+ {
+  "name": "plausible but wrong: a block that closes earlier than its braces",
+  "files": {
+   "lib.rs": "pub struct Point {\n    pub x: i32,\n}\n\nimpl Point {\n    pub fn new(x: i32) -> Self {\n        Point { x }\n    }\n}\n\n// fn commented() {}\nfn total(p: &Point) -> i32 {\n    let s = \"}\";\n    p.x\n}\nmod tests;\n"
+  },
+  "inputs": {
+   "path": "lib.rs"
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "total is said to end at line 14"
+  ],
+  "inject_facts": {
+   "path": "lib.rs",
+   "kind": "rs",
+   "lines": 16,
+   "bytes": 201,
+   "symbols": [
+    {
+     "name": "total",
+     "kind": "fn",
+     "line": 12,
+     "end_line": 14
+    }
+   ]
+  }
+ },
+ {
+  "name": "plausible but wrong: a span past the end of the file",
+  "files": {
+   "build.sh": "#!/bin/sh\nbuild() {\n  echo \"}\"\n}\nclean () {  # remove output\n  rm -rf out\n}\nfunction deploy {\n  build\n}\necho done # not { a block\n"
+  },
+  "inputs": {
+   "path": "build.sh"
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "no line span inside"
+  ],
+  "inject_facts": {
+   "path": "build.sh",
+   "kind": "sh",
+   "lines": 11,
+   "bytes": 130,
+   "symbols": [
+    {
+     "name": "build",
+     "kind": "function",
+     "line": 2,
+     "end_line": 99
+    }
+   ]
+  }
+ },
+ {
+  "name": "plausible but wrong: a JSON key whose value runs into the next key",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"scripts\": {\n    \"test\": \"run {x}\"\n  },\n  \"files\": [\n    \"a.js\",\n    \"b]\"\n  ],\n  \"version\": 2\n}\n"
+  },
+  "inputs": {
+   "path": "package.json"
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "scripts"
+  ],
+  "inject_facts": {
+   "path": "package.json",
+   "kind": "json",
+   "lines": 11,
+   "bytes": 118,
+   "symbols": [
+    {
+     "name": "name",
+     "kind": "key",
+     "line": 2,
+     "end_line": 2
+    },
+    {
+     "name": "scripts",
+     "kind": "key",
+     "line": 3,
+     "end_line": 6
+    },
+    {
+     "name": "files",
+     "kind": "key",
+     "line": 6,
+     "end_line": 9
+    },
+    {
+     "name": "version",
+     "kind": "key",
+     "line": 10,
+     "end_line": 10
+    }
+   ]
+  }
+ }
+]

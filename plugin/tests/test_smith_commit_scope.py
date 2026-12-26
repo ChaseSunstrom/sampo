@@ -21,7 +21,7 @@ class CommitScope(CodeCase):
         return [x for x in self.git("show", "--name-only", "--format=", rev).splitlines() if x]
 
     def exclude(self):
-        path = os.path.join(self.repo, ".git", "info", "exclude")
+        path = os.path.join(self.main, ".git", "info", "exclude")  # a worktree shares it with its repo
         lines = read_text(path).splitlines() if os.path.exists(path) else []
         return [x for x in lines if x and not x.startswith("#")]  # git's template comments aside
 
@@ -108,10 +108,14 @@ class CommitScope(CodeCase):
         self.code("make calc.add add instead of subtract", "--model", "fake")
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".gitignore")), "never the user's .gitignore")
         self.assertEqual(self.exclude().count("/out/"), 1)
-        noted = dict(PLAN, title="Note it", criteria=[{"text": "notes exist", "verify": "test -f notes.txt"}])
+        noted = dict(PLAN, title="Note it", steps=["write notes.txt"],
+                     criteria=[{"text": "notes include the entry", "verify": "grep -qx x notes.txt"}])
         self.serve("openai", plan(noted), call("run", cmd=BUILD), call("write", file="notes.txt", content="x\n"),
-                   call("done", summary="noted"), name="again")
+                   call("done", summary="noted"), {"text": json.dumps({
+                       "regression": "grep -qx x notes.txt failed before the note was written and now passes"
+                   })}, name="again")
         self.code("note it", "--model", "again")
+        self.assertIn("notes.txt", self.committed())
         self.assertEqual(self.exclude().count("/out/"), 1, "a second run writes it no second time")
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".gitignore")))
         self.assertEqual(self.left(), "")
@@ -122,7 +126,8 @@ class CommitScope(CodeCase):
         self.serve("openai", plan(), FIX, call("done", summary="added"))
         r = self.code("make calc.add add instead of subtract", "--model", "fake")
         self.assertEqual(self.exclude(), [], r.stdout)
-        self.assertIn("data/", self.status())
+        self.assertIn("data/", self.status(), "a worktree a person made is not a builder's lane: their files stay theirs")
+        self.assertEqual(self.committed(), ["calc.py"])
         self.assertNotIn("left out data/", r.stdout)
 
     def test_exclude_is_local_and_once_when_gitignore_already_covers_it(self):

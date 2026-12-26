@@ -1,7 +1,10 @@
 Sampo
-Copyright 2026 the Sampo contributors
+Required Notice: Copyright 2026 the Sampo contributors
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is licensed under the PolyForm Noncommercial License 1.0.0 (see
+LICENSE): free for personal use and for noncommercial organizations. Any
+commercial use, including use at or for a company, needs a paid commercial
+license: COMMERCIAL.md says how to ask for one.
 
 Some files are ported from other projects and keep their own licences. Each
 ported file names its source in a header comment, and

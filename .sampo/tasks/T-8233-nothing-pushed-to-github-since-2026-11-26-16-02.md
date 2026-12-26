@@ -27,7 +27,6 @@ parked_tip: ffe4b2b91452ec243484150657c26a380d251bce
 parked_for: T-9771
 dead_ask_said: ffe4b2b91452ec243484150657c26a380d251bce
 builder: 2026-12-03T15:21:22Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_4ccf9b8e-ff2-149
 lane_started: 2026-12-03T15:22:03Z
 reviewed_tip: 655d3f0054c3c34f3a71b310527d146fccfcb47f
@@ -117,7 +116,6 @@ Blast radius (sampo graph blast): co-changes docs/map/files-lib-8.md, plugin/lib
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7666 [FIX M, planned, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forg…
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - T-7502 [FIX M, done, 4 steps] Ship fail-fast on a red trunk: run the last red ship's classes first, refuse in minutes instead of a 55-min full suite — lesson: none: not …
 - decision 2026-11-29: [revisit: when plugin/lib/sampo/release.py changes @37ca8d6622f1] T-6196 ship wait for a landed commit touching a red class's files stays deferred
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_affected_rules.py, plugin/tests/test_ambient.py, plugin/tests/test_big_adopt.py, plugin/tests/test_board_export.py, plugin/tests/test_bookke…

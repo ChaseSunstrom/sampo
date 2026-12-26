@@ -14,8 +14,6 @@ batched_in: T-8425
 ---
 # The live guard refuses python3 plugin/tests/run.py in the main checkout when the command…
 ## Raw request
-> the live guard refuses python3 plugin/tests/run.py in the main checkout when the command starts with 'cd /home/.../foreman; ' (state_env_run returns TMPDIR) and also when wrapped in timeout N; the bare form is allowed; fold into T-7801's runner exemption and test both forms
-> (a follow-up captured on T-7801)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

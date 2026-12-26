@@ -17,6 +17,40 @@ class BashEdit(Base):
     and stamps the pause and the last command; none of that is a pure function of the payload sampo-fast can mirror, so
     there is no allow path to port that the guard proves safe. The tests pin what is measurable and what must stay."""
 
+    def test_two_second_timing_record_must_match_the_tool(self):
+        stamp = os.path.join("state", "logs", "hook-slow.json")
+        keys = "ts kind event tool session_id ms phase phase_ms load".split()
+        row = dict(kind="hook_slow", event="PreToolUse", session_id="sess-1", tool="Edit", phase="parse", phase_ms=2010)
+        rows = [([], dict(kind="hook_ms", tool="Bash")), (keys, row)]
+        files = {stamp: b'{"sess-1": 137.0}', os.path.join("state", "events.jsonl"): rows}
+        self._slow_event(files)
+        self.assertEqual(len(rows), 2)
+        row["tool"] = "Bash"
+        self._slow_event(files)
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn(stamp, files)
+
+    def test_only_paired_timing_diagnostics_are_volatile(self):
+        log = os.path.join("state", "logs", "hooks.log")
+        os.makedirs(os.path.dirname(os.path.join(self.home, log)), exist_ok=True)
+        def observed(*messages):
+            with open(os.path.join(self.home, log), "wb") as f, open(os.path.join(self.home, log + ".last"), "wb") as h:
+                for msg in messages:
+                    f.write(b"2026-12-18T00:00:00Z " + msg)
+                    h.write(b"101 " + hashlib.sha1(msg).hexdigest().encode() + b"\n")
+            return self.tree(self.home)[0]
+        slow = b"PreToolUse slow hook (ms): imports 50 after 970 total 1020; load per cpu 1.0\n"
+        watch = b"PreToolUse hook still running at 1000 ms, last mark imports (ms so far): imports 3; load per cpu ?\n"
+        error = b"PreToolUse unexpected exception\n"
+        before = self.tree(self.home)[0]
+        self.assertEqual(observed(slow, watch), before)
+        self.assertEqual(observed(error, slow), observed(error))
+        self.assertNotEqual(observed(slow.replace(b"imports 50", b"imports invalid")), before)
+        observed(slow)
+        with open(os.path.join(self.home, log + ".last"), "wb") as h:
+            h.write(b"101 " + b"0" * 40 + b"\n")
+        self.assertIn(log + ".last", self.tree(self.home)[0])
+
     def row(self, tool, ms, **more):
         return dict({"kind": "hook_ms", "event": "PreToolUse", "tool": tool, "ms": ms}, **more)
 
@@ -69,6 +103,41 @@ class BashEdit(Base):
                     ("write", pl("Write", file_path=os.path.join(self.repo, "new.py"), content="x\n"), False),
                     ("multiedit", pl("MultiEdit", file_path=a, edits=[{"old_string": "a", "new_string": "b"}]), False),
                     ("notebook edit", pl("NotebookEdit", notebook_path=a, new_source="x"), False)])
+
+
+class GuardReplay(Base):
+    """T-14324: common recorded Sampo input shapes with all values replaced. Only the hook runs.
+    Compare the guard decision independently before comparing the two hook processes and their state."""
+
+    def replay(self, tool, inputs, blocked):
+        import fmguard
+        ctx = fmguard.Ctx(self.repo, self.repo, self.tmp, self.home)
+        # The command form of Monitor shares the Bash guard. Send Monitor itself to both hooks.
+        decision = fmguard.check("Bash" if tool == "Monitor" else tool, inputs, ctx)
+        self.assertEqual(decision is not None, blocked, decision)
+        payload = {"tool_name": tool, "tool_input": inputs}
+        self.assertFalse(self.pair(payload, expected_code=2 if blocked else 0), "Python must own this decision")
+
+    def commands(self, tool):
+        self.replay(tool, dict(description="Inspect a clean checkout", command="git status"), False)
+        self.replay(tool, dict(description="Malformed command", command=None), True)
+
+    def test_bash(self):
+        self.commands("Bash")
+
+    def test_monitor(self):
+        self.commands("Monitor")
+
+    def test_edit(self):
+        path = os.path.join(self.repo, "sample.py")
+        with open(path, "w") as f:
+            f.write("a\n")
+        for name, blocked in [(path, False), (os.path.join(self.repo, ".git", "config"), True)]:
+            self.replay("Edit", dict(file_path=name, old_string="a", new_string="b", replace_all=False), blocked)
+
+    def test_write(self):
+        for name, blocked in [("fresh.py", False), (".git/config", True)]:
+            self.replay("Write", dict(file_path=os.path.join(self.repo, name), content="a\n"), blocked)
 
 
 class ReadDedupe(Base):

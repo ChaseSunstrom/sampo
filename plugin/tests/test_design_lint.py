@@ -6,7 +6,8 @@ import json
 import os
 import unittest
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, headless_chrome
+from test_hooks import HookCase
 
 from sampo import design
 
@@ -74,6 +75,96 @@ class Rules(ForemanTestCase):
     def test_a_worker_of_fm_code_may_run_it(self):
         p = self.fm("design", "lint", os.path.join(FIX, "img-alt", "crafted.html"), env={"FOREMAN_WORKER_OF": "run-1"})
         self.assertIn("clean", p.stdout)
+
+
+class SarifOutput(ForemanTestCase):  # T-13048: the same findings as SARIF 2.1.0 and GitHub annotations for CI
+    def slop(self):
+        return os.path.join(FIX, "img-alt", "slop.html")
+
+    def crafted(self):
+        return os.path.join(FIX, "img-alt", "crafted.html")
+
+    def test_sarif_is_2_1_0_with_one_result_per_finding(self):
+        found = design.lint([self.slop()])
+        self.assertTrue(found)
+        log = design.sarif(found)
+        self.assertEqual((log["version"], log["$schema"]), ("2.1.0", design.SARIF_SCHEMA))
+        run = log["runs"][0]
+        self.assertEqual(run["tool"]["driver"]["name"], "sampo design lint")
+        self.assertEqual({r["id"] for r in run["tool"]["driver"]["rules"]}, {r["id"] for r in design.RULES})
+        self.assertEqual(len(run["results"]), len(found))
+        for f, res in zip(found, run["results"]):
+            loc = res["locations"][0]["physicalLocation"]
+            self.assertEqual((res["ruleId"], res["level"]), (f["rule"], "warning"))
+            self.assertEqual(loc["region"]["startLine"], f["line"])
+            self.assertEqual(loc["artifactLocation"]["uri"], design._uri(f["file"]))
+            self.assertIn(f["fix"], res["message"]["text"])
+
+    def test_sarif_round_trips_and_a_clean_tree_has_no_results(self):
+        log = json.loads(json.dumps(design.sarif(design.lint([self.slop()]))))
+        self.assertTrue(log["runs"][0]["results"])
+        self.assertEqual(design.sarif(design.lint([self.crafted()]))["runs"][0]["results"], [])
+
+    def test_uri_is_relative_and_posix(self):
+        self.assertEqual(design._uri(self.slop()), os.path.relpath(self.slop()).replace(os.sep, "/"))
+
+    def test_annotations_escape_the_workflow_command_syntax(self):
+        found = [{"rule": "img-alt", "file": "a:b,c.html", "line": 3, "detail": "50% wide:\nnext, x", "fix": "alt it"}]
+        (line,) = design.annotations(found)
+        self.assertEqual(line, "::warning file=a%3Ab%2Cc.html,line=3,title=design lint img-alt::"
+                               "50%25 wide:%0Anext, x — fix: alt it")
+
+    def test_annotations_one_line_per_finding(self):
+        found = design.lint([self.slop()])
+        lines = design.annotations(found)
+        self.assertEqual(len(lines), len(found))
+        self.assertTrue(all(x.startswith("::warning file=") and ",line=" in x for x in lines))
+
+    def test_cli_sarif_flag_prints_the_log_and_exits_1(self):
+        p = self.fm("design", "lint", self.slop(), "--sarif", check=False)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        log = json.loads(p.stdout)
+        self.assertEqual(log["version"], "2.1.0")
+        self.assertEqual(len(log["runs"][0]["results"]), len(design.lint([self.slop()])))
+
+    def test_cli_clean_sarif_exits_0_with_no_results(self):
+        p = self.fm("design", "lint", self.crafted(), "--sarif", check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["runs"][0]["results"], [])
+
+    def test_cli_annotations_flag(self):
+        p = self.fm("design", "lint", self.slop(), "--annotations", check=False)
+        self.assertEqual(p.returncode, 1, p.stderr)  # the test's cwd is not the checkout: compare the shape, not the URI
+        lines = p.stdout.splitlines()
+        self.assertEqual(len(lines), len(design.lint([self.slop()])))
+        self.assertTrue(lines[0].startswith("::warning file=") and ",line=5," in lines[0], lines[0])
+
+    def test_cli_sarif_and_annotations_together_is_an_error(self):
+        p = self.fm("design", "lint", self.slop(), "--sarif", "--annotations", check=False)
+        self.assertEqual(p.returncode, 2)
+
+
+class AuditTells(ForemanTestCase):  # T-12161: the stock icon and the stock feature grid, and the review lens names them
+    IDS = ("emoji-icon", "identical-card-grid", "stock-copy")
+
+    def test_audit_tells_flag_marked_lines(self):
+        for rid in self.IDS:
+            for path in glob.glob(os.path.join(FIX, rid, "slop*")):
+                with self.subTest(path=os.path.relpath(path, FIX)):
+                    found = [f for f in design.lint([path]) if f["rule"] == rid]
+                    self.assertEqual({f["line"] for f in found}, expected_lines(path))
+            for path in glob.glob(os.path.join(FIX, rid, "crafted*")):
+                with self.subTest(path=os.path.relpath(path, FIX)):
+                    self.assertEqual(design.lint([path]), [])
+
+    def test_review_lens_names_the_tells(self):
+        root = os.path.dirname(os.path.dirname(HERE))
+        for rel in ("plugin/agents/reviewer.md", "plugin/skills/ui-design/SKILL.md"):
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                text = f.read()
+            for rid in self.IDS:
+                with self.subTest(file=rel, rule=rid):
+                    self.assertIn(rid, text)
 
 
 class Allow(ForemanTestCase):  # and the edges of what gets linted
@@ -246,10 +337,169 @@ class UnusedTokens(ForemanTestCase):
                          ["--y", "--breakpoint-lg"])  # rounded-xl ends -xl, so --shadow-xl reads as used (the ceiling)
 
 
+class EditHook(HookCase):  # T-13049: an agent's edit of a UI file gets its lint findings back in the hook output
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+
+    def edit(self, rel, text, tool="Write", sid=None):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        payload = {"tool_name": tool, "tool_input": {"file_path": path}, "tool_response": {}}
+        if sid:
+            payload["session_id"] = sid
+        out = self.hook("PostToolUseValidate", payload).stdout
+        return (json.loads(out).get("hookSpecificOutput") or {}).get("additionalContext", "") if out.strip() else ""
+
+    def test_a_finding_in_the_edited_file_comes_back_as_one_line(self):
+        note = self.edit("ui/hero.html", "<main>\n  <img src=\"hero.png\">\n</main>\n")
+        lines = [x for x in note.splitlines() if "img-alt" in x]
+        self.assertEqual(len(lines), 1, note)
+        self.assertIn("ui/hero.html:2: img-alt", lines[0])
+        self.assertIn("fix:", lines[0])
+
+    def test_a_clean_file_says_nothing_about_design(self):
+        note = self.edit("ui/hero.html", "<main>\n  <img src=\"hero.png\" alt=\"The hero\">\n</main>\n")
+        self.assertNotIn("design lint", note)
+        self.assertNotIn("img-alt", note)
+
+    def test_a_file_that_is_not_ui_is_not_linted(self):
+        note = self.edit("tools/gen.py", "<img src=\"x.png\">\n")  # not a UI extension: no lint, no note
+        self.assertNotIn("img-alt", note)
+
+    def test_edit_and_multiedit_of_a_ui_file_get_the_lint_back_too(self):
+        for tool in ("Edit", "MultiEdit"):  # each tool the hook routes gets the same note, not only Write
+            note = self.edit("ui/" + tool + ".html", "<main>\n  <img src=\"hero.png\">\n</main>\n", tool=tool)
+            self.assertIn("ui/" + tool + ".html:2: img-alt", note, tool)
+
+    def test_more_than_five_findings_show_five_and_count_the_rest(self):
+        note = self.edit("ui/many.html", "<main>\n" + "  <img src=\"a.png\">\n" * 6 + "</main>\n")
+        self.assertEqual(len([x for x in note.splitlines() if "img-alt" in x]), 5, note)
+        self.assertIn("found 6 issue(s)", note)
+        self.assertIn("(and 1 more)", note)
+
+    def test_the_same_findings_are_said_once_per_session(self):
+        page = "<main>\n  <img src=\"hero.png\">\n</main>\n"
+        self.assertIn("img-alt", self.edit("ui/dedupe.html", page, sid="sess-design-1"))
+        self.assertNotIn("img-alt", self.edit("ui/dedupe.html", page, sid="sess-design-1"))  # said earlier: not again
+        self.assertIn("img-alt", self.edit("ui/dedupe.html", page))  # no session id: nothing to dedupe against
+
+    def test_a_font_token_defined_in_a_sibling_stylesheet_is_not_a_generic_font(self):
+        app = "export const A = () => <p className=\"font-sans\">hi</p>;\n"
+        self.assertIn("generic-font", self.edit("bare/App.jsx", app))  # control: alone, font-sans is the system face
+        self.edit("ui/theme.css", ":root { --font-sans: \"Geist\", sans-serif; }\n")  # a sibling in the same folder
+        self.assertNotIn("generic-font", self.edit("ui/App.jsx", app))
+
+
 class Site(unittest.TestCase):
     def test_foremans_own_site_is_clean(self):
         found = design.lint([SITE])
         self.assertEqual(found, [], "\n".join(design.render(found)))
+
+
+class OverflowGate(ForemanTestCase):
+    """T-13050: fm design overflow PAGE measures the page's scrollWidth against its viewport at 360, 768, 1024 and
+    1440 px, one pass or fail line each, and exits 1 naming the widths that overflow; no browser: not run, exit 2."""
+
+    def setUp(self):
+        super().setUp()
+        if not headless_chrome():
+            self.skipTest("no headless Chromium (FOREMAN_CHROME, chrome-headless-shell or Playwright's download)")
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_an_overflow_at_360_fails_the_gate_and_names_the_widths(self):
+        page = self.write("wide.html", '<!doctype html><meta name="viewport" content="width=device-width">'
+                                       '<div style="width: 800px">wider than a tablet</div>')
+        p = self.fm("design", "overflow", page, check=False)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("✗ 360 px", p.stdout)
+        self.assertIn("✗ 768 px", p.stdout)
+        self.assertIn("✓ 1024 px", p.stdout)
+        self.assertIn("✓ 1440 px", p.stdout)
+        self.assertIn("overflow gate: FAIL at 360, 768 px", p.stdout)
+
+    def test_a_fluid_page_passes_at_every_width(self):
+        page = self.write("fluid.html", '<!doctype html><meta name="viewport" content="width=device-width">'
+                                        '<p style="max-width: 100%; overflow-wrap: anywhere">text</p>')
+        p = self.fm("design", "overflow", page, check=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for w in (360, 768, 1024, 1440):
+            self.assertIn(f"✓ {w} px", p.stdout)
+        self.assertIn("overflow gate: pass at 360, 768, 1024, 1440 px", p.stdout)
+
+    def test_an_empty_slot_cut_text_and_overlapping_text_fail_the_gate(self):  # T-3755 (T-8134)
+        head = ('<!doctype html><meta name="viewport" content="width=device-width"><style>body { margin: 8px }'
+                '.g { display: grid; grid-template-columns: 1fr 1fr; gap: 8px } .c { width: 80px; overflow: hidden; white-space: nowrap }'
+                '.on { position: relative; top: -20px }</style>')
+        clean = ('<div class="g"><p>Tests</p><p>Lanes</p></div><div class="g" data-empty-ok><p>One</p></div>'
+                 '<div class="g"><p style="grid-column: 1 / 3">Wide</p></div><p>Some <b>bold</b> words</p>'
+                 '<details><summary>More</summary><p>closed</p></details>'
+                 '<p class="c" style="text-overflow: ellipsis" title="a long title, shown whole on hover">a long title, shown whole</p>'
+                 '<div data-cut-ok><p class="c">a ticker that runs out of its box on purpose</p></div>')
+        p = self.fm("design", "overflow", self.write("clean.html", head + clean), check=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for name, body, said in (("slot", '<div class="g" id="stats"><p>Lanes</p><p>Builds</p><p>Tests</p></div>',
+                                  "div#stats: nothing in row 2, column 2 of its grid"),
+                                 ("cut", '<p class="c">a sentence far too long for it</p>', 'p.c: its text is cut ("a sentence'),
+                                 ("over", '<div>First line</div><div class="on">Second line</div>', "their texts overlap")):
+            with self.subTest(name):
+                p = self.fm("design", "overflow", self.write(name + ".html", head + clean + body), check=False)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn(said, p.stdout)
+                self.assertIn("overflow gate: FAIL at 360, 768, 1024, 1440 px", p.stdout)
+                self.assertEqual(p.stdout.count("\n    "), 4, "one flaw at each width, nothing else")
+
+    def test_flaws_past_the_first_twenty_are_counted(self):
+        body = '<style>p { width: 40px; overflow: hidden; white-space: nowrap }</style>' + '<p>far too long for its box</p>' * 23
+        p = self.fm("design", "overflow", self.write("many.html", "<!doctype html>" + body), check=False)
+        self.assertIn("\n    and 3 more\n", p.stdout)
+
+    def test_no_browser_is_not_run_not_clean(self):
+        page = self.write("any.html", "<p>text</p>")
+        p = self.fm("design", "overflow", page, check=False, env={"FOREMAN_CHROME": "none"})
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("not run", p.stdout + p.stderr)
+        self.assertNotIn("overflow gate: pass", p.stdout)
+
+
+class EditLint(ForemanTestCase):  # T-13105: an edit lints the edited file alone, with its folder's stylesheets as context
+    def tree(self, files):
+        for rel, text in files.items():
+            path = os.path.join(self.tmp, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        return self.tmp
+
+    def test_only_the_edited_file_is_reported(self):
+        slop = ".card { transition: transform .2s ease; }\n"
+        root = self.tree({"ui/card/Card.css": slop, "ui/card/Other.css": slop})
+        found = design.lint_edit(os.path.join(root, "ui/card/Card.css"), root)
+        self.assertTrue(found, "the edited file's motion with no reduced path is a finding")
+        self.assertEqual({os.path.basename(f["file"]) for f in found}, {"Card.css"})
+
+    def test_a_reduced_motion_path_in_a_parent_folder_counts(self):  # the context a sibling-only lint missed
+        slop = ".card { transition: transform .2s ease; }\n"
+        root = self.tree({"ui/card/Card.css": slop})
+        self.assertTrue(design.lint_edit(os.path.join(root, "ui/card/Card.css"), root))
+        root = self.tree({"ui/theme.css": "@media (prefers-reduced-motion: reduce) { .x { transition: none; } }\n"})
+        self.assertEqual(design.lint_edit(os.path.join(root, "ui/card/Card.css"), root), [],
+                         "the parent folder's stylesheet is read as context")
+
+    def test_context_stops_at_the_project_root_and_the_cap(self):
+        files = {f"ui/f{n}.css": "a { color: red; }\n" for n in range(design.CONTEXT_MAX + 5)}
+        files["ui/card.css"] = ".card { transition: transform .2s ease; }\n"
+        root = self.tree(files)
+        self.tree({"outside.css": "@media (prefers-reduced-motion: reduce) { .x { transition: none; } }\n"})
+        found = design.lint_edit(os.path.join(root, "ui/card.css"), os.path.join(root, "ui"))  # root = ui: not above it
+        self.assertTrue(found, "a reduced path outside the project root is not context")
 
 
 if __name__ == "__main__":

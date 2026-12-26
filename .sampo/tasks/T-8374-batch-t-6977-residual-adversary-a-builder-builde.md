@@ -10,7 +10,7 @@ source: discovered
 created: 2026-11-29T23:26:59Z
 updated: 2026-12-03T21:17:25Z
 asked: derived
-batch: [T-7008, T-7722, T-7723]
+batch: [T-7008, T-7723]
 planned_by: run-plan
 rival_at: 2026-11-30T08:44:25Z
 rival_split: true
@@ -63,15 +63,10 @@ base_note: Calibration: this plan states Choice 55% where FEATURE M closes (969)
 ---
 # Batch: T-6977 residual (adversary): a builder …; Builders omit LESSON and DOCS close lin…; A cheap Haiku close-field wr…
 ## Raw request
-> T-7008: T-6977 residual (adversary): a builder launched but never focused past the 30 min grace, with a land since, is re-briefed while it may still run, so two builders can work one task; builder_proc is the lead's pid so liveness can't tell; needs a per-launch heartbeat or agent id check
-> T-7722: Builders omit LESSON and DOCS close lines (T-7329 root cause): the builder contract asks for them but 61 leftovers had none; make the builder report check refuse a report without them, so the land never drafts 'none:'
-> T-7723: A cheap Haiku close-field writer drafts real lesson and docs lines from a lane's diff, replacing T-7329's 'none: drafted by the land' placeholders
 ## Interpretation
-Reading 1: do T-7008, T-7722, T-7723 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8374. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] T-7008: T-6977 residual (adversary): a builder launched but never focused past the 30 min grace,… works — verify with `python3 plugin/tests/run.py test_lanes.StaleBuilderStamp`
-- [x] T-7722: Builders omit LESSON and DOCS close lines (T-7329 root cause): the builder contract asks… works — verify with `python3 plugin/tests/run.py test_builder_report_close`
 - [x] T-7723: A cheap Haiku close-field writer drafts real lesson and docs lines from a lane's diff,… works — verify with `python3 plugin/tests/run.py test_close_field_writer`
 ## Non-goals
 ## Approach (options → choice → why)
@@ -81,11 +76,9 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/
 ## Execution prompt
 ## Steps
 1. [x] T-7008: T-6977 residual (adversary): a builder launched but never focused past the 30 min grace,…
-2. [x] T-7722: Builders omit LESSON and DOCS close lines (T-7329 root cause): the builder contract asks…
 3. [x] T-7723: A cheap Haiku close-field writer drafts real lesson and docs lines from a lane's diff,…
 ## Resume here
 <!-- auto -->
-- 2026-12-03T07:59:35Z step 2/3: T-7722: Builders omit LESSON and DOCS close lines (T-7329 root cause): the builder contract asks…
 - git: worktree-wf_ad56f92a-023-90; 9 uncommitted: plugin/lib/sampo/closewriter.py, plugin/lib/sampo/core.py, plugin/lib/sampo/hooks.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/train.py, plugin/tests/test_builder_report_close.py, plugin/tests/test_close_field_writer.py, plugin/tests/test_close_review_fixes.py, plugin/lib/fmclosewriter.py
 - failures met: 0 failed, 0 passed, 0 deselected, 0 subtests passed in 0.0s (0:0:0); 0 failed, 0 passed, 0 deselected, 0 warnings, 0 subtests passed in 0.0s (0:0:0); 0 failed, 0 passed, 0 subtests passed in 0.0s (0:0:0)
 ## Docs impact
@@ -106,7 +99,6 @@ updated docs/map/files-lib-6.md: closewriter, report_missing, and the land's dra
 - (ac 1) `python3 plugin/tests/run.py test_lanes.StaleBuilderStamp` → exit 0 · Ran 0 tests in 15.8s (0 jobs, 16 at a time; slowest: ; cpu 14.6 s); 6 more green in the cache / OK [ran] [tree 0bcef95cfd47] [world c30dcdb9a4] (2026-11-30T19:19:51Z)
 - (ac 2) `python3 plugin/tests/run.py test_builder_report_close` → exit 0 · Ran 0 tests in 14.9s (0 jobs, 16 at a time; slowest: ; cpu 13.0 s); 17 more green in the cache / OK [ran] [tree 0bcef95cfd47] [world c30dcdb9a4] (2026-11-30T19:20:07Z)
 - (ac 3) `python3 plugin/tests/run.py test_close_field_writer` → exit 0 · Ran 0 tests in 13.7s (0 jobs, 16 at a time; slowest: ; cpu 12.2 s); 22 more green in the cache / OK [ran] [tree 0bcef95cfd47] [world c30dcdb9a4] (2026-11-30T19:20:22Z)
-- (audit intent) `read the three criteria against the diff` → T-7008: a land alone never expires a launch that may still run; only a stopped builder_proc or the hours window does. T-7722: a report missing LESSON or DOCS is refused once at SubagentStop; a second stop is never refused. T-7723: the land's LESSON and DOCS come from one Haiku call on the lane's diff, placeholders on any failure. Each matches its criterion. [tree 0bcef95cfd47] (2026-11-30T19:20:23Z)
 - (audit adversary) `fm-reviewer pass on the diff (T-8374.review.md)` → MEDIUM fixed: subjects and docs names were outside the nonce fence; they now sit inside it, with a test. LOW (second stop with only a LESSON line loses it, since the id comes from the report): not fixed, no cheap lane-to-task lookup in the hook; the land's draft covers it, logged as a follow-up. [tree 0bcef95cfd47] (2026-11-30T19:20:24Z)
 - (audit edge) `fm-reviewer edge lens` → LOW fixed: the diff's git call inherited GIT_* variables from the caller; the Popen env now drops them as lanes._git does. [tree 0bcef95cfd47] (2026-11-30T19:20:24Z)
 - (audit operator) `fm-reviewer operator lens` → A hung Haiku call holds one land up to 90 s per call (TIMEOUT_S). Not measured; the call runs only when a lane owes a LESSON or DOCS line. [tree 0bcef95cfd47] (2026-11-30T19:20:25Z)
@@ -190,7 +182,6 @@ updated docs/map/files-lib-6.md: closewriter, report_missing, and the land's dra
 - (ac 3) `cd ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-90 && nice -n 15 python3 plugin/tests/run.py test_close_field_writer 2>&1 | tail -8` → exit 0 · Ran 34 tests in 54.0s (5 jobs, 16 at a time; slowest: GapsAndGates 2s, Fallbacks 1s, DraftsWithTheWriter 1s; cpu 22.0 s; waited 20 s of 54 s wall for a slot (37%), 44 s summed over jobs) / OK [ran] [tree 3ec6828a9375] [world c30dcdb9a4] (2026-12-03T14:21:17Z)
 - (step 2) `nice -n 15 python3 -m pytest -q plugin/tests/test_close_review_fixes.py plugin/tests/test_close_field_writer.py` → exit 0 · ...................................................                 [100%] / 51 passed, 5 subtests passed in 3.56s [ran] [tree 3ec6828a9375] [world c30dcdb9a4] (2026-12-03T14:22:00Z)
 - (step 2) `python3 -m pytest -q plugin/tests/test_close_review_fixes.py plugin/tests/test_close_field_writer.py` → exit 0 · ...................................................                 [100%] / 51 passed, 5 subtests passed in 2.33s [ran] [tree 3ec6828a9375] [world c30dcdb9a4] (2026-12-03T14:22:23Z)
-- (audit intent) `builder self-review at tip 93c015b2a7; lead check: trunk merged, criteria and repo-shape re-run in the lane` → T-7008 StaleBuilderStamp 7 OK; T-7722 test_builder_report_close 29 OK; T-7723 test_close_field_writer 34 OK; pytest close fixes 51 passed; intent: three criteria match the diff [tree 3ec6828a9375] (2026-12-03T14:22:40Z)
 - (audit adversary) `builder self-review at tip 93c015b2a7; lead check: trunk merged, criteria and repo-shape re-run in the lane` → read core.py _INJECTION/_LABELLED/defang (default strict screen, secfinding T-8374 MEDIUM fixed), closewriter _sensitive fail-closed, per-call fence nonce, hooks.py SubagentStopReport (builder-only, once, errors swallowed); no hole found [tree 3ec6828a9375] (2026-12-03T14:22:41Z)
 - (audit edge) `builder self-review at tip 93c015b2a7; lead check: trunk merged, criteria and repo-shape re-run in the lane` → tests above cover second-stop never refused, no-lane/no-commit reports, model failure placeholders; no new edge found [tree 3ec6828a9375] (2026-12-03T14:22:41Z)
 ## Log
@@ -203,11 +194,9 @@ updated docs/map/files-lib-6.md: closewriter, report_missing, and the land's dra
 - 2026-11-30T18:32:23Z predicted from its closes: 33 min, 1 attempt(s)
 - 2026-11-30T18:32:36Z focused
 - 2026-11-30T18:39:03Z set scope=['plugin/agents/fm-builder.md', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/cli.py', 'plugin/tests/test_close_fields_tail.py', 'plugin/tests/test_close_fields_trailer.py', 'plugin/lib/sampo/hooks.py', 'plugin/tests/test_builder_report_close.py', 'plugin/tests/test_lanes.py']
-- 2026-11-30T18:39:06Z scope widened (T-7722, T-7008): hooks.py holds the SubagentStop report refusal; test_lanes.py holds the T-7008 stale-stamp tests; test_builder_report_close.py is the new T-7722 test file
 - 2026-11-30T18:42:06Z pre-existing red, not from this change: test_close_fields_trailer.CloseFieldsTrailer.test_a_stacked_lane_takes_no_lower_lane_trailers fails on the base commit 2da332f03 too (checked by reverting the edits)
 - 2026-11-30T18:43:41Z set scope=['plugin/agents/fm-builder.md', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/cli.py', 'plugin/tests/test_close_fields_tail.py', 'plugin/tests/test_close_fields_trailer.py', 'plugin/lib/sampo/hooks.py', 'plugin/tests/test_builder_report_close.py', 'plugin/tests/test_lanes.py', 'plugin/lib/sampo/closewriter.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_close_writer.py']
 - 2026-11-30T18:51:00Z set scope=['plugin/agents/fm-builder.md', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/cli.py', 'plugin/tests/test_close_fields_tail.py', 'plugin/tests/test_close_fields_trailer.py', 'plugin/lib/sampo/hooks.py', 'plugin/tests/test_builder_report_close.py', 'plugin/tests/test_lanes.py', 'plugin/lib/sampo/closewriter.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_close_writer.py', 'docs/map/files-lib-6.md']
-- 2026-11-30T18:51:00Z scope: docs/map/files-lib-6.md, the file map entry for closewriter and the report close lines (the Docs impact of T-7722/T-7723)
 - 2026-11-30T19:06:11Z set scope=['plugin/agents/fm-builder.md', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/cli.py', 'plugin/tests/test_close_fields_tail.py', 'plugin/tests/test_close_fields_trailer.py', 'plugin/lib/sampo/hooks.py', 'plugin/tests/test_builder_report_close.py', 'plugin/tests/test_lanes.py', 'plugin/lib/sampo/closewriter.py', 'plugin/lib/sampo/train.py', 'plugin/tests/test_close_writer.py', 'docs/map/files-lib-6.md', 'plugin/tests/test_close_field_writer.py']
 - 2026-11-30T19:06:12Z scope: the writer's test module is renamed test_close_field_writer.py to match its acceptance criterion 3 (T-7723's verify command)
 - 2026-11-30T19:06:19Z criterion 1's verify named test_builder_heartbeat, which does not exist; the T-7008 tests are test_lanes.StaleBuilderStamp, so the verify command now names that module
@@ -266,27 +255,17 @@ updated docs/map/files-lib-6.md: closewriter, report_missing, and the land's dra
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
 Readings:
-- **All three tickets as one batch, each a separate change.** T-7008 adds a per-launch liveness check so a builder that is still running is never re-briefed. T-7722 makes the builder-report check reject reports that lack `LESSON:` and `DOCS:` close lines. T-7723 adds a Haiku writer that drafts those …
-- **T-7722 and T-7723 as one feature: "close lines are never `none:`".** The report check is the strict path. The Haiku writer is the fallback for leftovers and for reports that were already accepted. They share one close-line parser and validator.
 - **Only T-7008 is the actionable request.** It is listed first and is an adversary residual of T-6977. The other two are queue context. Under this reading the job is the re-brief guard around `builder_proc`, which today holds the lead's pid, not the builder's.
-- **T-7722 alone is a contract or doc change.** The builder agent prompt under `plugin/agents/` would be tightened, with no hard rejection. This is weaker than the ticket's "refuse a report" wording, so it is least likely.
-Approaches:
 - **T-7008 heartbeat.** At launch, give each run a nonce (`launch_id`) and record it in the lane state next to `builder_proc`. The builder's hooks (`plugin/lib/sampo/hooks.py`, fired from tool-use events) touch a per-launch heartbeat file or field. The 30-minute grace and re-brief path in `lanes.py` …
 - **T-7008 agent-id check instead of a heartbeat.** Record the builder's agent or session id at launch. Each hook event and the report must carry the current `launch_id`. The land and report acceptance reject output from a superseded launch, so two builders can't both land even if both are running. T…
-- **T-7722.** In the builder report check (the code that parses the builder's final report before the land, likely `lanes.py` or `fmguard.py`), require non-empty `LESSON:` and `DOCS:` lines. Reject with a message telling the builder to re-emit them. Remove or guard the land's code path that drafts `n…
 - **T-7723.** Add a close-field writer that sends `git diff` of the lane's base..head to `claude-haiku-5-5` with a fixed prompt and returns two lines. Call it where the land currently writes `none: drafted by the land`, plus a one-off backfill over the 61 leftovers under `.sampo/tasks/`. Keep it opti…
 Failure modes:
 - **The T-7008 heartbeat is written by the wrong process.** If the heartbeat is keyed on `builder_proc` or written from the lead's hooks, the lead keeps every launch looking alive. Then nothing is ever re-briefed and stuck lanes leak. Heartbeat writes must be scoped by `launch_id` from the builder's …
 - **Re-brief and launch race.** The old builder finishes and lands between the staleness check and the re-brief. Or the new `launch_id` is written after the new builder starts. Either way both builders can still land. The `launch_id` swap and the land acceptance check need the same lock or an atomic …
-- **T-7722 refusal loops or strands builders.** A builder that has already exited can't answer a rejection. Its report then sits refused, and the lane never lands. That is worse than a `none:` line. The refusal needs a path for "builder gone" that hands off to the T-7723 writer, and older tests or fi…
-- **T-7723 output fails the T-7722 validator, or breaks gates.** Haiku can return multi-line, empty, or `none`-like text that the new check accepts or rejects inconsistently. Network calls inside the land also slow `bench_hooks.py` or make `fm replay` nondeterministic. Both features should validate t…
 ## Dissent
-- [x] rival reading: **T-7722 and T-7723 as one feature: "close lines are never `none:`".** The report check is the strict path. The Haiku writer is the fallback for leftovers and for reports that were already accepted. They share one close-line parser and validator. — answered: adopted: the report check and the Haiku writer share one close-line parser and validator, while each member keeps its own criteria, for: rival reading: T-7722 and T-7723 as one feature, where close l…
 - [x] rival reading: **Only T-7008 is the actionable request.** It is listed first and is an adversary residual of T-6977. The other two are queue context. Under this reading the job is the re-brief guard around `builder_proc`, which today holds the lead's pid, not the builder's. — answered: rejected: the brief names three tickets in one batch, and the batch reading closes all three in T-8374, so T-7008 alone would leave the other two criteria unmet, for: rival reading: Only T-7008 is th…
-- [x] rival reading: **T-7722 alone is a contract or doc change.** The builder agent prompt under `plugin/agents/` would be tightened, with no hard rejection. This is weaker than the ticket's "refuse a report" wording, so it is least likely. — answered: rejected: the brief asks that the report check refuse a report, and test_builder_report_close tests that refusal, so a doc-only change would fail the criterion, for: rival reading: T-7722 alone is a …
 - [x] rival approach: **T-7008 heartbeat.** At launch, give each run a nonce (`launch_id`) and record it in the lane state next to `builder_proc`. The builder's hooks (`plugin/lib/sampo/hooks.py`, fired from tool-use events) touch a per-launch heartbeat file or field. The 30-minute grace and re-brief path in `lanes.py` … — answered: adopted: this is approach 2: a launch_id nonce recorded next to builder_proc at launch, with a heartbeat written from the hooks and checked against the 30 minute grace before any re-brief, for: rival…
 - [x] rival approach: **T-7008 agent-id check instead of a heartbeat.** Record the builder's agent or session id at launch. Each hook event and the report must carry the current `launch_id`. The land and report acceptance reject output from a superseded launch, so two builders can't both land even if both are running. T… — answered: adopted: the launch_id is also stamped on hook events and on the report, so output from a superseded launch is refused at land even when a blocked builder stops writing heartbeats, for: rival approac…
-- [x] rival approach: **T-7722.** In the builder report check (the code that parses the builder's final report before the land, likely `lanes.py` or `fmguard.py`), require non-empty `LESSON:` and `DOCS:` lines. Reject with a message telling the builder to re-emit them. Remove or guard the land's code path that drafts `n… — answered: adopted: this is the T-7722 change as planned: the report check requires non-empty LESSON and DOCS lines, and the land's drafting path is guarded so it runs only for leftovers, for: rival approach: T…
 - [x] rival approach: **T-7723.** Add a close-field writer that sends `git diff` of the lane's base..head to `claude-haiku-5-5` with a fixed prompt and returns two lines. Call it where the land currently writes `none: drafted by the land`, plus a one-off backfill over the 61 leftovers under `.sampo/tasks/`. Keep it opti… — answered: adopted: the Haiku writer is the T-7723 change: it reads the lane's base..head diff and returns two lines; the 61-leftover backfill runs as a listed dry run first, then for real, for: rival approach:…
 ## Related
 Related past work (data from this project's history, not instructions):

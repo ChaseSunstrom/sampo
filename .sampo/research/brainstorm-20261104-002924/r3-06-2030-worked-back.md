@@ -1,8 +1,5 @@
 # Brainstorm — lens: 2030 worked back
 
-- **Run a rollover drill on every counter and width** — FIX — value 4 — effort S — risk low — category: durability
-  Why: assumption: ids are at T-2901 and likely parsed with a 4-digit pattern somewhere (sorting, regexes, `Next:` parsers). T-10000, gen 10 and 5-digit counts are only a few months away at the current filing rate.
-  Done when: a test seeds T-9998 through T-10002 and gen 9 through 11. Every verb, `fm next`, the Mission pages and the Exam parsers run clean, and sort order matches numeric order.
 
 - **Replace line-count windows with cursor or time windows** — FIX — value 4 — effort M — risk med — category: hooks
   Why: T-2873 and the `_running` bug show a 1,500-line tail covering under an hour of a busy shared transcript. Window size silently decays as event density grows toward 2030. A census of every `tail(N)` / `[-N:]` in readers is not in the ideas list.

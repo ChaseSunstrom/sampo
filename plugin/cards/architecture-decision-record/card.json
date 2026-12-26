@@ -1,0 +1,29 @@
+{
+  "name": "architecture-decision-record",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write an architecture decision record (ADR) file in docs/adr: the number and slug given, status, context, the decision, its consequences and the options considered, so a design choice is kept with its reasons.",
+  "examples": [
+    "write an ADR for choosing postgres",
+    "record the architecture decision to split the service",
+    "document why we picked this queue as an ADR",
+    "architecture decision record for the new auth flow"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["number", "slug", "title", "context", "decision"],
+    "additionalProperties": false,
+    "properties": {
+      "number": {"type": "string", "pattern": "^[0-9]{4}$", "description": "the four-digit ADR number, such as 0007"},
+      "slug": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,60}$", "description": "the file's short name, lowercase words joined by '-'"},
+      "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "the decision in a few words"},
+      "status": {"type": "string", "enum": ["Proposed", "Accepted", "Superseded"], "default": "Proposed"},
+      "context": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "the forces and facts that make a decision needed"},
+      "decision": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "what was decided, in one or two sentences"},
+      "consequences": {"type": "string", "maxLength": 2000, "default": "To be recorded.", "description": "what gets easier and what gets harder"},
+      "options": {"type": "string", "maxLength": 2000, "default": "To be recorded.", "description": "the alternatives considered and why each was set aside"}
+    }
+  },
+  "render": {"docs/adr/$number-$slug.md": "adr.md.tmpl"},
+  "creates": ["docs/adr/$number-$slug.md"]
+}

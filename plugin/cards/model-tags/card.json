@@ -1,0 +1,29 @@
+{
+  "name": "model-tags",
+  "kind": "model",
+  "read": true,
+  "suggest": false,
+  "purpose": "A local model reads a model's own card (the page its makers publish) and names the jobs it was built for, the jobs it is weak at and the sampling its makers ask for; the checker holds each sampling number to a number the card says.",
+  "examples": ["tag this model card with the jobs the model is for", "which purposes does this model's README say it suits",
+               "read a model card and give its recommended temperature and top_p", "what is this model weak at, from its model card"],
+  "inputs": {"type": "object", "required": ["path"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.(md|txt|rst)", "description": "the model card's text file, relative to the worktree"}
+  }},
+  "files": ["$path"],
+  "prompt": "prompt.txt",
+  "show_files": true,
+  "max_tokens": 400,
+  "output": {"type": "object", "additionalProperties": false, "required": ["purposes", "body", "avoid"], "properties": {
+    "purposes": {"type": "array", "minItems": 1, "maxItems": 10, "description": "the jobs the card says the model is built or good for",
+                 "items": {"type": "string", "enum": ["tools", "structured", "agent", "3d-scenes", "text", "reasoning", "code", "embeddings", "vision", "long-context"]}},
+    "body": {"type": "object", "additionalProperties": false, "description": "the sampling settings the card recommends, only those it states",
+             "properties": {
+               "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+               "top_p": {"type": "number", "minimum": 0, "maximum": 1},
+               "top_k": {"type": "integer", "minimum": 0, "maximum": 1000},
+               "min_p": {"type": "number", "minimum": 0, "maximum": 1},
+               "repeat_penalty": {"type": "number", "minimum": 0.5, "maximum": 2}}},
+    "avoid": {"type": "array", "maxItems": 10, "description": "the jobs the card says the model is weak at or not meant for",
+              "items": {"type": "string", "enum": ["tools", "structured", "agent", "3d-scenes", "text", "reasoning", "code", "embeddings", "vision", "long-context"]}}
+  }}
+}

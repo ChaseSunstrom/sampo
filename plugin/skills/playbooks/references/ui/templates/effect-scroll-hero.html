@@ -1,0 +1,208 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/scene-3d.md "3D object hero that turns with scroll and pointer".
+     Raw WebGL2 in one file, no network fetch, with the survival clauses of templates/scene.html (numbered in the comments).
+     A faceted gem and a thin ring are marched as distance fields in one fragment shader. The page's own scroll sets the turn:
+     a passive scroll listener reads one rect, turns the progress through a tall track into a yaw, and an eased value follows it.
+     The pointer adds a small tilt on top. Nothing takes the wheel; the loop sleeps as soon as the object has settled. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D object hero that turns with scroll and pointer</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --scene-paper: #ece6da;  /* the canvas background equals the page, so there is no seam */
+    --scene-ink: #1d2331;
+    --scene-edge: #b2431f;
+    --scene-text: #1c1f25;
+    --scene-muted: #565b65;
+    --scene-focus: #a3391c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --scene-paper: #13161c; --scene-ink: #dfe3ee; --scene-edge: #ff9468; --scene-text: #ecebe5; --scene-muted: #a2a7b0; --scene-focus: #ff9468; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--scene-paper); color: var(--scene-text); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  /* A tall track: the page scrolls through it while the stage stays in view. */
+  .track { height: 230vh; }
+  .hero { position: sticky; top: 0; height: 100svh; margin: 0; display: grid; grid-template-rows: auto 1fr auto; padding: .75rem 1rem; gap: .4rem; max-width: 64rem; margin-inline: auto; }
+  h1 { margin: 0; font-size: clamp(1.1rem, 4.5vw, 1.9rem); line-height: 1.15; }
+  .stage { position: relative; min-height: 0; border-radius: 20px; overflow: hidden; }
+  .hero svg, .hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .hero canvas { opacity: 0; touch-action: pan-y; pointer-events: none; }  /* pan-y: a finger on the object still scrolls the page */
+  .hero[data-state="live"] canvas { opacity: 1; pointer-events: auto; transition: opacity 400ms ease-out; }
+  .hero canvas:focus-visible { outline: 2px solid var(--scene-focus); outline-offset: -3px; }
+  figcaption { color: var(--scene-muted); font-size: .85rem; }
+  .after { max-width: 64rem; margin: 0 auto; padding: 1rem; color: var(--scene-muted); }
+  @media (prefers-reduced-motion: reduce) { .hero[data-state="live"] canvas { transition: none; } }
+</style>
+</head>
+<body>
+<div class="track" id="track">
+  <figure class="hero scene" data-state="poster">
+    <h1>3D object hero that turns with scroll and pointer</h1>
+    <div class="stage">
+      <!-- Poster: the same gem and ring, flat, in the same tokens. -->
+      <svg viewBox="0 0 160 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+        <rect width="160" height="100" style="fill:var(--scene-paper)"/>
+        <ellipse cx="80" cy="52" rx="44" ry="11" fill="none" style="stroke:var(--scene-ink)" stroke-width="1.6" transform="rotate(-14 80 52)"/>
+        <polygon points="80,16 110,52 80,88 50,52" style="fill:var(--scene-edge)"/>
+        <polygon points="80,16 110,52 80,52" style="fill:var(--scene-ink)" fill-opacity=".28"/>
+        <polygon points="80,88 50,52 80,52" style="fill:var(--scene-ink)" fill-opacity=".22"/>
+      </svg>
+      <canvas role="img" aria-label="A faceted gem inside a thin ring that turns as the page scrolls" aria-describedby="hero-twin"></canvas>
+    </div>
+    <figcaption id="hero-twin">A faceted gem inside a thin ring. Scrolling the page turns it through a full circle, and moving the pointer over it tilts it a little.</figcaption>
+  </figure>
+</div>
+<p class="after">The page goes on below the hero; the object only follows the scroll, it never controls it.</p>
+<script type="module">
+// ---- Shader. GLSL ES 3.00. One full-screen triangle; the object is a distance field marched per pixel. ----
+const VS = `#version 300 es
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform vec2 uRes;
+uniform float uYaw, uPitch;
+uniform vec3 uPaper, uInk, uEdge;  // display (sRGB) values straight from the CSS tokens
+out vec4 outColor;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+vec3 turn(vec3 p, float yaw, float pitch) { p.xz *= rot(yaw); p.yz *= rot(pitch); return p; }
+float gem(vec3 p) { p = abs(p); return (p.x + p.y * 1.25 + p.z - 1.05) * 0.5 - 0.02; }  // a stretched octahedron: flat facets
+float ring(vec3 p) { return length(vec2(length(p.xz) - 1.5, p.y)) - 0.035; }
+float scene(vec3 p, out float id) {
+  float g = gem(turn(p, uYaw, uPitch));
+  float r = ring(turn(p, -uYaw * 0.5 + 0.6, uPitch * 0.4 + 1.2));  // the ring turns against the gem
+  id = g < r ? 0.0 : 1.0; return min(g, r);
+}
+void main() {
+  vec2 uv = (gl_FragCoord.xy * 2.0 - uRes) / min(uRes.x, uRes.y);
+  vec3 ro = vec3(0.0, 0.0, 4.6), rd = normalize(vec3(uv * 0.62, -1.0));
+  float t = 0.0, id = 0.0; bool hit = false;
+  for (int i = 0; i < 56; i++) { float d = scene(ro + rd * t, id); if (d < 0.002) { hit = true; break; } t += d; if (t > 9.0) break; }
+  vec3 col = mix(uPaper, uPaper * 0.94 + uInk * 0.06, smoothstep(0.2, 1.6, length(uv)));  // a faint vignette
+  if (hit) {
+    vec3 p = ro + rd * t; float k;
+    vec2 e = vec2(0.003, 0.0);
+    vec3 n = normalize(vec3(scene(p + e.xyy, k) - scene(p - e.xyy, k), scene(p + e.yxy, k) - scene(p - e.yxy, k), scene(p + e.yyx, k) - scene(p - e.yyx, k)));
+    float dif = clamp(dot(n, normalize(vec3(-0.5, 0.8, 0.6))), 0.0, 1.0);
+    float rim = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);
+    vec3 base = id < 0.5 ? uEdge : uInk;
+    col = mix(base * 0.45, base, dif) + mix(vec3(0.0), uPaper, rim * 0.5) * (id < 0.5 ? 1.0 : 0.3);
+  }
+  outColor = vec4(col + (hash(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);  // dither: no 8-bit banding
+}`;
+
+// ---- The scene. Returns dispose(): cancels the loop, removes listeners, frees GPU resources, releases the context. ----
+function mountScene(fig) {
+  const canvas = fig.querySelector("canvas"), track = document.getElementById("track"), label = canvas.getAttribute("aria-label"), setState = s => { fig.dataset.state = s; };
+  const off = new AbortController(), on = (target, type, fn) => target.addEventListener(type, fn, { signal: off.signal });
+  // Survival 1: no WebGL2 (or only a software renderer) -> the poster and the text twin stay, nothing throws.
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: true });
+  if (!gl) return () => {};
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  let res = null, raf = 0, last = 0, stopped = false, visible = !document.hidden, onscreen = true, palette;
+  let prog = 0, ox = 0, oy = 0, yaw = 0, pitch = 0.3, tYaw = 0, tPitch = 0.3;  // prog is 0..1 down the track; ox, oy the pointer tilt in -1..1
+
+  // Survival 8: any failure ends at the poster, logged once.
+  const fail = err => { if (stopped) return; stopped = true; cancelAnimationFrame(raf); console.error("hero: showing the poster", err);
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("failed"); };
+
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s); gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+    return { p, u };
+  }
+  // Every GPU resource made here; a restored context runs it again (survival 3).
+  function init() { res = program(VS, FS); }
+  function free() { if (!res || gl.isContextLost()) return; gl.deleteProgram(res.p); res = null; }
+  // Palette from the CSS tokens: a 1x1 2D canvas resolves any CSS colour to sRGB bytes.
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const cssColour = name => { probe.fillStyle = "#808080"; probe.fillStyle = getComputedStyle(fig).getPropertyValue(name).trim() || "#808080";
+    probe.clearRect(0, 0, 1, 1); probe.fillRect(0, 0, 1, 1); return [...probe.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(v => v / 255); };
+  const readPalette = () => { palette = Object.fromEntries(["paper", "ink", "edge"].map(k => [k, cssColour(`--scene-${k}`)])); };
+
+  // The only place the page position is read: one rect, on a passive listener, never in the draw loop.
+  function readProgress() {
+    const r = track.getBoundingClientRect(), span = Math.max(r.height - innerHeight, 1);
+    prog = Math.min(1, Math.max(0, -r.top / span));
+  }
+  function aim() {
+    tYaw = prog * Math.PI * 2 + ox * 0.5; tPitch = 0.3 + prog * 0.35 + oy * 0.3;
+    if (reduce.matches) { yaw = tYaw; pitch = tPitch; render(); } else wake();  // reduced motion: the turn is a plain swap, no easing
+  }
+  // Draw now; the first good frame fades the canvas in over the poster (survival 2).
+  function render() {
+    if (stopped || !res || gl.isContextLost()) return;
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.useProgram(res.p);
+      gl.uniform2f(res.u.uRes, canvas.width, canvas.height); gl.uniform1f(res.u.uYaw, yaw); gl.uniform1f(res.u.uPitch, pitch);
+      gl.uniform3fv(res.u.uPaper, palette.paper); gl.uniform3fv(res.u.uInk, palette.ink); gl.uniform3fv(res.u.uEdge, palette.edge);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    } catch (err) { return fail(err); }
+    if (fig.dataset.state === "live") return;
+    setState("live"); canvas.tabIndex = 0; canvas.setAttribute("aria-label", `${label}. Left and right arrow keys tilt it.`);  // survival 7
+  }
+  function frame(now) {
+    raf = 0;
+    const dt = Math.min((now - (last || now)) / 1000, 0.1); last = now;
+    const k = 1 - Math.exp(-dt * 7);  // a frame-rate independent ease toward the target
+    yaw += (tYaw - yaw) * k; pitch += (tPitch - pitch) * k;
+    render();
+    if (Math.abs(tYaw - yaw) + Math.abs(tPitch - pitch) > 0.0008) wake(); else { yaw = tYaw; pitch = tPitch; last = 0; }  // settled: the loop stops
+  }
+  // Survival 9: no frames offscreen, in a hidden tab, or under reduced motion.
+  function wake() { if (!raf && !stopped && visible && onscreen && res && !reduce.matches && !gl.isContextLost()) raf = requestAnimationFrame(frame); }
+  function sleep() { cancelAnimationFrame(raf); raf = 0; last = 0; }
+
+  // Budget: DPR capped at 2 (1.5 on touch screens); resize redraws in the same callback, so no black frame.
+  const ro = new ResizeObserver(() => {
+    const dpr = Math.min(window.devicePixelRatio || 1, matchMedia("(pointer: coarse)").matches ? 1.5 : 2);
+    canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr)); canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    readProgress(); if (res) { aim(); render(); }
+  });
+  const io = new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? (readProgress(), aim()) : sleep(); });  // oldest first
+  on(document, "visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+  on(reduce, "change", () => { if (!res) return; sleep(); readProgress(); aim(); });
+  on(matchMedia("(prefers-color-scheme: dark)"), "change", () => { readPalette(); render(); });
+  // Survival 3: preventDefault or the browser never restores; the poster covers the gap.
+  on(canvas, "webglcontextlost", e => { e.preventDefault(); sleep(); res = null; setState("lost"); });
+  on(canvas, "webglcontextrestored", () => { try { init(); } catch (err) { return fail(err); } render(); aim(); });
+  // Input. The page's own position drives the turn; the wheel and touch are never handled, so the page moves as it always does.
+  on(window, "scroll", () => { readProgress(); aim(); });
+  on(canvas, "pointermove", e => {
+    if (reduce.matches) return;
+    const r = canvas.getBoundingClientRect(); ox = ((e.clientX - r.left) / r.width) * 2 - 1; oy = 1 - ((e.clientY - r.top) / r.height) * 2; aim();
+  });
+  on(canvas, "pointerleave", () => { ox = oy = 0; aim(); });
+  on(canvas, "keydown", e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || reduce.matches) return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;  // Up and Down keep their usual job
+    e.preventDefault(); ox = Math.min(1, Math.max(-1, ox + (e.key === "ArrowRight" ? 0.25 : -0.25))); aim();
+  });
+
+  try { readPalette(); init(); } catch (err) { fail(err); }
+  ro.observe(canvas); io.observe(canvas); readProgress();
+  return () => {
+    off.abort(); ro.disconnect(); io.disconnect(); sleep(); stopped = true; free();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    canvas.removeAttribute("tabindex"); canvas.setAttribute("aria-label", label); setState("poster");
+  };
+}
+
+// One scene, one context per page.
+window.disposeScene = mountScene(document.querySelector(".scene"));
+</script>
+</body>
+</html>

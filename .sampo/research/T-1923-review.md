@@ -12,7 +12,7 @@
 - LOW — plugin/lib/fmguard.py:3435 — `raw[idx]` is used without the `len(raw) == len(cmds)` check that line 3362 requires before `_track_vars(raw[idx])`. If the two lists misalign, `ws` comes from another command and the "." (stay-put) folder can be dropped. — Add the same length check. — PLAUSIBLE
 
 ## lens: operator
-ok. `_check_rm` is plain string work, and the 1024 cap at 3461 runs before the new loop. The new loop is cheap per call, but no timing test covers it.
+ok. `_check_rm` is plain string work, and the 1024 cap at N runs before the new loop. The new loop is cheap per call, but no timing test covers it.
 
 ## lens: maintainer
 - MEDIUM — plugin/lib/fmguard.py:3404-3408 — The `bare`-dependent branches are dead. `_outside` (2794) returns `({}, None)` whenever any command word is computed and isn't a path, so `bare` is None and `_only_unset(…, bare)` is always false. The `unsure` branch and the "alone and unset: not guessed" arm never run, and `$X cd /tmp` passes only because `maybe` is always `["$OLDPWD", …]`. The changelog's "`$X cd D` is `cd D`" is not what runs. — Delete the dead branches, or make `_outside` expose the bare set; assert `$X` alone and `$X cd` against the real result. — CONFIRMED by reading the code

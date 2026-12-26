@@ -1,0 +1,5 @@
+# T-11290: the Factory's security review record and the code it covers need a reviewer who is not their author.
+# With "Require review from Code Owners" on the protected branch, a change to either waits for this owner's approval.
+# test_factory_security.RecordEditsAreReviewed keeps both lines from being dropped.
+/docs/factory-security.md @ChaseSunstrom
+/plugin/lib/sampo/factory/ @ChaseSunstrom

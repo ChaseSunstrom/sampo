@@ -74,7 +74,9 @@ while True:
         log.write(json.dumps({{"method": msg["method"], "params": p}}) + "\\n")
         log.flush()
         res = {{}}
-        if msg["method"] == "Target.createTarget":
+        if msg["method"] == "Target.createBrowserContext":
+            res = {{"browserContextId": "c1"}}
+        elif msg["method"] == "Target.createTarget":
             res = {{"targetId": "t1"}}
         elif msg["method"] == "Target.attachToTarget":
             res = {{"sessionId": "s1"}}
@@ -291,6 +293,14 @@ class Untrusted(StubCase):
         self.assertEqual(len(self.calls("Fetch.failRequest")), 1)
         [enable] = self.calls("Fetch.enable")
         self.assertEqual(enable["patterns"][0]["urlPattern"], "*")
+
+    def test_in_a_proof_another_port_of_localhost_is_failed_and_the_own_origin_holds(self):  # T-11582
+        r = self.flow('goto page.html\nclick "#b"\n', dom={"#b": "x"}, env={"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"},
+                      requests={"#b": [["http://localhost:9000/a.js", "Script"], ["http://localhost:8000/b.css", "Stylesheet"]]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("blocked http://localhost:9000/a.js", r.stdout)
+        self.assertNotIn("blocked http://localhost:8000/b.css", r.stdout)
+        self.assertEqual(len(self.calls("Fetch.failRequest")), 1)
 
     def test_an_outside_subresource_is_failed_and_named_but_the_step_holds(self):
         r = self.flow('goto page.html\nclick "#b"\n', dom={"#b": "x"},

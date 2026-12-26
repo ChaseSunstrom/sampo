@@ -89,11 +89,12 @@ class Rows(Fixture):
         self.assertEqual(arm("gemma", PROFILES), "local")  # a loopback base_url
         self.assertEqual(arm("sonnet-api", PROFILES), "claude")  # kind anthropic
         self.assertEqual(arm("hosted", PROFILES), "other")  # a remote model that isn't Claude: no side of the gap
-        for name in ("sonnet", "opus", "haiku", "claude-sonnet-5-5", None, ""):  # Claude Code's own aliases, default
+        for name in ("sonnet", "opus", "claude-sonnet-5-5", None, ""):  # Claude Code's own aliases, default
             self.assertEqual(arm(name, {}), "claude", name)
         for name in ("ollama", "lmstudio", "llamacpp", "vllm", "gemma3:12b"):  # the built-in local servers' names
             self.assertEqual(arm(name, {}), "local", name)
         self.assertEqual(arm("mystery", {}), "other")
+        self.assertEqual(arm("haiku", {}), "smoke")  # a Haiku model is a smoke signal (rune.smoke), on neither side
 
     def test_a_private_network_host_is_a_local_model_too(self):
         def prof(url):
@@ -121,6 +122,16 @@ class Rows(Fixture):
         self.cases("c1", "sonnet", {"T-1": True})
         put(os.path.join(self.state, "projects", "proj", "bench", "cases.json"), [])
         self.assertEqual([r["kind"] for r in self.rows()], ["cases:unknown"])
+
+    def test_damaged_verdicts_neither_form_pairs_nor_replace_a_real_result(self):
+        self.cases("real", "gemma", {"one": False}, at="2026-11-10T00:00:00Z")
+        self.cases("bad", "gemma", {"one": "false", "two": None, "three": 1}, at="2026-11-11T00:00:00Z")
+        self.cases("ref", "sonnet", {"one": True, "two": False, "three": False})
+        rows = self.rows()
+        kept = next(row for row in rows if row["id"] == "one" and row["arm"] == "local")
+        self.assertEqual(kept["run"], "real")
+        score = yardstick.gap(rows)["all"]
+        self.assertEqual((score["paired"], score["excluded_local"], score["gap"]), (1, 2, 1.0))
 
     def test_broken_files_and_lines_are_skipped_not_fatal(self):
         self.swe("good", "gemma", [("a/b", "1", "sampo", True)])
@@ -199,6 +210,58 @@ class Rows(Fixture):
         self.swe("b-new", "gemma", [("a/b", "new", "sampo", True)])
         with mock.patch.object(yardstick, "MAX_ROWS", 1):
             self.assertEqual([r["id"] for r in self.rows()], ["a/b__new"])
+
+    def exam_line(self, slug, rel, run, goal, at):
+        """One long-exam line (research/genesis/<rel>) for slug, appended: a file's rows read in the order written."""
+        path = os.path.join(self.state, "projects", slug, "research", "genesis", *rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"tier": "long", "agent": "foreman", "model": "gemma", "run": run, "at": at,
+                                "goals": [{"id": goal, "true_done": True}]}) + "\n")
+        return path
+
+    def test_replay_cap_keeps_the_newest_exam_rows(self):  # T-6455
+        old = self.exam_line("a-old", ("exam.jsonl",), "r-old", "g-old", "2026-01-01T00:00:00Z")
+        os.utime(old, (1, 1))
+        self.exam_line("b-new", ("exam.jsonl",), "r-1", "g-mid", "2026-01-02T00:00:00Z")
+        self.exam_line("b-new", ("exam.jsonl",), "r-2", "g-last", "2026-01-03T00:00:00Z")
+        with mock.patch.object(yardstick, "MAX_ROWS", 1):
+            replay = [r["run"] for r in self.rows() if r["suite"] == "replay"]
+        self.assertEqual(replay, ["r-2"], "the cap drops the oldest file and the oldest line of the newest")
+
+    def test_a_named_towers_exam_is_read_with_its_name_in_the_run(self):  # T-6456
+        self.exam_line("p1", ("towers", "alpha", "exam.jsonl"), "r-3", "t-g", "2026-01-04T00:00:00Z")
+        replay = [r["run"] for r in self.rows() if r["suite"] == "replay"]
+        self.assertEqual(replay, ["alpha/r-3"])
+
+
+class Replay(Fixture):
+    def exam(self, path, *lines):
+        """A long-exam file: each (run, at, goal id) is one line with one goal."""
+        put(path, [{"tier": "long", "agent": "foreman", "model": "default", "run": run, "at": at,
+                    "goals": [{"id": goal, "true_done": True}]} for run, at, goal in lines], lines=True)
+
+    def genesis(self):
+        return os.path.join(self.state, "projects", "proj", "research", "genesis")
+
+    def test_a_named_towers_exam_is_read_beside_the_root_towers(self):
+        self.exam(os.path.join(self.genesis(), "exam.jsonl"), ("r1", "2026-12-01T00:00:00Z", "root-goal"))
+        self.exam(os.path.join(self.genesis(), "towers", "alpha", "exam.jsonl"), ("r2", "2026-12-02T00:00:00Z", "tower-goal"))
+        self.assertEqual(sorted(r["id"] for r in self.rows() if r["suite"] == "replay"), ["root-goal", "tower-goal"])
+
+    def test_the_cap_keeps_the_newest_exam_file(self):
+        root = os.path.join(self.genesis(), "exam.jsonl")
+        self.exam(root, ("r1", "2026-12-01T00:00:00Z", "root-goal"))
+        os.utime(root, (1, 1))
+        self.exam(os.path.join(self.genesis(), "towers", "alpha", "exam.jsonl"), ("r2", "2026-12-02T00:00:00Z", "tower-goal"))
+        with mock.patch.object(yardstick, "MAX_ROWS", 1):
+            self.assertEqual([r["id"] for r in self.rows() if r["suite"] == "replay"], ["tower-goal"])
+
+    def test_the_cap_keeps_the_newest_lines_of_a_file(self):
+        self.exam(os.path.join(self.genesis(), "exam.jsonl"), ("r1", "2026-12-01T00:00:00Z", "old-goal"),
+                  ("r3", "2026-12-03T00:00:00Z", "new-goal"))
+        with mock.patch.object(yardstick, "MAX_ROWS", 1):
+            self.assertEqual([r["id"] for r in self.rows() if r["suite"] == "replay"], ["new-goal"])
 
 
 class Gap(Fixture):

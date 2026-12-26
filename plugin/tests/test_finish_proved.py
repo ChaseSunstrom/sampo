@@ -28,7 +28,7 @@ def gaps(changed, b, listed="# scores\nplugin/lib/fmexam.py\nsite/*.py\n", then=
             with open(os.path.join(root, ".fmproved"), "w") as f:
                 f.write(listed)
         with mock.patch.object(cli.c, "git_root", return_value=root), \
-                mock.patch.object(cli.c, "task_base", return_value="abc"), \
+                mock.patch.object(cli.c, "lane_base", return_value="abc"), \
                 mock.patch("sampo.map.changed", return_value=changed), \
                 mock.patch.object(cli, "_theirs", return_value=[]):  # T-2791: no other lane's merge in this unit
             return cli._proved_gaps(SimpleNamespace(root=root, lane=None), b, then=list(then))
@@ -53,10 +53,6 @@ class ProvedPaths(unittest.TestCase):
         self.assertEqual(gaps(["plugin/lib/fmexam.py"], brief("FIX")), [])  # FIX has its own red→green gate
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FinishAfterARedGate(ForemanTestCase):  # T-2526: T-2334 closed and committed right after its full gate failed
     def test_a_red_full_check_on_this_tree_refuses_the_close_and_a_green_one_after_it_lets_it_go(self):
         import json
@@ -76,3 +72,7 @@ class FinishAfterARedGate(ForemanTestCase):  # T-2526: T-2334 closed and committ
         c.log_event(p, "check_run", data={"tree": tree, "results": [{"cmd": "python3 plugin/tests/run.py", "exit": 0}]})
         self.fm("task", "finish", tid, "--run", "true", "--audit", "self check")
         self.assertEqual(c.find_brief(p, tid).status, "done")
+
+
+if __name__ == "__main__":
+    unittest.main()

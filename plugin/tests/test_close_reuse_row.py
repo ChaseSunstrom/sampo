@@ -9,9 +9,12 @@ import json
 import os
 import re
 import subprocess
+import time
 import unittest
 
-from helpers import ForemanTestCase
+from unittest import mock
+
+from helpers import KEY_SHIM, ForemanTestCase
 
 import test_close_step_times as base
 from sampo import cli
@@ -22,9 +25,49 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TREE = {"cmd": "python3 tests/run.py", "exit": 0}
 
 
+class GateEvidence(unittest.TestCase):
+    def test_ledger_reads_complete_check_rows_across_chunks_and_never_reaches_through_damage(self):
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            p = SimpleNamespace(dir=root)
+            old = b'{"event":"check_run","seq":1}\n'
+            recent = b'{"event":"check\\u005frun","seq":2}\n'
+            # Split a check row across the 256 KiB read boundary.
+            gap = b'{"detail":"' + b'x' * ((256 << 10) - 26) + b'"}\n'
+            def read(data, **kw):
+                with open(os.path.join(root, "ledger.jsonl"), "wb") as f:
+                    f.write(data)
+                return [row["seq"] for row in c.gate_history(p, **kw)]
+            self.assertEqual(read(old + recent + gap), [2, 1])
+            self.assertEqual(read(old + recent + gap, limit=1), [2])
+            self.assertEqual(read(old + recent + gap, cap=len(gap) + 4), [])
+            self.assertEqual(read(old + b'{"event":"check_run",\n' + recent), [2])
+            self.assertEqual(read(old + b'{"event":"check_run"'), [])
+
+    def test_incomplete_results_cannot_skip_a_full_check_or_a_path_check(self):
+        from types import SimpleNamespace
+        p = SimpleNamespace(root="/repo")
+        tree = "a" * 12
+        for row in ({"cmd": "suite"}, {"cmd": "suite", "exit": False}, {"cmd": "suite", "exit": None},
+                    {"cmd": "suite", "exit": 0.0}, {"cmd": "suite", "exit": 0}):
+            for skip in ([], ["test_one"]):
+                good = type(row.get("exit")) is int and not skip
+                event = {"event": "check_run", "ts": c.iso(time.time() - 15),
+                         "data": {"tree": tree, "env": c.env_id(), "results": [row], "skip_tests": skip}}
+                with self.subTest(row=row, skip=skip), mock.patch.object(c, "gate_history", return_value=[event]), \
+                        mock.patch.object(c, "git_root", return_value=p.root), mock.patch.object(c, "_git", return_value=""):
+                    self.assertEqual(bool(cli._cached_pass(p, ["suite"], tree)), good)
+                    self.assertEqual(bool(cli._paths_unchanged(p, "suite", ["src/**"], tree)), good)
+
+
 class CloseReuseRow(ForemanTestCase):
     def setUp(self):
         super().setUp()
+        # T-11715: this process reads the env id the fm children (the closes) run in: the key shim on PYTHONPATH (helpers.fm)
+        patch = mock.patch.dict(os.environ, {"PYTHONPATH": KEY_SHIM})
+        patch.start()
+        self.addCleanup(patch.stop)
         base.CloseStepTimes.fixture(self)  # the fixture project: a suite whose one test counts its own runs
         # a second module, so each task owns its own file (two tasks on one file leave it to neither: cli.affected)
         self.write("calc2.py", base.SRC.replace("add", "sub"))
@@ -35,7 +78,6 @@ class CloseReuseRow(ForemanTestCase):
         self.fm("check", "affected", "python3 tests/run.py {names}")
 
     write, runs, steps_of = base.CloseStepTimes.write, base.CloseStepTimes.runs, base.CloseStepTimes.steps_of
-    finish = base.CloseStepTimes.finish
 
     def new(self, title):
         """A task focused now, before the code changes: focus is where its base (the tree its diff is read from) is set.
@@ -50,9 +92,21 @@ class CloseReuseRow(ForemanTestCase):
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", msg], check=True)
 
     def close(self, tid):  # no refocus: focusing a task again re-bases it on the tree as it is then
-        return self.finish(tid)
+        # The four-file plan is sized M at focus. Supply the normal audits before measuring affected tests.
+        # The deliberate comment-only edits measure affected test invocations. Hunk ablation would
+        # independently invoke those tests for every reverted comment and obscure this measurement.
+        r = self.fm("task", "finish", tid, "--skip-ablate", "--audit", "reviewed the arithmetic diff",
+                    "--run", "true",
+                    "--lens", "intent: arithmetic unchanged",
+                    "--lens", "edge: reviewed the second module", "--docs", "none: internal fixture only",
+                    "--lesson", "none: fixture change", check=False, env={"FOREMAN_SENTINEL": "off"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
 
     def test_a_second_close_after_only_a_changelog_and_a_mirror_brief_changed_reuses_the_pass(self):
+        # T-10769: a changed CHANGELOG reuses the pass only when a runner reads it clean (as test_train.ReusePass)
+        self.write("plugin/tests/run.py", "import sys\nsys.exit(0)  # a stand-in: test_docs.Judgment reads clean\n")
+        self.commit("a runner that reads the changelog")
         a, b = self.new("First"), self.new("Second")
         self.write("calc.py", base.SRC + "# tidy\n")
         self.write("calc2.py", base.SRC.replace("add", "sub") + "# tidy\n")
@@ -193,6 +247,51 @@ class CloseReuseRow(ForemanTestCase):
             self.assertIsNone(cli._residual(self.p, tests, {}), "nothing left to run and a changelog that reads dirty")
             reads.assert_called()
 
+    def _busy_ledger(self):
+        # More traffic than the old pass (2k) and failed-check (3k) readers retained.
+        with open(os.path.join(self.p.dir, "ledger.jsonl"), "ab") as f:
+            f.write(b'{"event":"tool","task":"T-1","data":{"key":"routine unrelated activity"}}\n' * 4000)
+
+    def test_a_busy_queue_keeps_recent_proof_for_the_same_tests_only(self):
+        self._train_row(["test_calc"])
+        self._busy_ledger()
+        self.assertTrue(self._pass(["test_calc"], []))
+        self.assertIsNone(self._pass(["test_calc2"], []))
+        self.assertIsNone(self._pass(None, []))
+        tests = ["tests/test_calc.py", "tests/test_calc2.py"]
+        self.assertEqual(cli._residual(self.p, tests, {})["run"], ["test_calc2"])
+
+    def test_a_busy_queue_cannot_hide_a_failed_gate(self):
+        ct = self._train_row(["test_calc"])
+        c.log_event(self.p, "check_run", data={
+            "tree": "0" * 12, "code_tree": ct, "env": c.env_id(),
+            "results": [dict(TREE, exit=1, failing=["test_calc"])]})
+        self._busy_ledger()
+        self.assertEqual(cli._red_full_check(self.p), (TREE["cmd"], ["test_calc"]))
+        self.assertIsNone(self._pass(["test_calc"], []))
+        self.assertIsNone(cli._residual(self.p, ["tests/test_calc.py"], {}))
+
+    def test_a_commit_that_moves_no_code_cannot_clear_a_red_full_check(self):  # T-13983: the code tree decides, not the tree
+        c.log_event(self.p, "check_run", data={
+            "tree": "0" * 12, "code_tree": c.code_tree(self.repo), "env": c.env_id(),
+            "results": [dict(TREE, exit=1, failing=["test_calc"])]})
+        self.assertEqual(cli._red_full_check(self.p), (TREE["cmd"], ["test_calc"]))
+        self.write("CHANGELOG.md", "a close's own line, no code\n")  # outside the code tree (CODE_TREE_SKIP)
+        self.commit("changelog only")
+        self.assertEqual(cli._red_full_check(self.p), (TREE["cmd"], ["test_calc"]),
+                         "a commit that moves no code keeps the red record")
+
+    def test_incomplete_result_cannot_be_overruled_by_an_older_residual_pass(self):
+        tid = self._two_changed()
+        ct = self._train_row(["test_calc", "test_calc2"])
+        c.log_event(self.p, "check_run", data={
+            "tree": "0" * 12, "code_tree": ct, "env": c.env_id(),
+            "results": [dict(TREE, exit=None, affected=["test_calc"])]})
+        before = self.runs()
+        out = self.close(tid)
+        self.assertEqual(self.runs(), before + 2, out)
+        self.assertEqual(self._note(out), "ran", out)
+
     def test_a_failed_or_foreign_pass_leaves_nothing(self):
         tid = self._two_changed()
         c.log_event(self.p, "check_run", data={
@@ -222,7 +321,8 @@ class NoEmptyStateFolder(unittest.TestCase):
                 continue
             with open(path, encoding="utf-8") as f:
                 for n, line in enumerate(f, 1):
-                    if re.search(r"\bProject\([^()]*,\s*(?:\"\"|'')\s*[,)]", line):
+                    # T-11715: the state folder is the third argument; an empty root (the second) is no empty state folder
+                    if re.search(r"\bProject\(\s*(?:[^,()]|\([^()]*\))+,\s*(?:[^,()]|\([^()]*\))+,\s*(?:\"\"|'')\s*\)", line):
                         bad.append(f"{name}:{n}")
         self.assertEqual(bad, [], "give each Project a real temp state folder")
 

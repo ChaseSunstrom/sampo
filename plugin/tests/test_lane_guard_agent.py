@@ -342,6 +342,52 @@ class InFocus(LaneHelpers, ForemanTestCase):  # T-6392: a lane worktree has its 
         super().setUp()
         self.fm("init")
 
+    def removal_lane(self):
+        tid = self.planned("Retire one shim")
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        name = "plugin/lib/fmworksarm.py"
+        self.set_meta(tid, scope=[name])
+        self.fm("focus", tid, cwd=path)
+        self.assertEqual(self.active(path), tid)
+        os.makedirs(os.path.dirname(os.path.join(path, name)), exist_ok=True)
+        with open(os.path.join(path, name), "w") as shim:
+            shim.write("former shim\n")
+        return tid, path, name
+
+    def test_a_focused_lane_can_retire_one_named_shim_from_the_main_session(self):
+        tid, lane, name = self.removal_lane()
+        for flags in ("-q --", "--"):
+            result = self.bash(f"cd {lane} && git rm {flags} {name} && git status --short")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNone(self.active(self.repo))
+        self.assertEqual(self.active(lane), tid)
+        self.assertTrue(os.path.isfile(os.path.join(lane, name)))
+
+    def test_named_removal_never_briefs_a_root_or_another_target(self):
+        tid, lane, name = self.removal_lane()
+        open(os.path.join(lane, "outside.py"), "w").close()
+        os.symlink(name, os.path.join(lane, "alias.py"))
+        self.set_meta(tid, scope=[name, "alias.py", "plugin", "plugin/lib/other.py"])
+        for cmd in ("git rm -r -- plugin", "git rm -- .", "git rm -- .git", "git rm -- plugin/lib/*.py",
+                    "git rm -- outside.py", "git rm -- alias.py", "git rm -- plugin", "git rm -- plugin/lib/other.py",
+                    "git rm -f -- " + name, "git rm -- " + name + " outside.py",
+                    "GIT_ICASE_PATHSPECS=1 git rm -- " + name, "git rm -- " + name + " > ../other",
+                    "git rm -- :/plugin/lib/fmworksarm.py", "git rm -- ../other", "git rm -- " + name + " ../other",
+                    "git rm -- " + name + " && rm " + self.repo + "/README.md"):
+            with self.subTest(cmd=cmd):
+                result = self.bash(f"cd {lane} && {cmd}")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.fm("task", "block", tid, "waiting", cwd=lane)
+        self.assertEqual(self.bash(f"cd {lane} && git rm -- {name}").returncode, 2)
+
+    def test_git_removal_waits_for_a_unique_lane_owner_and_an_unmodified_invocation(self):
+        tid, lane, name = self.removal_lane()
+        for command in (f"cd {lane} ; git rm -- {name}", f"cd {lane} && true && git rm -- {name}"):
+            self.assertEqual(self.bash(command).returncode, 2, command)
+        other = self.planned("Separate work")
+        self.set_meta(other, lane=lane, lane_branch="foreman/" + tid)
+        self.assertEqual(self.bash(f"cd {lane} && git rm -- {name}").returncode, 2)
+
     def test_a_builders_first_edit_in_a_new_lane_passes_with_the_lanes_task(self):
         tid = self.planned("Lane from creation")
         path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]

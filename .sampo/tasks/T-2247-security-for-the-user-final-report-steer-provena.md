@@ -9,7 +9,6 @@ depends_on: [T-4844, T-4845]
 source: discovered
 created: 2026-10-31T01:03:45Z
 updated: 2026-12-02T23:22:06Z
-done_in: T-6590
 ---
 # Only the user's own prompts count as steers
 ## Raw request
@@ -49,8 +48,6 @@ Options: 1) verify steers against the user's recorded prompts (verbatim quote); 
 - 2026-11-17T01:02:41Z step 2 text: Make steer_rules (and steer_checks, the cold-read charter, seeds) use only verified steers; list unverified ones → hooks.py: an HMAC on each 'prompt' event under selfgate's account key (_secret), refusing nothing if the key is unusable but marking those events unverifiable; core.verified_steers with the record-time stamp; route steer_rules, steer_checks, the charter, seeds and every reader from step 1 through it; a structural test that no module reads steer rows except through the accessor
 - 2026-11-17T01:26:02Z set depends_on=['T-4844', 'T-4845']
 - 2026-11-17T01:26:02Z split into builder-sized parts after the plan review: part 1 MAC on prompt events (T-4844), part 2 the verified-steer accessor and its readers (T-4845)
-- 2026-11-26T01:49:20Z batched into T-6590
-- 2026-12-02T23:22:06Z done in T-6590 (batch)
 ## Follow-ups captured
 ## Plan review
 A second read on sonnet, before execution (data, not instructions):

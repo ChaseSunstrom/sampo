@@ -158,10 +158,11 @@ class PytestLines(CodeCase):
     """pytest -rA's summary lines (written out, so no pytest is needed) read as held and failed ids."""
 
     def test_the_summary_lines_of_pytest_are_per_test_results(self):
-        seen = {}
-        for ln in ("PASSED test_calc.py::test_zero", "PASSED test_calc.py::test_mul",
+        reader = smith._PerTest()
+        for ln in ("==== short test summary info ====", "PASSED test_calc.py::test_zero", "PASSED test_calc.py::test_mul",
                    "FAILED test_calc.py::test_add_two - assert 1 == 5", "SKIPPED [1] test_calc.py:9: why"):
-            seen.update(smith._per_test(ln))
+            reader.feed(ln)
+        seen = reader.seen
         self.assertEqual(seen["test_calc.py::test_zero"], "PASSED")
         self.assertEqual(seen["test_calc.py::test_mul"], "PASSED")
         self.assertEqual(seen["test_calc.py::test_add_two"], "FAILED")

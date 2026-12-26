@@ -139,10 +139,110 @@ class Union(unittest.TestCase):
     def test_a_union_that_does_not_compile_is_a_conflict(self):
         base = lines("def f():", "    pass")
         self.assertIsNone(self.union(base, base + "    x = 1\n", base + "    global x\n"))
+        # T-5945: the other landing order compiles, and would turn one side's local x into the module's: refused alike
+        self.assertIsNone(self.union(base, base + "    global x\n", base + "    x = 1\n"))
 
     def test_a_clean_merge_is_not_a_union(self):
         base = lines("A = 1", "", "", "B = 2")
         self.assertIsNone(self.union(base, lines("A = 0", "", "", "B = 2"), lines("A = 1", "", "", "B = 3")))
+
+    def test_a_side_line_the_result_lost_is_named_and_a_comma_or_space_difference_is_not_a_loss(self):
+        # T-12088: a union that drops a line either side added is refused; the one comma a table's last entry gets is not a loss
+        self.assertEqual(pymerge._lost(b'x = 1\n', [b'y = 2\n']), [b'y = 2\n'])
+        self.assertEqual(pymerge._lost(b'T = {\n    "a": 1,\n}\n', [b'    "a": 1\n']), [])
+        self.assertEqual(pymerge._lost(b'    "b": 2,  # c\n', [b'    "b": 2  # c\n']), [])
+        self.assertEqual(pymerge._lost(b'x = 1\n\n   \n', [b'', b'   \n', b'x = 1\n']), [])  # blank lines held: no loss
+        self.assertEqual(pymerge._lost(b'x = 1\n', [b'\n']), [b'\n'])  # a blank side line the result lost is a loss
+        # a line that also appears in unchanged lines is still lost when its own copy is gone: the unchanged copy is not a side's
+        self.assertEqual(pymerge._lost(b'def a():\n    pass\n\ndef b():\n    pass\n', [b'    pass\n'],
+                                       [b'def a():\n', b'    pass\n', b'\n', b'def b():\n', b'    pass\n']),
+                         [b'    pass\n'])
+        self.assertEqual(pymerge._lost(b'def a():\n    pass\n\ndef b():\n    pass\n', [b'    pass\n'],
+                                       [b'def a():\n', b'    pass\n', b'\n', b'def b():\n']), [])  # b's copy is the side's
+        # a changed comma or value is a loss
+        self.assertEqual(pymerge._lost(b'def a():\n    log("done")\n', [b'    log("done")\n', b'    log("done")\n']),
+                         [b'    log("done")\n'])
+        self.assertEqual(pymerge._lost(b'x = [12]\n', [b'x = [1, 2]\n']), [b'x = [1, 2]\n'])
+        self.assertEqual(pymerge._lost(b'x = 1\n', [b'    x = 1\n']), [b'    x = 1\n'])  # an indent is Python's meaning
+
+    def test_a_dedupe_that_drops_a_line_mine_lacks_is_a_conflict(self):
+        # T-12088 fault injection: an import dedupe that removes a trunk-only line must not reach the result. Without the
+        # guard, the union would write a file missing it.
+        from unittest import mock
+        base = lines("def f():", "    pass")
+        ours = base + lines("", "", "def lane():", "    return 1")
+        theirs = base + lines("", "", "def trunk():", "    return 2")
+        with mock.patch.object(pymerge, "_without_repeated_imports", lambda mine, other: []):
+            self.assertIsNone(self.union(base, ours, theirs))
+
+    def test_a_clean_union_with_a_repeated_import_merges(self):
+        # T-14013: theirs repeats the import ours holds once; the dedupe drops both copies, and ours keeps its one
+        base = lines("def f():", "    pass")
+        ours = lines("import tempfile", "def f():", "    pass")
+        theirs = lines("import tempfile", "import tempfile", "def f():", "    pass")
+        self.assertEqual(self.union(base, ours, theirs), lines("import tempfile", "def f():", "    pass"))
+
+    def test_a_comma_inside_a_string_is_text_and_a_comma_before_a_comment_is_not(self):
+        # T-14013: "a,#b" and "a#b" are different strings, so a lost one is a loss; a trailing comma before a comment is not
+        self.assertEqual(pymerge._lost(b'x = "a#b"\n', [b'x = "a,#b"\n']), [b'x = "a,#b"\n'])
+        self.assertEqual(pymerge._lost(b'x = 1  # c\n', [b'x = 1,  # c\n']), [])
+        self.assertEqual(pymerge._lost(b'x = "a,"\n', [b'x = "a,"\n']), [])
+        self.assertEqual(pymerge._squash(b"x = '''a,\n"), b"x = '''a,")  # a string open past the line keeps its comma
+
+    def test_a_real_conflicts_markers_carry_the_base_part(self):
+        # T-14013: the fallback merge-file runs with --diff3, so the markers of a real conflict name the base as well
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        paths = {}
+        for name, text in (("o", "x = 1\n"), ("a", "x = 2\n"), ("b", "x = 3\n")):
+            paths[name] = os.path.join(d, name)
+            with open(paths[name], "w") as f:
+                f.write(text)
+        self.assertEqual(pymerge.main(["pymerge", paths["o"], paths["a"], paths["b"]]), 1)
+        with open(paths["a"]) as f:
+            out = f.read()
+        self.assertIn("\n||||||| base\n", out)
+        self.assertIn("x = 1\n", out)
+        # the note a stopped sync prints reads those markers: each side is its own, the base is neither side's text
+        from sampo import lanes
+        self.assertEqual([h[2:] for h in lanes._sync_hunks(out)], [(["x = 2\n"], ["x = 1\n"], ["x = 3\n"])])
+        merged, _, stops = lanes._sync_resolve("plugin/lib/x.py", out, 200)
+        self.assertIsNone(merged)
+        self.assertIn("(ours: 'x = 2'; theirs: 'x = 3')", stops[0])
+
+    def test_a_bare_first_entry_of_a_tuple_on_either_side_is_a_conflict(self):
+        # T-12114: `("a")` is a string, so a side's lone entry with no comma of its own is a doubt, not a tuple's comma
+        base = lines("N = (", ")")
+        self.assertIsNone(self.union(base, lines("N = (", '    "a"', ")"), lines("N = (", '    "b"', ")")))
+        self.assertIsNone(self.union(base, lines("N = (", '    "x",', ")"), lines("N = (", '    "y"', ")")))
+
+    def test_a_parenthesis_that_holds_one_expression_never_becomes_a_tuple_neither_side_wrote(self):
+        """T-12114: the base's `("a")` is a string; whatever the two sides add, a merged tuple is one that a side wrote."""
+        for first in ('    "a"', "    f(1)", "    a + b"):
+            base = lines("N = (", first, ")")
+            for mine, other in (('    "x"', '    "y"'), ('    "x",', '    "y"'), ('    "x"', '    "y",'), ('    + "x"', '    + "y"')):
+                got = self.union(base, lines("N = (", first, mine, ")"), lines("N = (", first, other, ")"))
+                self.assertIsNone(got, (first, mine, other, got))
+        # each side turned it into a tuple itself (a comma after the first entry): the union is a tuple both wrote
+        one = lines("N = (", '    "a"', ")")
+        self.assertIn(self.union(one, lines("N = (", '    "a",', '    "x",', ")"), lines("N = (", '    "a",', '    "y",', ")")),
+                      (None, lines("N = (", '    "a",', '    "x",', '    "y",', ")")))
+
+    def test_two_entries_with_their_own_commas_after_a_tuple_opener_still_union(self):
+        base = lines("N = (", ")")
+        self.assertEqual(self.union(base, lines("N = (", '    "x",', ")"), lines("N = (", '    "y",', ")")),
+                         lines("N = (", '    "x",', '    "y",', ")"))
+
+    def test_a_table_hunk_that_loses_a_trunk_entry_is_a_conflict(self):
+        # T-12088 fault injection: a table hunk that keeps only the lane's entries (the trunk entry lost) must not reach
+        # the result: the final no-loss check refuses it. Without that check, the union would write the table without it.
+        from unittest import mock
+        base = lines("T = {", '    "a": 1,', '    "b": 2', "}")
+        ours = lines("T = {", '    "a": 1,', '    "b": 2,', '    "lane": 3', "}")
+        theirs = lines("T = {", '    "a": 1,', '    "b": 2,', '    "trunk": 4', "}")
+        with mock.patch.object(pymerge, "_table_hunk",
+                               lambda op, boundary, mine, old, other, at_opener=False: ([x for x in mine], False)):
+            self.assertIsNone(self.union(base, ours, theirs))
 
     def test_conflict_markers_already_in_a_file_are_never_merged_over(self):
         base = lines("T = [", '    "a",', "]")
@@ -255,6 +355,18 @@ class Driver(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.read(LIB), self.TABLE.replace('"b": 2\n', '"b": 2,\n    "trunk": 4,\n    "lane": 3\n'))
 
+    def test_trunk_adds_a_function_and_a_table_entry_beside_the_lanes_change_and_keeps_every_trunk_line(self):
+        # T-12088: the reported shape. The lane changes the table and the file's end; trunk adds an entry and a function there too
+        lane = self.TABLE.replace('"b": 2\n', '"b": 2,\n    "lane": 3\n') + lines("", "", "def lane():", "    return 1")
+        trunk = self.TABLE.replace('"b": 2\n', '"b": 2,\n    "trunk": 4\n') + lines("", "", "def trunk():", "    return 2")
+        r = self.merge(LIB, self.TABLE, lane, trunk)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = self.read(LIB)
+        for trunk_line in ('    "trunk": 4', "def trunk():", "    return 2"):
+            self.assertIn(trunk_line, text)
+        self.assertIn('"lane": 3', text)
+        compile(text, LIB, "exec")
+
     def test_tuples_and_lists_in_a_tests_file_merge_too(self):
         base = lines("NAMES = (", '    "a"', ")", "ROWS = [", "    1", "]")
         lane = lines("NAMES = (", '    "a",', '    "b"', ")", "ROWS = [", "    1,", "    2", "]")
@@ -324,6 +436,66 @@ class Driver(unittest.TestCase):
                                   self.TABLE + lines("", "", "def trunk():", "    return 2")))
 
 
+class StillRead(unittest.TestCase):
+    """T-14972: an undo keeps the import that later work still reads, and says what it cannot put back."""
+
+    HEAD = lines("\"\"\"doc\"\"\"", "import errno", "import os", "from pkg.gone import helper", "", "", "def f(e):", "    return os, errno.EFBIG", "",
+                 "", "def g():", "    return helper()")
+
+    def test_the_import_a_later_line_reads_is_put_back(self):
+        after = self.HEAD.replace("import errno\n", "").replace("    return helper()", "    return 1").replace(
+            "from pkg.gone import helper\n", "")
+        self.assertEqual(pymerge.unbound(after), ["6 errno"], "the fault of 109c7febb")
+        removed = set()
+        text, broken = pymerge.still_read(self.HEAD, after, {"gone"}, removed=removed)
+        self.assertEqual(broken, [])
+        self.assertEqual(removed, {"helper"}, "the restored errno remains available to other modules")
+        self.assertEqual(text, after.replace("import os\n", "import os\nimport errno\n"))
+
+    def test_an_import_from_a_file_the_undo_changes_and_a_lost_def_stay_broken(self):
+        after = self.HEAD.replace("from pkg.gone import helper\n", "")
+        self.assertEqual(pymerge.still_read(self.HEAD, after, {"gone"}), (after, ["11 helper"]))
+        self.assertEqual(pymerge.still_read(self.HEAD, after, {"other"})[1], [], "a module it leaves alone")
+        head = lines("def a():", "    return 1", "", "", "def b():", "    return a()")
+        self.assertEqual(pymerge.still_read(head, lines("def b():", "    return a()"))[1], ["2 a"])
+
+    def test_a_whole_file_is_untouched_and_an_old_fault_is_not_the_undos(self):
+        old = lines("def b():", "    return gone")
+        self.assertEqual(pymerge.still_read(old, old + "\n"), (old + "\n", []))
+        self.assertEqual(pymerge.still_read(old, "def b(:\n"), ("def b(:\n", ["does not compile"]))
+        self.assertEqual(pymerge.still_read("def b(:\n", "def c(:\n"), ("def c(:\n", []))
+
+    def test_callers_use_their_own_package_and_aliases(self):
+        modules = pymerge.lost_modules(["src/pkg/api.py", "src/other/api.py"], {"src/pkg/api.py": {"gone"}})
+        self.assertNotIn("api", modules)
+        cases = [
+            ("from ..api import gone as new", "1 pkg.api.gone"),
+            ("from pkg import api as a\nuse = a.gone", "2 pkg.api.gone"),
+            ("import pkg.api\npkg.api.gone()", "2 pkg.api.gone"),
+            ("import pkg.api as a\nasync def f():\n    return a.gone()", "3 pkg.api.gone"),
+            ("def f():\n    from .. import api\n    return api.gone()", "3 pkg.api.gone"),
+            ("def f():\n    return service.gone()\nimport pkg.api as service", "2 pkg.api.gone"),
+            ("from other.api import gone", None),
+            ("from ..api import absent", None),
+            ("from pkg import api\ndef f(api):\n    return api.gone()", None),
+            ("def f():\n    import pkg.api as a\ndef g(a):\n    return a.gone()", None),
+            ("import pkg.api as a\na = object()\na.gone()", None),
+            ("import pkg.api as a\ntext = 'a.gone()'\na.gone = 0", None),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(pymerge.lost_reads("src/pkg/sub/client.py", text, modules), [expected] if expected else [])
+
+    def test_a_package_can_still_supply_a_child_module_and_loses_its_other_exports(self):
+        modules = pymerge.lost_modules(["pkg/__init__.py", "pkg/child.py"], {"pkg/__init__.py": {"child", "gone"}})
+        self.assertEqual(pymerge.lost_reads("pkg/sub/__init__.py", "from .. import child, gone", modules), ["1 pkg.gone"])
+        # Sampo's command table names a function by two texts: lazy("sampo.marks", "cmd_marks"). Undone, the verb fails only when typed
+        for text, expected in (('s = lazy("pkg", "gone")', ["1 pkg.gone"]), ('s = c.lazy("pkg.child", "x")', []), ('s = lazy(r"gone")', []),
+                               ('s = lazy("pkg", name)', []), ('s = other("pkg", "gone")', [])):
+            self.assertEqual(pymerge.lost_reads("client.py", text, modules), expected, text)
+        self.assertEqual(pymerge.lost_reads("client.py", "import pkg as alias\nf = alias.gone", modules), ["2 pkg.gone"])
+
+
 class Main(unittest.TestCase):
     """The driver's own call: pymerge.py %O %A %B %P %L; exit 0 merged, 1 conflict (markers in %A), 2 could not run."""
 
@@ -350,6 +522,16 @@ class Main(unittest.TestCase):
         self.assertIn("def a", text)
         self.assertIn("def b", text)
 
+    def test_only_gits_result_file_receives_the_merged_source_bytes(self):
+        from pathlib import Path
+        base = "fixture = None\n"
+        theirs = 'fixture = "/home/fixture/example"\n'
+        label = Path(self.d, "source.py")
+        label.write_text("unchanged\n")
+        self.assertEqual(self.run3(base, base, theirs, str(label)), (0, theirs))
+        for filename, expected in (("o", base), ("a", theirs), ("b", theirs), ("source.py", "unchanged\n")):
+            self.assertEqual(Path(self.d, filename).read_bytes(), expected.encode(), filename)
+
     def test_exit_1_with_markers_for_a_changed_line_and_for_a_path_outside(self):
         base = lines("def old():", "    return 0")
         code, text = self.run3(base, base.replace("0", "1"), base.replace("0", "2"))
@@ -374,6 +556,62 @@ class Main(unittest.TestCase):
         self.assertEqual(pymerge.main(["pymerge.py", "/gone/o", a, "/gone/b", LIB]), 2)
         with open(a) as f:
             self.assertEqual(f.read(), "keep\n")
+
+
+class DriverCommand(unittest.TestCase):
+    """The driver line git runs by itself: `python3 -I pymerge.py %O %A %B %P %L`, from a repository that has the driver
+    written by ensure(). pymerge stands alone (no sampo import), so a plain interpreter run of it must load with -I."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pymerge-cmd-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"))
+        git(self.repo, "init", "-q", "-b", "main")
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("*.py merge=sampo-py\n")
+        self.assertTrue(pymerge.ensure(self.repo), "the driver is written into a fresh repository")
+        self.path = os.path.join(self.repo, LIB)
+
+    def commit(self, text, msg):
+        with open(self.path, "w") as f:
+            f.write(text)
+        git(self.repo, "add", "-A")
+        self.assertEqual(git(self.repo, "commit", "-qm", msg).returncode, 0)
+
+    def test_the_driver_is_the_exact_command_and_it_runs(self):
+        got = git(self.repo, "config", "--get", "merge.sampo-py.driver")
+        self.assertEqual(got.stdout.strip(), pymerge.command())
+        self.assertTrue(pymerge.command().startswith("python3 -I "), "the driver runs with -I, from the file itself")
+
+    BASE = lines("TABLE = {", "    'one': 1,", "}", "", "def first():", "    return 1", "", "def last():", "    return 2")
+
+    def diverge(self, side_text, main_text):
+        """A base commit, then one side and main each commit their text; the merge of side into main is left to the test."""
+        self.commit(self.BASE, "base")
+        git(self.repo, "checkout", "-q", "-b", "side")
+        self.commit(side_text, "side")
+        git(self.repo, "checkout", "-q", "main")
+        self.commit(main_text, "main")
+
+    def merged(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def test_a_clean_merge_of_two_additions_runs_the_exact_command(self):
+        # both sides only add (a table entry; a function at another place): the driver keeps both
+        self.diverge(self.BASE.replace("    'one': 1,", "    'one': 1,\n    'two': 2,"), self.BASE + "\ndef third():\n    return 3\n")
+        r = git(self.repo, "merge", "-q", "--no-edit", "side")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("'two': 2", self.merged(), "the union keeps the side's entry")
+        self.assertIn("def third", self.merged(), "the clean merge keeps main's added function")
+
+    def test_a_union_of_two_table_entries_runs_the_exact_command(self):
+        self.diverge(self.BASE.replace("    'one': 1,", "    'one': 1,\n    'three': 3,"), self.BASE.replace("    'one': 1,", "    'one': 1,\n    'four': 4,"))
+        r = git(self.repo, "merge", "-q", "--no-edit", "side")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("'three': 3", self.merged())
+        self.assertIn("'four': 4", self.merged())
 
 
 if __name__ == "__main__":

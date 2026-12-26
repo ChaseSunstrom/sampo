@@ -430,7 +430,7 @@ code .nw{white-space:nowrap}
 /* every kept moon, paged: a brass-ruled bar of filters over the table (T-3047) */
 .cat[hidden],#cat-ui[hidden]{display:none}
 .cat .sc-h{scroll-margin-top:90px}
-.cat-bar{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr)) minmax(0,1.2fr);gap:12px 16px;margin:14px 0 18px;padding:14px 0;border-top:1px solid var(--rule-2);border-bottom:1px solid var(--rule)}
+.cat-bar{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr)) minmax(0,1.2fr);gap:12px 16px;margin:14px 0 18px;padding:14px 0;border-top:1px solid var(--rule-2);border-bottom:1px solid var(--rule)}
 .cat-bar label{display:flex;flex-direction:column;gap:6px;font:500 12px/1.2 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 .cat-bar input,.cat-bar select{min-height:44px;min-width:0;padding:0 14px;font:500 14px/1 var(--sans);letter-spacing:0;text-transform:none;color:var(--ink);background:color-mix(in srgb,var(--surface) 70%,transparent);border:1px solid var(--rule-2);border-bottom-color:var(--gold);border-radius:0}
 .cat-bar :is(input,select):focus-visible{outline:2px solid var(--gold);outline-offset:2px}
@@ -447,6 +447,10 @@ code .nw{white-space:nowrap}
 .gtag{padding:2px 6px;color:var(--muted);border:1px dashed var(--rule-2);text-transform:uppercase;letter-spacing:.1em;font-size:12px}
 .lead{width:8px;height:8px;background:var(--brass);transform:rotate(45deg);box-shadow:0 0 6px var(--brass)}
 .mc .mid,.mc .drawn{margin-left:auto}
+.mc .mid.badge{padding:2px 8px;border:1px solid color-mix(in srgb,var(--wc) 45%,transparent);border-radius:4px}
+.gchip{padding:0 6px;border:1px solid var(--rule-2);color:var(--ash);text-transform:uppercase;letter-spacing:.1em;font-size:12px}
+.gchip.g-new{color:var(--brass);border-color:color-mix(in srgb,var(--brass) 50%,transparent)}
+.gchip.g-built{color:var(--muted);border-style:dashed}
 .mc .drawn{color:var(--muted)}
 .mc-title{margin:10px 0 6px;font:italic 500 18px/1.3 var(--display);color:var(--ink);text-wrap:balance}
 .mc-line{margin:3px 0 0;font-size:14px;line-height:1.5;color:var(--ash)}
@@ -545,6 +549,23 @@ a.kt:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .kring-why{margin-top:4px!important;font-size:13.5px;line-height:1.45;color:var(--ash)}
 .kring-foot{margin-top:10px!important;padding-top:8px;border-top:1px solid var(--line);font:500 12px/1.4 var(--mono);color:var(--muted)}
 @media (max-width: 640px){.krings{grid-template-columns:minmax(0,1fr)}.kring{padding:12px 14px}.kring-pick{font-size:16px}}
+
+/* ---------- T-7530: the platform's glass (style.css: --pane, --edge, --shadow) on this page's plates and sections ---------- */
+.lvl,.cap,.tier,.rule,.waits,.genesis-box,.tile,.meta .box{background:var(--pane);border:1px solid var(--edge);border-radius:var(--fx-radius-toast);box-shadow:var(--shadow);clip-path:none}
+.lvl::after,.cap::after,.tier::after,.rule::after,.waits::after,.genesis-box::after,.tile::after,.meta .box::after{content:none}
+button.lvl,.cap,.tile,button.rule{transition:transform var(--fx-duration-spring) var(--fx-ease-spring),background-color var(--dur-small)}
+button.lvl:hover,.cap:hover,.tile:hover,button.rule:hover{background:color-mix(in srgb,var(--accent) 12%,var(--pane-2));transform:translateY(var(--fx-lift-y))}
+.gsec::before{height:0;background:none;border-top-color:var(--rule)}
+:where(.eyebrow),.vk b,.loop,.lvl .k,.gens button,.vswitch button,.dh .kicker,.meta .box>b{font-family:var(--sans);font-weight:600;font-size:14px;letter-spacing:0;text-transform:none}
+.lvl h3,.group h3,.sc-h,.rule b{font-family:var(--sans);font-style:normal;font-weight:600;letter-spacing:0}
+.lvl h3,.group h3,.sc-h{font-size:19px;line-height:1.3} .lvl.l0 h3{font-size:21px} .rule b{font-size:16px;line-height:1.35}
+.vk-lede{font:400 17px/1.4 var(--sans)}
+p.loop{display:block} .vk li{align-content:start} /* the landing's .loop is a grid of stations; a caption starts at the top of its cell */
+.btn2{border-color:var(--edge);border-radius:var(--fx-radius-chip);background:var(--pane);clip-path:none}
+.gens button,.vswitch button,#dr-close{clip-path:none;border-color:var(--edge);border-radius:var(--fx-radius-control);background:var(--pane)}
+.gens button:not([aria-pressed="true"]):hover,.vswitch button:not([aria-pressed="true"]):hover,#dr-close:hover{background:color-mix(in srgb,var(--accent) 12%,var(--pane-2))}
+.mtag{background:var(--fx-solid-2);border-color:var(--edge);border-radius:var(--fx-radius-toast)}
+.mtag span{font:500 16px/1.3 var(--sans)}
 
 /* reduced motion: the arrival and every hover settle at once */
 @media (prefers-reduced-motion: reduce){

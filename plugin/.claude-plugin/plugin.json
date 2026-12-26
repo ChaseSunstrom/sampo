@@ -1,11 +1,25 @@
 {
   "name": "sampo",
-  "version": "1.2.51",
+  "version": "1.2.52",
   "description": "Plans, sequences, tracks and verifies work from terse prompts: evidence-gated briefs, focus lock, exact resume, a bypass-mode guard, drive mode and memory hygiene.",
   "author": {
     "name": "ChaseSunstrom"
   },
-  "license": "Apache-2.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "engines": {
+    "claude-code": ">=2.1.292"
+  },
+  "agents": [
+    "./agents/builder.md",
+    "./agents/reviewer.md",
+    "./agents/recon.md",
+    "./agents/scout.md",
+    "./agents/debugger.md",
+    "./agents/reproducer.md",
+    "./agents/fixer.md",
+    "./agents/resolver.md",
+    "./agents/worker.md"
+  ],
   "mcpServers": {
     "sampo": {
       "command": "${CLAUDE_PLUGIN_ROOT}/bin/sampo",

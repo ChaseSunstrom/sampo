@@ -25,7 +25,6 @@ changes_asked: a1e867677e8b67d92
 changes_asked_at: 2026-12-02T17:35:55Z
 changes_asked_tree: 59dee6ba2890
 builder: 2026-12-03T06:00:56Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Per-turn context packer (C08, C12). Hook context is cut by plain truncation at the…
 ## Raw request
@@ -43,8 +42,6 @@ builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ## Approach (options → choice → why)
 1) use what exists: _lead_rows keeps its rank order and its _lead_row sizes; only the break becomes a skip. Likely outcome: more of the ranked leads show in the same room, cap unchanged. Fails if: a skipped row leaves the list out of strict best-first order, so the head's 'best first' wording must be checked. 2) credit-ranked: rank rows by how often past replies named the lead (_lead_named ~2651). Likely outcome: no per-lead credit is stored at session start, so it needs a new ledger write on the reply hot path, which the cost rule rejects. 3) do less: keep the break and close T-3781 as served by T-6342's whole-row packing. Likely outcome: no change in note use; the fewer-characters-at-equal-use goal stays unmeasured. Choice 1 (70%): skip the overflowing row and take the next that fits, in rank order; it reuses the existing sizes and order and is the smallest change that stops the hidden-row loss.
 ## Risks and rollback
-Greedy packing may drop a long valuable note for two short ones; acceptable at this budget. Rollback: restore truncation.
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/core.py, plugin/tests/test_lanes.py, plugin/tests/test_cost.py, plugin/lib/sampo/lanes.py, CHANGELOG.md; past FIXes T-6441, T-6668, T-6689, T-6705, T-6706.
 ## Execution prompt
 ## Steps
 1. [ ] Red first: in plugin/tests/test_hooks.py add class PackByRank with a case: three lead rows in rank order where the first is longer than the room and the second and third fit; assert _lead_rows keeps the second and third. It fails now because the break stops at the first.

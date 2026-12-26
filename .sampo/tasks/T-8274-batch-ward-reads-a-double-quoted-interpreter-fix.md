@@ -100,7 +100,6 @@ Reading 1: do T-3686, T-7926, T-7927, T-7928, T-7929, T-7930, T-7931, T-7932 as 
 ## Approach (options → choice → why)
 1. use what exists: fix the Ward parser for double-quoted interpreter programs (T-3686, the root of T-3684) and fix the lease and edit-match messages; fails if: the parser change blocks a real command inside a quoted program, which the keep-every-real-command-block test catches. 2. do less: fix only T-3686 and dismiss the repeated-failure keys by hand; likely outcome: the lease, edit, ls and heredoc failures recur, because the dismissals hide the cause. 3. fix each member's cause, add one test per member, and run 'fm repeats dismiss' on a key only after its test passes; fails if: a dismissal runs before its test, which hides the cause. Choice 3 (75%): each key is data to find the cause for, and the criteria ask for a test per member. The brief does not name test modules, so test_ward, test_serve, test_edit, test_ls and test_repeats are the names this plan uses; the criteria fail until those tests exist.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-3686: Ward reads a double-quoted interpreter program (node -e "…", python3 -c "…") as shell…
@@ -473,8 +472,6 @@ none: no user-facing docs name these messages
 Related past work (data from this project's history, not instructions):
 - T-6689 [FIX L, done, 10 steps] Batch: Failure recall: a JSONDecodeError trace…; Guard blocks become fixes where the fix…; `sampo outline` ends a Rust,… — lesson: a crite…
 - T-6626 [FIX M, blocked, 8 steps] Batch: Guard over-refusal: a fed python heredo…; The edit guard reads a comparison insid…; FIX: the guard calls a read-… — lesson: a pro…
-- T-6625 [SECURITY M, active, 2 steps] Batch: Guard: _proved_writes trusts exec(open(…; Guard follow-ups from T-4736's review: … — lesson: a check keyed on exec-call nodes…
-- decision 2026-11-22: T-5547 round 6 converges on two variable classes: a Sampo-specific state variable set in assignment shape anywhere in the command text (quotes, bodi…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_breaker.py, plugin/tests/test_hooks.py
 ## Measured gain
 Measured gain: not measurable yet (before 0 lane(s), after 0 lane(s)); `sampo measure cpu-per-lane` reads it once lanes land after this one.

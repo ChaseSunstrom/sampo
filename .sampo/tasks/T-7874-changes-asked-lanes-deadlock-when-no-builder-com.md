@@ -28,7 +28,6 @@ done_in: T-8403
 ## Verification evidence
 ## Log
 - 2026-11-29T05:56:45Z created
-- 2026-11-29T22:35:50Z evidence 2026-11-29: T-8128 (lane T-6815) and T-8146 (lane T-6625) sit 'changes needed: waiting for the builder's next commit' with no pilot or worker; every verb refuses and names the next: lane pilot → waiting; lane fixes → no builder on record, use resume; lane resume → no builder, use brief; lane recover → no builder, use brief; lane brief → refused, task active in the lane. Fix: one of these verbs must launch a fixer from the kept branch when no builder is on record.
 - 2026-11-29T22:35:50Z set priority=urgent
 - 2026-11-29T23:27:35Z batched into T-8403
 - 2026-12-01T22:30:39Z done in T-8403 (batch)

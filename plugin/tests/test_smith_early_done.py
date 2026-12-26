@@ -23,8 +23,20 @@ class EarlyDone(CodeCase):
         self.assertEqual(self.task()["status"], "done")
         self.assertEqual(len(early(self)), 1)
 
+    def test_dones_without_an_edit_end_the_run_at_the_third_identical_failure(self):
+        # a031bc76ea: the check's run before the work counts too, so the second idle done is the third identical failure
+        f = self.serve("openai", plan(PLAN), READ, DONE, DONE, DONE)
+        r = self.code("fix add", "--model", "fake", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("three identical failures", r.stdout + r.stderr)
+        self.assertEqual(self.task()["status"], "blocked")
+        # the block may ask one read-only triage question, which offers no tools: only the run's own turns count
+        self.assertEqual((sum(bool(b.get("tools")) for b in f.seen), len(early(self))), (3, 1), "no third idle done is asked for")
+
     def test_a_third_done_without_an_edit_ends_the_run_stopped_early(self):
-        self.serve("openai", plan(PLAN), READ, DONE, DONE, DONE)
+        # the failure differs each time, so the rule on identical failures does not end the run first
+        verify = "python3 -c 'import calc, time; assert calc.add(2, 3) == 5, time.time_ns()'"
+        self.serve("openai", plan(dict(PLAN, criteria=[{"text": "calc.add adds", "verify": verify}])), READ, DONE, DONE, DONE)
         r = self.code("fix add", "--model", "fake", check=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn("stopped early", r.stderr)

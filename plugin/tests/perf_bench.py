@@ -105,7 +105,8 @@ def browser_arm(shared, pages, tmp):
                 cpu += group_cpu(b.pid)
             b.close()
         if shared:
-            cpu = group_cpu(shot._SHARED[path].pid)
+            browser, = shot._SHARED.values()  # keyed by path, arguments and environment; this arm starts one
+            cpu = group_cpu(browser.pid)
     finally:
         shot.close_shared()
     return round(cpu, 3)

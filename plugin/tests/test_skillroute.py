@@ -56,6 +56,16 @@ class SkillRoute(ForemanTestCase):
     def test_ui_work_gets_the_design_skill(self):
         self.assertIn("/front:front-design", self.start("FEATURE", "src/App.tsx"))
 
+    def test_the_playbook_run_leads_the_fix_and_feature_hints(self):  # T-12136: 0 skills loaded in 7 days while the load led
+        for key in ("FIX", "FEATURE"):
+            with self.subTest(key=key):
+                hint = c.SKILL_FOR[key]
+                self.assertTrue(hint.startswith("run: sampo playbooks show tdd-workflow"), hint)
+                self.assertLess(hint.index("run: sampo"), hint.index("Skill sampo:"))
+                # a week later (2026-12-23) debug-test and intake were named 12 times and loaded never: the step reaches a session that loads nothing
+                self.assertIn("first see the test fail", hint.split("; ")[1])
+        self.assertIn("run every check again", c.SKILL_FOR["verifying"])
+
     def test_skills_used_before_rank_first(self):
         skill(os.path.join(self.cc, "plugins", "cache", "m", "pony", "1.0"), "pony-debt", "Harvest simplify debt.")
         events = os.path.join(c.state_dir(), "events.jsonl")

@@ -1,6 +1,8 @@
 """T-1541: the site builds byte for byte the same twice from one commit; each recorded fm code run becomes a case-study
 page; the Releases page has a wall of generated covers; a task proved red then green gets a title card."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -86,11 +88,11 @@ class SharedNav(unittest.TestCase):
                         self.assertEqual(os.path.basename(target), "index.html", f"{rel}: {href}")
                         self.assertIn(f'id="{anchor}"', landing, f"{rel}: {href} has no anchor on the landing")
                 seen[rel] |= set(re.findall(r'class="gh"[^>]*>([^<]+)<', head))  # GitHub: its own button on every page
-                self.assertLessEqual({"Install", "GitHub", "Cards", "Features", "Rune"}, seen[rel], rel)
+                self.assertLessEqual({"Install", "GitHub", "Cards", "Features", "Kalevala"}, seen[rel], rel)
             for rel in ("genesis/index.html", "features/benchmarks.html"):  # no menu on the landing: it has its own
                 self.assertIn('<details class="menu">', read_text(os.path.join(out, rel)), rel)
             self.assertEqual(len({frozenset(v) for v in seen.values()}), 1, seen)
-            self.assertIn('aria-current="page">Rune<', read_text(os.path.join(out, "genesis", "index.html")))
+            self.assertIn('aria-current="page">Kalevala<', read_text(os.path.join(out, "genesis", "index.html")))
 
 
 def _scene_rows():
@@ -354,6 +356,26 @@ class ModelHistory(unittest.TestCase):
         self.assertNotIn("first ", html)
         self.assertNotIn("latest ", html)
 
+    def test_five_backends_get_five_class_sets_that_match_the_legend(self):
+        """T-13118: the fifth backend no longer repeats the first colour bare; it carries a second mark in its line and dots."""
+        series = {f"b{k}": [{"gen": g, "accuracy": 0.4 + 0.05 * k, "n": 10} for g in (4, 5)] for k in range(5)}
+        html = self.pages._model_history(series)
+        classes = re.findall(r'<polyline class="ln ([^"]+)"', html)
+        self.assertEqual(len(classes), 5)
+        self.assertEqual(len(set(classes)), 5, classes)
+        self.assertEqual(re.findall(r'<i class="sw ([^"]+)"', html), classes, "the legend shows the same marks as the lines")
+        self.assertEqual(classes[4], "s1 m2", "the fifth backend keeps the first colour and adds the second mark")
+        self.assertEqual(re.findall(r'<rect class="dot ([^"]+)"', html), ["s1 m2"] * 2, "its dots are squares, two generations")
+
+    def test_several_generations_without_a_trend_say_so(self):
+        """T-13118: two generations with different backends give no line's trend, and the page says no backend repeated."""
+        html = self.pages._model_history({"kev": [{"gen": 4, "accuracy": 0.5, "n": 10}],
+                                          "jeff": [{"gen": 5, "accuracy": 0.4, "n": 10}]})
+        self.assertIn("No backend was measured in two of these generations", html)
+        self.assertNotIn("generations, first", html)
+        trend = self.pages._model_history({"kev": [{"gen": 4, "accuracy": 0.5, "n": 10}, {"gen": 5, "accuracy": 0.6, "n": 10}]})
+        self.assertNotIn("No backend was measured", trend)
+
     def test_no_history_adds_no_empty_heading(self):
         snap = self.stats.model_snapshot(_history_rows(), {})
         for history in ({}, None, {"intake-type": {}}):
@@ -426,12 +448,190 @@ class Motion(unittest.TestCase):
                         "the motion only where it's allowed")
         self.assertLess(js.index("if (still ||"), js.index('classList.add("armed")'), "armed after the still check")
 
+    def test_a_chart_taller_than_the_screen_draws_as_it_comes_into_view(self):
+        # its bars waited for 30% of its own height: a long one showed numbers beside nothing, one over 3.3 screens stayed bare
+        js = read_text(os.path.join(ROOT, "site", "site.js"))
+        observer = js[js.index("var charts = new IntersectionObserver"):js.index("charts.observe(v)")]
+        self.assertNotIn("threshold", observer, "a share of the chart's own height")
+        self.assertIn("rootMargin", observer, "a share of the screen")
+
+
+class PhoneBars(unittest.TestCase):
+    """T-7530 review: a 640-wide drawing shrunk whole on a phone put its labels at 6 px, or on top of the values."""
+
+    def drawings(self, html):
+        return [(int(w), svg) for svg, w in re.findall(r'(<svg class="viz [^>]*viewBox="0 0 (\d+) .*?</svg>)', html, re.S)]
+
+    def test_each_bar_chart_has_a_drawing_for_a_phone_with_every_label_and_value(self):
+        build = site("build")
+        rows = [("PreToolUse:Bash:script", 278), ("Stop", 47)]
+        for html in (build.hbars("t", "", rows, unit=" ms", budget={"Stop": 60}), build.pairs("t", "", [("a long task", 3, 4), ("b", 1, 2)])):
+            (phone, slim), (desk, wide) = self.drawings(html)
+            self.assertLessEqual(phone, 360)
+            self.assertEqual(desk, 640)
+            self.assertIn("slim", slim[:60])
+            shown = [sorted(re.findall(r'class="(?:lab|val)"[^>]*>([^<]+)<', svg)) for svg in (slim, wide)]
+            self.assertEqual(shown[0], shown[1])
+            labels = [float(y) for y in re.findall(r'class="lab" x="0" y="([\d.]+)"', slim)]
+            bars = [float(y) for y in re.findall(r'<rect class="m [^>]* y="([\d.]+)"', slim)]
+            self.assertEqual(len(labels), 2)
+            self.assertLess(labels[0], bars[0], "a label sits above its bars")
+            self.assertGreater(labels[1] - 12, max(b + 16 for b in bars if b < labels[1]), "and clear of the bar before it")
+        css = read_text(os.path.join(ROOT, "site", "style.css"))
+        self.assertIn("@media (max-width: 640px) { .viz.slim { display: block; } .viz.slim + .viz { display: none; } }", css)
+
+    def test_a_long_label_stays_inside_the_desktop_drawing(self):
+        html = site("build").hbars("t", "", [("PreToolUse:Bash:script", 278)])
+        _, wide = self.drawings(html)[1]
+        x = float(re.search(r'class="lab" x="([\d.]+)"', wide).group(1))
+        self.assertGreaterEqual(x, 22 * 8.05, "Martian Mono is 0.7 em wide, at 11.5 px")
+
+
+class PublicStats(ForemanTestCase):
+    """T-7531 review: the Decisions page printed a row that names another private project."""
+
+    def test_a_row_that_names_a_private_term_is_left_out_and_other_text_loses_the_name(self):
+        data = {"decisions": [{"date": "d", "text": "T-1 Kestrel stays stopped"}, {"date": "d", "text": "T-2 keep it"}],
+                "moons": {"rows": [["M-1", "a kestrel idea"], ["M-2", "fine"]], "best": "Kestrel first", "n": 2}}
+        self.assertEqual(site("stats").public(data, ["kestrel"]),
+                         {"decisions": [{"date": "d", "text": "T-2 keep it"}],
+                          "moons": {"rows": [["M-2", "fine"]], "best": "<private> first", "n": 2}})
+
+    def test_a_private_list_that_cannot_be_read_writes_no_stats(self):
+        from unittest import mock
+        from sampo import core
+        stats, out = site("stats"), os.path.join(self.tmp, "stats.json")
+        with mock.patch.object(core, "private_terms", side_effect=core.PrivateTermsUnreadable(core.PRIVATE_UNREADABLE)), \
+                mock.patch.object(stats, "OUT", out), self.assertRaisesRegex(SystemExit, "private-term list"):
+            stats.save({"decisions": []})
+        self.assertFalse(os.path.exists(out))
+
+    def test_only_doors_are_published_and_none_about_this_machine_or_its_owner(self):
+        stats = site("stats")
+        row = lambda text, kind="costly": {"date": "d", "text": text, "later": None, "confidence": None, "kind": kind}  # noqa: E731
+        kept = [row("The index moves to SQLite"), row("The API drops v1", "outward")]
+        dropped = [row("A name for a helper", "reversible"), row("two copies run (pid 4242)"), row("resume conversation e43fecc5"),
+                   row("the one in tmux main goes on"), row("keep 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"), row("the user's window is 400k"),
+                   row("read T-0042: its standing rule was expanded from your words at held-out coverage 22%")]
+        self.assertEqual(stats.published(kept + dropped), kept)
+        with open(os.path.join(ROOT, "site", "data", "stats.json"), encoding="utf-8") as f:
+            tape = json.load(f)["decisions"]
+        self.assertEqual(stats.published(tape), tape, "the committed page data holds the same rule")
+        self.assertGreater(len(tape), 5)
+
+
+class TrueNumbers(unittest.TestCase):
+    """T-7531 review: a public number says what it was counted from."""
+
+    def test_a_run_whose_worker_turns_report_no_tokens_shows_them_as_planning(self):
+        build = site("build")
+        plan = {"event": "tokens", "total_in": 60000, "total_out": 1000, "ts": 1.0}
+        done = {"event": "closed", "text": "T-0001 closed (tokens: 60000 in, 1000 out)", "ts": 9.0}
+        work = {"event": "worker", "ts": 5.0}
+        for events, said in (([plan, work, done], "61k tokens to plan"), ([plan, work, dict(plan, total_in=90000, ts=6.0), done], "91k tokens ")):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "fix.jsonl")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("".join(json.dumps(e) + "\n" for e in events))
+                page = build.example_html("fix", "Fix a bug", build.load_example(path))
+            self.assertIn(said, page)
+            self.assertEqual("(tokens:" in page, "to plan" not in said, "the closing line's total is the planning's too")
+
+    def test_the_benchmarks_say_both_sides_passed_only_where_both_did(self):
+        pages = site("pages")
+        with open(os.path.join(ROOT, "site", "data", "stats.json"), encoding="utf-8") as f:
+            stats = json.load(f)
+        duels = {d["name"]: d["cases"] for d in stats["duels"]}
+        self.assertEqual([len(duels[n]) for n in ("quality", "hard", "hard-haiku")], [8, 8, 8], "the headings say eight tasks")
+        self.assertIn("both sides pass everything", pages._why(stats))
+        duels["quality"][0]["foreman"]["pass"] = False
+        self.assertNotIn("both sides pass everything", pages._why(stats))
+
+    def test_every_fixed_number_on_the_benchmarks_page_has_its_record(self):
+        # the charts and the summary draw theirs from the saved results; what is typed in the page's text is held here
+        from sampo import louhi
+        pages = site("pages")
+        with open(os.path.join(ROOT, "site", "data", "stats.json"), encoding="utf-8") as f:
+            stats = json.load(f)
+        suite, changes = (read_text(os.path.join(ROOT, *p)) for p in (("bench", "spec-suite", "README.md"), ("CHANGELOG.md",)))
+        duels = {d["name"]: d for d in stats["duels"]}
+        records = {"40,000": duels["long"]["compact_at"] == 40000, "$1": "--budget 1 --marathon" in suite, "25%": pages.LOSS == 1.25,
+                   "200": louhi.PROMOTE_MIN == 200, "5": louhi.PROMOTE_POINTS == 0.05, "0.05": louhi.PROMOTE_P == 0.05,
+                   "44": "failed 61 of 105 hidden tests" in changes, "105": duels["long"]["cases"][0]["foreman"]["tests"][1] == 105}
+        self.assertEqual([n for n, true in records.items() if not true], [], "the page's number is no longer its record's")
+        page = next(p for p in pages.PAGES if p["slug"] == "benchmarks")
+        words = " ".join([page["lede"]] + [b[2] for b in page["blocks"] if b[0] == "text" and isinstance(b[2], str)])
+        words = re.sub(r"<!--.*?-->|<code>.*?</code>|<[^>]+>", " ", words)
+        typed = {n.rstrip(".,") for n in re.findall(r"\$?\d[\d,.]*%?", words)}
+        self.assertEqual(sorted(typed - set(records)), [], "a number with no record does not go on a public page")
+        self.assertEqual(sorted(set(records) - typed), [], "a record of a number the page no longer has")
+        small = [c for n in ("quality", "hard") for c in duels[n]["cases"]]
+        self.assertEqual((len(small), {c[a]["runs"] for c in small for a in ("foreman", "bare")}), (16, {3}), "sixteen tasks, three runs each")
+        self.assertEqual(sum(h["runs"] for h in duels["long"]["history"]), 6, "six long sessions a side")
+        cheap = [c[a]["cost"] for c in duels["hard-haiku"]["cases"] for a in ("foreman", "bare")]
+        self.assertAlmostEqual(sum(cheap) / len(cheap), 0.01, delta=0.005, msg="Haiku sessions cost about a cent each")
+        self.assertIn("0 of 6 for Sampo, 1 of 6 for Claude Code, with Sampo costing 33% more", pages._first(stats))
+        self.assertEqual(pages._first({}), "", "no saved result, no number")
+
+    def test_a_refresh_keeps_the_saved_duels_unless_one_is_named(self):
+        # this repo's newest duel once replaced the eight-task one: main runs here with one such result in its state folder
+        from unittest import mock
+        stats = site("stats")
+        with tempfile.TemporaryDirectory() as state:
+            results, out = os.path.join(state, "bench", "results"), os.path.join(state, "stats.json")
+            os.makedirs(results)
+            for arm in ("foreman", "bare"):
+                with open(os.path.join(results, f"duel-none-{arm}-20261201.json"), "w", encoding="utf-8") as f:
+                    json.dump({"model": "haiku", "cases": [{"id": "new", "pass": True, "cost_usd": 0.1}]}, f)
+            saved = {"duels": [{"name": "quality", "cases": ["eight"]}, {"name": "hard", "cases": ["hard"]}], "first_duel": {"cases": ["six"]}}
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump(saved, f)
+            quiet = {n: mock.DEFAULT for n in ("model_snapshot", "keep_model_history", "releases", "cards", "code_counts", "calibration", "proof",
+                                               "self_running", "models", "decisions", "louhi", "proving", "moons", "underworld")}
+
+            def refresh(*named):
+                with mock.patch.multiple(stats, OUT=out, model_rows=lambda: ([], {}, None), save=lambda s: s,
+                                         ledger=lambda *a: {"totals": {"tasks_done": 0}, "daily": []}, **quiet) as made, \
+                        mock.patch.object(stats, "merge_duels", wraps=stats.merge_duels) as merged, \
+                        mock.patch.object(sys, "argv", ["stats.py", "--state", state, "--no-bench", *named]), contextlib.redirect_stdout(io.StringIO()):
+                    for m in made.values():
+                        m.return_value = []
+                    made["keep_model_history"].return_value = {}
+                    stats.main()
+                return merged.call_args.args[1], stats.merge_duels(*merged.call_args.args)
+            fresh, kept = refresh()
+            self.assertEqual((fresh, kept), ([], saved["duels"]))
+            fresh, kept = refresh("--duel", f"hard={state}")
+            self.assertEqual([d["name"] for d in fresh], ["hard"])
+            self.assertEqual((kept[0], kept[1]["cases"][0]["id"]), (saved["duels"][0], "new"))
+
+    def test_a_tree_refresh_counts_the_checkout_and_reads_nothing_else(self):
+        sys.path.insert(0, os.path.join(ROOT, "site"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "site"))
+        import stats
+        from unittest import mock
+        old = {"generated": "2026-01-01", "totals": {"tasks_done": 7}, "decisions": [{"id": "D-1"}], "cards": {"old": 1},
+               "code": {"tests": 1}, "releases": []}
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "stats.json")
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump(old, f)
+            wrote = []
+            never = {n: mock.Mock(side_effect=AssertionError(f"--tree called {n}")) for n in (
+                "state_dir", "ledger", "decisions", "model_rows", "bench", "self_running", "calibration", "proof")}
+            with mock.patch.multiple(stats, OUT=out, save=lambda s: wrote.append(s) or s, cards=lambda: {"new": 2},
+                                     code_counts=lambda: {"tests": 9}, releases=lambda: [{"version": "1"}], **never), \
+                    mock.patch.object(sys, "argv", ["stats.py", "--tree"]), contextlib.redirect_stdout(io.StringIO()):
+                stats.main()
+        self.assertEqual(wrote, [{**old, "cards": {"new": 2}, "code": {"tests": 9}, "releases": [{"version": "1"}]}])
+
 
 class TitleCard(ForemanTestCase):
     def test_a_proved_task_gets_its_card_and_an_unproved_one_doesnt(self):
         self.fm("init")
         tid = json.loads(self.fm("task", "new", "Totals count the <qty> of every line item", "--type", "FIX", "--tier",
-                                 "S", "--ac", "it counts :: test -f proved.txt", "--step", "fix it", "--json").stdout)["id"]
+                                 "S", "--ac", "it counts :: test -f proved.txt", "--step", "write proved.txt",
+                                 "--json").stdout)["id"]  # T-7342: the step names the file the verify reads
         self.fm("focus", tid)
         p = self.fm("task", "card", tid, check=False)
         self.assertNotEqual(p.returncode, 0, "no proof yet")
@@ -587,7 +787,7 @@ class ProductLines(unittest.TestCase):
                          "local Claude Code plugin", "`claude` (Claude Code) and"):
                 self.assertNotIn(line, text, path)
         self.assertIn("discipline layer for coding agents", read_text(os.path.join(ROOT, "README.md")))
-        self.assertIn("<span>sampo code</span>", read_text(os.path.join(ROOT, "site", "index.html")))
+        self.assertIn("<span>sampo smith</span>", read_text(os.path.join(ROOT, "site", "index.html")))
 
 
 class NoBareNulls(unittest.TestCase):
@@ -845,6 +1045,15 @@ class CardsExport(unittest.TestCase):
             self.assertIn("SAMPO_CARDS", p.stderr, p.stderr)
             self.assertFalse(os.path.exists(dest), "nothing exported")
 
+    def test_the_works_cli_refuses_without_a_store_rather_than_exporting_the_machine_default(self):  # T-3111 review
+        with tempfile.TemporaryDirectory() as d:
+            env = {k: v for k, v in os.environ.items() if k not in ("SAMPO_WORKS", "FOREMAN_WORKS")}
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), "--works", os.path.join(d, "out")],
+                               capture_output=True, text=True, timeout=120, env=env)
+            self.assertNotEqual(p.returncode, 0, p.stdout)
+            self.assertIn("FOREMAN_WORKS", p.stderr)
+            self.assertFalse(os.path.exists(os.path.join(d, "out")), "nothing is written")
+
     def test_the_guard_refuses_a_store_that_keeps_no_valid_card_or_fewer_than_the_last_export(self):
         build = site("build")
         with tempfile.TemporaryDirectory() as d:
@@ -901,6 +1110,40 @@ class CardsExport(unittest.TestCase):
             unmeasured = {"button": {"html": "<button>x</button>", "h": None}}
             self.assertEqual(build.export_cards(CARDS, d, kit=unmeasured, frame="<html></html>")[0], 6)
 
+    def test_T13944_an_export_refuses_a_number_that_is_not_json_and_writes_nothing(self):
+        build = site("build")
+        kit = {"button": {"html": "<button>Kit</button>", "h": float("nan")}}
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit) as got:
+            build.export_cards(CARDS, d, kit=kit)
+        self.assertIn("not JSON", str(got.exception))
+        with tempfile.TemporaryDirectory() as d:
+            with contextlib.suppress(SystemExit):
+                build.export_cards(CARDS, d, kit=kit)
+            self.assertEqual(os.listdir(d), [], "nothing half written")
+
+    def test_T13944_a_published_data_file_is_read_strictly(self):
+        build = site("build")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "stats.json")
+            for text in ('{"a": 1e400}', '{"a": NaN}', '{"a": -Infinity}', "[" * 200000 + "]" * 200000):
+                with open(path, "w") as f:
+                    f.write(text)
+                with self.assertRaises(SystemExit) as got:
+                    build.read_json(path)
+                self.assertIn(path, str(got.exception), text[:20])
+            with open(path, "w") as f:
+                f.write('{"a": 1.5}')
+            self.assertEqual(build.read_json(path), {"a": 1.5})
+
+    def test_T13944_a_works_index_nested_past_the_recursion_limit_is_replaced_not_a_crash(self):
+        """T-13944: export_works reads the last index the way export_cards does: a RecursionError is no index."""
+        build = site("build")
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "index.json"), "w") as f:
+                f.write("[" * 200000 + "]" * 200000)
+            build.export_works([], d)
+            self.assertIn("count", json.loads(read_text(os.path.join(d, "index.json"))), "the export replaced the index")
+
 
 EXAMPLES ={"K-000003": {"html": '<button type="button">Save draft</button>', "h": 64}}
 KIT = {"button": {"html": "<button>Kit button</button>", "h": 60},
@@ -941,6 +1184,26 @@ class CardsDemo(unittest.TestCase):
         src = read_text(os.path.join(ROOT, "site", "build.py"))
         self.assertIn("smallcards.examples()", src)
         self.assertIn("smallcards.kit()", src)
+
+
+class CardDeadlines(unittest.TestCase):
+    def test_no_card_example_decides_by_an_absolute_date(self):
+        """T-14115: a card's example says 'by the end of the sprint', not a calendar day that goes past; the R-014 row's
+        date is a placeholder in its command, its prose and its check alike."""
+        folder = os.path.join(ROOT, "site", "cards")
+        texts = {f: read_text(os.path.join(folder, f)) for f in sorted(os.listdir(folder)) if f.endswith(".json")}
+        self.assertTrue(texts)
+        decide = re.compile(r"decid|decision|memo asks|question|choose|pick|approve|decider", re.I)
+        hits = []
+        for f, t in texts.items():  # a decide-by phrase: an absolute date in the same sentence as a decision word
+            for m in re.finditer(r"\bby \d{4}-\d{2}-\d{2}\b", t):
+                ends = [x for x in (t.find(".", m.end()), t.find('"', m.end()), t.find("?", m.end())) if x != -1]
+                start = max(t.rfind(".", 0, m.start()), t.rfind('"', 0, m.start()))
+                if decide.search(t[max(0, start - 1):min(ends) if ends else len(t)]):
+                    hits.append((f, m.group()))
+        self.assertEqual(hits, [])
+        self.assertFalse([f for f, t in texts.items() if "R-014,Vendor API rate limit,high,dev1,2026-" in t], "the R-014 row's date")
+        self.assertTrue(any("R-014,Vendor API rate limit,high,dev1,YYYY-MM-DD,open" in t for t in texts.values()))
 
 
 class CardsPage(unittest.TestCase):
@@ -1209,6 +1472,17 @@ class ProvingBuild(unittest.TestCase):
         self.assertIn("M/FIX", html_.split("Local trails on", 1)[1], "a class under 100% agreement is where local trails")
         self.assertNotIn("S/FEATURE", html_.split("Local trails on", 1)[1], "a class that matches is not listed as trailing")
 
+    def test_the_match_verdict_overrides_pooled_rates_for_both_current_and_legacy_stats(self):
+        parity = self.data["parity"]
+        parity["per_class"]["S/FEATURE"].update(n=10, rate=.5)
+        parity["per_class"]["M/FIX"] = {"n": 6, "rate": .5}
+        parity["rows"] = 16
+        page = self.build.proving_html(self.data)
+        self.assertIn("Local trails on M/FIX.", page)
+        self.assertNotIn("Local trails on S/FEATURE", page)
+        parity["trailing"] = []  # two models only tried M/FIX three times each
+        self.assertNotIn("Local trails on", self.build.proving_html(self.data))
+
     def test_tracks_avoid_the_site_header_class_and_one_run_reads_singular(self):
         """T-5385 step 6: `.bar` is the site header's sticky bar, so the benchmark tracks carry their own class (the
         screenshots showed every track painted as a header); a single run reads "1 run", not "1 runs"."""
@@ -1242,6 +1516,223 @@ class ProvingBuild(unittest.TestCase):
         self.assertNotIn(self.build.PROVING_OPEN, gone)
         self.assertNotIn("prove-h", gone)
         self.assertEqual(gone.count("<section"), page.count("<section") - 1)
+def works_fixture(d):
+    """A store of three kept works (two icons, a spot), one picked and one vetoed; the rows the site exports."""
+    sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+    from sampo import worksgallery as g
+    ns = 'xmlns="http://www.w3.org/2000/svg"'
+    icon = lambda r: (f'<svg {ns} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'  # noqa: E731
+                      f'<circle cx="12" cy="12" r="{r}"/></svg>')
+    spot = (f'<svg {ns} viewBox="0 0 100 80"><rect x="4" y="4" width="92" height="72" rx="8" fill="#2f6fb0"/>'
+            '<circle cx="50" cy="40" r="20" fill="currentColor"/></svg>')
+    with open(os.path.join(d, "works.jsonl"), "w", encoding="utf-8") as f:
+        for r in ({"id": "w-1", "type": "icon", "writer": "secret-writer", "rank": 5, "svg": icon(6)},
+                  {"id": "w-2", "type": "icon", "writer": "secret-writer", "rank": 9, "svg": icon(8)},
+                  {"id": "s-1", "type": "spot", "writer": "secret-writer", "rank": 1, "svg": spot}):
+            f.write(json.dumps(r) + "\n")
+    g._CACHE.clear()
+    g.record("w-1", "pick", now=1700000000, dirname=d)
+    g.record("w-2", "veto", now=1700000001, dirname=d)
+    return g.export_rows(d)
+
+
+class WorksExport(unittest.TestCase):
+    """T-3111: the kept works as site/works/: index.json (the types, each work's id, type, rank and verdict, the files'
+    hashes) and one <id>.light.svg and <id>.dark.svg per work, each written only when it changes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = os.path.join(self.tmp.name, "store")
+        os.makedirs(self.store)
+        self.rows = works_fixture(self.store)
+
+    def test_every_work_is_written_in_both_themes_and_a_rerun_rewrites_nothing(self):
+        build = site("build")
+        dest = os.path.join(self.tmp.name, "w")
+        os.makedirs(dest)
+        for name, text in (("old-1.light.svg", "<svg/>"), ("old-1.dark.svg", "<svg/>"), ("notes.txt", "mine"),
+                           ("keep.light.svg", "<svg/>"),
+                           ("index.json", '{"v":1,"files":{"old-1.light":"0","old-1.dark":"0","../x":"0"}}')):
+            with open(os.path.join(dest, name), "w") as f:
+                f.write(text)
+        n, wrote = build.export_works(self.rows, dest)
+        self.assertEqual(n, 3)
+        self.assertGreater(wrote, 0)
+        names = set(os.listdir(dest))
+        self.assertEqual(names, {"index.json", "notes.txt", "keep.light.svg", "w-1.light.svg", "w-1.dark.svg",
+                                 "w-2.light.svg", "w-2.dark.svg", "s-1.light.svg", "s-1.dark.svg"})
+        index = json.loads(read_text(os.path.join(dest, "index.json")))
+        self.assertEqual(index["count"], 3)
+        self.assertEqual([(t["type"], t["count"]) for t in index["types"]], [("icon", 2), ("spot", 1)])
+        self.assertEqual([x["id"] for x in index["works"]], ["w-1", "w-2", "s-1"],
+                         "by type, then rank, best first: the pick (5 + 100) is over the veto (9 - 100)")
+        self.assertEqual({x["id"]: x["rank"] for x in index["works"]}, {"w-1": 105, "w-2": -91, "s-1": 1})
+        self.assertEqual({x["id"]: x["verdict"] for x in index["works"]}, {"w-1": "pick", "w-2": "veto", "s-1": None})
+        self.assertEqual(set(index["files"]), {x[:-4] for x in names if x.endswith(".svg") and x != "keep.light.svg"})
+        light = read_text(os.path.join(dest, "w-1.light.svg"))
+        dark = read_text(os.path.join(dest, "w-1.dark.svg"))
+        self.assertIn('color="#1b1f24"', light)
+        self.assertIn('color="#e6e8eb"', dark)
+        # T-3111 review: the two themes differ only in the ink, so a shape that hard-codes a fill is the same paint on
+        # both pages (the browser render gate in works.py reads that paint against each page's background; this unit
+        # does not render). A dark fill in a work's own source therefore can't hide in one theme's file alone.
+        self.assertEqual(dark, light.replace('color="#1b1f24"', 'color="#e6e8eb"'))
+        self.assertEqual(read_text(os.path.join(dest, "s-1.dark.svg")),
+                         read_text(os.path.join(dest, "s-1.light.svg")).replace('color="#1b1f24"', 'color="#e6e8eb"'))
+        text = "".join(read_text(os.path.join(dest, x)) for x in names)
+        self.assertNotIn("secret-writer", text, "which writer made a work isn't published")
+        self.assertNotIn("1700000000", text, "nor when the user judged it")
+        self.assertEqual(build.export_works(self.rows, dest), (3, 0), "a rerun rewrites nothing")
+
+    def test_a_work_that_leaves_the_store_leaves_the_folder_and_the_index(self):
+        build = site("build")
+        dest = os.path.join(self.tmp.name, "w")
+        build.export_works(self.rows, dest)
+        n, wrote = build.export_works([r for r in self.rows if r["id"] != "s-1"], dest)
+        self.assertEqual(n, 2)
+        self.assertGreater(wrote, 0)
+        self.assertFalse(os.path.exists(os.path.join(dest, "s-1.light.svg")))
+        self.assertFalse(os.path.exists(os.path.join(dest, "s-1.dark.svg")))
+        self.assertTrue(os.path.exists(os.path.join(dest, "w-1.dark.svg")))
+
+    def test_a_row_with_an_id_that_is_a_path_is_never_written(self):
+        build = site("build")
+        dest = os.path.join(self.tmp.name, "w")
+        bad = dict(self.rows[0], id="../escape")
+        n, _ = build.export_works([bad, dict(self.rows[0], id=7), self.rows[1]], dest)
+        self.assertEqual(n, 1)
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), ["store", "w"])
+        self.assertEqual(sorted(os.listdir(dest)), ["index.json", "w-2.dark.svg", "w-2.light.svg"])
+
+    def test_no_works_is_an_empty_index(self):
+        build = site("build")
+        dest = os.path.join(self.tmp.name, "w")
+        self.assertEqual(build.export_works([], dest)[0], 0)
+        index = json.loads(read_text(os.path.join(dest, "index.json")))
+        self.assertEqual((index["count"], index["types"], index["works"], index["files"]), (0, [], [], {}))
+
+    def test_the_index_counts_the_kept_works_that_did_not_read(self):  # T-3111 review: the page says they are left out
+        build = site("build")
+        dest = os.path.join(self.tmp.name, "u")
+        build.export_works([], dest, unreadable=2)
+        self.assertEqual(json.loads(read_text(os.path.join(dest, "index.json")))["unreadable"], 2)
+        build.export_works([], dest)
+        self.assertEqual(json.loads(read_text(os.path.join(dest, "index.json")))["unreadable"], 0)
+
+
+class WorksPage(unittest.TestCase):
+    """T-3111: site/works.html, built from the committed export: every kept work by type, its render in both themes, a
+    type filter and a large view."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.out = os.path.join(cls.tmp.name, "o")
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "site", "build.py"), cls.out], capture_output=True,
+                           text=True, timeout=300)
+        if p.returncode:
+            raise AssertionError(p.stderr)
+        store = os.path.join(cls.tmp.name, "store")
+        os.makedirs(store)
+        cls.export = os.path.join(cls.tmp.name, "works")
+        site("build").export_works(works_fixture(store), cls.export)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_the_page_is_built_linked_from_every_nav_and_writes_work_text_as_text(self):
+        page = read_text(os.path.join(self.out, "works.html"))
+        self.assertRegex(page, r'<script src="works\.js\?v=[0-9a-f]{8}"')
+        self.assertIn('id="works-types"', page)
+        self.assertIn('id="works-list"', page)
+        self.assertIn('href="works.html"', read_text(os.path.join(self.out, "index.html")), "the landing links it")
+        self.assertIn('href="../works.html"', read_text(os.path.join(self.out, "features", "cards.html")))
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "works", "index.json")), "no export yet: an empty one")
+        js = read_text(os.path.join(ROOT, "site", "works.js"))
+        self.assertNotIn("innerHTML", js)
+        self.assertNotIn("insertAdjacentHTML", js)
+        self.assertIn("textContent", js)
+        self.assertIn("AbortController", js, "a stalled fetch ends in a message, not 'loading' forever")
+
+    def browse(self, size, scheme, steps):
+        browser = headless_chrome()
+        if not browser:
+            self.skipTest("no headless Chromium (FOREMAN_CHROME, chrome-headless-shell or Playwright's download)")
+        import functools
+        import threading
+        import time
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        sys.path.insert(0, os.path.join(PLUGIN, "lib"))
+        from sampo import shot
+        export = self.export
+
+        class Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def translate_path(self, path):
+                got = super().translate_path(path)
+                if got.startswith(os.path.join(self.directory, "works") + os.sep):
+                    return os.path.join(export, os.path.basename(got))
+                return got
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=self.out))
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        b, errs, got = shot.shared(browser, size), [], []
+        probe = ("(() => ({items: [...document.querySelectorAll('#works-list .work')].filter(e => !e.hidden).map(e => "
+                 "({id: e.dataset.id, type: e.dataset.type, imgs: [...e.querySelectorAll('img')].map(i => "
+                 "({theme: i.dataset.theme, ok: i.complete && i.naturalWidth > 0, src: i.getAttribute('src')}))})), "
+                 "types: [...document.querySelectorAll('#works-types [data-type]')].map(e => e.dataset.type + ':' + "
+                 "(e.querySelector('.n') || {textContent: ''}).textContent), "
+                 "open: !!document.querySelector('#works-large[open]'), "
+                 "large: [...document.querySelectorAll('#works-large img')].map(i => i.dataset.theme), "
+                 "status: (document.getElementById('works-status') || {}).textContent, "
+                 "wide: document.documentElement.scrollWidth}))()")
+        try:
+            b.on["Runtime.exceptionThrown"] = lambda p: errs.append(json.dumps(p.get("exceptionDetails"))[:300])
+            b.call("Runtime.enable", b.sid)
+            b.call("Emulation.setEmulatedMedia", b.sid, features=[{"name": "prefers-color-scheme", "value": scheme}])
+            shot.load(b, f"http://127.0.0.1:{srv.server_address[1]}/works.html")
+            ev = lambda js: b.call("Runtime.evaluate", b.sid, expression=js, returnByValue=True)["result"].get("value")  # noqa: E731
+            for js, until in steps:
+                if js:
+                    ev(js)
+                deadline = time.monotonic() + 30
+                while not ev(until) and time.monotonic() < deadline:
+                    b.wait("works-test.never", 0.2)
+                got.append(ev(probe))
+        finally:
+            b.close()
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(errs, [])
+        return got
+
+    def test_every_work_shows_by_type_in_both_themes_and_the_filter_and_large_view_work(self):
+        ready = "document.querySelectorAll('#works-list .work').length === 3"
+        everything, spots, large = self.browse((1280, 900), "light", [
+            ("", ready),
+            ("document.querySelector('#works-types [data-type=\"spot\"]').click()",
+             "[...document.querySelectorAll('#works-list .work')].filter(e => !e.hidden).length === 1"),
+            ("document.querySelector('#works-list .work:not([hidden]) button').click()",
+             "!!document.querySelector('#works-large[open]')")])
+        self.assertEqual([(i["id"], i["type"]) for i in everything["items"]],
+                         [("w-1", "icon"), ("w-2", "icon"), ("s-1", "spot")], "by type, then rank, best first")
+        self.assertEqual(everything["types"], ["all:3", "icon:2", "spot:1"])
+        for item in everything["items"]:
+            self.assertEqual([i["theme"] for i in item["imgs"]], ["light", "dark"], "both renders of every work")
+            self.assertTrue(all(i["ok"] for i in item["imgs"]), "each render loads")
+        self.assertEqual([i["id"] for i in spots["items"]], ["s-1"])
+        self.assertTrue(large["open"])
+        self.assertEqual(large["large"], ["light", "dark"], "the large view shows both too")
+
+    def test_it_reads_in_dark_and_fits_a_phone(self):
+        for scheme in ("light", "dark"):
+            got = self.browse((390, 844), scheme, [("", "document.querySelectorAll('#works-list .work').length === 3")])[0]
+            self.assertLessEqual(got["wide"], 390, f"no sideways scroll on a phone, {scheme}")
 
 
 class WorksGallery(unittest.TestCase):

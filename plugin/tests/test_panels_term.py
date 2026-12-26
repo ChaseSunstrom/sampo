@@ -163,6 +163,16 @@ class Raster(unittest.TestCase):
         self.assertEqual(drawn, panelterm.raster(svg(moving), 60, 24, "#101010"), "a second run is identical")
         self.assertIn("moving", plain("\n".join(drawn)))
 
+    def test_draw_takes_the_static_grid_and_never_runs_the_motion_frame(self):
+        # T-7211: --term holds one frame, so draw() asks the grid for the static attributes; panelmotion.frame never runs
+        from unittest import mock
+        from sampo import panelmotion
+        spec = kit.sample_spec(names=KINDS[:1])
+        with mock.patch.object(panelmotion, "frame", side_effect=AssertionError("the terminal runs no motion frame")):
+            drawn = panelterm.draw(spec, DARK, 80, 24).split("\n")
+        static = panelterm.raster(kit.panel_svg(spec["panels"][0], DARK, 1, "t1-"), 80, 24, DARK.panel)
+        self.assertEqual(drawn, static, "the lines are the static svg rasterized, cell for cell")
+
     def test_an_animation_element_is_skipped_so_the_static_frame_draws(self):
         # T-5552: set (and every SMIL element) is not drawn; the rect draws as its static attributes
         with_set = svg('<rect width="9" height="9" fill="#ffffff"><set attributeName="visibility" to="hidden" begin="1s"/></rect>')

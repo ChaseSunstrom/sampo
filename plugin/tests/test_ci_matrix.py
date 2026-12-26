@@ -51,6 +51,32 @@ class CiMatrix(unittest.TestCase):
         deadline = int(re.search(r"--deadline \$\{\{ matrix\.experimental && (\d+)", text).group(1))
         self.assertLess(exp, deadline, "one class can't eat the whole experimental deadline")
 
+    def test_required_render_checks_cannot_be_skipped_without_a_working_browser(self):
+        import helpers
+        from unittest import mock
+        with mock.patch.object(helpers, "headless_chrome", return_value=None), mock.patch.dict(os.environ):
+            os.environ.pop("FOREMAN_REQUIRE_CHROME", None)
+            self.assertIsNone(helpers.render_chrome())
+            os.environ["FOREMAN_REQUIRE_CHROME"] = "1"
+            with self.assertRaisesRegex(RuntimeError, "FOREMAN_REQUIRE_CHROME"):
+                helpers.render_chrome()
+
+    def test_the_browser_job_runs_on_every_pull_request_and_blocks_when_red(self):
+        # T-12439 review: a skipped-on-PR or continue-on-error browser job let a red Factory check merge
+        with open(WORKFLOW, encoding="utf-8") as f:
+            text = f.read()
+        self.assertRegex(text, r"(?m)^  pull_request:[ \t]*$", "the workflow accepts pull requests")
+        m = re.search(r"(?ms)^  browser:.*?(?=^  [\w-]+:|\Z)", text)
+        self.assertIsNotNone(m, "the workflow has a browser job")
+        job = m.group(0)
+        self.assertRegex(job, r'(?m)^ +FOREMAN_REQUIRE_CHROME: "1"', "missing Chrome must fail this job")
+        command = next(line for line in job.splitlines() if "plugin/tests/run.py" in line)
+        for suite in ("test_factory_design", "test_factory_ui", "test_factory_ui_views",
+                      "test_panels.TreatmentContrast", "test_panels.Project", "test_design_works.Rendered"):
+            self.assertIn(suite, command.split())
+        self.assertNotRegex(job, r"(?m)^\s+if:", "the browser job has no event filter, so it runs on pull_request")
+        self.assertNotRegex(job, r"(?m)^\s+continue-on-error:", "a red browser check fails the job, so it blocks")
+
 
 if __name__ == "__main__":
     unittest.main()

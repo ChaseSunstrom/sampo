@@ -83,3 +83,11 @@ class Background(ForemanTestCase):
         w = self.fm("task", "wait", self.tid, "--timeout", "5", check=False)
         self.assertEqual(w.returncode, 1, w.stdout + w.stderr)
         self.assertIn("ended without an exit code", w.stdout)
+
+    def test_an_affected_check_with_evidence_ends_on_a_verdict_or_a_reason(self):  # T-14086: the exit path names its result
+        self.fm("check", "affected", "python3 {tests}")
+        with open(os.path.join(self.repo, "calc.py"), "w") as f:
+            f.write("x = 1\n")
+        p = self.fm("check", "--affected", "--evidence", self.tid, check=False, timeout=120)
+        last = [line for line in (p.stdout + p.stderr).splitlines() if line.strip()][-1]
+        self.assertTrue(last.startswith("verdict: ") or "no changed file" in last, last)

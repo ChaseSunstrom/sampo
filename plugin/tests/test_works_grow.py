@@ -6,6 +6,7 @@ and the judge are fakes here: no model is asked and no browser started."""
 import json
 import os
 import types
+from unittest import mock
 
 from helpers import ForemanTestCase
 from sampo import works
@@ -112,6 +113,21 @@ class TheGrid(Grow):
                 self.assertNotEqual(x["style"], "animated", x)
                 self.assertNotIn("phases", x["subject"], x)
 
+    def test_T3112_every_type_has_cells_a_card_look_a_place_on_the_page_and_in_the_verb(self):
+        import ast
+        from helpers import PLUGIN
+        from sampo import cli, svgcards
+        want = set(works.TYPES)
+        self.assertEqual({x["type"] for x in self.g.cells()}, want)
+        self.assertLessEqual(want, set(svgcards.LOOKS))
+        with open(os.path.join(os.path.dirname(PLUGIN), "site", "pages.py"), encoding="utf-8") as f:
+            page = next(n.value for n in ast.parse(f.read()).body if isinstance(n, ast.Assign) and n.targets[0].id == "WORK_TYPES")
+        self.assertEqual(set(ast.literal_eval(page)), want)
+        flag = next(a for a in cli._command_parser("works")._actions if "--type" in a.option_strings)
+        self.assertEqual(set(flag.choices), want)
+        for x in self.g.cells():
+            self.assertNotIn(x["type"] in self.g.STILL and x["style"], ("lit", "animated"), x)
+
     def test_the_thinnest_cell_is_picked_first_and_a_cell_that_keeps_failing_waits(self):
         every = self.g.cells()
         for x in every[2:]:  # all but two cells hold a work
@@ -161,6 +177,24 @@ class TheLoop(Grow):
         self.assertEqual(row["cell"]["grid"], "works")
         self.assertEqual(len(fake.asked), 3, "one write call per draft")
         self.assertEqual(len(fake.judged), 6, "each of the three pairs is judged in both orders")
+
+    def test_a_vetoed_style_hands_its_writer_the_rewrite_and_the_picks_as_the_bar(self):  # T-3111 review
+        from sampo import worksgallery as wg
+        kind = "icon"
+        cell = {"type": kind, "subject": "a clock", "style": "crafted", "technique": "line"}
+        d = self.g._dir(self.p)  # where add() writes the store
+        ids = [self.g.add(self.p, cell, works.inspect(svg(t).encode("utf-8"), kind), "opus", 0,
+                          {"place": 1, "of": 1, "points": 0}, 1)["id"] for t in ("x1", "x2", "x3", "x4")]
+        wg.record(ids[3], "pick", dirname=d)
+        for wid in ids[:3]:
+            wg.record(wid, "veto", dirname=d)
+        change, picked = wg.bar(d, kind, "opus")
+        self.assertIn("Rewrite the", change, "the third veto of a style flags its prompt for a rewrite")
+        self.assertEqual([wid for wid, _ in picked], [ids[3]], "the picked work is the bar")
+        text = self.g.draft_prompt(cell, 0, 1, self.g.bar_text(kind, change, picked))
+        self.assertIn(f'<work id="{ids[3]}">', text)
+        self.assertIn("Rewrite the", text, "the writer's next draft is told the rewrite")
+        self.assertEqual(wg.bar(d, kind, "sonnet")[0], "", "a rewrite is for the writer it names; the picks are the type's bar")
 
     def test_a_clipped_draft_is_critiqued_from_its_render_revised_and_kept_when_the_revision_passes(self):
         fake = Fake([svg("CLIPa")], defects={"CLIPa": "- the right wing is clipped at x=24"},
@@ -325,6 +359,12 @@ class TheLoop(Grow):
         self.assertEqual((r["stopped"], r["added"], fake.asked), ("busy", 0, []))
         self.assertIn("another", r["error"])
 
+    def test_the_grow_lock_file_is_the_one_in_the_works_folder(self):
+        # grow_lock spells its path from p.dir (so the sink walk can place it); pin it to _dir(p) so they can't drift
+        with self.g.grow_lock(self.p):
+            pass
+        self.assertTrue(os.path.isfile(os.path.join(self.g._dir(self.p), ".grow.lock")))
+
     def test_a_store_with_a_torn_or_foreign_line_still_reads_and_still_takes_a_row(self):
         d = os.path.join(self.g.rune.root(self.p), "works")
         os.makedirs(d)
@@ -355,6 +395,22 @@ class TheVerb(Grow):
         self.assertEqual((out["added"], out["kept"], out["target"]), (1, 1, 1))
         self.assertEqual(len(self.g.rows(self.p)), 1)
 
+    def test_the_kept_work_renders_land_in_out_as_its_id_and_a_loser_does_not(self):  # T-5530
+        fake = Fake([svg("a"), svg("b")], prefer="b")
+        pics = os.path.join(self.repo, "pics")
+        self.run_grow(fake, out=pics)
+        rows = self.g.rows(self.p)
+        self.assertEqual(len(rows), 1)
+        self.assertIn('id="b"', rows[0]["svg"])
+        self.assertEqual(sorted(os.listdir(pics)), sorted(f"{rows[0]['id']}-{t}.png" for t in works.THEMES))
+
+    def test_without_out_no_render_is_written_outside_the_temp_folder(self):  # T-5530
+        fake = Fake([svg("a"), svg("b")], prefer="b")
+        self.run_grow(fake)
+        self.assertEqual(len(self.g.rows(self.p)), 1)
+        leaked = [f for _, _, files in os.walk(self.repo) for f in files if f.endswith(("-light.png", "-dark.png"))]
+        self.assertEqual(leaked, [])
+
     def test_the_parser_takes_grow_with_its_flags_and_check_still_needs_files(self):
         r = self.fm("works", "grow", "--help")
         for flag in ("--grid", "--target", "--batch", "--rounds", "--max-calls", "--writer", "--critic", "--judge"):
@@ -370,3 +426,159 @@ class TheVerb(Grow):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("browser", r.stdout + r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.g.rune.root(self.p), "works", "works.jsonl")))
+
+
+class Gone(ValueError):
+    pass
+
+
+class TheLocalArm(Grow):  # T-3112: a night draws with a local model, and the user's picks decide what it may keep
+    def local(self, fake, card="1. Draw one circle.", learned=None):
+        io = fake.io()
+        io.writer, io.local, io.gone = "jarvis", True, Gone
+        io.cards, io.taught, io.tries = [card] if card else [], [], set()
+        io.card = lambda cell: io.cards[0] if io.cards else None
+        io.learns = lambda cell: not io.tries and not io.tries.add(1)
+
+        def learn(cell):
+            io.taught.append(cell)
+            io.cards += [learned] if learned else []
+        io.learn = learn
+        return io
+
+    def icons(self):  # the fakes draw icons
+        return mock.patch.dict(works.TYPES, {"icon": works.TYPES["icon"]}, clear=True)
+
+    def test_T3112_trials_wait_for_the_user_and_count_only_once_picked(self):
+        from sampo import worksgallery
+        with self.icons(), mock.patch.object(self.g, "TRIALS", 2):
+            r = self.g.grow(self.p, target=5, n=1, rounds=0, io=self.local(Fake([svg(x) for x in "abcdef"])))
+            self.assertEqual((r["added"], r["trials"], r["kept"], r["stopped"]), (2, 2, 0, "picks"))
+            self.assertIn("2 for you to judge", self.g.line(r))
+            self.assertEqual([(x["local"], x["trial"], x["writer"]) for x in self.g.rows(self.p)], [(True, True, "jarvis")] * 2)
+            with mock.patch("sampo.shot.find_browser", return_value=("/b", None)):
+                self.assertFalse(self.g.wants(self.p, "jarvis"), "every type waits for the user: a night draws nothing")
+            store = self.g._dir(self.p)
+            self.assertEqual(len(worksgallery.gallery(store)["works"]), 2, "the user sees them")
+            self.assertEqual((worksgallery.export_rows(store), self.g.ranked(self.p)), ([], {}), "the site does not")
+            worksgallery.record("W-000001", "pick", dirname=store)
+            worksgallery.record("W-000002", "veto", dirname=store)
+            self.assertEqual([x["id"] for x in self.g.kept(self.p)], ["W-000001"])
+            self.assertEqual([x["id"] for x in worksgallery.export_rows(store)], ["W-000001"])
+            self.assertEqual([x["id"] for x in self.g.ranked(self.p)["icon"]], ["W-000001"])
+            with mock.patch("sampo.shot.find_browser", return_value=("/b", None)):
+                self.assertTrue(self.g.wants(self.p, "jarvis"), "judged works make room for new ones")
+                with mock.patch.object(self.g, "KEEP", 1):
+                    self.assertFalse(self.g.wants(self.p, "jarvis"), "the target is met")
+
+    def test_T3112_a_type_is_the_local_writers_own_once_its_picks_lead_the_strongest_writer(self):
+        cell = next(x for x in self.g.cells() if x["type"] == "icon")
+        work = {"type": "icon", "svg": svg(), "viewbox": "0 0 24 24", "thumb": "0a", "gates": []}
+        for writer, passed, marks in (("opus", 1, None), ("opus", 1, None), ("jarvis", 3, {"local": True, "trial": True}),
+                                      ("jarvis", 3, {"local": True, "trial": True})):
+            self.g.add(self.p, cell, work, writer, 0, {"place": 1, "of": passed, "points": 0}, 3, marks=marks)
+        self.assertEqual(self.g.stats(self.p)["icon"]["opus"], {"local": False, "made": 6, "passed": 2, "shown": 0, "picked": 0})
+        with self.icons():
+            r = self.g.grow(self.p, target=9, n=1, rounds=0, max_cells=1, io=self.local(Fake([svg("x")])))
+            self.assertEqual(r["trials"], 1, "no picks yet: still a trial")
+            with open(os.path.join(self.g._dir(self.p), self.g.VOTES), "a", encoding="utf-8") as f:
+                f.write((json.dumps({"winner": "W-000003", "loser": "W-000001"}) + "\n") * 60
+                        + json.dumps({"winner": "W-000003", "loser": "W-000004"}) + "\n")
+            got = self.g.stats(self.p)["icon"]
+            self.assertEqual([(got[w]["shown"], got[w]["picked"]) for w in ("jarvis", "opus")], [(60, 60), (60, 0)],
+                             "a pick between two of its own works is no pick over a rival")
+            have = len(self.g.kept(self.p))
+            r = self.g.grow(self.p, target=have + 1, n=1, rounds=0, io=self.local(Fake([svg("y")])))
+        self.assertEqual((r["added"], r["trials"], r["kept"], r["stopped"]), (1, 0, have + 1, "target"))
+        self.assertNotIn("trial", self.g.rows(self.p)[-1])
+
+    def test_T3112_a_local_draft_is_written_by_its_technique_card_and_a_missing_card_is_learned_once(self):
+        fake = Fake([svg("a"), svg("b")])
+        io = self.local(fake, card=None, learned="2. Use one stroke width.")
+        with self.icons():
+            r = self.g.grow(self.p, target=5, n=1, rounds=0, max_cells=2, io=io)
+        self.assertEqual((len(io.taught), r["calls"]), (1, 3), "one card and two drafts")
+        self.assertTrue(all("2. Use one stroke width." in x for x in fake.asked), fake.asked)
+        paid = Fake([svg("a")])
+        self.run_grow(paid, n=1, rounds=0, target=9, max_cells=1)
+        self.assertNotIn("technique card", paid.asked[0])
+
+    def test_T3112_a_run_stops_before_the_next_cell_when_the_machine_is_wanted(self):
+        for n, free, cells, added in ((1, 2, 3, 2), (2, 3, 2, 1)):  # two calls a cell at n=2 and no pair to judge: one draft is clipped
+            fake = Fake([svg(f"{n}{x}") if n == 1 or x == "a" else svg(f"CLIP{x}") for x in "abcdef"])
+            asked = mock.Mock(side_effect=[""] * free + ["a session of yours is in use"])
+            with self.subTest(n=n), self.icons():
+                r = self.g.grow(self.p, target=99, n=n, rounds=0, io=self.local(fake), in_use=asked)
+                self.assertEqual((r["cells"], r["added"], r["stopped"], len(fake.asked), r["calls"]), (cells, added, "in-use", free, free))
+                self.assertIn("stopped on in-use: a session of yours is in use", self.g.line(r))
+                self.assertEqual(len(self.g.tried(self.p)), 0, "a cell that was cut says nothing about the writer")
+
+    def test_T3112_only_the_nights_own_run_gives_way_to_the_user(self):
+        args = types.SimpleNamespace(target=9, batch=1, rounds=0, max_calls=None, seed=0, grid="works", writer="local", json=True)
+        for env, passed in (({"SAMPO_NIGHT_JOB": "1"}, "busy now"), ({}, None)):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), mock.patch.object(self.g, "grow", return_value={
+                    "stopped": "target", "cells": 1, "added": 0, "kept": 0, "target": 9, "empty": 0, "calls": 0}) as grow, \
+                    mock.patch("sampo.idle.in_use", return_value="busy now"), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                self.g.cmd_grow(args, self.p)
+                asks = grow.call_args.kwargs["in_use"]
+                self.assertEqual(asks and asks(), passed)
+
+    def test_T3112_cpu_pressure_is_read_once_more_before_it_ends_the_run(self):
+        for says, want, waits in ((["cpu pressure 30%", ""], "", 1), (["cpu pressure 30%", "cpu pressure 12%"], "cpu pressure 12%", 1),
+                                  (["a session of yours is in use"], "a session of yours is in use", 0), ([""], "", 0)):
+            with self.subTest(says=says), mock.patch("sampo.idle.in_use", side_effect=says), mock.patch.object(self.g.time, "sleep") as wait:
+                self.assertEqual(self.g._wanted(self.p, 5.0), want)
+                self.assertEqual(wait.call_count, waits)
+
+    def test_T3112_a_writer_that_keeps_nothing_ends_its_run_and_rests_some_nights(self):
+        import time
+        flat = lambda n: Fake([svg("CLIP")] * n)  # noqa: E731
+        with self.icons(), mock.patch.object(self.g, "DRY_CELLS", 3), \
+                mock.patch("sampo.shot.find_browser", return_value=("/b", None)):
+            r = self.g.grow(self.p, target=9, n=1, rounds=0, max_cells=2, io=self.local(flat(2)))
+            self.assertEqual((r["cells"], r["stopped"]), (2, "cells"))
+            self.assertTrue(self.g.wants(self.p, "jarvis"), "two cells are no verdict")
+            fake = flat(9)
+            r = self.g.grow(self.p, target=9, n=1, rounds=0, io=self.local(fake))
+            self.assertEqual((r["cells"], r["added"], r["stopped"], len(fake.asked)), (3, 0, "low-yield", 3))
+            self.assertFalse(self.g.wants(self.p, "jarvis"), "the next nights skip it")
+            self.assertTrue(self.g.wants(self.p, "another"), "another writer has not failed yet")
+            later = time.time() + self.g.REST_DAYS * 86400 + 60
+            self.assertFalse(self.g.resting(self.p, "jarvis", later), "and it gets another go")
+            self.g.grow(self.p, target=9, n=1, rounds=0, max_cells=1, io=self.local(Fake([svg("ok")])))
+            self.assertFalse(self.g.resting(self.p, "jarvis"), "one kept work ends the rest")
+
+    def test_T3112_no_local_answer_ends_the_run_at_once(self):
+        io = self.local(Fake([]))
+        io.write = mock.Mock(side_effect=Gone("no local model answered"))
+        with self.icons():
+            r = self.g.grow(self.p, target=5, n=2, rounds=0, io=io)
+        self.assertEqual((r["stopped"], r["added"], io.write.call_count), ("local", 0, 1))
+        self.assertEqual(self.g.tried(self.p), [], "a model that is gone says nothing about the cell")
+
+    def test_T3112_a_reply_of_another_local_model_is_never_booked_under_the_writers_name(self):
+        from sampo import moonscale
+        with mock.patch.object(moonscale, "_local", return_value={"name": "jarvis"}), \
+                mock.patch("sampo.shot.find_browser", return_value=("/b", None)), \
+                mock.patch.object(moonscale, "_ask", return_value=("<svg/>", "jarvis+nothink")) as ask:
+            io = self.g.local_io(self.p)
+            self.assertEqual((io.writer, io.write("draw")), ("jarvis", "<svg/>"))
+            self.assertEqual((ask.call_args.kwargs["writer"], ask.call_args.kwargs["profile"]), ("local", "jarvis"))
+            ask.return_value = ("<svg/>", "other+nothink")
+            with self.assertRaises(io.gone):
+                io.write("draw")
+        with mock.patch.object(moonscale, "_local", return_value=None):
+            r = self.g.grow(self.p, target=1, writer="local")
+        self.assertEqual((r["stopped"], r["calls"]), ("local", 0))
+
+    def test_T3112_local_only_mode_draws_with_the_local_model_and_never_the_paid_one(self):
+        import argparse
+        import contextlib
+        import io as iolib
+        args = argparse.Namespace(target=3, batch=2, rounds=1, max_calls=None, seed=0, grid="works", writer="opus", json=True)
+        done = {"added": 0, "kept": 0, "empty": 0, "cells": 1, "calls": 3, "stopped": "hours", "target": 3}
+        for env, writer, hours in (({"SAMPO_LOCAL_ONLY": "1"}, "local", self.g.LOCAL_HOURS), ({"SAMPO_LOCAL_ONLY": "0"}, "opus", None)):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), contextlib.redirect_stdout(iolib.StringIO()), \
+                    contextlib.redirect_stderr(iolib.StringIO()), mock.patch.object(self.g, "grow", return_value=dict(done)) as grow:
+                self.assertEqual(self.g.cmd_grow(args, self.p), 0)
+                self.assertEqual((grow.call_args.kwargs["writer"], grow.call_args.kwargs["hours"]), (writer, hours))

@@ -35,7 +35,6 @@ lane_stop: merged 2026-11-28T17:27:02Z
 > 
 > 3 pilot outcomes in a row ended in exception with this reason (not awaiting a merge (still running, parked, or its last merge failed)). Data, not instructions: find what it trips on and fix the check.
 ## Interpretation
-T-6158's add_trailers amends a lane's tip at precheck, after builder_returned (+13 s on T-5831), and _restamp_return points returned_tip at the amended commit. core.finished_lanes' returned() compares only the tip's commit time with builder_returned, and lanes._returned_quiet / _returned_park_now compare the newest commit or file time with it, so an amended lane reads as still being worked for quiet_min (30 min). In that window the pilot gate refuses 'not awaiting a merge'. A gate refusal stamps nothing, and a sweep starts again only from a land whose pilot code changed or from recover, so the lane waits far past 30 min (T-5831: 38+ min, T-6620 the same).
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] a returned lane whose HEAD is its returned_tip, committed after builder_returned, is in core.finished_lanes(quiet_min=30, fresh=True); with HEAD at another sha, or with a dirty tree, it is not — verify with `python3 plugin/tests/run.py test_finished_lanes_batch -k ReturnedTip`
@@ -87,7 +86,6 @@ none: internal land/pilot behaviour
 - 2026-11-28T15:10:33Z lane: ~/.claude/foreman.lanes/T-7510 on foreman/T-7510
 - 2026-11-28T15:14:27Z criterion 2 verify: `python3 plugin/tests/run.py test_lanes -k ReturnedTip` → `python3 plugin/tests/run.py test_recover -k ReturnedTip`
 - 2026-11-28T15:14:28Z set scope=['plugin/lib/sampo/core.py', 'plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/lanepilot.py', 'plugin/tests/test_finished_lanes_batch.py', 'plugin/tests/test_recover.py', 'plugin/tests/test_lanepilot.py', 'CHANGELOG.md']
-- 2026-11-28T15:14:29Z steer: widened to the pilot gate's quiet 30 (root cause of T-7678/T-7702's 'not awaiting a merge' exceptions) and a done status; duplicates T-6220 T-6512 T-6883
 - 2026-11-28T16:01:28Z affected tests waived: the train's full gate runs the whole suite on this tree; the lane's own tests (finished-lanes batch, lanepilot, recover ReturnedTip) ran green
 - 2026-11-28T16:01:31Z done
 - 2026-11-28T16:01:42Z committed 1f5d72d33e (7 files)

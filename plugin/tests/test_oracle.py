@@ -34,7 +34,7 @@ class Oracle(ForemanTestCase):
         with open(os.path.join(self.repo, "report.py"), "w") as f:
             f.write("IMPLEMENTATION_DETAIL = 'mirror me'\n")
         self.tid = json.loads(self.fm("task", "new", "Export the report as CSV", "--type", "FEATURE", "--tier", "M",
-                                      "--ac", "the CSV opens in a spreadsheet :: true", "--step", "do it",
+                                      "--ac", "the CSV opens in a spreadsheet :: true", "--step", "work in notes.md",
                                       "--json").stdout)["id"]
         self.fm("task", "set", self.tid, "--section", "Raw request", "--text", "> export the report as CSV")
 

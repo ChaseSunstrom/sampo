@@ -2,9 +2,10 @@
 known lost to another machine. Two clones share a file:// bare remote."""
 import os
 import subprocess
+import time
 import unittest
 
-from helpers import SampoTestCase
+from helpers import SampoTestCase, busy_factor
 
 from sampo import claims, core as c, fleet
 
@@ -103,12 +104,48 @@ class FleetFocus(SampoTestCase):
 
     def test_a_lost_claim_is_answered_from_the_cache_until_its_entry_is_refreshed(self):
         """The window the design accepts (choice 2): the hook never asks the remote, so a claim lost since the focus
-        passes until the entry is over 10 minutes old and a detached refresh has run."""
+        passes until the entry is over 15 minutes old (half the claim's TTL) and a detached refresh has run."""
         self.focus(self.b, "sess-b")
         ref = claims.Claims(self.b, remote=self.url).ref("T-0001")
         subprocess.run(["git", "push", "-q", self.url, f":{ref}"], cwd=self.b, check=True)
         self.assertEqual(claims.Claims(self.a, remote=self.url, session="sess-a").take("T-0001")["result"], "taken")
         self.assertNotIn("claimed by machine", self.edit().stdout)  # the cache is fresh: no refresh yet
+
+    def test_the_hook_refreshes_an_entry_only_once_it_is_fifteen_minutes_old(self):  # T-14052: half the 30 min TTL
+        from unittest import mock
+        p = c.find_project(self.b)
+        fleet._write(p, "T-0001", None, 10000.0)
+        os.environ.pop("FOREMAN_NO_BACKGROUND", None)
+        self.addCleanup(os.environ.__setitem__, "FOREMAN_NO_BACKGROUND", "1")
+        with mock.patch.dict(os.environ, {"FOREMAN_CLAIMS_REMOTE": self.url}):  # fleet is on: the refresh applies
+            os.environ.pop("FOREMAN_NO_NET", None)
+            with mock.patch.object(fleet.subprocess, "Popen") as popen:
+                fleet.refusal(p, "T-0001", now=10000.0 + 14 * 60)
+                popen.assert_not_called()
+                fleet.refusal(p, "T-0001", now=10000.0 + 16 * 60)
+            popen.assert_called_once()
+
+    def test_a_bash_call_keeps_the_claim_alive_and_is_never_refused_for_it(self):  # T-3388: tests and builds, no edit
+        self.assertEqual(self.focus(self.b, "sess-b").returncode, 0)
+        p = c.find_project(self.b)
+
+        def bash():
+            return self.hook("PreToolUse", {"tool_name": "Bash", "cwd": self.b, "session_id": "sess-b",
+                                            "tool_input": {"command": "ls README.md"}},
+                             env=dict(self.env, FOREMAN_NO_BACKGROUND=""))
+        ref = claims.Claims(self.b, remote=self.url).ref("T-0001")
+        claim = lambda: git(self.tmp, "ls-remote", self.url, ref)
+        before = claim()
+        time.sleep(1.1)  # the renewal's own second: a claim is a commit, dated to the second
+        fleet._write(p, "T-0001", None, 1000.0, "sess-b")  # last asked long ago
+        self.assertEqual(bash().returncode, 0)
+        self.assertGreater(fleet._read(p)["T-0001"]["checked"], 1000.0, "the call started the renewal")
+        end = time.monotonic() + 60 * busy_factor()
+        while claim() == before and time.monotonic() < end:  # the renewal runs detached: seen at the remote, and waited for
+            time.sleep(0.05)
+        self.assertNotEqual(claim(), before, "the claim was renewed")
+        fleet._write(p, "T-0001", {"machine": "0ther", "host": "h", "until": 9e9}, time.time(), "sess-b")
+        self.assertEqual(bash().returncode, 0, "a shell call is not judged by its words (T-9222)")
 
     def test_the_same_session_id_in_two_clones_of_one_machine_is_not_the_same_claim(self):
         a = claims.Claims(self.a, remote=self.url, session="same")

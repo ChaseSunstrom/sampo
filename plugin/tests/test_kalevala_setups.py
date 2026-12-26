@@ -129,6 +129,19 @@ class Live(ForemanTestCase):
         with self.assertRaises(ValueError):
             ks.undo(self.p, 2)
 
+    def test_undo_verb_restores_the_parent_and_prints_it(self):  # T-4339: `sampo kalevala undo --level N`
+        s1 = ks.variants(self.defaults)[0]
+        ks.adopt(self.p, 2, s1, reason="first")
+        r = self.fm("kalevala", "undo", "--level", "2")
+        self.assertIn(self.defaults["id"], r.stdout)
+        self.assertEqual(ks.live(self.p, 2)["id"], self.defaults["id"])
+        self.assertIn("sampo kalevala undo --level 2", ks.UNDO_LINE.format(level=2))
+
+    def test_undo_verb_without_a_level_is_refused(self):  # T-4339: the level is named, never guessed
+        r = self.fm("kalevala", "undo", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("needs the level", r.stderr + r.stdout)
+
     def test_adopt_refuses_a_setup_that_is_not_a_child_of_the_live_one(self):
         s1 = ks.variants(self.defaults)[0]
         ks.adopt(self.p, 2, s1, reason="first")

@@ -55,6 +55,54 @@ class MissLoop(ForemanTestCase):
         self.assertIn("open miss `gizmo`", nxt)
         self.assertIn("fm which", nxt)
 
+    def test_one_failure_logged_inside_and_outside_task_evidence_has_one_resolution_key(self):
+        from sampo import miss
+        inner = "python3 -m zzpytest -q tests/test_one.py"
+        wrapped = f'sampo task evidence {self.tid} --step 1 --run "{inner}"'
+        def record(cmd):
+            c.log_event(self.p, "capability_miss", task=self.tid, session="s1",
+                        data={"name": "zzpytest", "kind": "module", "cmd": cmd})
+
+        def pending():
+            return [m["key"] for m in miss.open_misses(self.p, c.find_brief(self.p, self.tid))]
+
+        record(inner)
+        record(wrapped)
+        self.assertEqual(pending(), [inner])
+        other = wrapped.replace(self.tid, "T-9999")
+        record(other)
+        record(wrapped + " && false")
+        self.assertEqual(pending(), [inner, other, wrapped + " && false"])
+        c.log_event(self.p, "miss_resolved", task=self.tid, session="s1", data={"name": "zzpytest", "key": inner})
+        self.assertEqual(pending(), [other, wrapped + " && false"])
+
+    def test_a_module_that_loaded_and_failed_its_tests_resolves_its_miss_but_a_missing_module_does_not(self):
+        # T-9089: the module ran its tests (1 failed, 3 passed) so only they are red; a run that never loaded it stays open
+        from sampo import miss
+        def printing(code, *lines):  # the words are read from what the run printed: the command spells them in hex
+            text = "\\n".join(lines).encode().decode("unicode_escape").encode().hex()
+            return f"python3 -c \"import sys; print(bytes.fromhex('{text}').decode()); sys.exit({code})\""
+        loaded = {name: printing(1, *lines) for name, lines in {
+            "pytest": ("1 failed, 3 passed in 0.1s",), "pytest, all red": ("2 failed in 0.1s",),
+            "unittest": ("Ran 4 tests in 0.010s", "FAILED (failures=2)")}.items()}
+        # the command's own words say nothing about whether the module is there
+        loaded["a command that names the message"] = printing(1, "2 failed, 1 passed in 0.2s") + " # not No module named x"
+        absent = {name: printing(1, *lines) for name, lines in {
+            "missing": ("No module named zzpytest",), "nothing passed": ("0 passed in 0.0s",), "nothing failed": ("0 failed",),
+            "no tests": ("Ran 0 tests in 0.000s", "FAILED (failures=0)"),
+            "an error may be the import": ("Ran 1 test in 0.000s", "FAILED (errors=1)"),
+            # run.py's summary counts classes, and does not tell an import error from a failed assertion
+            "run.py": ("Ran 12 tests in 14.6s (2 jobs, 16 at a time)", "FAILED (1 classes: test_x.Cls)")}.items()}
+        absent["a command that names a count"] = printing(1, "boom") + " # 3 passed"
+        for cmd in (*loaded.values(), *absent.values()):
+            c.log_event(self.p, "capability_miss", task=self.tid, session="s1",
+                        data={"name": "zzpytest", "kind": "module", "cmd": cmd})
+        time.sleep(1.05)  # a run counts only when strictly later than the miss
+        for cmd in (*loaded.values(), *absent.values()):
+            self.fm("task", "evidence", self.tid, "--step", "1", "--run", cmd, check=False)
+        left = {m["key"] for m in miss.open_misses(self.p, c.find_brief(self.p, self.tid))}
+        self.assertEqual({n for n, cmd in {**loaded, **absent}.items() if miss.key(cmd) in left}, set(absent))
+
     def test_a_command_not_found_in_an_fm_task_evidence_run_is_a_miss_with_no_hook(self):
         # T-2370: fm ran it, so every host feeds the miss path; the same command run green later resolves it
         self.fm("task", "evidence", self.tid, "--step", "1", "--run", "gizmo_zz --go", check=False)
@@ -130,6 +178,50 @@ class MissLoop(ForemanTestCase):
         self.passed("true gizmo", sid="s1")
         self.closes()
 
+    def test_a_builder_pass_in_its_lane_resolves_its_lane_tasks_miss_and_no_other(self):
+        # T-13308: builders run as subagents in their lane worktree; their passing run is the lane task's to resolve
+        # (the subagent's run counts when its cwd is a lane, never the main checkout's task)
+        from sampo import miss as smiss
+        lane = os.path.join(self.repo, ".claude", "worktrees", "agent-a1b2c3d4e5f6")
+        os.makedirs(os.path.dirname(lane), exist_ok=True)
+        self.git("worktree", "add", "-q", "-b", "foreman/lane-gizmo", lane)
+        self.fm("task", "new", "Lane gizmo", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        lane_tid = c.load_briefs(self.p)[-1].id
+        lb = c.find_brief(self.p, lane_tid)
+        lb.meta["lane"] = lane
+        lb.meta["status"] = "active"
+        c.save_brief(self.p, lb)
+        cmd = "true gizmo"
+        self.hook("PostToolUseFailure", {"tool_name": "Bash", "tool_input": {"command": cmd},
+                                         "error": "bash: gizmo: command not found", "session_id": "s1", "cwd": lane})
+        self.miss(cmd)  # the main checkout's own task misses the same command
+        self.assertEqual({e["task"] for e in c.ledger_events(self.p, ["capability_miss"])}, {lane_tid, self.tid})
+        time.sleep(1.05)
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1", "cwd": lane,
+                                  "agent_id": "a1b2c3d4e5f6",
+                                  "tool_response": {"stdout": "ok", "stderr": "", "interrupted": False}})
+        resolved = [(e["task"], e["data"]["name"]) for e in c.ledger_events(self.p, ["miss_resolved"])]
+        self.assertEqual(resolved, [(lane_tid, "gizmo")], "the builder's pass closes its own lane task's miss only")
+        self.assertEqual([m["name"] for m in smiss.open_misses(self.p, c.find_brief(self.p, self.tid))], ["gizmo"],
+                         "a miss on another task stays open")
+
+    def test_a_package_the_project_holds_is_not_a_missing_tool_when_python_cannot_see_its_root(self):
+        # T-13150: `python3 -I -m unittest plugin.tests.test_x` cannot import `plugin` from the cwd: the project's own
+        # package is no capability, so its miss is never a refusal; a module the tree does not hold still is one
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
+        with open(os.path.join(self.repo, "plugin", "tests", "test_x.py"), "w", encoding="utf-8") as f:
+            f.write("def test_one():\n    pass\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "the project's own package")
+        from sampo import miss as smiss
+        cmd = "python3 -I -m unittest plugin.tests.test_x.Case.test_one"
+        self.miss(cmd, err="No module named 'plugin'")
+        self.assertEqual(smiss.open_misses(self.p, c.find_brief(self.p, self.tid)), [], "the project's own package")
+        self.miss("python3 -m unittest plugin.tests.nosuch", err="No module named 'plugin.tests.nosuch'")
+        self.assertEqual([m["name"] for m in smiss.open_misses(self.p, c.find_brief(self.p, self.tid))],
+                         ["plugin.tests.nosuch"], "a dotted module the tree does not hold is still a capability miss")
+        self.refused("the tree does not hold plugin.tests.nosuch")
+
     def test_the_whole_command_is_compared_not_a_prefix_and_a_leading_cd_is_not_part_of_it(self):
         long = "true gizmo " + "x" * 150
         self.miss(long + " --one")
@@ -197,6 +289,13 @@ class MissLoop(ForemanTestCase):
         self.miss("python3 -m unittest tests.test_x", "ModuleNotFoundError: No module named 'helpers'")
         self.assertEqual(c.ledger_events(self.p, ["capability_miss"]), [], "tracked before the run: no miss")
         self.closes()
+
+    def test_a_logged_all_digit_miss_does_not_block_the_close_and_a_name_with_digits_does(self):  # T-13027
+        from sampo import miss
+        for name in ("60", "7z"):  # as an older hook logged them: "60" was no tool, "7z" is one
+            c.log_event(self.p, "capability_miss", task=self.tid, session="s1",
+                        data={"name": name, "kind": "tool", "cmd": f"{name} --version"})
+        self.assertEqual([m["name"] for m in miss.open_misses(self.p, c.find_brief(self.p, self.tid))], ["7z"])
 
     def test_a_miss_logged_for_a_module_tracked_at_the_tasks_start_does_not_block(self):
         os.makedirs(os.path.join(self.repo, "lib", "pkg"))

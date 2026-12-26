@@ -42,6 +42,12 @@ class GreenRef(unittest.TestCase):
         for ns in ("refs/heads/", "refs/tags/"):
             self.assertFalse(greenref.HOOK_REF.startswith(ns))
 
+    def test_a_symbolic_marker_cannot_move_a_branch(self):
+        git(self.repo, "symbolic-ref", greenref.HOOK_REF, "refs/heads/main")
+        greenref.mark(self.repo, self.first)
+        self.assertEqual(git(self.repo, "rev-parse", "main"), self.second)
+        self.assertEqual(greenref.read(self.repo), self.first)
+
     def test_read_is_none_with_no_ref(self):
         self.assertIsNone(greenref.read(self.repo))
 

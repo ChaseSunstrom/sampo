@@ -191,8 +191,7 @@ class Leftovers(GuardCase):
     def test_left_scandir_entry_path(self):
         self.refused(("python3 -c \"import os\nfor e in os.scandir('/etc'): os.remove(e.path)\"",))
 
-    @unittest.expectedFailure
-    def test_left_module_table_lookup(self):
+    def test_a_module_table_lookup_is_refused(self):  # a leftover until T-6625
         self.refused(("python3 -c \"import os; vars(os)['remove']('/etc/t4686')\"",))
 
     @unittest.expectedFailure

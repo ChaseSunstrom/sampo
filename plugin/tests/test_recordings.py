@@ -2,6 +2,7 @@
 shows, so nothing said when demo.svg still typed `fm demo` three weeks after the rename. doctor.check_recordings reads
 each one's text for the names Sampo retired and flags one older than STALE_DAYS whose depicted code changed since;
 scout files its FAIL into the inbox, so sampo next works it."""
+import fnmatch
 import json
 import os
 import shutil
@@ -158,6 +159,12 @@ class Recordings(unittest.TestCase):
 
 
 class ThisRepo(unittest.TestCase):
+    def test_every_entry_shows_a_recording_that_is_here(self):
+        # an entry whose files were taken out (pictures of a real queue, before the repository went public) goes with them
+        files = subprocess.run(["git", "-C", ROOT, "ls-files", *d.RECORDED], capture_output=True, text=True).stdout.split("\n")
+        made = "docs/assets/screens/shots.json"  # sampo readme shots writes it beside the pictures it takes
+        self.assertEqual([g for g, _, _ in d.RECORDINGS if g != made and not fnmatch.filter(files, g)], [])
+
     def test_every_recording_here_is_mapped_and_free_of_retired_names(self):
         # the text half only: an age check here would turn red with the calendar on a lane that changed nothing
         self.assertEqual(d.recording_problems(ROOT, age=False), ([], []))
@@ -166,6 +173,19 @@ class ThisRepo(unittest.TestCase):
         # T-4006: the still comes out of record_live.py itself (T-4008), so the remake line is that command alone
         remake = next(r for g, _, r in d.RECORDINGS if g == "docs/assets/screens/claude-code.png")
         self.assertEqual(remake, "python3 demo/record_live.py")
+
+    def test_a_shot_records_command_is_printed_as_one_defanged_line(self):  # T-7609
+        from sampo import readme
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, readme.SCREENS))
+            cmd = "sampo readme shots --routes / \u202e\n--size 1440x1200 " + "--x " * 200
+            with open(os.path.join(root, readme.SCREENS, readme.RECORD), "w", encoding="utf-8") as f:
+                json.dump({"board.png": {"cmd": cmd}}, f)
+            got = d._recipe(root, readme.SCREENS + "/board.png")
+        self.assertNotIn("\u202e", got)
+        self.assertNotIn("\n", got)
+        self.assertLessEqual(len(got), 400)
+        self.assertTrue(got.startswith("sampo readme shots --routes / --size 1440x1200 --x"), got)
 
 
 class VideoProbe(unittest.TestCase):

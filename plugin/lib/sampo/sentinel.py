@@ -10,6 +10,11 @@ WAKE_GAP_S; nothing is mailed or woken while the user's pause is on (the breakag
 T-7061: a stopped runner unit is restarted by its remedy before anyone is mailed, at most once per RESTART_GAP_S (each
 attempt a row in the restart ledger beside the state file); the restart runs with no lead too, and the lead hears of it
 only when the restart fails. `service_on` installs the watcher itself as an enabled user unit (Restart=always).
+
+T-7161: the project's ledger and the process list are sources too. A lane on its ROUNDS_MAX-th review round, one whose
+builder stalled and was not taken back within TAKE_BACK_S, one past its token budget and an accept that has run ACCEPT_S
+are breakages for as long as they last. Sampo acts first (lane_remedies); the lead hears of one that is still there
+WAKE_GAP_S later, or at once of one it has no action for (a slow accept is never stopped).
 """
 import fcntl
 import json
@@ -20,7 +25,9 @@ import subprocess
 import sys
 import time
 
-POLL_S = 3                  # the poll interval: a breakage is known within one of these
+POLL_S = 3                  # the poll interval while a breakage may be near: a new one is known within one of these
+HEALTHY_POLL_S = 15         # the interval after a healthy pass (runner active, nothing found): a breakage is known within this
+LEAD_S = 30                 # the lead is looked up at most this often (lead_sid reads the bus: a session list per call)
 WAKE_GAP_S = 300            # at most one wake of the lead per 5 min (and one escalation per kind per gap)
 CLEAR_S = 3600              # a folded kind absent this long is forgotten: its next appearance is new
 MAIL_MAX = 300              # bytes: the mail the lead reads
@@ -36,8 +43,20 @@ READ_MAX = 1024 * 1024      # bytes read from a source per pass: a longer unbrok
 SEEN_MAX = 200              # folded kinds remembered: the oldest-seen forgotten first, so a flood cannot grow the state
 HELD_MAX = 200              # held (unannounced) kinds kept, the newest
 SIGTERM_STATUS = 15         # ExecMainStatus of a unit whose process died by SIGTERM (a systemctl --user stop): a stop by hand
+_DEFER_RESTART = object()  # keep the current observation eligible on the next poll
 RESTART_GAP_S = 600         # the remedy restarts a stopped runner unit at most once per this (T-7061; every attempt counts)
-STATE_KINDS = {"runner unit inactive", "runner silent", "land process gone", "land silent", "disk low"}  # read from state
+ROUNDS_MAX = 3              # T-7161: a lane whose builder is asked for changes this often goes in circles
+TAKE_BACK_S = 300           # seconds the runner has to start a stalled lane again: many of its passes
+ACCEPT_S = 300              # seconds one lane accept may run
+ACCEPT_LOOK_S = 30          # the process list is read at most this often
+RAISED_LOOK_S = 3600        # the briefs are read this often for a raised priority the state file does not know
+LANES_MAX = 300             # lanes remembered: the ones changed last
+LANE_KINDS = {"lane stalled", "review rounds", "spend past budget", "slow accept"}
+STATE_KINDS = {"runner unit inactive", "runner silent", "land process gone", "land silent", "disk low"} | LANE_KINDS  # read from state
+_LANE_OVER = {"task_done", "task_done_in", "task_drop", "lane_landed", "lane_merge", "lane_rm"}  # nothing is left to watch
+_LANE_ON = {"run_resume", "run_lane", "lane_builder", "task_block", "task_defer"}  # somebody took the lane, or it waits on purpose
+_LANE_EVENTS = _LANE_OVER | _LANE_ON | {"task_set", "review_round", "pilot_changes", "run_stalled", "lane_token_limit"}
+_LANE_EVENT = re.compile('"event": ?"(?:' + "|".join(sorted(_LANE_EVENTS)) + ')"')
 
 # The kinds, in match order. A line matches the first kind whose pattern it contains; routine runner, land and hook
 # lines match none (fixtures in plugin/tests/test_sentinel.py pin that). "no progress" fires on its second line only.
@@ -50,6 +69,7 @@ KINDS = [
     ("pipeline fix parked", re.compile(r"fix parked|parked fix")),
     ("no progress", re.compile(r"no progress")),
     ("panic", re.compile(r"panick")),
+    ("planning scope empty", re.compile(r"planning pass scoped 0 of [1-9]\d* ")),  # T-7161: no queued task got a scope
 ]
 PROGRESS_KINDS = 2          # "no progress" lines before that kind fires (two lanes ended with no progress)
 
@@ -130,9 +150,9 @@ def _unit_state(unit):
 
 
 def _restart_unit(unit):
-    """The restart the remedy makes (T-7061): systemctl --user restart, then the unit's state. (ok, detail)."""
+    """Start a stopped unit without interrupting one that recovered since the poll."""
     from sampo import serve as sv
-    r = sv._systemctl("restart", unit, check=False)
+    r = sv._systemctl("start", unit, check=False)
     state = sv._systemctl("is-active", unit, check=False).stdout.strip() or "unknown"
     if state == "active":
         return True, "active after the restart"
@@ -184,7 +204,7 @@ class Sentinel:
     def __init__(self, state_path, *, land_log=None, hooks_log=None, unit=UNIT, journal=None, unit_state=None,
                  disk_free=None, paused=None, land_alive=None, lead=None, send=None, wake=None, remedies=None,
                  open_queue=None, clock=None, quiet_s=DEFAULT_QUIET_S, restart=None, ledger=None, exit_status=None,
-                 runnable=None):
+                 runnable=None, restart_held=None, events=None, accepts=None):
         self.state_path = state_path
         self.land_log, self.hooks_log, self.unit = land_log, hooks_log, unit
         self.journal = journal or (lambda u: _journal(state_path, u))
@@ -197,6 +217,7 @@ class Sentinel:
         self.wake = wake
         # kind -> fn(kind, line) -> "done" | "failed..." | None; the default remedy restarts a stopped runner (T-7061)
         self.remedies = remedies if remedies is not None else {"runner unit inactive": self._restart_runner}
+        self.restart_held = restart_held or (lambda: False)
         self.restart = restart or _restart_unit   # (unit) -> (ok, detail): the restart the remedy makes
         self.exit_status = exit_status or _unit_exit_status  # unit -> int | None: why it last stopped
         self.runnable = runnable or (lambda: False)  # T-6475: runnable work waiting in the queue (a clean finish restarts)
@@ -204,8 +225,17 @@ class Sentinel:
         self.open_queue = open_queue or (lambda: True)
         self.clock = clock or time.time
         self.quiet_s = quiet_s
+        self.events = events    # T-7161: the project's ledger; None: no lane is watched
+        self.accepts = accepts  # () -> [(task id, seconds it has run)] of the live lane accepts
+        self._accepts = None    # (rows, read at): cached for ACCEPT_LOOK_S
+        self.taken = None       # (task id, keep): a raised priority goes back (keep: somebody set it since, so it stays)
+        self.raised = None      # () -> [task id] of the briefs that say Sampo raised them
+        self._raised_at = None  # when they were read last: at the start, with a new state file, then each RAISED_LOOK_S
+        self._attempt_at = None  # latest restart attempt for this unit, even if its ledger is unavailable
         self._last_at = {}     # source -> time of its last line: in memory, so a restarted sentinel starts its clocks afresh
         self._queue = None     # (open?, read at): the open queue is cached for QUEUE_S
+        self._lead = None      # (sid, read at): the lead is cached for LEAD_S, read on the poll rather than per source
+        self._healthy = False  # the last pass found nothing and the runner is active: the next sleep is HEALTHY_POLL_S
         self._unit = None      # the unit's state at the last poll: read every poll, so a stop is seen on the poll it happens
         self._off_lost = False  # the offset map was lost with a corrupt state file: logs are read from their start once
 
@@ -223,7 +253,8 @@ class Sentinel:
         # before the reset is not dropped (a first run, with no file, still starts each log at its end)
         self._off_lost = os.path.exists(self.state_path) and not isinstance(st.get("off"), dict)
         for k, v in (("off", {}), ("gaps", {}), ("seen", {}), ("held", {}), ("noprog", {"n": 0, "at": 0}),
-                     ("pending", False), ("last_wake", None), ("remedied", []), ("polls", 0), ("mails", [])):
+                     ("pending", False), ("last_wake", None), ("remedied", []), ("polls", 0), ("mails", []),
+                     ("lanes", {}), ("back", {})):
             st.setdefault(k, v)
             if v is not None and not isinstance(st[k], type(v)):  # a field of the wrong type: started afresh, not raised on
                 st[k] = v
@@ -234,13 +265,16 @@ class Sentinel:
             self._off_lost = self._off_lost or bool(bad)
         for name, gaps in list(st["gaps"].items()):  # p90 inputs that are not numbers are dropped, not sorted
             st["gaps"][name] = [x for x in gaps if type(x) in (int, float)] if isinstance(gaps, list) else []
+        self._note_restart(st.get("restart_attempt"))
         st.pop("last_at", None)  # an old state file's clocks: never trusted across a restart
         return st
 
     def _save(self, st):
+        if self._attempt_at is not None:
+            st["restart_attempt"] = {"unit": self.unit, "at": self._attempt_at}
         os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
         tmp = f"{self.state_path}.{os.getpid()}.tmp"  # per process: two sentinels never share a temp file
-        with open(tmp, "w") as f:
+        with open(tmp, "w", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o666)) as f:  # T-14291
             json.dump(st, f, indent=1)
         os.replace(tmp, self.state_path)
 
@@ -309,6 +343,15 @@ class Sentinel:
             self._queue = (bool(self.open_queue()), now)
         return self._queue[0]
 
+    def _lead_now(self, now, wanted):
+        """The lead's session id, read at most once per LEAD_S (the bus is read for it, not on every poll). A missing lead
+        is re-read on any pass with something found or held to tell it, so a lead that appears is used at once."""
+        if self._lead is not None and not _gap_passed(now, self._lead[1], LEAD_S):
+            if self._lead[0] is not None or not wanted:
+                return self._lead[0]
+        self._lead = (self.lead(), now)
+        return self._lead[0]
+
     def _unit_now(self):
         """The unit's state, read on every poll (one cheap systemctl): a runner that stops is a breakage on that poll. A
         change of state drops the cached open queue, which was read for the old state."""
@@ -341,16 +384,112 @@ class Sentinel:
         if free < DISK_MIN:
             found["disk low|"] = ("disk low", f"disk low: under {DISK_MIN // 1024 ** 3} GiB free")
 
+    def _lane_news(self, st, now, new):
+        """Fold the ledger's new lines into st["lanes"]: {task id: {"tips": the tips sent back, "stalled": when, "spent":
+        [used, limit]}}, the ones changed last at the end; and into st["back"] the stalled ones that are taken or put off."""
+        lanes = {k: v for k, v in st["lanes"].items() if isinstance(v, dict)}
+        for raw in new:
+            if not _LANE_EVENT.search(raw):
+                continue
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            kind, d = (e.get("event"), e.get("data")) if isinstance(e, dict) else (None, None)
+            d = d if isinstance(d, dict) else {}
+            if kind not in _LANE_EVENTS:  # another event that only quotes one of the names
+                continue
+            many = d.get("tasks") if isinstance(d.get("tasks"), list) else []
+            for tid in [t for t in [e.get("task"), *many] if isinstance(t, str) and re.fullmatch(r"T-\d+", t)]:
+                row = lanes.pop(tid, {})
+                ends = kind in _LANE_OVER or kind in _LANE_ON
+                if kind == "task_set":
+                    from sampo import core
+                    changes = d.get("changes") if isinstance(d.get("changes"), dict) else {}
+                    ends = isinstance(changes.get("status"), str) and changes["status"] not in core.RUNNABLE
+                    if row.get("stalled") and "priority" in changes:
+                        st["back"][tid] = True
+                if ends and row.get("stalled"):
+                    st["back"].setdefault(tid, False)
+                if kind in _LANE_OVER:
+                    continue
+                if ends:
+                    row = {"tips": row.get("tips")}
+                elif kind in ("review_round", "pilot_changes"):
+                    tip, tips = str(d.get("tip") or "")[:12], row.get("tips") or []
+                    if tip and tip not in tips:  # one round can have both events, and a second read of a tip is no new round
+                        row["tips"] = (tips + [tip])[-20:]
+                elif kind == "run_stalled":
+                    row["stalled"] = now
+                elif kind == "lane_token_limit" and type(d.get("used")) is int and type(d.get("limit")) is int:
+                    row["spent"] = [d["used"], d["limit"]]
+                if any(row.values()):
+                    lanes[tid] = row
+        st["lanes"] = dict(list(lanes.items())[-LANES_MAX:])
+
+    def _lanes(self, st, now, found):
+        """T-7161: the lanes that stalled, go round in reviews, spend past their budget or sit in an accept."""
+        new = []
+        try:
+            if self.events:
+                size = os.path.getsize(self.events)
+                if self._off_lost or size < st["off"].get("ledger", 0):
+                    st["off"]["ledger"] = size  # rolled into its archive, or a lost state: old events are no news
+                new = self._new_lines(st, "ledger", self.events)
+        except FileNotFoundError:
+            pass  # a project with no event yet
+        except OSError as e:
+            found["source unreadable|ledger"] = ("source unreadable", f"ledger unreadable: {e}")
+        self._lane_news(st, now, new)
+
+        def say(kind, tid, text):
+            found[f"{kind}|{tid}"] = (kind, f"{tid} {text}")
+        for tid, row in st["lanes"].items():
+            at, tips, spent = row.get("stalled"), row.get("tips"), row.get("spent")
+            if type(at) in (int, float) and _gap_passed(now, at, TAKE_BACK_S):
+                say("lane stalled", tid, f"stalled and the runner has not taken it back in {TAKE_BACK_S // 60} min")
+            if isinstance(tips, list) and len(tips) >= ROUNDS_MAX:
+                say("review rounds", tid, f"is on review round {len(tips)}")
+            if isinstance(spent, list) and len(spent) == 2:
+                say("spend past budget", tid, f"spent {spent[0]:,} tokens of its {spent[1]:,}")
+        if self.accepts and (self._accepts is None or _gap_passed(now, self._accepts[1], ACCEPT_LOOK_S)):
+            self._accepts = (self.accepts(), now)
+        for tid, secs in self._accepts[0] if self._accepts else ():
+            if secs >= ACCEPT_S:
+                say("slow accept", tid, f"has been in its accept for over {ACCEPT_S // 60} min")
+
+    def _give_back(self, st, now):
+        """T-7161: the priority Sampo raised goes back once the lane is taken or put off; one that fails is tried again. The
+        briefs say it too: one raised for a lane this state does not hold as stalled (its file was lost, or the lane is past
+        LANES_MAX) goes back as well."""
+        if self.raised and (self._raised_at is None or _gap_passed(now, self._raised_at, RAISED_LOOK_S)):
+            try:
+                for tid in self.raised():
+                    if not (st["lanes"].get(tid) or {}).get("stalled"):
+                        st["back"].setdefault(tid, False)
+                self._raised_at = now
+            except Exception as e:  # briefs that cannot be read: the next pass
+                print(f"sentinel: raised priorities not read: {type(e).__name__}: {e}", file=sys.stderr)
+        for tid, keep in list(st["back"].items()):
+            try:
+                if self.taken:
+                    self.taken(tid, bool(keep))
+                del st["back"][tid]
+            except Exception as e:  # a busy project lock: the next pass
+                print(f"sentinel: {tid} keeps its raised priority for now: {type(e).__name__}: {e}", file=sys.stderr)
+
     # ------------------------------------------------------------------ the pass
 
     def poll(self):
         """One pass, under the state file's lock: two watchers on one project never load and save the same offsets
         (a second one that finds the lock held skips this pass)."""
         os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
-        with open(self.state_path + ".lock", "a") as lk:
+        from sampo import core
+        with open(self.state_path + ".lock", "a", opener=core.lock_opener) as lk:
             try:
                 fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:  # held by another watcher; any other lock error (ENOLCK on NFS) propagates, never "held"
+                self._healthy = False  # a skipped pass proves nothing about the pipeline: the next sleep is POLL_S
                 return {"found": [], "reported": [], "remedied": [], "woke": False, "read": {}, "paused": None,
                         "lead": None, "skipped": "another watcher holds the state"}
             try:
@@ -378,9 +517,11 @@ class Sentinel:
             if new:
                 self._arrived(st, name, now)
             self._detect(st, now, found, read, new, name)
+        self._lanes(st, now, found)
         self._states(st, now, found, read)
 
     def _pass(self):
+        self._healthy = False  # a pass that raises proves nothing: the retry sleeps POLL_S, not HEALTHY_POLL_S
         st = self._load()
         now = self.clock()
         found, read = {}, {}
@@ -392,13 +533,19 @@ class Sentinel:
         try:
             self._read(st, now, found, read)
             paused = bool(self.paused())  # inside the guard: a raise here holds what was found too
-            lead = self.lead()
+            lead = self._lead_now(now, wanted=bool(found) or bool(st["held"]))
+            if not st["polls"]:
+                self._raised_at = None  # a new state file: it knows of no lane yet
+            if not paused:
+                self._give_back(st, now)
         except Exception:
             # the journal's cursor and the offsets may have moved already: what was found is held, never lost
             st["held"].update({k: list(v) for k, v in found.items()})
             self._save(st)
             raise
         st["polls"] += 1
+        # a lane alarm can last for hours and is no sign that the pipeline is about to break: it keeps the slow poll
+        self._healthy = all(kind in LANE_KINDS for kind, _ in found.values()) and self._unit == "active"
 
         for key in list(st["seen"]):  # forget a folded kind absent for CLEAR_S; a remedied state kind is forgotten once absent
             ent = st["seen"][key]
@@ -416,7 +563,17 @@ class Sentinel:
             else:
                 report = {**{k: tuple(v) for k, v in st["held"].items()}, **found}
                 st["held"] = {}
-            reported, remedied, woke = self._announce(st, now, lead, report, paused)
+            # A held observation is stale if the unit recovered during the pause. Under
+            # pressure keep current findings visible, but do not mark the stop as handled.
+            # Reconsider it on the first clear poll without spending a restart attempt.
+            key = f"runner unit inactive|{self.unit}"
+            announce = report
+            if key in report and self.remedies.get("runner unit inactive") == self._restart_runner:
+                if key not in found:
+                    report.pop(key)
+                elif key not in st["seen"] and ("disk low|" in found or self.restart_held()):
+                    announce = {k: v for k, v in report.items() if k != key}
+            reported, remedied, woke = self._announce(st, now, lead, announce, paused)
         except Exception:
             # the journal's cursor and the offsets have moved: what was found and not yet told is held, never lost
             for k, v in {**found, **report}.items():
@@ -474,6 +631,8 @@ class Sentinel:
                 self._mark(st, key, kind, line, now)
                 continue
             res = self._remedy(kind, line) if fresh else None
+            if res is _DEFER_RESTART:
+                continue
             if res == "done":
                 self._mark(st, key, kind, line, now, remedied=now)
                 remedied.append(kind)
@@ -516,7 +675,7 @@ class Sentinel:
 
     def _restart_runner(self, kind, line):
         """The default remedy for a stopped runner (T-7061): restart its unit, unless an attempt was made within
-        RESTART_GAP_S (then the breakage is left to the lead). Every attempt gets a ledger row. Returns "done" or why not."""
+        RESTART_GAP_S (then the breakage is left to the lead). Mirror attempts in the watcher state and ledger. Returns "done" or why not."""
         from sampo import serve as sv
         now = self.clock()
         if self.paused():  # a deliberate stop (fm pause --now) is never undone, whatever the exit status says
@@ -531,32 +690,43 @@ class Sentinel:
         if last is not None and now - last < RESTART_GAP_S:
             return (f"failed: not restarted again, the last attempt was {int(now - last)} s ago "
                     f"(once per {RESTART_GAP_S // 60} min)")
+        # The runnable check and restart ledger can take time. A new hold must
+        # leave both the restart budget and the notification available.
+        if self.paused() or self.restart_held():
+            return _DEFER_RESTART
         try:
             ok, detail = self.restart(self.unit)
         except Exception as e:
             ok, detail = False, f"{type(e).__name__}: {e}"
         self._unit = None  # the cached state is the stopped one: the next pass reads the unit again
-        os.makedirs(os.path.dirname(self.ledger) or ".", exist_ok=True)
-        with open(self.ledger, "a") as f:
-            f.write(json.dumps({"at": now, "unit": self.unit, "ok": bool(ok), "detail": str(detail)[:200]}) + "\n")
+        self._attempt_at = now
+        try:
+            os.makedirs(os.path.dirname(self.ledger) or ".", exist_ok=True)
+            with open(self.ledger, "a") as f:
+                f.write(json.dumps({"at": now, "unit": self.unit, "ok": bool(ok), "detail": str(detail)[:200]}) + "\n")
+        except OSError as e:  # the attempted restart still counts, and its actual result still reaches the lead
+            print(f"sentinel: cannot write restart ledger {self.ledger}: {e}", file=sys.stderr)
         return "done" if ok else f"failed: {detail}"
 
+    def _note_restart(self, row):
+        if not isinstance(row, dict) or row.get("unit") != self.unit:
+            return
+        at = row.get("at")
+        if type(at) in (int, float) and 0 <= at < 253402300800:  # finite Unix timestamp through year 9999
+            self._attempt_at = max(self._attempt_at or 0, at)
+
     def _last_restart(self):
-        """When this unit was last restarted by the remedy, attempts counted; None when never (or the ledger is unreadable)."""
+        """The most recent attempt in this process, the locked watcher state or the unit's ledger."""
         try:
             with open(self.ledger, errors="replace") as f:
-                lines = f.readlines()
+                for line in f:
+                    try:
+                        self._note_restart(json.loads(line))
+                    except ValueError:  # one torn row doesn't invalidate earlier attempts
+                        continue
         except OSError:
-            return None
-        ats = []
-        for ln in lines:
-            try:
-                r = json.loads(ln)
-            except ValueError:  # a torn row (a crash or a full disk mid-append) counts for nothing; the rest still gate
-                continue
-            if isinstance(r, dict) and r.get("unit") == self.unit and isinstance(r.get("at"), (int, float)):
-                ats.append(r["at"])
-        return max(ats) if ats else None
+            pass
+        return self._attempt_at
 
     def _mail(self, lead, kind, line, note=""):
         """One short mail to the lead, quoting the log line. Never broadcast: with no lead the breakage is held instead.
@@ -569,14 +739,15 @@ class Sentinel:
         return self.send(lead, text)
 
     def run(self, stop=None, sleep=time.sleep):
-        """Poll until stop() is true (default: never). Each poll is one pass; the sleep between them is the only idle.
+        """Poll until stop() is true (default: never). Each poll is one pass; the sleep between them is the only idle, and
+        a healthy pass sleeps HEALTHY_POLL_S (T-7457: a 3 s poll of a healthy pipeline cost ~28,800 polls a day).
         A pass that raises is said on stderr and the watch goes on: a sentinel that dies unseen is the failure it exists to catch."""
         while not (stop and stop()):
             try:
                 self.poll()
             except Exception as e:
                 print(f"sentinel: poll failed: {type(e).__name__}: {e}", file=sys.stderr)
-            sleep(POLL_S)
+            sleep(HEALTHY_POLL_S if self._healthy else POLL_S)
 
     def status(self):
         st = self._load()
@@ -596,15 +767,90 @@ def _marker_land_alive(p):
     return train._land_alive(m)
 
 
-def default_sentinel(p, unit=UNIT, lead=None, land_pid=None):
+def _live_accepts(p, proc="/proc"):
+    """T-7161: [(task id, seconds)] of this project's running `sampo lane accept T-N` processes, longest first; [] with no
+    /proc. A process is the project's by its -p, else by the folder it runs in."""
+    out, root = {}, os.path.realpath(p.root)
+    try:
+        with open(os.path.join(proc, "uptime"), encoding="utf-8") as f:
+            up = float(f.read().split()[0])
+        hz, names = os.sysconf("SC_CLK_TCK"), [n for n in os.listdir(proc) if n.isdigit()]
+    except (OSError, ValueError, IndexError):
+        return []
+    for name in names:
+        try:
+            with open(os.path.join(proc, name, "cmdline"), "rb") as f:
+                argv = f.read(4096).decode("utf-8", "replace").split("\0")
+            at = argv.index("accept")
+            if at < 1 or argv[at - 1] != "lane" or not re.fullmatch(r"T-\d+", argv[at + 1]):
+                continue  # words of the process itself: a shell line or a search that quotes them is none
+            named = next((argv[i + 1] for i, w in enumerate(argv[:-1]) if w in ("-p", "--project")), None)
+            here = os.path.realpath(os.path.join(proc, name, "cwd"))
+            if named not in (p.slug, root) if named else not (here == root or here.startswith(root + os.sep)):
+                continue
+            with open(os.path.join(proc, name, "stat"), encoding="utf-8", errors="replace") as f:
+                secs = up - int(f.read().rpartition(")")[2].split()[19]) / hz
+        except (OSError, ValueError, IndexError):
+            continue
+        out[argv[at + 1]] = max(secs, out.get(argv[at + 1], 0))
+    return sorted(out.items(), key=lambda x: -x[1])
+
+
+def lane_remedies(p):
+    """T-7161: what Sampo does about a lane before anyone is woken: a stalled one goes to the head of the queue until it is
+    taken (lane_taken), one that goes round gets the note its next builder reads, and one past its budget is already held
+    by the token guard. Only a task being worked on is touched, and only a normal priority is raised: low is a choice."""
+    from sampo import cli, core as c
+
+    def change(note, urgent=False):
+        def act(kind, line):
+            tid = line.split(" ", 1)[0]
+            def due(b):
+                return b.status in c.RUNNABLE and (not urgent or b.priority == "normal")
+            if (b := c.find_brief(p, tid)) is None or not due(b):
+                return "done"  # nothing to change; the lead hears of it if it lasts
+
+            def put(b):
+                if not due(b):  # changed since that read, before the lock
+                    return cli._NO_TASK_CHANGE
+                if urgent:
+                    b.meta.update(priority="urgent", raised_from="normal")
+                b.append_log(f"sentinel: {line}: {note}")
+            cli.mutate(p, tid, put, "lane_alarm", {"kind": kind}, wait=5)  # a busy project lock never stalls the watch
+            return "done"
+        return act
+    return {"lane stalled": change("urgent, so the runner takes it first", urgent=True),
+            "review rounds": change("fix the whole class each finding names (siblings, callers, the same fault elsewhere) and "
+                                    "check the diff against every earlier finding before the next return"),
+            "spend past budget": lambda kind, line: "done"}
+
+
+def lane_taken(p, tid, keep):
+    """T-7161: undo lane_remedies' raise. keep: somebody set the priority since, so only the mark goes."""
+    from sampo import cli, core as c
+    if (b := c.find_brief(p, tid)) is None or "raised_from" not in b.meta:
+        return
+
+    def put(b):
+        old = b.meta.pop("raised_from", None)
+        if old and not keep and b.priority == "urgent":
+            b.meta["priority"] = old
+    cli.mutate(p, tid, put, None, wait=5)
+
+
+def default_sentinel(p, unit=UNIT, lead=None, land_pid=None, land_ticks=None):
     """The sentinel for a project: its land and runner logs, its pause, its open queue, the land process (the --land-pid
-    given, else the one the running ship's marker names), and the bus to its lead."""
+    given, else the one the running ship's marker names), and the bus to its lead. land_ticks is that process's start
+    time as the caller read it with its pid (--land-ticks, T-9903); without it the start is read now, which a number
+    reused before this call would fool."""
     from sampo import bus, core as c
     logs = c.state_dir()
-    land_ticks = c.proc_ticks(land_pid) if land_pid else 0  # T-5985: pid AND start time, a reused pid is not the land
+    if land_pid and land_ticks is None:
+        land_ticks = c.proc_ticks(land_pid)  # T-5985: pid AND start time, a reused pid is not the land
+    land_ticks = int(land_ticks or 0)
     # a land that is not running when the sentinel starts (ticks 0) is not alive: same_process would fall back to the pid alone
-    return Sentinel(
-        os.path.join(logs, "sentinel", f"{p.slug}.json"),
+    s = Sentinel(
+        os.path.join(logs, "sentinel", f"{p.slug}.json"), events=os.path.join(p.dir, "ledger.jsonl"), accepts=lambda: _live_accepts(p),
         land_log=os.path.join(p.dir, "land.log"), hooks_log=os.path.join(logs, "logs", "hooks.log"), unit=unit,
         paused=lambda: bool(c.panicked() or c.read_meta(p).get("paused")),
         open_queue=lambda: any(b.status not in c.CLOSED for b in c.load_briefs(p)),
@@ -613,7 +859,20 @@ def default_sentinel(p, unit=UNIT, lead=None, land_pid=None):
         lead=lead or (lambda: lead_sid(p.slug)),
         send=lambda to, text: bus.send(to, text, kind="note", sender="sentinel"),
         runnable=lambda: _has_runnable(p),
-        wake=bus.wake)  # the runner-unit remedy is the Sentinel default: _restart_runner (T-7061)
+        restart_held=lambda: _restart_held(p),
+        # T-14233: the selected lead can be inferred or supplied by --lead without a
+        # lead environment variable. Leave the mail queued until its watcher is ready.
+        wake=bus.watched)
+    s.remedies.update(lane_remedies(p))
+    s.taken = lambda tid, keep: lane_taken(p, tid, keep)
+    s.raised = lambda: [b.id for b in c.load_briefs(p) if b.meta.get("raised_from")]
+    return s
+
+
+def _restart_held(p):
+    """Only for a stopped unit. A detached runner may already own the project."""
+    from sampo import core as c, lanes
+    return bool(lanes.automatic_start_hold(p) or c.lock_held(os.path.join(p.dir, "run.lock")))
 
 
 def _has_runnable(p):
@@ -629,11 +888,14 @@ def cmd_pipewatch(args):
     if args.land_pid is not None and not 1 <= args.land_pid <= 2 ** 22:  # 0 signals our process group; past the pid range is no pid
         print("sampo pipewatch: --land-pid must be a process id (1 to 4194304)", file=sys.stderr)
         return 2
+    if getattr(args, "land_ticks", None) is not None and getattr(args, "land_pid", None) is None:
+        print("sampo pipewatch: --land-ticks goes with --land-pid", file=sys.stderr)
+        return 2
     p = cli.resolve(args)
     if getattr(args, "service", None):
         return _cmd_service(args.service, p)
     s = default_sentinel(p, unit=args.unit, lead=(lambda: args.lead) if args.lead else None,
-                         land_pid=getattr(args, "land_pid", None))
+                         land_pid=getattr(args, "land_pid", None), land_ticks=getattr(args, "land_ticks", None))
     if args.action == "status":
         out = s.status()
         print(json.dumps(out, indent=1) if args.json else
@@ -666,13 +928,13 @@ def _service_text(p):
     """The watcher's unit: it runs `sampo pipewatch run` for the project, names the runner unit it watches, and is
     restarted always (a watcher that stops is the failure it exists to catch). serve's helpers write its lines."""
     from sampo import core as c, serve as sv
-    if re.search(r"[\x00-\x1f]", p.root):
-        raise c.PolicyError(f"sampo pipewatch --service can't run in a path with control characters: {p.root!r}")
-    if not shutil.which("sampo", path=os.environ.get("PATH", "")):  # env finds it there at every start, so refuse now
+    if re.search(r"[\x00-\x1f]", p.root + c.foreman_home()):  # T-8411: the home is a line of the unit too
+        raise c.PolicyError(f"sampo pipewatch --service can't run in a path with control characters: {p.root!r} or the Sampo home")
+    if not shutil.which("sampo", path=sv.unit_path(p.root)):  # T-9443: the PATH the unit gets, so refuse now
         raise c.PolicyError("sampo pipewatch --service needs sampo on this shell's PATH: the unit finds it there at every start")
     exe = [shutil.which("env") or "/usr/bin/env", "sampo", "pipewatch", "run", "-p", p.slug,
            "--unit", sv.run_unit_name(p.slug)]
-    env = [f'Environment="PATH={sv._path_env()}"']
+    env = [f'Environment="PATH={sv._path_env(p.root)}"']
     for var in ("FOREMAN_HOME", "FOREMAN_STATE"):  # the state folder this shell resolves, or the unit reads another one
         if os.environ.get(var):
             env.append(sv._env_word(var, os.environ[var]))
@@ -694,7 +956,10 @@ def _service_ours(text):
 
 def _service_state(name):
     from sampo import serve as sv
-    return sv._systemctl("is-active", name, check=False).stdout.strip() or "inactive"
+    r = sv._systemctl("is-active", name, check=False)
+    if r.returncode == 124:  # systemd did not answer: a running unit must not read as stopped (T-9443)
+        return "unknown"
+    return r.stdout.strip() or "inactive"
 
 
 def service_on(p):
@@ -702,7 +967,9 @@ def service_on(p):
     the unit is active. Returns whether linger is on (the unit then survives logout)."""
     from sampo import core as c, serve as sv
     name, path = service_name(p.slug), _service_path(p.slug)
-    if _service_state(name) in sv.RUN_ACTIVE:
+    if (state := _service_state(name)) == "unknown":
+        raise c.PolicyError(f"systemd did not say whether {name} runs: nothing was started; try again", then=f"systemctl --user status {name}")
+    if state in sv.RUN_ACTIVE:
         raise c.PolicyError(f"{name} is already watching {p.slug}'s queue: sampo pipewatch --service off stops it first")
     if os.path.exists(path) and not _service_ours(sv._read(path)):
         raise c.PolicyError(f"{path} is another Sampo install's unit: it is left alone")
@@ -712,7 +979,8 @@ def service_on(p):
     try:
         sv._systemctl("daemon-reload")
         sv._systemctl("enable", "--now", name)
-    except c.PolicyError:  # a unit systemd can't load must not be left behind
+    except c.PolicyError:  # a unit systemd can't load must not be left behind (T-8411: its enable link too)
+        sv._systemctl("disable", "--now", name, check=False)
         if os.path.exists(path):
             os.remove(path)
         sv._systemctl("daemon-reload", check=False)
@@ -720,18 +988,58 @@ def service_on(p):
     return bool(sv._linger() or (sv._loginctl("enable-linger") is not None and sv._linger()))
 
 
-def service_off(p):
-    """Stop, disable and remove the project's watcher unit. Returns what it did ([] when there was none)."""
+def _owned_service(path):
+    """Only regular files carrying the exact generated header for this install, never links or look-alikes."""
     from sampo import core as c, serve as sv
-    name, path = service_name(p.slug), _service_path(p.slug)
-    if not os.path.exists(path):
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
+    try:
+        return (sv._read(path) or "").startswith(f"{SVC_MARK}\n{sv.HOME_TAG}{c.foreman_home()}\n")
+    except UnicodeError:
+        return False
+
+
+def service_units():
+    """Map this install's locally generated watcher slugs to their unit files."""
+    from sampo import serve as sv
+    out = {}
+    try:
+        with os.scandir(sv.unit_dir()) as entries:
+            for entry in entries:
+                match = re.fullmatch(r"foreman-sentinel-([\w.-]+)\.service", entry.name)
+                if match and _owned_service(entry.path):
+                    out[match[1]] = entry.path
+    except FileNotFoundError:
+        pass
+    return dict(sorted(out.items()))
+
+
+def _stop_service(slug):
+    from sampo import core as c, serve as sv
+    name, path = service_name(slug), _service_path(slug)
+    if not os.path.lexists(path):
         return []
-    if not _service_ours(sv._read(path)):
-        raise c.PolicyError(f"{path} is another Sampo install's unit: it is left alone")
-    sv._systemctl("disable", "--now", name, check=False)
-    os.remove(path)
+    if not _owned_service(path):
+        raise c.PolicyError(f"{path} is not this Sampo install's unit: it is left alone")
+    result = sv._systemctl("disable", "--now", name, check=False)
+    if result.returncode:
+        raise c.PolicyError(f"Could not disable {name}, keeping its unit file for retry: {result.stderr.strip()[:300]}")
+    if os.path.lexists(path):
+        if not _owned_service(path):
+            raise c.PolicyError(f"{path} changed during disable: it is left alone")
+        os.remove(path)
     sv._systemctl("daemon-reload", check=False)
     return [f"stopped and removed {name}"]
+
+
+def service_off(p):
+    """Stop, disable and remove the project's watcher unit. Returns what it did ([] when there was none)."""
+    return _stop_service(p.slug)
+
+
+def stop_all():
+    """Disable this install's watchers before uninstall removes the runners they supervise."""
+    return [line for slug in service_units() for line in _stop_service(slug)]
 
 
 def service_status(p):

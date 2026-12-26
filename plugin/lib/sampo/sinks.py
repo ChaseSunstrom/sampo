@@ -318,13 +318,26 @@ def _py_call(node):
 def _list_commands(node):
     """A list or tuple literal that is a command line (a first element that is a destructive command): `["rm", "-rf", d]`
     given to a subprocess call, or kept in a variable for one."""
-    elts, i = node.elts, 0
+    elts, i, wrapper = node.elts, 0, None
 
     def const(k):
         return elts[k].value if isinstance(elts[k], ast.Constant) and isinstance(elts[k].value, str) else None
-    while i < len(elts) - 1 and const(i) is not None and (
-            const(i).rsplit("/", 1)[-1] in _WRAPPERS or "=" in const(i) or i and const(i).startswith("-")):
-        i += 1  # env FOO=1 rm …, sudo -n rm …: the wrapper and its options are not the command
+    while i < len(elts) - 1 and const(i) is not None:
+        word = const(i)
+        if word.rsplit("/", 1)[-1] in _WRAPPERS:
+            wrapper, i = word.rsplit("/", 1)[-1], i + 1  # env FOO=1 rm …, sudo -n rm …: the wrapper and its options are not the command
+        elif "=" in word:
+            i += 1
+        elif i and word.startswith("-"):
+            # sudo -u root rm, env -u X rm, nice -n 5 rm: a flag that takes a value skips that value too (T-14859); a
+            # flag that may be boolean stops at a command word, so the destructive call is still reported
+            valued = wrapper is not None and not c._wrapper_flag_takes_no_value(wrapper, word)
+            nxt = const(i + 1) if valued and i + 1 < len(elts) else None
+            i += 2 if valued and not (nxt is not None and nxt.rsplit("/", 1)[-1] in _COMMANDS) else 1
+        elif wrapper == "timeout" and word.isdigit():
+            i += 1  # timeout 10 rm: the duration is not the command
+        else:
+            break
     first = const(i) if i < len(elts) else None
     if len(elts) - i > 1 and first is not None and first.rsplit("/", 1)[-1] in _COMMANDS:  # ["/bin/rm", …] is rm
         return shell(_flat(ast.List(elts=elts[i:], ctx=ast.Load())))

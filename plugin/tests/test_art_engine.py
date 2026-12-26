@@ -152,6 +152,26 @@ class Engine(unittest.TestCase):
                     bodies.append(re.findall(r'd="([^"]+)"', f.read()))
         self.assertNotEqual(bodies[0], bodies[1])
 
+    def test_the_first_accent_follows_the_seed_and_the_card_says_so(self):
+        # T-7556: the accent slot went when the card was kept to eight slots (T-3311); the seed picks the colour, and a person can read that
+        cards = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cards")
+        with open(os.path.join(cards, "art-abstract", "card.json"), encoding="utf-8") as f:
+            slots = json.load(f)["inputs"]["properties"]
+        self.assertNotIn("accent", slots)
+        self.assertIn("first accent colour is number seed mod 6", slots["seed"]["description"])
+        first = []
+        for seed in (0, 1, 6):
+            with tempfile.TemporaryDirectory() as tmp:
+                p = subprocess.run([sys.executable, os.path.join(cards, "art-abstract", "gen.py")], cwd=tmp, capture_output=True, text=True,
+                                   input=json.dumps({"inputs": {"out": "art/a", "title": "rings", "composition": "burst", "seed": seed, "motion": "none"}}),
+                                   env={**os.environ, "PYTHONPATH": os.path.join(cards, "_lib")})
+                self.assertEqual(p.returncode, 0, p.stderr)
+                with open(os.path.join(tmp, "art", "a-dark.svg"), encoding="utf-8") as f:
+                    first.append(re.findall(r'r="18" fill="(#\w+)"', f.read()))
+        self.assertTrue(first[0], "the core of a burst is drawn in the first accent")
+        self.assertEqual(first[0], first[2])
+        self.assertNotEqual(first[0], first[1])
+
     def test_each_kind_draws_its_own_shapes(self):
         # a flow field draws lines, a voronoi draws cells, an L-system draws one branching path
         counts = {}

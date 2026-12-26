@@ -185,6 +185,9 @@ def task_status(p, args):
     lines = [_line(t)] + [f"  {k['id']} {k['status']:<9} {k['tier']} {c.fit(k['title'], 50)}"
                           + (f" (wave {k['wave']})" if not _fin(k["status"]) and k["wave"] else "")
                           for k in t["children"]]
+    if (why := b.meta.get("big_missing")) and b.status not in c.CLOSED and not b.meta.get("big_closed"):  # TREE 2.3: what keeps the parent open, first
+        t["missing"] = why
+        lines.insert(0, f"{b.id} can't close yet: {why}")
     return cli.out(args, t, "\n".join(lines))
 
 

@@ -6,10 +6,12 @@ import re
 import subprocess
 import sys
 import time
+from unittest import mock
 
-from helpers import ForemanTestCase, read_json, read_text, stub_corpus_replay
+from helpers import KEY_SHIM, ForemanTestCase, read_json, read_text, stub_corpus_replay
 
 from sampo import core as c
+from sampo.cli import UsageError
 
 STUB = '''import json, os, sys, time
 verb = sys.argv[1]
@@ -63,7 +65,7 @@ class ReleaseCase(ForemanTestCase):
         put(self.repo, "CHANGELOG.md", "# Changelog\n\n## Unreleased\n- a thing\n\n## 1.0.0 — 2026-01-01\n- first\n")
         put(self.repo, self.UI + "/.claude-plugin/plugin.json", '{\n  "name": "sampo-ui",\n  "version": "0.1.0"\n}\n')
         put(self.repo, self.UI + "/hooks/a.tsx", "a\n")
-        put(self.repo, "plugins/foreman-design/.claude-plugin/plugin.json",
+        put(self.repo, "plugins/sampo-design/.claude-plugin/plugin.json",
             '{\n  "name": "foreman-design",\n  "version": "1.0.0"\n}\n')
         self.market = {"name": "foreman", "metadata": {"version": "1.0.0"}, "plugins": [
             {"name": "foreman", "version": "1.0.0"}, {"name": "foreman-ui", "version": "0.1.0"},
@@ -150,7 +152,7 @@ class Release(ReleaseCase):
         self.assertEqual(self.subject(), "Foreman 9.9.9")
         self.assertEqual(read_json(mk)["plugins"][0]["version"], "9.9.9")
         self.assertEqual(read_json(mk)["plugins"][1]["version"], "0.1.0", "the UI didn't change")
-        design = os.path.join(self.repo, "plugins/foreman-design/.claude-plugin/plugin.json")  # T-1652: its skills
+        design = os.path.join(self.repo, "plugins/sampo-design/.claude-plugin/plugin.json")  # T-1652: its skills
         self.assertEqual((read_json(mk)["plugins"][2]["version"], read_json(design)["version"]), ("9.9.9", "9.9.9"))
         self.assertEqual(sh(self.repo, "status", "--porcelain", "--", "plugins"), "", "committed with the release")
         self.assertIn("## 9.9.9 — ", read_text(os.path.join(self.repo, "CHANGELOG.md")))
@@ -262,6 +264,53 @@ class Release(ReleaseCase):
         self.assertIn("abandon", self.rel("9.9.9", check=False).stderr)  # a clear error, not a traceback
         self.rel("--abandon")
         self.assertFalse(os.path.isfile(state))
+
+    def test_json_null_is_a_corrupt_checkpoint_and_only_explicit_abandon_forgets_it(self):
+        folder = c.find_project(self.repo).dir
+        state = os.path.join(folder, "release.json")
+        put(folder, "release.json", "null\n")
+        blocked = self.rel("9.9.9", "--dry-run", check=False)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("--abandon", blocked.stderr)
+        self.assertIn("(unreadable)", self.rel("--abandon", "--dry-run").stdout)
+        self.assertEqual(read_text(state), "null\n")
+        self.assertIn("abandoned", self.rel("--abandon").stdout)
+        self.assertFalse(os.path.lexists(state))
+        self.assertIn("no release", self.rel("--abandon").stdout)
+
+    def test_abandon_refuses_an_io_failure_or_an_unexpected_checkpoint_type(self):
+        from types import SimpleNamespace
+        from sampo import cli, release
+        project = c.find_project(self.repo)
+        path = os.path.join(project.dir, "release.json")
+        args = SimpleNamespace(abandon=True, dry_run=False)
+        os.mkdir(path)
+        with self.assertRaisesRegex(cli.UsageError, "release.json"):
+            release.run(project, args)
+        self.assertTrue(os.path.isdir(path))
+        os.rmdir(path)
+        put(project.dir, "release.json", '{"version": "1.2.3"}')
+        with mock.patch.object(release, "_json", side_effect=PermissionError("busy")), \
+                self.assertRaisesRegex(cli.UsageError, "release.json"):
+            release.run(project, args)
+        self.assertEqual(read_json(path), {"version": "1.2.3"})
+
+    def test_abandon_keeps_a_checkpoint_that_replaced_the_one_read(self):
+        from types import SimpleNamespace
+        from sampo import cli, release
+        project = c.find_project(self.repo)
+        path = os.path.join(project.dir, "release.json")
+        put(project.dir, "release.json", '{"version": "1.2.3"}')
+
+        def replace(file):
+            original = read_json(file)
+            put(project.dir, "next.json", '{"version": "1.2.4"}')
+            os.replace(os.path.join(project.dir, "next.json"), file)
+            return original
+
+        with mock.patch.object(release, "_json", replace), self.assertRaisesRegex(cli.UsageError, "changed"):
+            release.run(project, SimpleNamespace(abandon=True, dry_run=False))
+        self.assertEqual(read_json(path), {"version": "1.2.4"})
 
     def test_the_commit_takes_only_the_release_files(self):
         self.fail_once("check")
@@ -446,6 +495,24 @@ class AnyRepo(ForemanTestCase):
         p = c.find_project(self.repo)
         self.assertNotIn("publish", c.find_brief(p, t).meta.get("allow") or [])  # spent
 
+    def test_any_repo_push_is_held_while_ship_is_paused_and_resumes(self):
+        """T-11038: another repo's release --push is a push too: nothing leaves and the grant is kept until pause off."""
+        self.repo_with({"pyproject.toml": '[project]\nname = "x"\nversion = "0.1.0"\n'})
+        origin = os.path.join(self.tmp, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+        sh(self.repo, "remote", "add", "origin", origin)
+        t = self.task(grant=True)
+        self.fm("ship", "pause", "on", "--why", "the user: pause the pushes to github")
+        r = self.rel("0.2.0", "--push", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("paused", r.stderr + r.stdout)
+        self.assertEqual(subprocess.run(["git", "-C", origin, "tag"], capture_output=True, text=True).stdout, "")
+        p = c.find_project(self.repo)
+        self.assertIn("publish", c.find_brief(p, t).meta.get("allow") or [])  # not spent
+        self.fm("ship", "pause", "off")
+        self.rel("0.2.0", "--resume", "--push")
+        self.assertIn("v0.2.0", subprocess.run(["git", "-C", origin, "tag"], capture_output=True, text=True).stdout)
+
     def test_any_repo_skill_runs_fm_release_for_any_repo(self):
         text = read_text(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "release",
                                       "SKILL.md"))
@@ -562,7 +629,7 @@ class PushHoldBase(ForemanTestCase):
             seen.append(ref)
             return real(p, b, main, ref, files, *a, **kw)
         b = c.find_brief(self.p, self.tid)
-        with mock.patch.object(selfgate, "_verdicts", lambda tree, cmds: ["allow" if cmd == "ls" else "destructive" for cmd, _ in cmds]), \
+        with mock.patch.object(selfgate, "_verdicts", lambda tree, cmds, limit=600: ["allow" if cmd == "ls" else "destructive" for cmd, _ in cmds]), \
                 mock.patch.object(selfgate, "_bench", lambda t: ({"Stop": {"p95": 100.0, "budget": 500}}, {"SessionStart": 2000})), \
                 mock.patch.object(selfgate, "_corpus", lambda: []), mock.patch.object(selfgate, "gate", counted):
             try:
@@ -658,6 +725,23 @@ class PushHoldTiming(PushHoldBase):
         self.assertEqual(set(keys), set(shas))
         self.assertTrue(all(k == selfgate.gate_key() + ":standing" for k in keys.values()), keys)
 
+    def test_a_pass_on_its_own_yes_and_the_standing_yes_needs_both(self):
+        """T-15175: the user's yes passed this commit and the standing yes the range's timing: either one ended, it is judged again."""
+        from sampo import selfgate
+        standing = {"core": {"at": c.now(), "task": self.tid, "why": "test"}}
+        c.update_meta(self.p, standing=standing)
+        both = self.commit({"plugin/lib/fmguard.py": "x = 3  # SLOW\n"}, "slows a hook")
+        plain = self.commit({"plugin/lib/other.py": "y = 1\n"}, "fast")
+        with mock.patch.object(selfgate, "approved", lambda p, b, sha, **kw: sha == both):
+            self.assertEqual(self.timed([both, plain])[1], "")
+        self.assertEqual(selfgate.passed(self.p, [both, plain]), {both, plain})
+        c.update_meta(self.p, standing={})
+        self.assertEqual(selfgate.passed(self.p, [both, plain]), set(), "the standing yes ended")
+        c.update_meta(self.p, standing=standing)
+        self.assertEqual(selfgate.passed(self.p, [both, plain]), {both, plain})
+        c.log_event(self.p, "grant_withdrawn", task=self.tid, data={"allow": ["core"]})
+        self.assertEqual(selfgate.passed(self.p, [both, plain]), {plain}, "its own yes was taken back")
+
     def test_commits_that_are_not_one_chain_are_timed_each(self):
         """The range needs a last commit that holds every other; two branches are timed commit by commit, as before."""
         base = sh(self.repo, "rev-parse", "HEAD").strip()
@@ -686,7 +770,7 @@ class PushHold(PushHoldBase):
         from sampo import cli, release, selfgate
         seen = []
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             seen.append(tree)
             return ["allow" if cmd == "ls" or (len(seen) % 2 == 0 and cmd.startswith("rm")) else "destructive"
                     for cmd, _ in cmds]
@@ -809,7 +893,7 @@ class PushHold(PushHoldBase):
         from sampo import cli, release, selfgate
         sha = self.commit({"plugin/lib/fmguard.py": "x = 2\n"}, "loosen the guard")
 
-        def loose(tree, cmds):  # the branch's tree allows what the base's blocks (the base half may come from its cache)
+        def loose(tree, cmds, limit=600):  # the branch's tree allows what the base's blocks (the base half may come from its cache)
             loosened = "x = 2" in read_text(os.path.join(tree, "lib", "fmguard.py"))
             return ["allow" if cmd == "ls" or loosened else "destructive" for cmd, _ in cmds]
         for _ in range(2):
@@ -901,7 +985,7 @@ class PushHold(PushHoldBase):
             with lock:
                 state[kind] -= 1
 
-        def verdicts(tree, cmds):
+        def verdicts(tree, cmds, limit=600):
             enter("replays", "benches")
             time.sleep(0.05)
             leave("replays")
@@ -976,6 +1060,8 @@ class PushHold(PushHoldBase):
         left = found - set(selfgate.KEY_MODULES) - set(selfgate.KEY_EXEMPT) - {"selfgate", "doctor"}
         self.assertEqual(left, set(), "a module the gate imports is in neither KEY_MODULES nor KEY_EXEMPT")
         self.assertEqual(set(selfgate.KEY_MODULES) & set(selfgate.KEY_EXEMPT), set())
+        # T-10825 review: breaker's replay deadline cuts a chunk into ReplayTimeout, a refusal: it decides a verdict
+        self.assertIn("breaker", selfgate.KEY_MODULES)
         base = selfgate.gate_key()
         self.assertEqual(selfgate.gate_key(), base)
         real = selfgate._module_bytes
@@ -1100,6 +1186,22 @@ if not sys.argv[1:] and os.path.exists(os.path.join(here, "cut")):  # run.py's c
 '''
 
 
+class ShipSuitePriority(ForemanTestCase):
+    """T-11038: a ship's own suite runs as priority "ship" (it takes freed slots first, and yields them to a live land,
+    tests/run.py); an explicit SAMPO_SLOT_PRIORITY=0 still opts out, and any other explicit value is kept."""
+
+    def test_an_unset_empty_or_one_value_becomes_ship(self):
+        from sampo import release
+        for env in ({}, {c.SLOT_PRIORITY: ""}, {c.SLOT_PRIORITY: "1"}):
+            with self.subTest(env=env):
+                self.assertEqual(release._suite_priority(env), c.SHIP_SLOT_PRIORITY)
+
+    def test_an_explicit_zero_or_other_value_is_kept(self):
+        from sampo import release
+        self.assertEqual(release._suite_priority({c.SLOT_PRIORITY: "0"}), "0")
+        self.assertEqual(release._suite_priority({c.SLOT_PRIORITY: c.SHIP_SLOT_PRIORITY}), c.SHIP_SLOT_PRIORITY)
+
+
 class Scan(ForemanTestCase):
     def test_Scan_an_empty_file_list_is_not_grepped_across_the_tree(self):  # T-4940: the grep's result was discarded
         from unittest import mock
@@ -1113,6 +1215,35 @@ class Scan(ForemanTestCase):
                 mock.patch.object(release, "private_values", return_value=[]), mock.patch.object(c, "_git", side_effect=spy):
             self.assertEqual(release._private_hits("/nonexistent", [], "HEAD", []), ([], []))
         self.assertEqual(seen, [])
+
+
+class UnshippedHandMerge(ForemanTestCase):
+    def test_unshipped_counts_a_merge_changed_by_hand_and_not_a_clean_one(self):  # T-14854: ship --check missed the hand edit
+        from sampo import release
+        git = ("-c", "user.name=t", "-c", "user.email=t@t")
+
+        def commit(name):
+            put(self.repo, name, name + "\n")
+            sh(self.repo, "add", name)
+            sh(self.repo, *git, "commit", "-qm", name)
+            return sh(self.repo, "rev-parse", "HEAD").strip()
+        origin = sh(self.repo, "rev-parse", "HEAD").strip()
+        sh(self.repo, "checkout", "-q", "-b", "lane", origin)
+        w2 = commit("w2.txt")
+        sh(self.repo, "checkout", "-q", "-b", "clean", origin)
+        w3 = commit("w3.txt")
+        sh(self.repo, "checkout", "-q", "main")
+        commit("s.txt")  # main moves on: the second parents below hold nothing main lacks
+        sh(self.repo, "checkout", "-q", "clean")
+        sh(self.repo, *git, "merge", "-q", "--no-ff", "--no-edit", "main")  # a clean merge: its tree is the automatic one
+        self.assertEqual(set(release._unshipped(self.repo, "main", "clean", None)), {w3})
+        sh(self.repo, "checkout", "-q", "lane")
+        sh(self.repo, *git, "merge", "-q", "--no-commit", "--no-ff", "main")
+        put(self.repo, "hand.txt", "hand edit\n")  # resolved by hand: not what the automatic merge makes
+        sh(self.repo, "add", "hand.txt")
+        sh(self.repo, *git, "commit", "-qm", "hand merge")
+        hand = sh(self.repo, "rev-parse", "HEAD").strip()
+        self.assertEqual(set(release._unshipped(self.repo, "main", "lane", None)), {w2, hand})
 
 
 class ShipRecordsCase(ForemanTestCase):
@@ -1176,8 +1307,277 @@ class ShipRecordsCase(ForemanTestCase):
         return self.fm("ship", "--remote", "origin", "--test", self.suite, *a, env=self.env, check=False, timeout=60)
 
 
+class ShipRedCarried(ForemanTestCase):
+    """T-10416, T-14192. Refusal evidence stays separate from suite or ship authorization."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.tree = "a" * 40
+
+    def test_repeated_refusals_leave_one_urgent_owner_and_a_bounded_red_set(self):
+        from sampo import release
+        tail = "  failed class: test_x.A\n  failed class: test_y.B\n"
+        for _ in range(2):
+            why = release._full_refusal(self.p, tail, 1, [], [], "python3 plugin/tests/run.py", tested=self.tree)
+            self.assertIn("nothing was pushed", why)
+        release._full_refusal(self.p, "", 124, [], [], "python3 plugin/tests/run.py", tested=self.tree)
+        self.assertEqual(release.red_carried(self.p), ["test_x.A", "test_y.B"])
+        owners = [b for b in c.load_briefs(self.p) if b.meta.get("trigger") == "trunk-red"]
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0].meta["priority"], "urgent")
+        self.assertEqual(owners[0].meta["trunk_red"], ["test_x.A", "test_y.B"])
+        self.assertEqual(c.read_meta(self.p)["ship_red"]["ship"]["tree"], self.tree)
+
+    def test_a_real_baseline_capture_owns_the_refusal_without_a_second_task(self):
+        from sampo import cli, release
+        tail = "FAIL: test_it (test_x.A.test_it)\nAssertionError: broken\n\n  failed class: test_x.A\n"
+        cmd = "python3 plugin/tests/run.py"
+        for _ in range(2):
+            got = cli._baseline(self.p, [(cmd, 1, tail, None)])
+            self.assertTrue(got)
+            release._full_refusal(self.p, tail, 1, [], got, cmd, tested=self.tree)
+        self.assertEqual(release.red_carried(self.p), ["test_x.A"])
+        self.assertEqual([b.meta.get("priority") for b in c.load_briefs(self.p)], ["urgent"])
+
+    def test_carried_names_expire_at_seven_days_and_bad_input_never_reaches_the_runner(self):
+        from sampo import release
+        names = [None, [], "--flag", "test_x.A.test_m", "../test_a", "test_b; echo", "test_x.A", "test_x.A"]
+        names += [f"test_{i}.K" for i in range(1000)]
+        row = {"classes": names, "at": c.now(), "tree": self.tree}
+        c.update_meta(self.p, ship_red={"ship": row})
+        with mock.patch.object(c, "age_days", return_value=6.999):
+            self.assertEqual(release.red_carried(self.p), ["test_x.A", *names[8:67]])
+        for age in (7, 8, -1, None):
+            with self.subTest(age=age), mock.patch.object(c, "age_days", return_value=age):
+                self.assertEqual(release.red_carried(self.p), [])
+        for bad in ("oops", {"ship": []}, {"ship": {**row, "classes": "test_x.A"}}):
+            c.update_meta(self.p, ship_red=bad)
+            self.assertEqual(release.red_carried(self.p), [])
+
+    def test_train_runs_ship_failures_once_before_scans_and_charges_the_shared_wall(self):
+        from sampo import train
+        row = {"classes": ["test_scan.A", "test_x.K", "test_skip.K", "test_scan.B"],
+               "at": c.now(), "tree": self.tree}
+        c.update_meta(self.p, ship_red={"ship": row}, live_unrun=["test_unrun"], live_extra_recent=["test_recent"])
+        for mod in ("test_scan", "test_x", "test_skip", "test_recent", "test_unrun", "test_link"):
+            put(self.repo, f"plugin/tests/{mod}.py", "")
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.side_effect = [0, 1, 2, 2.75]
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green")), \
+                mock.patch.object(train, "_live_extra_names", return_value=["test_link", "test_recent", "test_scan"]), \
+                mock.patch.object(c, "repo_shape_modules", return_value=["test_skip"]), \
+                mock.patch.object(train, "time", clock), \
+                mock.patch.object(train, "_extra_run", return_value=([], [], 0.75)) as run:
+            result = train._live_shape(self.repo, self.p, files=["x.py"])
+        self.assertEqual(result.verdict, "green")
+        run.assert_called_once_with(self.repo, ["test_unrun", "test_scan", "test_x.K", "test_recent", "test_link"],
+                                    train.LIVE_EXTRA_WALL_S, sigs={}, tests=[])
+        events = [e["data"] for e in c.ledger_events(self.p, ["lane_train_step"]) if e["data"]["step"] == "extras"]
+        self.assertEqual([(e["ship_red"], e["ship_added"], e["seconds"]) for e in events], [(2, 1, 0.75)])
+        self.assertEqual(c.read_meta(self.p)["ship_red"], {"ship": row})
+
+    def test_ship_extras_respect_the_retry_limit_without_leaking_into_the_permanent_carry(self):
+        from sampo import train
+        row = {"classes": ["test_x.K"], "at": c.now(), "tree": self.tree}
+        c.update_meta(self.p, ship_red={"ship": row})
+        put(self.repo, "plugin/tests/test_x.py", "")
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green")), \
+                mock.patch.object(train, "_live_extra_names", return_value=[]), \
+                mock.patch.object(train, "_live_retry_tree", return_value="b" * 40), \
+                mock.patch.object(train, "_extra_run", return_value=([], ["test_x.K"], 1.0)) as run:
+            for _ in range(4):
+                train._live_shape(self.repo, self.p, base="base", files=[])
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(train._live_carried(self.p), [])
+            with mock.patch.object(c, "age_days", return_value=7):
+                train._live_shape(self.repo, self.p, base="new", files=[])
+            self.assertEqual(run.call_count, 2)
+
+    def test_only_a_new_full_ship_can_clear_its_own_unchanged_record(self):
+        from sampo import release
+        ship = {"classes": ["test_x.A"], "at": c.now(), "tree": self.tree}
+        smoke = {**ship, "classes": ["test_y.B"]}
+        c.update_meta(self.p, ship_red={"ship": ship, "smoke": smoke})
+        newer = "b" * 40
+        with mock.patch.object(release, "_suite_is_verify", side_effect=[False, True, True, True]):
+            release._ship_green(self.p, newer, "narrow", ship)
+            release._ship_green(self.p, self.tree, "suite", ship)
+            release._ship_green(self.p, newer, "suite", {**ship, "tree": "c" * 40})
+            self.assertEqual(release.red_carried(self.p), ["test_x.A", "test_y.B"])
+            release._ship_green(self.p, newer, "suite", ship)
+        self.assertEqual(release.red_carried(self.p), ["test_y.B"])
+
+
+class DesignFolder(ForemanTestCase):
+    def test_a_release_bumps_the_design_plugins_real_folder_never_the_old_names_link(self):  # T-5294
+        from sampo import release
+        old, new = (f"plugins/{n}-design/.claude-plugin/plugin.json" for n in ("foreman", "sampo"))
+        put(self.repo, old, "{}\n")
+        self.assertEqual(release._design_pj(self.repo), old, "a tree from before the rename")
+        os.rename(os.path.join(self.repo, "plugins/foreman-design"), os.path.join(self.repo, "plugins/sampo-design"))
+        os.symlink("sampo-design", os.path.join(self.repo, "plugins/foreman-design"))
+        self.assertEqual(release._design_pj(self.repo), new)
+
+
+class CleanExportSmoke(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        put(self.repo, "plugin/tests/run.py", "print('fixture')\n")
+        sh(self.repo, "add", "plugin/tests/run.py")
+        sh(self.repo, "commit", "-qm", "fixture")
+
+    def test_smoke_runs_by_default_in_sampo_alone_until_it_is_switched_off(self):
+        from sampo import night, release
+        self.assertIn("clean export", night.NAMES)
+        self.assertIn("clean-export", night.HEAVY)
+        enabled = {"clean_export_enabled": True}
+        for meta in ({}, enabled):
+            self.assertFalse(release.clean_export_due(self.p, meta), "another project")
+        with mock.patch("sampo.replay.repo_root", return_value=self.repo):
+            for meta in ({}, enabled):
+                self.assertTrue(release.clean_export_due(self.p, meta), "on by default (T-10416)")
+            for other in ({"clean_export_enabled": False}, {"clean_export_enabled": "true"}, {**enabled, "sensitive": True},
+                          {**enabled, "clean_export": {"at": c.now()}}):
+                self.assertFalse(release.clean_export_due(self.p, other))
+            c.update_meta(self.p, clean_export_enabled=False)
+            with mock.patch.object(c, "run_command") as start:
+                night._clean_export(self.p)
+            start.assert_not_called()
+
+    def test_T14004_a_stamp_in_the_future_is_due_and_a_timing_check_that_raises_holds_the_range(self):
+        """T-14004: a completed probe stamped ahead of this clock is due (its age is negative, never 'spaced out'); a
+        skip check that raises holds the range's timing (None, 'range-held'), it does not escape the gate."""
+        import datetime
+        from sampo import release
+        ahead = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with mock.patch("sampo.replay.repo_root", return_value=self.repo):
+            meta = {"clean_export_enabled": True, "clean_export": {"at": ahead, "state": "done"}}
+            self.assertTrue(release.clean_export_due(self.p, meta))
+        info = {}
+        with mock.patch("sampo.selfgate.timing_due", side_effect=RuntimeError("no hook map")):
+            self.assertIsNone(release._range_timing(self.p, self.repo, ("base", "tip", ["x.py"]), info))
+        self.assertEqual(info["timing"], "range-held")
+
+    def test_the_push_hold_never_passes_a_commit_it_could_not_judge(self):  # T-6072: the three branches of T-6031
+        from sampo import release
+        todo = [("c1", "p1", ["x.py"]), ("c2", "p2", ["x.py"])]
+        held = lambda: {s: rows[0] for s, rows in release._judge(self.p, None, self.repo, todo)}  # noqa: E731
+
+        def git(root, *a, **kw):
+            if a[0] == "checkout" and a[-1] == "p2":
+                raise OSError("bad object")
+        with mock.patch.object(release, "_git", side_effect=git), mock.patch.object(release, "_chain", return_value=None), \
+                mock.patch("sampo.train.hold_jobs", return_value=1):
+            with mock.patch("sampo.selfgate.gate", return_value=[]):
+                self.assertEqual(list(held()), ["c2"], "a checkout that fails holds its commit alone")
+            with mock.patch("sampo.selfgate.gate", side_effect=RuntimeError("no python")):
+                self.assertIn("couldn't run (RuntimeError: no python)", held()["c1"], "a judge that can't run is a hold")
+            with mock.patch.object(release, "_pool", return_value={"c1": []}):
+                self.assertEqual(held(), {"c2": "no judge reached it: held rather than passed"})
+
+    def test_interrupted_export_is_eligible_again_but_a_completed_probe_stays_spaced(self):
+        from sampo import release
+        c.update_meta(self.p, clean_export_enabled=True)
+        with mock.patch("sampo.replay.repo_root", return_value=self.repo), \
+                mock.patch.object(c, "run_command", side_effect=[KeyboardInterrupt, (0, "Ran 2 tests in 1s")]) as run:
+            with self.assertRaises(KeyboardInterrupt):
+                release.clean_export_smoke(self.p)
+            self.assertEqual(c.read_meta(self.p)["clean_export"]["state"], "incomplete")
+            self.assertEqual(release.clean_export_smoke(self.p)[0], "green")
+            self.assertEqual(release.clean_export_smoke(self.p)[0], "skipped")
+            self.assertEqual(run.call_count, 2)
+
+    def test_competing_export_skips_while_the_project_lock_remains_available(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from sampo import release
+        c.update_meta(self.p, clean_export_enabled=True)
+
+        def probe(*args, **kwargs):
+            self.assertEqual(run.call_count, 1)
+            with c.lock(self.p.dir, timeout=0):
+                pass
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                state, why = pool.submit(release.clean_export_smoke, self.p).result(timeout=5)
+            self.assertEqual(state, "skipped")
+            self.assertIn("in progress", why)
+            return 0, "Ran 2 tests in 1s"
+
+        with mock.patch("sampo.replay.repo_root", return_value=self.repo), \
+                mock.patch.object(c, "run_command", side_effect=probe) as run:
+            self.assertEqual(release.clean_export_smoke(self.p)[0], "green")
+            self.assertEqual(run.call_count, 1)
+
+    def test_archive_is_pinned_and_private_and_reports_a_real_current_finding(self):
+        from sampo import night
+        c.update_meta(self.p, clean_export_enabled=True)
+        put(self.repo, "stray.txt", "untracked")
+        put(self.repo, "plugin/tests/run.py", "print('dirty')\n")
+        seen = []
+
+        def smoke(root, cmd, wall, *, env, origin, niced, low):
+            import run
+            seen.append(root)
+            self.assertFalse(os.path.exists(os.path.join(root, "stray.txt")))
+            self.assertEqual(read_text(os.path.join(root, "plugin/tests/run.py")), "print('fixture')\n")
+            self.assertEqual((origin, niced, low), ("probe", True, True))
+            self.assertNotIn("UNRELATED_SECRET", env)
+            self.assertNotIn("GIT_DIR", env)
+            self.assertNotIn("PYTHONPATH", env)
+            self.assertIn("test_suite_hygiene.CleanExport.", run.parse(cmd.split()[2:]).names)
+            self.assertGreater(wall, 0)
+            self.assertEqual(env["FOREMAN_WORKERS"], "0")
+            for key in ("HOME", "FOREMAN_STATE", "CLAUDE_CONFIG_DIR", "TMPDIR"):
+                self.assertTrue(env[key].startswith(os.path.dirname(root) + os.sep))
+                self.assertTrue(os.path.isdir(env[key]))
+            return 1, "  failed class: test_x.K\nRan 17 tests in 1s\nFAILED (1 class)\n"
+
+        with mock.patch("sampo.replay.repo_root", return_value=self.repo), \
+                mock.patch.dict(os.environ, UNRELATED_SECRET="sensitive"), mock.patch.object(c, "run_command", smoke):
+            row = night._clean_export(self.p)
+        self.assertEqual(row["exit"], 0, row)
+        self.assertIn("test_x.K", row["tail"])
+        self.assertEqual((row["state"], night._job_mark(row)), ("red", "!"))
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(os.path.exists(seen[0]))
+        meta = c.read_meta(self.p)
+        self.assertEqual(meta["ship_red"]["smoke"]["classes"], ["test_x.K"])
+        self.assertEqual((meta["clean_export"]["state"], meta["clean_export"]["code"]), ("red", 1))
+        self.assertEqual([b.meta["priority"] for b in c.load_briefs(self.p)], ["urgent"])
+        self.assertEqual(meta["clean_export"]["tree"], sh(self.repo, "rev-parse", "HEAD^{tree}").strip())
+
+    def test_stale_findings_cannot_hide_an_incomplete_smoke_and_a_pass_spends_only_smoke(self):
+        from sampo import night
+        prior = {"classes": ["test_x.K"], "at": c.now(), "tree": "0" * 40}
+        c.update_meta(self.p, clean_export_enabled=True, ship_red={"ship": prior, "smoke": prior},
+                      clean_export={"classes": ["test_x.K"], "at": "2020-01-01T00:00:00Z"})
+        with mock.patch("sampo.replay.repo_root", return_value=self.repo), \
+                mock.patch.object(c, "run_command", side_effect=[(124, "cut"), (0, ""),
+                                  (1, "  failed class: test_x.K\nRan 5 tests\n  not run class: test_y.Y\n"),
+                                  (0, "Ran 12 tests in 5s\nOK")]) as run:
+            for _ in range(3):
+                row = night._clean_export(self.p)
+                self.assertEqual((row["exit"], row["state"], night._job_mark(row)), (1, "incomplete", "✗"))
+                self.assertEqual(c.read_meta(self.p)["clean_export"]["state"], "incomplete")
+                self.assertEqual(c.read_meta(self.p)["ship_red"]["smoke"], prior)
+            row = night._clean_export(self.p)
+            self.assertEqual((row["exit"], row["state"], night._job_mark(row)), (0, "green", "✓"))
+            self.assertEqual(c.read_meta(self.p)["clean_export"]["state"], "green")
+            self.assertEqual(run.call_count, 4)
+        self.assertEqual(c.read_meta(self.p)["ship_red"], {"ship": prior})
+
+
 class ShipFromRecords(ShipRecordsCase):
     """T-6097: the ship pushes the newest commit the verify records say passed the whole suite, running none itself."""
+
+    def test_a_flaky_rerun_does_not_stand_in_for_a_clean_whole_pass(self):
+        self.rec("HEAD", flaky=["test_x.A"])
+        r = self.ship()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.runs(), ["full"])
 
     def test_a_green_record_on_a_commit_ships_it_with_no_suite_run(self):
         sha = self.rec("HEAD~1")  # c: green; d, the head, has no record
@@ -1222,8 +1622,10 @@ class ShipFromRecords(ShipRecordsCase):
         """T-6565: postmerge/.full.json as lanes.pm_full_pass writes it: (rev, cached, hours ago) per row, this suite."""
         p = c.find_project(self.repo)
         os.makedirs(os.path.join(p.dir, "postmerge"), exist_ok=True)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": KEY_SHIM}):  # the env the ship's fm child runs in (env_id, T-11020)
+            env = c.env_id()
         c.write_atomic(os.path.join(p.dir, "postmerge", ".full.json"), json.dumps([
-            {"sha": self.rev(rev), "tree": self.rev(f"{rev}^{{tree}}"), "cmd": self.suite, "env": c.env_id(),
+            {"sha": self.rev(rev), "tree": self.rev(f"{rev}^{{tree}}"), "cmd": self.suite, "env": env,
              "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600)),
              **({"cached": True} if cached else {})} for rev, cached, hours in rows]))
 
@@ -1284,6 +1686,280 @@ class ShipFromRecords(ShipRecordsCase):
         self.assertEqual(self.runs(), ["full"], "the records ran another suite than this ship's: it runs its own")
 
 
+class RedHold(ShipRecordsCase):
+    """A red merge stays on trunk (lanes._pm_keep), so no path publishes it, whatever test command it runs. Only a person passes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = c.find_project(self.repo)
+
+    def held(self, r):
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("is red on trunk", r.stderr)
+        self.assertEqual(self.runs(), [], "refused before the suite")
+        self.assertNotIn("add c", self.main_log())
+
+    def test_each_red_state_holds_head_and_named_commits_whatever_the_suite_says(self):
+        from sampo import release
+        for state in release.RED_HOLDS:
+            with self.subTest(state=state):
+                sha = self.rec("HEAD~1", state, classes=["test_x.K"], fix="T-77")
+                r = self.ship("--head")
+                self.held(r)
+                self.assertIn(f"{sha[:9]} ({state}: test_x.K, fix T-77)", r.stderr)
+                self.held(self.ship("--", sha))
+        self.assertIn("publish", c.find_brief(self.p, self.tid).meta["allow"], "the grant is kept")
+
+    def test_named_commits_without_the_red_one_still_go_out(self):
+        self.rec("HEAD~1", "kept", classes=["test_x.K"])
+        r = self.ship("--", self.rev("HEAD~3"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.main_log()[0], "add a")
+
+    def test_a_red_merge_holds_with_no_test_command_and_when_the_picker_fails(self):
+        from sampo import release
+        sha = self.rec("HEAD~1", "kept")
+        self.assertEqual(release._verified(self.p, self.repo, "", self.rev("main"), "")[2], (self.rev("HEAD~2"), sha))
+        with mock.patch.object(release, "_verified", side_effect=OSError("unreadable")), self.assertRaisesRegex(UsageError, "is red on trunk"):
+            release.ship(self.p, self.args(head=False))
+
+    def args(self, **kw):
+        import argparse
+        return argparse.Namespace(**{**dict(remote="origin", test=self.suite, commits=[], head=True, check=False, watch=False, chance=None,
+                                            task=None, red_ok=None), **kw})
+
+    def test_a_lane_commit_of_the_red_merge_is_held_and_so_is_a_record_that_cannot_be_read(self):
+        from sampo import lanes, release
+        sh(self.repo, "checkout", "-q", "-b", "lane", "HEAD~1")
+        self.commit("side")
+        side = self.rev("HEAD")
+        sh(self.repo, "checkout", "-q", "work")
+        sh(self.repo, "merge", "-q", "--no-ff", "-m", "Merge lane", "lane")
+        sha = self.rec("HEAD", "kept")
+        self.assertEqual([s for s, _ in release.red_merges(self.p, self.repo, [side])], [sha])
+        self.assertEqual(release.red_merges(self.p, self.repo, [self.rev("HEAD^1")]), [])
+        with open(os.path.join(lanes._pm_dir(self.p), sha + ".json"), "w") as f:
+            f.write("{torn")
+        with self.assertRaisesRegex(UsageError, "unreadable record"):
+            release.red_hold(self.p, self.repo, [side], "fm ship")
+        with mock.patch.object(lanes, "pm_records", side_effect=OSError("io")), self.assertRaisesRegex(UsageError, "held rather than passed"):
+            release.red_hold(self.p, self.repo, [side], "fm ship")
+
+    def test_what_a_push_publishes_is_asked_of_its_own_branch_its_tag_and_all_a_merge_brought(self):
+        from sampo import release
+        red = self.rec("HEAD~1", "kept", classes=["test_x.K"])
+        sh(self.repo, "push", "-q", "origin", "HEAD:side")
+        out = release.published(self.repo, "HEAD", remote="origin", branch="main")
+        self.assertIn(red, out, "a side branch of the remote shows it, main does not have it")
+        sh(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.assertEqual(release.published(self.repo, "HEAD", remote="origin", branch="main"), [])
+        self.assertIn(red, release.published(self.repo, "HEAD", tag="v9.0.0"), "the tag still puts a release on it")
+        put(self.repo, "pyproject.toml", '[project]\nname = "x"\nversion = "0.1.0"\n')
+        sh(self.repo, "add", "pyproject.toml")
+        sh(self.repo, "commit", "-qm", "manifest")
+        r = self.fm("release", "0.2.0", check=False)
+        self.assertIn("is red on trunk", r.stderr)
+        sh(self.repo, "tag", "v0.1.5", red)  # what an earlier release carried is out
+        self.assertIn(red, release.published(self.repo, "HEAD", remote="origin", tag="v0.2.0"), "a tag that is only here released nothing")
+        sh(self.repo, "push", "-q", "origin", "v0.1.5")
+        self.assertNotIn(red, release.published(self.repo, "HEAD", remote="origin", tag="v0.2.0"))
+        self.assertIn(red, release.published(self.repo, "HEAD", remote="origin", tag="v0.1.5"), "its own tag is no earlier one")
+        self.assertIn(red, release.published(self.repo, "HEAD", remote=os.path.join(self.tmp, "gone.git"), tag="v0.2.0"), "no answer")
+        sh(self.repo, "checkout", "-q", "-b", "lane", red + "~1")
+        self.commit("own")
+        sh(self.repo, "merge", "-q", "--no-ff", "-m", "Merge work", "work")
+        pick = self.rev("HEAD")
+        self.assertIn(red, release.published(self.repo, picks=[pick]), "a pick with -m 1 carries what the merge brought in")
+        with self.assertRaisesRegex(UsageError, red[:9]):
+            release.red_hold(self.p, self.repo, release.published(self.repo, picks=[pick]), "fm ship")
+
+    def test_a_merge_inherited_from_a_kept_red_holds_until_that_one_settles_and_names_both(self):
+        from sampo import lanes, release
+        old = self.rec("HEAD~1", "kept", classes=["suite exit 2"], fix="T-7")
+        new = self.rec("HEAD", "inherited", classes=["suite exit 2"], culprit=old, fix="T-7")
+        self.addCleanup(release.RED_WAIVED.clear)
+        with self.assertRaisesRegex(UsageError, f"{new[:9]} .*behind the red merge {old[:9]}"):
+            release.red_hold(self.p, self.repo, [new], "fm ship")
+        with mock.patch.object(release.sys, "stdin", mock.Mock(isatty=lambda: True)), mock.patch("sampo.hitl.agent_session", return_value=""):
+            release.waive_red(self.p, self.repo, [old], "known", "fm ship")
+            with self.assertRaisesRegex(UsageError, new[:9]):
+                release.red_hold(self.p, self.repo, [old, new], "fm ship")
+            release.waive_red(self.p, self.repo, [new], "known too", "fm ship")
+        self.assertEqual(c.ledger_events(self.p, ["release_red_waived"])[-1]["data"]["merges"][0]["culprit"], old)
+        lanes.pm_set(self.p, old, state="settled")
+        release.RED_WAIVED.clear()
+        release.red_hold(self.p, self.repo, [new], "fm ship")
+        self.assertEqual(set(release.RED_HOLDS), {"red", "conflict", *lanes.PM_KEPT}, "the two lists say the same")
+
+    def test_an_agents_own_push_of_main_or_a_tag_is_refused_only_while_it_carries_a_red_merge(self):
+        from sampo import lanes
+        sh(self.repo, "tag", "v1.0.0")
+        sh(self.repo, "tag", "v0.9.0", "HEAD~2")
+
+        def said(cmd):
+            r = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+            return "red on trunk" in r.stdout + r.stderr and "sampo ship" in r.stdout + r.stderr
+        carry = ("git push origin HEAD:main", "git push origin work:refs/heads/main", "git push origin v1.0.0", "git push origin tag v1.0.0",
+                 "git push origin HEAD:refs/tags/v2", "git push --tags", "gh release create v1.0.0")
+        clean = ("git push origin work", "git push origin HEAD~2:main", "git push origin v0.9.0", "git push origin :old", "git push -n origin HEAD:main")
+        for cmd in carry:
+            self.assertFalse(said(cmd), f"nothing is red: {cmd}")
+        self.rec("HEAD~1", "kept", classes=["test_x.K"], fix="T-77")
+        for cmd in carry:
+            self.assertTrue(said(cmd), cmd)
+        for cmd in clean:
+            self.assertFalse(said(cmd), cmd)
+        lanes.pm_set(self.p, self.rev("HEAD~1"), state="settled")
+        self.assertFalse(said(carry[0]), "its fix is on trunk")
+
+    def red_said(self):
+        """A function: the guard's refusal of a command line for a red merge, "" for none; a red one is on record below HEAD."""
+        from sampo import hooks
+        import fmguard as g
+        self.rec("HEAD~1", "kept", classes=["test_x.K"], fix="T-77")
+        ctx = g.Ctx(self.repo, self.repo, self.tmp, os.path.join(self.tmp, "none"))
+        ctx.red_push = hooks._red_push
+
+        def said(cmd):
+            words = cmd.split()
+            rows = g._check_git(words[0], words[1:], self.repo, ctx) + [("confirm", g._red_gh(words[1:], self.repo, ctx) if words[0] == "gh" else "")]
+            return next((d for _, d in rows if d.endswith(g.RED_PUSH)), "")
+        return said
+
+    def test_each_spelling_of_the_same_push_is_asked_about(self):
+        said = self.red_said()
+        sh(self.repo, "branch", "-f", "main", "HEAD")
+        sh(self.repo, "tag", "v1.0.0")
+        for cmd in ("main", "main:heads/main", "HEAD:refs/heads/main", "heads/main", "refs/heads/main", "work:main", "@:main", "+main",
+                    "tags/v1.0.0", "refs/tags/v1.0.0", "HEAD:tags/v2", "v1.0.0:v2", "refs/heads/*:refs/heads/*", "refs/tags/*", ":"):
+            self.assertTrue(said("git push origin " + cmd), cmd)
+        for cmd in ("git push -o -n origin main", "git push -on origin main", "git push --push-option -n origin main", "git push --repo origin --all",
+                    "git push --dry-run --no-dry-run origin main", "git push --tag origin", "git push origin work --follow-tags",
+                    "git send-pack origin main", "git send-pack origin", "git send-pack --stdin origin", "git push origin $X"):
+            self.assertTrue(said(cmd), cmd)
+        for cmd in ("git push -n origin main", "git push -qn origin main", "git push --dry origin main", "git push origin work", "git push origin work:heads/x",
+                    "git push -d origin main", "git push origin :heads/main", "git send-pack --dry-run origin main", "git push origin HEAD~2:heads/main"):
+            self.assertEqual(said(cmd), "", cmd)
+
+    def test_a_bare_push_is_asked_about_what_the_configuration_sends(self):
+        said = self.red_said()
+        self.assertEqual(said("git push"), "", "the current branch is no default one")
+        self.assertTrue(said("git -c remote.origin.push=HEAD:heads/main push"), "the line's own setting")
+        sh(self.repo, "branch", "-f", "main", "HEAD")
+        for key, value in (("remote.origin.push", "HEAD:main"), ("remote.origin.push", "refs/heads/*:refs/heads/*"), ("remote.origin.mirror", "true"),
+                           ("push.default", "matching"), ("push.followTags", "true")):
+            with self.subTest(key=key, value=value):
+                if key == "push.followTags":
+                    self.assertEqual(said("git push"), "", "no tag here yet")
+                    sh(self.repo, "tag", "v1.0.0")
+                sh(self.repo, "config", key, value)
+                self.assertTrue(said("git push"))
+                sh(self.repo, "config", "--unset", key)
+        sh(self.repo, "config", "push.default", "upstream")
+        sh(self.repo, "push", "-q", "origin", "HEAD~2:refs/heads/main")
+        sh(self.repo, "branch", "-q", "--set-upstream-to", "origin/main", "work")
+        self.assertTrue(said("git push"), "its upstream is main")
+
+    def test_a_pull_request_merged_by_hand_is_asked_about_and_pr_train_is_named(self):
+        import fmguard as g
+        merges = ("gh pr merge 5 --merge", "gh pr -R o/r merge 5", "gh api -X PUT repos/o/r/pulls/5/merge", "gh api --method=POST repos/o/r/merges",
+                  "gh api -XPATCH repos/o/r/git/refs/heads/main -f sha=1", "gh api graphql -f query=mutation{mergePullRequest(input:{})}")
+        reads = ("gh pr view 5", "gh pr merge --help", "gh api repos/o/r/pulls/5/merge", "gh api repos/o/r/pulls", "gh pr list")
+        said = self.red_said()
+        for cmd in merges:
+            self.assertTrue(said(cmd), cmd)
+        for cmd in reads:
+            self.assertEqual(said(cmd), "", cmd)
+        block = g.Block("confirm", said(merges[0]))
+        ctx = g.Ctx(self.repo, self.repo, self.tmp, os.path.join(self.tmp, "none"))
+        self.assertIn("sampo pr train", g._message(block, ctx))
+        self.assertIn("sampo ship", g._message(g.Block("confirm", said("git push origin HEAD:main")), ctx))
+        self.assertTrue(g.unliftable("confirm", block.detail))
+        self.rec("HEAD~1", "settled")
+        for cmd in merges:
+            self.assertEqual(said(cmd), "", "nothing is red")
+
+    def test_the_force_and_delete_checks_read_the_full_name_too(self):
+        import fmguard as g
+        ctx = g.Ctx(self.repo, self.repo, self.tmp, os.path.join(self.tmp, "none"))
+        for cmd in ("push -f origin work:heads/main", "push origin +work:heads/main", "push --force-w origin main", "push -qf origin main", "push origin :heads/main",
+                    "push --del origin heads/main", "push -o x -f origin main"):
+            got = g._check_git("git", cmd.split(), self.repo, ctx)
+            self.assertEqual([k for k, _ in got], ["git-destructive"], cmd)
+        for cmd in ("push -o -f origin main", "push origin :heads/x", "push -f origin tags/main"):
+            self.assertEqual(g._check_git("git", cmd.split(), self.repo, ctx), [], cmd)
+
+    def test_the_guard_reads_one_small_file_while_nothing_is_red(self):
+        from sampo import hooks, lanes, release
+        self.rec("HEAD~1", "green")
+        for i in range(300):  # a busy project's records: the usual answer reads none of them
+            c.write_atomic(os.path.join(lanes._pm_dir(self.p), f"{i:040x}.json"), json.dumps({"sha": f"{i:040x}", "state": "green", "n": i}),
+                           durable=False)
+        lanes.pm_stuck_line(self.p)  # as each sampo next does: it leaves the index
+        cpu = []
+        for _ in range(50):
+            t0 = time.process_time()
+            hooks._red_push(self.repo)
+            cpu.append(1000 * (time.process_time() - t0))
+        self.assertLess(sorted(cpu)[25], 5, "ms of CPU, the median push (0.07 when written)")
+        with mock.patch.object(release, "red_push", side_effect=AssertionError("asked")), \
+                mock.patch.object(c.subprocess, "run", side_effect=AssertionError("a process")), \
+                mock.patch.object(c.subprocess, "Popen", side_effect=AssertionError("a process")):
+            self.assertIsNone(hooks._red_push(self.repo))
+        self.rec("HEAD", "kept")
+        self.assertIsNotNone(hooks._red_push(self.repo), "the index is older than the records")
+        lanes.pm_stuck_line(self.p)
+        self.assertIsNotNone(hooks._red_push(self.repo))
+
+    def test_only_a_person_with_a_reason_passes_it_and_the_record_says_so(self):
+        from sampo import release
+        sha = self.rec("HEAD~1", "kept", classes=["test_x.K"], fix="T-77")
+        self.addCleanup(release.RED_WAIVED.clear)
+        tty = mock.patch.object(release.sys, "stdin", mock.Mock(isatty=lambda: True))
+        for agent, reason, said in (("an agent", "why not", "is a person's"), ("", "  ", "needs a reason")):
+            with tty, mock.patch("sampo.hitl.agent_session", return_value=agent), self.assertRaisesRegex(UsageError, said):
+                release.waive_red(self.p, self.repo, [sha], reason, "fm ship")
+        with mock.patch("sampo.hitl.agent_session", return_value=""), mock.patch.object(release.sys, "stdin", mock.Mock(isatty=lambda: False)), \
+                self.assertRaisesRegex(UsageError, "no person at a terminal"):
+            release.waive_red(self.p, self.repo, [sha], "why not", "fm ship")
+        r = self.ship("--head", "--red-ok", "why not")
+        self.assertIn("is a person's, in their own terminal", r.stderr)
+        self.assertNotIn("add c", self.main_log())
+        with tty, mock.patch("sampo.hitl.agent_session", return_value=""):
+            release.waive_red(self.p, self.repo, [sha], "the class is broken, not the code", "fm ship")
+        release.red_hold(self.p, self.repo, [sha], "fm ship")
+        (row,) = c.ledger_events(self.p, ["release_red_waived"])
+        self.assertEqual((row["data"]["why"], [m["sha"] for m in row["data"]["merges"]]), ("the class is broken, not the code", [sha]))
+        other = self.rec("HEAD", "kept")
+        with self.assertRaisesRegex(UsageError, other[:9]):
+            release.red_hold(self.p, self.repo, [sha, other], "fm ship")  # the word covers what it named
+
+    def test_a_release_in_any_repo_asks_before_its_first_step_and_before_its_push(self):
+        put(self.repo, "pyproject.toml", '[project]\nname = "x"\nversion = "0.1.0"\n')
+        sh(self.repo, "add", "pyproject.toml")
+        sh(self.repo, "commit", "-qm", "manifest")
+        self.rec("HEAD~1", "kept", classes=["test_x.K"])
+        r = self.fm("release", "0.2.0", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is red on trunk", r.stderr)
+        self.assertIn('version = "0.1.0"', read_text(os.path.join(self.repo, "pyproject.toml")))
+        self.assertNotIn("step 1", r.stdout)
+
+    def test_every_push_in_the_module_asks_the_hold_first(self):
+        import ast
+        from sampo import release
+        tree = ast.parse(read_text(release.__file__))
+        for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef)):
+            for inner in ast.walk(fn):
+                if not isinstance(inner, ast.FunctionDef) or inner.name == "_push_main":
+                    continue
+                calls = [(n.lineno, n.func.id, n) for n in ast.walk(inner) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+                pushes = [ln for ln, name, n in calls if name == "_push_main" or (name == "_git" and any(
+                    isinstance(a, ast.Constant) and a.value == "push" for a in n.args))]
+                if pushes:
+                    self.assertTrue([ln for ln, name, _ in calls if name == "red_hold" and ln < min(pushes)], inner.name)
+
+
 class ShipResume(ShipRecordsCase):
     """T-6097: a ship cut at its deadline keeps the classes it never ran, and the next ship on the same tree runs only
     those; a verify running on the tree the ship is about to test is waited for and reused."""
@@ -1308,6 +1984,10 @@ class ShipResume(ShipRecordsCase):
         self.assertNotIn("add e", self.main_log())
         self.assertIn("resuming", r.stdout)
         self.assertFalse(c.read_meta(c.find_project(self.repo)).get("ship_resume"), "spent with the push")
+
+        from sampo import lanes
+        self.assertEqual(lanes.pm_full_passes(c.find_project(self.repo)), [],
+                         "a resume ran a subset and cannot issue an uncached whole-suite receipt")
 
     def test_a_resume_on_another_tree_runs_the_whole_suite(self):
         self.cut()
@@ -1344,3 +2024,28 @@ class ShipResume(ShipRecordsCase):
         self.assertIn("waiting for", r.stdout + r.stderr)
         self.assertEqual(self.runs(), [], "the verify's result is reused: the ship ran nothing")
         self.assertEqual(self.main_log()[:4], ["add d", "add c", "add b", "add a"])
+
+
+class RunnerNoMatchLine(ForemanTestCase):
+    """T-12459, T-10769: the red-first refusal reads only run.py's own no-match line, and a missing runner is not clean."""
+
+    def test_a_test_printing_the_no_match_words_is_not_the_runners_line(self):
+        from sampo import release
+        out = "run.py: no test matches test_a.A\nFAILED (failures=1)\n"
+        self.assertIsNone(release._runner_no_match(out), "a run that ran is no no-match line")
+        self.assertEqual(release._runner_no_match("run.py: no test matches test_a.A, test_b.B; did you mean -k x?\n"),
+                         "test_a.A, test_b.B")
+
+    def test_a_missing_runner_is_not_a_clean_changelog(self):
+        from sampo import cli
+        with mock.patch.object(cli.c, "run_command", return_value=(0, "")) as run:
+            p = mock.Mock(root=self.tmp)
+            self.assertFalse(cli._changelog_reads_clean(p), "no run.py: nothing read the CHANGELOG (fails closed)")
+        run.assert_not_called()
+
+    def test_the_ship_runs_tests_run_py_sandboxed_and_keeps_its_proof_key(self):  # T-14120
+        from sampo import release
+        cmd = "python3 plugin/tests/run.py test_release"
+        self.assertEqual(release._sandboxed(cmd), cmd + " --sandbox")
+        self.assertEqual(release._sandboxed(release._sandboxed(cmd)), cmd + " --sandbox", "already sandboxed: once")
+        self.assertEqual(release._sandboxed("make test"), "make test", "a command that is not run.py is unchanged")

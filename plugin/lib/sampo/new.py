@@ -264,7 +264,7 @@ SCAFFOLDS = {  # T-2278: kind: (name rule, [(template, where it lands under DIR)
     "skill": (r"[a-z][a-z0-9]*(-[a-z0-9]+)*", [("skill.md.tmpl", ".claude/skills/{n}/SKILL.md")],
               "a project skill in the listing's format: a 'Use whenever' description of at most 125 characters"),
 }
-SKILL_DESC_MAX = 125  # the per-skill share of the skill listing (test_docs)
+SKILL_DESC_MAX = c.SKILL_DESC_MAX  # the per-skill share of the skill listing (core; test_docs)
 
 
 def _scaffold(args, words):
@@ -282,13 +282,14 @@ def _scaffold(args, words):
         raise cli.UsageError(f"{name!r} isn't a {kind} name: lowercase letters and digits, "
                                + ("with _" if kind == "tool" else "with single -") + ", starting with a letter, "
                                "32 characters at most, and not a standard-library module's")
-    base = os.path.abspath(words[2] if len(words) == 3 else ".")
-    dests = [os.path.join(base, rel.format(n=name)) for _, rel in files]
+    repo_root = os.path.abspath(words[2] if len(words) == 3 else ".")
+    dests = [os.path.join(repo_root, rel.format(n=name)) for _, rel in files]
     for d in dests:
         if os.path.lexists(d):
             raise cli.UsageError(f"{d} exists; fm new {kind} never writes over a file")
-        if os.path.commonpath([os.path.realpath(os.path.dirname(d)), os.path.realpath(base)]) != os.path.realpath(base):
-            raise cli.UsageError(f"{os.path.dirname(d)} is a link that leaves {base}; fm new {kind} won't write "
+        real = os.path.realpath(repo_root)
+        if os.path.commonpath([os.path.realpath(os.path.dirname(d)), real]) != real:
+            raise cli.UsageError(f"{os.path.dirname(d)} is a link that leaves {repo_root}; fm new {kind} won't write "
                                    "through it")
     texts = []
     for tmpl, _rel in files:
@@ -315,10 +316,10 @@ def _scaffold(args, words):
     if kind == "skill":  # T-3877: the skill gets its own routing row in the project's skill_triggers.json
         from sampo import skillroute
         try:
-            seeded = skillroute.seed(base, name)
+            seeded = skillroute.seed(repo_root, name)
         except (OSError, ValueError) as e:
             raise cli.UsageError(f"{dests[0]} is written, but its routing row isn't: {e}; add \"{name}\": [] to "
-                                 f"{os.path.join(base, skillroute.TRIGGERS)} by hand")
+                                 f"{os.path.join(repo_root, skillroute.TRIGGERS)} by hand")
     nxt = (f"python3 {dests[1]} fails until {dests[0]} does its job; then fm new check --run {dests[0]}" if kind == "tool"
            else f"fm new check {dests[0]}")
     cli.out(args, {"wrote": dests, "template": kind, **({"routing": seeded} if seeded else {})},
@@ -426,14 +427,14 @@ def cmd_new(args):
     if name not in TEMPLATES or len(words) > 2:
         raise cli.UsageError(f"fm new {'|'.join(TEMPLATES)} [DIR] [--force] · fm new list · fm new check PATH...")
     if len(words) > 1:
-        d = words[1]
+        repo_root = words[1]
     elif name == "panel":
         from sampo import smithtui
-        d = smithtui.extensions_dir()  # where fm code loads extensions from
+        repo_root = smithtui.extensions_dir()  # where fm code loads extensions from
     else:
-        d = "."
-    dest = os.path.abspath(os.path.join(d, TEMPLATES[name][1]))
-    fresh = name != "panel" and len(words) > 1 and not os.path.exists(d)  # T-1554: a new folder is born a project
+        repo_root = "."
+    dest = os.path.abspath(os.path.join(repo_root, TEMPLATES[name][1]))  # T-7183: the folder the page lands in
+    fresh = name != "panel" and len(words) > 1 and not os.path.exists(repo_root)  # T-1554: a new folder is born a project
     try:
         with open(source(name), encoding="utf-8") as f:
             text = f.read()

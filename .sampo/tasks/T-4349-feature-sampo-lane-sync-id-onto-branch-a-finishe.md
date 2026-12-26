@@ -44,7 +44,6 @@ accepted_at: 1796305290.0
 parked_tip: c73ec7e1e71da226c8e3c0f08f4c52f38deeeaaf
 parked_for: T-9472
 builder: 2026-12-03T05:01:40Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-91
 lane_started: 2026-12-03T06:19:34Z
 ---
@@ -166,7 +165,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/cli.py, plugin/lib
 - 2026-11-30T10:31:22Z follow-ups settled: f-a5d8630b x
 - 2026-11-30T10:31:23Z follow-ups settled: f-11fc30e4 x
 - 2026-11-30T10:31:24Z follow-ups settled: f-8f1b2da5 x
-- 2026-11-30T10:34:49Z blocked: Criteria 1-4 met and verified: sync, --onto, --dry-run, docs union, stops, land sync; the reviewer's HIGH (land --dry-run ran a real land) is fixed test-first. Blocked on criterion 5 (test_lanes green): 5 test_lanes tests are red on trunk 809a96a9dc too (captured to T-7310); test_lane_sync's land test is flaky on HEAD too (2 of 5 full runs, captured to T-5372). Unfiled MEDIUM review items: T-8778-T-8782.
 - 2026-11-30T12:22:10Z lane pilot: changes needed: intent, adversary, edge after 1 fix round (the fix session moved the lane branch (it has no git)); marked changes_asked, not accepted: sampo next names the relay
 - 2026-11-30T12:59:05Z land: parked: its change lands in plugin/lib/sampo/lanes.py::_review_hold (task T-8364 (session 3142cee0)), plugin/lib/sampo/lanes.py::_reviewed_why (task T-8364 (session 3142cee0)), plugin/lib/sampo/lanes.py::_trunk_merge_parent (task T-8364 (session 3142cee0)), plugin/lib/sampo/lanes.py::held_stalls (task T-83…
 - 2026-12-03T04:59:45Z lane removed: ~/.claude/foreman.lanes/T-4349 (branch foreman/T-4349 kept: not merged)

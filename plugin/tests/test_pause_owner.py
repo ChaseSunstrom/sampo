@@ -105,7 +105,9 @@ class Owner(ForemanTestCase):
         sess2 = {"CLAUDE_CODE_SESSION_ID": "sess-2"}
         self.fm("pause", "on", env=sess2)  # sess-2 never ran it through the hook
         self.assertEqual(c.pause_info()["by"], "user")
-        self.fm("pause", "off", env=sess2)
+        self.assertNotEqual(self.fm("pause", "off", env=sess2, check=False).returncode, 0)
+        self.assertEqual(c.pause_info()["by"], "user")
+        self.fm("pause", "off")  # an operator in a separate terminal
         self.fm("pause", "on", env=ME)  # sess-1's stamp was not spent by sess-2's write
         self.assertEqual(c.pause_info()["by"], "agent")
         self.agent_runs("off")
@@ -243,7 +245,11 @@ class Owner(ForemanTestCase):
         self.assertIn("Paused by the user", out)
         self.assertIn("only they lift it", out)
         self.assertEqual(c.pause_info()["by"], "user")
-        self.fm("pause", "off", env=ME)
+        refused = self.fm("pause", "off", env=ME, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("terminal outside", refused.stderr)
+        self.assertEqual(c.pause_info()["by"], "user")
+        self.fm("pause", "off")
         self.agent_runs("on")
         out = self.fm("pause").stdout
         self.assertIn("Paused by this session's command", out)

@@ -28,6 +28,5 @@ asked: derived
 ## Log
 - 2026-11-29T19:17:09Z created
 - 2026-11-29T23:28:17Z batched into T-8440
-- 2026-11-30T18:23:28Z dropped: off trunk: _fresh_shape exists only on foreman/T-6681 (647d4f60d4); refiled as a follow-up of T-6681
 - 2026-12-01T01:29:19Z left out of T-8440's close: it was dropped first
 ## Follow-ups captured

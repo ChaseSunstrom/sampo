@@ -1,0 +1,122 @@
+[
+  {
+    "calibration": 284,
+    "excluded": 16,
+    "fit": 1267,
+    "heads": {
+      "tier": {
+        "assisted": 581,
+        "confidence_brier": 0.18675,
+        "confident": 232,
+        "confident_vs_majority_gains": 47,
+        "confident_vs_majority_losses": 4,
+        "correct_confident": 204,
+        "gains": 53,
+        "losses": 4,
+        "majority": 536,
+        "majority_fallback": 579,
+        "rules": 532,
+        "scored": 858,
+        "temperature": 1.5,
+        "top": 604
+      },
+      "type": {
+        "assisted": 481,
+        "confidence_brier": 0.16262,
+        "confident": 314,
+        "confident_vs_majority_gains": 82,
+        "confident_vs_majority_losses": 2,
+        "correct_confident": 292,
+        "gains": 217,
+        "losses": 13,
+        "majority": 442,
+        "majority_fallback": 522,
+        "rules": 277,
+        "scored": 858,
+        "temperature": 1.2,
+        "top": 627
+      }
+    },
+    "joint": {
+      "all_confident": 121,
+      "assisted": 357,
+      "both_correct_confident": 109,
+      "gains": 180,
+      "losses": 14,
+      "majority": 251,
+      "majority_fallback": 333,
+      "rules": 191,
+      "unconditional": 455
+    },
+    "predict_ms": {
+      "50": 0.1936,
+      "95": 0.4051,
+      "99": 0.4417
+    },
+    "split": "ID hash",
+    "test": 858,
+    "threshold": 0.8,
+    "total": 2425,
+    "training_s": 1.277
+  },
+  {
+    "calibration": 272,
+    "excluded": 7,
+    "fit": 1288,
+    "heads": {
+      "tier": {
+        "assisted": 562,
+        "confidence_brier": 0.2226,
+        "confident": 126,
+        "confident_vs_majority_gains": 32,
+        "confident_vs_majority_losses": 12,
+        "correct_confident": 105,
+        "gains": 35,
+        "losses": 12,
+        "majority": 537,
+        "majority_fallback": 557,
+        "rules": 539,
+        "scored": 858,
+        "temperature": 1.5,
+        "top": 543
+      },
+      "type": {
+        "assisted": 440,
+        "confidence_brier": 0.17092,
+        "confident": 334,
+        "confident_vs_majority_gains": 58,
+        "confident_vs_majority_losses": 11,
+        "correct_confident": 302,
+        "gains": 250,
+        "losses": 8,
+        "majority": 552,
+        "majority_fallback": 599,
+        "rules": 198,
+        "scored": 858,
+        "temperature": 1.0,
+        "top": 606
+      }
+    },
+    "joint": {
+      "all_confident": 76,
+      "assisted": 336,
+      "both_correct_confident": 65,
+      "gains": 193,
+      "losses": 12,
+      "majority": 326,
+      "majority_fallback": 377,
+      "rules": 155,
+      "unconditional": 400
+    },
+    "predict_ms": {
+      "50": 0.1654,
+      "95": 0.4551,
+      "99": 0.5179
+    },
+    "split": "highest IDs",
+    "test": 858,
+    "threshold": 0.8,
+    "total": 2425,
+    "training_s": 1.325
+  }
+]

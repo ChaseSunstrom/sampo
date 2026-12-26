@@ -4,10 +4,15 @@ names proof files (the files the run writes and the verify needs) is also run on
 those files laid over it: a pass there means the proof does not reproduce the defect. It is told to the worker at the step's
 end, and at the close the criterion is not proven (every criterion not proven: not done). A proof that fails there passes the
 check; a criterion with no proof files is untouched. The fake model answers from a script; the repo is a real git repo."""
+# map-links: plugin/lib/sampo/smith.py plugin/lib/sampo/models.py plugin/lib/sampo/cli.py plugin/lib/sampo/core.py
+# map-links: plugin/lib/sampo/edit.py plugin/lib/sampo/killsafe.py plugin/lib/sampo/prove.py plugin/lib/sampo/budget.py
+# map-links: plugin/lib/sampo/serve.py plugin/lib/sampo/smallcards.py plugin/lib/sampo/vsearch.py plugin/bin/fm plugin/bin/sampo
 import json
 import os
 import subprocess
 import sys
+import time
+from unittest import mock
 
 from helpers import FM, read_text
 from test_code import HANG, PLAN, CodeCase, call, plan
@@ -37,9 +42,67 @@ FIX_CALC = call("edit", file="calc.py", old="a - b", new="a + b")  # the same si
 DONE = call("done", summary="proof written and calc.add fixed")
 # T-6158: a verify that never ran on the start tree is no red, so a FIX's finish asks for its regression test (T-2937)
 GAP = {"text": json.dumps({"regression": "test_calc.py failed before the fix and passes now"})}
+LENS = {"text": json.dumps({"adversary": "tried a file name from outside in the call: the list is fixed and no shell reads it"})}
 
 
 class Unit(CodeCase):
+    def test_replacing_or_removing_a_proof_cannot_inherit_its_old_red(self):
+        from types import SimpleNamespace
+        old, new = (1, "cmd", "old"), (1, "cmd", "new")
+        run = SimpleNamespace(proof_current={1: old}, proof_memo={old: "red", new: "passes"},
+                              proof_ran={old: True, new: False}, read_only=False, worker=None, root=self.repo)
+        self.assertEqual(smith._current_red(run), [1])
+        run.proof_current[1] = new
+        self.assertEqual(smith._current_red(run), [])
+        run.proof_current[1] = old
+        self.assertEqual(smith.Run.proof_run(run, 1, one()["criteria"][0]), "missing")
+        self.assertEqual(smith._current_red(run), [])
+
+    def test_no_collection_and_broken_test_syntax_are_not_regressions(self):
+        for output in ("no tests ran", "Ran 0 tests", "collected 0 items", "SyntaxError: invalid syntax",
+                       "ERROR: file or directory not found: tests/test_extra.py"):
+            self.assertFalse(smith._proof_ran(output), output)
+
+    def test_strict_proof_needs_a_test_failure_on_the_before_copy(self):
+        from types import SimpleNamespace
+        run = smith.Run(SimpleNamespace(), self.repo, self.tmp)
+        run.proof_base, why = smith._proof_base(self.repo)
+        self.assertTrue(run.proof_base, why)
+        run.plan = one()
+        run.plan["criteria"][0]["verify"] = "python3 -m pytest proof_add.py tests/test_extra.py"
+        with open(os.path.join(self.repo, PROOF), "w") as f:
+            f.write(STRONG)
+        with open(os.path.join(smith.core.find_project(self.repo).dir, "run.require-proof"), "w"):
+            pass
+        for code, out in ((4, "ERROR: file or directory not found: tests/test_extra.py"),
+                          (1, "_____ ERROR at setup of test_extra _____\nAssertionError: 1 != 2"),
+                          (None, "F\nAssertionError: 5 != -1"), (5, "no tests ran in 0.01s")):
+            with self.subTest(code=code), mock.patch.object(smith, "run_bounded", return_value=(code, out)) as check:
+                run.proof_memo.clear()
+                with self.assertRaisesRegex(smith.Blocked, "no test failure reproduced"):
+                    smith._proof_end(run)
+                check.assert_called_once()
+                self.assertEqual(smith._current_red(run), [])
+        run.proof_memo.clear()
+        with mock.patch.object(smith, "run_bounded", return_value=(1, "F\nAssertionError: 5 != -1")):
+            smith._proof_end(run)
+        self.assertEqual(smith._current_red(run), [1])
+
+    def test_declared_proof_outputs_reach_the_filed_steps_without_losing_or_guessing_paths(self):
+        from types import SimpleNamespace
+        run = SimpleNamespace(root=self.repo, jdir=self.tmp)
+        v = one()
+        steps = list(v["steps"])
+        v["criteria"].append({"text": "unrelated check", "verify": "python3 undeclared.py"})
+        fitted, _ = smith.fit_plan(run, v)
+        self.assertEqual(v["steps"], steps)
+        self.assertEqual(len(fitted["steps"]), len(steps))
+        self.assertIn(PROOF, fitted["steps"][0])
+        self.assertNotIn("undeclared.py", fitted["steps"][0])
+        self.assertEqual(smith.fit_plan(run, fitted)[0], fitted, "replaying the plan must not grow it")
+        for other in (one(proof=None), one(proof=["../bad.py"]), one(proof=["wrong.py"])):
+            self.assertEqual(smith.fit_plan(run, other)[0]["steps"], steps)
+
     def test_prompt_asks_for_proof_files_in_plain_meaning(self):
         self.assertIn('"proof"', smith.PLAN_PROMPT)
         self.assertRegex(smith.PLAN_PROMPT, r"(?i)files? (?:the run|you) writes?")
@@ -119,8 +182,36 @@ class Run(CodeCase):
         self.assertNotIn("not proven: the project's own test", last["text"], "a criterion with no proof files is untouched")
         self.assertTrue(any(x.startswith("not proven: " + ASKED) for x in last["unproven"]), last["unproven"])
 
+    def strict(self):
+        p = smith.core.find_project(self.repo)
+        smith.core.write_atomic(os.path.join(p.dir, "run.require-proof"), "")
+
+    def test_strict_close_blocks_a_weak_proof_even_beside_a_passing_criterion(self):
+        self.strict()
+        p = one()
+        p["criteria"].append({"text": "the project's own test passes", "verify": "python3 test_calc.py"})
+        _, r = self.go(p, write(WEAK), FIX_CALC, DONE, DONE, DONE)
+        self.assertEqual(events(r)[-1]["event"], "blocked", r.stdout[-650:])
+        self.assertIn("not proven", events(r)[-1]["reason"])
+        self.assertNotEqual(self.task()["status"], "done")
+
+    def test_strict_close_accepts_a_check_that_reproduces_the_bug_then_passes(self):
+        self.strict()
+        _, r = self.go(one(), write(STRONG), FIX_CALC, DONE)
+        self.assertEqual(r.returncode, 0, r.stdout[-650:] + r.stderr)
+        self.assertEqual(self.task()["status"], "done")
+
+    def test_a_process_timeout_cannot_supply_the_regression_failure(self):
+        self.strict()
+        bad = "import calc, sys\nif calc.add(2, 3) != 5:\n    print('deadline exceeded')\n    sys.exit(124)\n"
+        _, r = self.go(one(), write(bad), FIX_CALC, DONE)
+        self.assertEqual(events(r)[-1]["event"], "blocked", r.stdout[-650:])
+        self.assertIn("not proven", events(r)[-1]["reason"])
+        self.assertNotEqual(self.task()["status"], "done")
+
     def test_a_criterion_with_no_proof_files_is_never_run_on_the_before_copy(self):
-        f, r = self.go(one(proof=None), write(WEAK), FIX_CALC, DONE, GAP)
+        p = dict(one(proof=None), steps=[f"write {PROOF} and fix calc.add"])
+        f, r = self.go(p, write(WEAK), FIX_CALC, DONE, GAP)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.notes(r), [])
         self.assertNotIn("not proven", events(r)[-1]["text"])
@@ -142,9 +233,10 @@ class Run(CodeCase):
         self.assertEqual([x for x in os.listdir(tmp) if "proof" in x], [], "no scratch copy is left")
 
     def test_the_overlay_names_only_the_declared_files(self):
-        """A file the run wrote that the plan did not name is not laid over: its test file fails there as the old tree does."""
+        """A file omitted from the proof list is not laid over: its test file fails there as the old tree does."""
         other = call("write", file="extra_note.py", content="X = 1\n")
-        f, r = self.go(one(proof=("extra_note.py",)), write(WEAK), FIX_CALC, other, DONE, GAP)  # T-6158/T-6869: a red proof asks for its regression test
+        p = dict(one(proof=("extra_note.py",)), steps=[f"write {PROOF} and extra_note.py and fix calc.add"])
+        f, r = self.go(p, write(WEAK), FIX_CALC, other, DONE, GAP)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual({n["proof"] for n in self.notes(r)}, {"red"},
                          "proof_add.py was not named, so the copy lacks it and its verify fails there: not a pass")
@@ -214,9 +306,9 @@ class Review(CodeCase):
         sh = call("write", file="proof_check.sh", content=TOOL)
         strong = call("run", cmd="printf '#!/bin/sh\\npython3 -c \"import calc; assert calc.add(2, 3) == 5\"\\n' > proof_check.sh")
         p = dict(one(), criteria=[{"text": ASKED, "verify": f"python3 {PROOF}", "proof": [PROOF, "proof_check.sh"]}])
-        f, r = self.go(p, caller, sh, CHMOD, FIX_CALC, DONE, strong, DONE)
+        f, r = self.go(p, caller, sh, CHMOD, FIX_CALC, DONE, strong, DONE, LENS)  # the proof starts a program, so the close asks the adversary question
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("passes on the code as it was before your work", sent(f, len(f.seen) - 2))
+        self.assertIn("passes on the code as it was before your work", sent(f, len(f.seen) - 3))
 
     def test_an_executable_file_restored_from_git_keeps_its_mode(self):
         """tool.sh is tracked and executable; the work edits it, so the before copy gets the HEAD blob and its mode."""
@@ -235,10 +327,11 @@ class Review(CodeCase):
                          "./tool.sh ran in the copy (and failed on the old calc): not a 126, not skipped")
 
     def test_a_verify_that_cannot_run_on_the_before_copy_is_skipped_with_a_note(self):
-        """The verify runs a script the work made and the plan did not name: 127 there is no proof failing."""
+        """The verify runs a script the work made and the proof did not name: 127 there is no proof failing."""
         mk = call("write", file="newtool.sh", content="#!/bin/sh\npython3 -c 'import calc'\n")
         mod = call("run", cmd="chmod +x newtool.sh")
-        p = dict(one(), criteria=[{"text": ASKED, "verify": f"python3 {PROOF} && ./newtool.sh", "proof": [PROOF]}])
+        p = dict(one(), steps=["write the proof and newtool.sh and fix calc.add"],
+                 criteria=[{"text": ASKED, "verify": f"python3 {PROOF} && ./newtool.sh", "proof": [PROOF]}])
         f, r = self.go(p, write(WEAK), mk, mod, FIX_CALC, DONE, GAP)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         got = self.notes(r)
@@ -264,12 +357,31 @@ class Resume(CodeCase):
         first = self.serve("openai", plan(p), *script, HANG)
         proc = subprocess.Popen([sys.executable, FM, "code", "fix add", "--model", "fake"], cwd=self.repo, env=self.env(),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 60
+        hung = False
         try:
-            self.assertTrue(first.hung.wait(60), "fm code never reached the hanging request")
-            proc.kill()
+            while proc.poll() is None and time.monotonic() < deadline:
+                if first.hung.wait(.1):
+                    hung = True
+                    break
         finally:
-            proc.communicate(timeout=30)
+            if proc.poll() is None:
+                proc.kill()
+            out, err = proc.communicate(timeout=30)
+        self.assertTrue(hung, f"fm code never reached the hanging request (exit {proc.returncode}) {(out + err)[-800:]}")
         self.assertEqual(self.task()["status"], "active")
+
+    def test_a_refusal_is_reported_without_waiting_for_an_impossible_hang(self):
+        first = mock.Mock()
+        first.hung.wait.return_value = False
+        proc = mock.Mock(returncode=1)
+        proc.poll.return_value = 1
+        proc.communicate.return_value = ("", "task refused")
+        with mock.patch.object(self, "serve", return_value=first), mock.patch.object(subprocess, "Popen", return_value=proc):
+            with self.assertRaisesRegex(AssertionError, "task refused"):
+                self.kill_after(one())
+        first.hung.wait.assert_not_called()
+        proc.kill.assert_not_called()
 
     def journal_path(self):
         return os.path.join(os.path.dirname(os.path.dirname(self.task()["path"])), "code", "T-0001.jsonl")

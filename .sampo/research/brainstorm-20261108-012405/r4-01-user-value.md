@@ -34,7 +34,7 @@
 
 - **Wild: run a bedtime wager** — FEATURE — value 3 — effort M — risk med — category: unattended work
   Why: The user writes one wish and a dollar cap before sleeping. In the morning there is either a landed result with a try-it card, or a refund note saying what was learned, with unspent budget returned to the pool. This turns "climb unattended" into a promise the user can price. wild
-  Done when: a fixture wish with a $5 cap ends in exactly one of those two outcomes with spend at or under the cap.
+  Done when: a fixture wish with a $N cap ends in exactly one of those two outcomes with spend at or under the cap.
 
 - **Wild: cut a round reel from real UI runs** — FEATURE — value 3 — effort L — risk med — category: delight
   Why: The README already carries `demo/live.svg`, a recorded run. A short reel is produced after each round by replaying the round's try-it cards in the Board and Claude Code mod and rendering frames. The user gets something to show, and it breaks visibly if a capability regresses. wild

@@ -64,6 +64,72 @@ class BoardVerbs(ForemanTestCase):
         self.assertIn(b, out)
         self.assertNotIn(a, out)
 
+    def test_round_close_records_the_round_and_show_and_revert_read_it_without_moving_head(self):  # T-0826
+        a = self.done("Add cache")
+        self.write("a.py", "a\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", f"Add cache ({a})")
+        self.fm("round", "close")
+        shown = json.loads(self.fm("round", "show", "1", "--json").stdout)
+        self.assertTrue(shown["recorded"])
+        self.assertEqual(shown["tasks"], [a])
+        self.assertEqual(json.loads(self.fm("round", "list", "--json").stdout)[0]["tag"], "round-1")
+        rows = {r["name"]: r for r in shown["scorecard"]}  # the scorecard as it was at the close, one row per measure
+        self.assertGreaterEqual(len(rows), 5, rows)
+        self.assertTrue(all({"label", "value", "bar", "op"} <= set(r) for r in rows.values()), rows)
+        text = self.fm("round", "show", "1").stdout
+        for r in rows.values():
+            self.assertIn(r["label"], text)
+        b = self.done("Add export")
+        self.write("b.py", "b\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Export", "-m", f"Foreman-Task: {b}")
+        self.fm("round", "close")
+        head = self.git("rev-parse", "HEAD")
+        reverted = json.loads(self.fm("round", "revert", "2", "--json").stdout)
+        self.assertEqual(reverted["command"], "git diff --binary round-1 round-2 | git apply --reverse --3way")
+        self.assertEqual([x.split()[1] for x in reverted["commits"]], ["Export"])
+        self.assertFalse(reverted["reverted"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head, "revert previews; HEAD stays where it is")
+        self.assertIn("Export", self.fm("round", "show", "2").stdout)
+
+    def test_round_revert_apply_undoes_a_round_of_merged_lanes_and_leaves_later_work(self):  # T-0826
+        """A round holds merges, which the git revert it printed before refuses."""
+        def commit(name, text, msg):
+            self.write(name, text)
+            self.git("add", "-A")
+            self.git("commit", "-qm", msg)
+        commit("a.py", "a\n", "one")
+        self.fm("round", "close")
+        trunk = self.git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        self.git("checkout", "-qb", "lane")
+        commit("b.py", "b\n", "two")
+        self.git("checkout", "-q", trunk)
+        commit("a.py", "a2\n", "three")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge lane", "lane")
+        self.fm("round", "close")
+        commit("later.py", "later\n", "four")
+        head = self.git("rev-parse", "HEAD")
+        self.write("a.py", "mine\n")
+        self.assertIn("no uncommitted edits", self.fm("round", "revert", "2", "--apply", check=False).stderr)
+        self.git("checkout", "--", "a.py")
+        self.assertTrue(json.loads(self.fm("round", "revert", "2", "--apply", "--json").stdout)["reverted"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("diff", "--cached", "--name-status").split(), ["M", "a.py", "D", "b.py"])
+        self.assertEqual(self.git("show", ":a.py"), "a\n")
+        self.assertIn("first round", self.fm("round", "revert", "1", check=False).stderr)
+
+    def test_round_revert_apply_names_the_files_a_later_commit_changed_too(self):  # T-0826
+        for i, text in enumerate(("a\n", "b\n", "c\n")):
+            self.write("å.py", text)  # a name git quotes in a listing without -z
+            self.git("add", "-A")
+            self.git("commit", "-qm", f"c{i}")
+            if i < 2:
+                self.fm("round", "close")
+        r = self.fm("round", "revert", "2", "--apply", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("later commits changed the same lines, so å.py", r.stderr)
+
     def test_round_close_lists_the_newest_20_and_counts_the_rest(self):
         # T-1200: the first round of 1.2.34 printed 744 task lines into the release output
         ids = []
@@ -104,6 +170,7 @@ class BoardVerbs(ForemanTestCase):
         p = subprocess.run([sys.executable, FM, "release-check"], cwd=self.repo, env=e, capture_output=True, text=True,
                            timeout=300)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("temporary CLAUDE.md and MEMORY.md fixtures", p.stdout)
         self.assertIn("sampo doctor", p.stdout)
         self.assertIn("sampo demo", p.stdout)
         self.assertEqual(sorted(os.listdir(self.home)), before, "the user's Foreman home is never touched")

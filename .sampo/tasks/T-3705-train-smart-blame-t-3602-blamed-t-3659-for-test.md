@@ -9,7 +9,6 @@ depends_on: []
 source: discovered
 created: 2026-11-07T19:33:33Z
 updated: 2026-11-28T18:44:20Z
-done_in: T-6681
 ---
 # Train smart blame (T-3602) blamed T-3659 for test_live.Snapshot because the failure…
 ## Raw request
@@ -27,6 +26,4 @@ done_in: T-6681
 ## Verification evidence
 ## Log
 - 2026-11-07T19:33:33Z created
-- 2026-11-26T01:50:23Z batched into T-6681
-- 2026-11-28T18:44:20Z done in T-6681 (batch)
 ## Follow-ups captured

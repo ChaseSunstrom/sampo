@@ -1,7 +1,7 @@
 """T-3778: a classifier pipeline beside louhi's decider. It retrieves the k nearest closed briefs by BM25 and by embedding
 cosine, fuses the two ranks, reranks them, and hands the best to the classifier as worked examples. It calibrates the
 abstain threshold from held-out rows, and on a thin margin it cascades: three cheap samples vote, then a bigger model
-answers, every escalation logged. Each stage's profile is chosen by purpose (models.for_purpose) and one deadline passes
+answers, every escalation logged. Each stage's profile is chosen by purpose (models.route) and one deadline passes
 down every stage. With no embedder it is BM25 alone, today's path. It is a `louhi.loo_models` contestant: models advise,
 and only the existing gate (louhi._gate, via _verdicts and adopt_models) decides whether one is live."""
 import collections
@@ -162,25 +162,25 @@ def _rerank_call(prof, query, docs, timeout):
     models.refuse_here(prof)
     base, key = (prof.get("base_url") or "").rstrip("/"), models._key(prof)
     models._check_url(prof, base, key)
-    models.note_call(prof, "rerank")
-    docs = list(docs)
-    r = models._post(base + "/rerank", {"model": prof.get("rerank_model") or prof.get("model"), "query": query,
-                                        "documents": docs}, {"Authorization": f"Bearer {key}"} if key else {}, timeout, key)
-    scores = [None] * len(docs)
-    for d in models._of(models._of(r, dict).get("results"), list):
-        i, s = d.get("index") if isinstance(d, dict) else None, d.get("relevance_score") if isinstance(d, dict) else None
-        if type(i) is int and 0 <= i < len(docs) and type(s) in (int, float):
-            scores[i] = float(s)
-    if None in scores:
-        raise models.ModelError(f"profile {prof.get('name')!r}: /rerank did not score every document")
-    return scores
+    with models.timed_call(prof, "rerank"):
+        docs = list(docs)
+        r = models._post(base + "/rerank", {"model": prof.get("rerank_model") or prof.get("model"), "query": query,
+                                            "documents": docs}, {"Authorization": f"Bearer {key}"} if key else {}, timeout, key)
+        scores = [None] * len(docs)
+        for d in models._of(models._of(r, dict).get("results"), list):
+            i, s = d.get("index") if isinstance(d, dict) else None, d.get("relevance_score") if isinstance(d, dict) else None
+            if type(i) is int and 0 <= i < len(docs) and type(s) in (int, float):
+                scores[i] = float(s)
+        if None in scores:
+            raise models.ModelError(f"profile {prof.get('name')!r}: /rerank did not score every document")
+        return scores
 
 
 def rerank_chain(profs, call, timeout):
-    """`rerank(query, docs) -> [score]` through the profiles for the purpose "rerank" (models.for_purpose: those that
+    """`rerank(query, docs) -> [score]` through the profiles for the purpose "rerank" (models.route: those that
     name it first and alone, else today's choice), the next when one does not answer; none answering raises."""
     from sampo import models
-    cand = models.for_purpose(profs, "rerank")
+    cand = models.route("rerank", profs, scores={})
 
     def rerank(query, docs):
         err = None
@@ -211,10 +211,12 @@ def stages(profs):
     (a reranker is never asked to classify); "classify-big" names the bigger one, else the next profile after the cheap."""
     spec = lambda x, w: w in (x.get("purposes") or ())  # noqa: E731
     from sampo import models
-    cls = [x for x in profs if not x.get("purposes") or spec(x, "classify") or spec(x, "classify-big")]
-    cheap = models.for_purpose(cls, "classify")
+    # These stages are the exam itself: keep its input order, independent of previous exam scores.
+    cls = [x for x in profs if "structured" not in (x.get("avoid") or ())]
+    cheap = models.route("classify", cls, scores={})
     first = cheap[0] if cheap else None
-    big = [x for x in ([x for x in cls if spec(x, "classify-big")] or cheap[1:]) if x is not first]
+    bigger = models.route("classify-big", [x for x in cls if spec(x, "classify-big")], scores={})
+    big = [x for x in (bigger or cheap[1:]) if x is not first and "classify-big" not in (x.get("avoid") or ())]
     return first, (big[0] if big else None)
 
 

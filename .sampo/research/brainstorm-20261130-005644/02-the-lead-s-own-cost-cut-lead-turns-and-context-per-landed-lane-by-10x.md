@@ -23,7 +23,7 @@
   Done when: the ledger shows ≥30% of lead reads served as "unchanged" stubs of ≤10 tokens.
 
 - **Run routine lead turns on Haiku; escalate to the planner model only on cards outside the table** — PERFORMANCE — value 5 — effort M — risk med — category: cost
-  Why: the lead is 71% of spend (USD 3,988). The "Haiku first" constraint already applies to subagents but not to the lead (assumption: the lead runs a larger model today).
+  Why: the lead is 71% of spend (USD N). The "Haiku first" constraint already applies to subagents but not to the lead (assumption: the lead runs a larger model today).
   Done when: ≥80% of lead turns are priced at the Haiku rate and the one-shot rate stays ≥34.6%.
 
 - **Publish lead tokens per landed lane nightly and ratchet it** — FEATURE — value 4 — effort S — risk low — category: observability

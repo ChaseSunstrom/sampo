@@ -15,11 +15,15 @@ turns it off.
 Safety: every folder is the test's own temp folder with fake files (no cargo runs, no real Sampo state, no real project);
 the machine's CARGO_* variables and ~/.cargo are never read (patched to scratch ones); a prune is only ever pointed at a
 scratch cache."""
+# map-links: plugin/lib/sampo/lanes.py plugin/lib/sampo/tidy.py (T-9432: a change to their cargo or tidy code selects this)
+import contextlib
 import fcntl
+import io
 import json
 import os
 import subprocess
 import time
+import types
 import unittest.mock
 
 from test_disk_pressure import DiskCase, Usage, git, DAY
@@ -423,6 +427,13 @@ class ThePrune(RustCase):
         self.cap(1)
         self.assertEqual(self.removed(self.prune()), self.names(a))
 
+    def test_listing_a_folder_does_not_make_it_look_used(self):  # T-6454: a du or tidy's own sizing sets each folder's atime
+        a = self.cfolder("listed", 50)
+        for folder, _, _ in os.walk(a):
+            os.utime(folder, (time.time(), os.stat(folder).st_mtime))
+        self.cap(1)
+        self.assertEqual(self.removed(self.prune()), self.names(a))
+
     def test_a_new_file_deep_in_an_old_folder_keeps_the_whole_folder(self):
         a = self.cfolder("mixed", 40)
         self.fake(os.path.join(a, "debug", "sub", "new.bin"), 0.1)
@@ -675,7 +686,8 @@ class TheHoldersWithoutProc(RustCase):
     def test_no_lsof_or_a_failing_one_is_no_view(self):
         self.no_proc(boom=FileNotFoundError("lsof"))
         self.assertIsNone(lanes._held_paths())
-        self.assertEqual(lanes._busy_dirs(), [])
+        self.assertIsNone(lanes._busy_dirs(), "T-13908: no view is None, never an empty list read as nothing busy")
+        self.assertTrue(lanes._in_use("/a/lane", None), "and a lane with no view of the processes is kept")
 
     def test_an_lsof_error_is_no_view(self):
         self.no_proc("n/a\n", code=2)
@@ -848,6 +860,88 @@ class TheAutoPrune(RustCase):
         self.assertIn("pruned 2", line)
 
 
+class GateSweepSnapshot(unittest.TestCase):
+    """T-14406: the holder may trim and rebuild a gate between tidy passes."""
+
+    def setUp(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        self.base = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        self.gate = os.path.join(self.base, c.CARGO_GATE)
+        self.bin = os.path.join(self.gate, "debug", "incremental", "crate", "s-1", "x.o")
+        self.now = time.time()
+        self.p = SimpleNamespace(slug="fixture")
+        self.enterContext(unittest.mock.patch.object(lanes, "_lanes_root", return_value=self.base))
+        self.enterContext(unittest.mock.patch.object(lanes, "_noatime", return_value=True))
+        write(self.bin, "old")
+        old = self.now - lanes.CARGO_FRESH_S - 60
+        os.utime(self.bin, (old, old))
+
+    def sweep(self, **kw):
+        return lanes.sweep_gate_stale(self.p, now=self.now, held=[], **kw)
+
+    def test_an_entry_rebuilt_before_tidy_owns_the_gate_is_kept(self):
+        slot = c.cargo_gate_slot
+
+        def just_rebuilt(gate, touch):
+            write(self.bin, "rebuilt")
+            os.utime(self.bin, (self.now, self.now))
+            return slot(gate, touch=touch)
+
+        with unittest.mock.patch.object(c, "cargo_gate_slot", side_effect=just_rebuilt):
+            self.assertFalse(self.sweep()["removed"])
+        self.assertTrue(os.path.isfile(self.bin))
+
+    def test_a_busy_gate_is_never_scanned_for_removal(self):
+        with c.cargo_gate_slot(self.gate, touch=False), \
+                unittest.mock.patch.object(lanes, "_cache_tree", side_effect=AssertionError("busy gate was scanned")):
+            self.assertEqual(self.sweep()["why"], "a run holds it")
+        self.assertTrue(os.path.isfile(self.bin))
+
+    def test_a_replaced_parent_link_cannot_redirect_an_old_sweep_entry(self):
+        other = os.path.join(self.base, "other")
+        sibling = os.path.join(other, "incremental", "crate", "s-1", "x.o")
+        write(sibling, "keep")
+        dep = os.path.join(self.gate, "debug", "deps", "old.rlib")
+        other_dep = os.path.join(other, "deps", "old.rlib")
+        write(dep, "stale")
+        write(other_dep, "keep")
+        old = self.now - lanes.CARGO_FRESH_S - lanes.GATE_SWEEP_S - 120
+        os.utime(dep, (old, old))
+        blocker = lanes._folder_blocker
+
+        def changed(*args):
+            result = blocker(*args)
+            profile = os.path.join(self.gate, "debug")
+            os.rename(profile, profile + "-previous")
+            os.symlink(other, profile)
+            return result
+
+        with unittest.mock.patch.object(lanes, "_folder_blocker", side_effect=changed), \
+                unittest.mock.patch.object(lanes, "_noatime", return_value=False):
+            self.assertFalse(self.sweep()["removed"])
+        self.assertTrue(os.path.isfile(sibling))
+        self.assertTrue(os.path.isfile(other_dep))
+
+    def test_a_deadline_or_a_live_holder_still_leaves_the_gate_alone(self):
+        self.assertTrue(self.sweep(deadline=time.monotonic() - 1)["out_of_time"])
+        held = lanes.sweep_gate_stale(self.p, now=self.now, held=[self.bin])
+        self.assertEqual(held["why"], "a live process holds it")
+        self.assertTrue(os.path.isfile(self.bin))
+
+    def test_a_dry_scan_takes_no_lock_and_a_real_scan_removes_the_stale_crate_only(self):
+        keep = os.path.join(self.gate, "debug", "incremental", "new", "keep.o")
+        write(keep, "fresh")
+        with unittest.mock.patch.object(c, "cargo_gate_slot", side_effect=AssertionError("dry run took a lock")):
+            dry = self.sweep(dry=True)
+        self.assertEqual([path for path, _ in dry["removed"]], ["debug/incremental/crate"])
+        self.assertTrue(os.path.isfile(self.bin))
+        self.assertEqual(self.sweep()["removed"], dry["removed"])
+        self.assertFalse(os.path.exists(self.bin))
+        self.assertTrue(os.path.isfile(keep))
+
+
 class TheGateFolders(RustCase):
     """T-4764 follow-up: the gate's stable cargo folder and the private ones a busy run builds in leave no litter: the
     stable one goes when unused for 14 days or over the lane cap (never in the last hour, never with a run or a process
@@ -896,6 +990,20 @@ class TheGateFolders(RustCase):
         self.assertTrue(lanes.gate_cargo_folder(self.p, held=[])["removed"])
         self.assertFalse(os.path.exists(old))
 
+    def test_a_gate_too_big_to_size_in_time_goes_once_it_is_over_the_cap_and_unused_for_an_hour(self):  # T-6454
+        self.cap(1)
+        gate = self.stable(0.2)
+        with unittest.mock.patch.object(lanes, "_cache_tree", side_effect=lanes._SizingOut()):
+            self.assertFalse(lanes.gate_cargo_folder(self.p, held=[])["stale"], "a run used it a moment ago")
+            self.assertTrue(os.path.isdir(gate))
+            self.stable(5)
+            dry = lanes.gate_cargo_folder(self.p, held=[], dry=True)
+            self.assertTrue(dry["stale"] and dry["bytes"] is None, dry)
+            self.assertTrue(os.path.isdir(gate), "dry: nothing removed")
+            r = lanes.gate_cargo_folder(self.p, held=[])
+            self.assertTrue(r["removed"], r)
+            self.assertFalse(os.path.exists(gate))
+
     def test_a_process_in_it_or_a_run_holding_its_slot_keeps_it(self):
         gate = self.stable(15 * 24)
         r = lanes.gate_cargo_folder(self.p, held=[os.path.join(gate, "debug")])
@@ -918,15 +1026,15 @@ class TheGateFolders(RustCase):
         self.assertFalse(r["removed"])
         self.assertTrue(os.path.isfile(keep))
 
-    def test_a_gate_folder_too_slow_to_size_in_time_is_left_whatever_its_size(self):
+    def test_a_gate_folder_too_slow_to_size_in_time_is_emptied_so_it_is_not_walked_again(self):  # T-13873
         gate = c.cargo_gate_dir(self.slug)
         self.fake(os.path.join(gate, "debug", "deps", "x.rlib"), 1)
         with unittest.mock.patch.object(c, "GATE_SIZE_S", 60.0):
             c.trim_gate(gate, cap=1 << 40)
         self.assertTrue(os.path.isdir(gate), "control: sized in time and under the cap, it stays")
         with unittest.mock.patch.object(c, "GATE_SIZE_S", -1.0):  # the walk passes its deadline at once
-            c.trim_gate(gate, cap=1)  # a size it can't read is not an over-share size: a small folder stays
-        self.assertTrue(os.path.isdir(gate), "a walk too slow to size leaves the folder alone")
+            c.trim_gate(gate, cap=1 << 40)  # a walk that runs out is emptied, even under a cap it could not prove
+        self.assertFalse(os.path.exists(gate), "a walk too slow to size empties the folder")
 
     def test_a_gate_folder_over_the_share_is_emptied_when_sized(self):
         gate = c.cargo_gate_dir(self.slug)
@@ -936,6 +1044,15 @@ class TheGateFolders(RustCase):
             self.assertTrue(os.path.isdir(gate))
             c.trim_gate(gate, cap=1)  # sized, and over half the cap: emptied
         self.assertFalse(os.path.exists(gate))
+
+    def test_a_walk_stops_once_it_passes_the_share_so_a_big_folder_is_proven_over_it(self):  # T-8339
+        gate = c.cargo_gate_dir(self.slug)
+        self.fake(os.path.join(gate, "debug", "deps", "x.rlib"), 1)
+        self.assertIsNone(lanes.dir_bytes(gate, time.monotonic() - 1, over=0), "control: a walk past its deadline is None")
+        partial = lanes.dir_bytes(gate, time.monotonic() + 60, over=0)
+        self.assertGreater(partial, 0, "a walk over the share returns its partial total at once")
+        self.assertEqual(lanes.dir_bytes(gate, time.monotonic() + 60, over=1 << 40), lanes.dir_bytes(gate),
+                         "control: under the share the walk is the full size")
 
     def test_tidy_names_it_and_apply_removes_it_with_the_reason_in_the_line(self):
         from sampo import tidy
@@ -956,7 +1073,8 @@ class TheGateFolders(RustCase):
         live = self.private(os.getpid(), 2, suffix="123456")
         held = self.private(self.dead_pid(), 2, suffix="fedcba")
         skipped = []
-        gone = lanes.sweep_gate_leftovers(self.p, held=[os.path.join(held, "debug")], skipped=skipped)
+        with unittest.mock.patch.object(lanes.killsafe, "_start_ticks", return_value=1):  # its run began before it wrote the folder
+            gone = lanes.sweep_gate_leftovers(self.p, held=[os.path.join(held, "debug")], skipped=skipped)
         self.assertEqual([n for n, _ in gone], [os.path.basename(dead)])
         self.assertFalse(os.path.exists(dead))
         self.assertTrue(os.path.isdir(live), "its run is alive")
@@ -974,6 +1092,37 @@ class TheGateFolders(RustCase):
         self.assertTrue(os.path.isdir(a) and os.path.isdir(b))
         self.assertEqual(len(skipped), 1, skipped)
         self.assertIn("no view", skipped[0][1])
+
+    def test_a_process_that_began_after_the_folders_last_use_is_a_reused_pid(self):  # T-12148: it held the folder for a day
+        proc = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        reused, live = self.private(proc.pid, 2), self.private(proc.pid, 0, suffix="123456")
+        gone = lanes.sweep_gate_leftovers(self.p, held=[])
+        self.assertEqual([n for n, _ in gone], [os.path.basename(reused)])
+        self.assertTrue(os.path.isdir(live), "written after it began: its run may be alive")
+
+    def test_a_clock_set_forward_does_not_make_a_live_run_a_reused_pid(self):  # T-12148 review: the boot time moves with it
+        from sampo import recover
+        live = self.private(os.getpid(), 0)
+        real = recover.btime()
+        with unittest.mock.patch.object(recover, "btime", return_value=real + HOUR / 2):
+            self.assertEqual(lanes.sweep_gate_leftovers(self.p, held=[]), [])
+        self.assertTrue(os.path.isdir(live))
+
+    def test_a_live_runs_folder_stays_on_a_host_without_proc(self):  # T-12148 review: ps gives epoch seconds, not ticks since boot
+        real = open
+
+        def no_proc(path, *a, **k):
+            if str(path).startswith("/proc/"):
+                raise FileNotFoundError(path)
+            return real(path, *a, **k)
+        live = self.private(os.getpid(), 0)
+        with unittest.mock.patch("builtins.open", no_proc), \
+                unittest.mock.patch.object(lanes.c, "ps_start", return_value=int(time.time()) - 5), \
+                unittest.mock.patch("sampo.recover.btime", return_value=time.time() - 9 * HOUR):
+            self.assertEqual(lanes.sweep_gate_leftovers(self.p, held=[]), [])
+        self.assertTrue(os.path.isdir(live))
 
     def test_a_live_pid_that_left_it_for_a_day_is_a_reused_pid(self):
         stale = self.private(os.getpid(), 30)
@@ -1113,6 +1262,11 @@ class TheWalksStopOnTheirDeadline(RustCase):
         self.assertTrue(lanes._rmtree_until(folder, time.monotonic() + 60))
         self.assertFalse(os.path.exists(folder))
 
+    def test_a_build_look_past_its_deadline_says_running(self):  # T-14208: a partial look deletes nothing
+        folder = self.flat(3)
+        self.assertTrue(lanes._build_running(self.tmp, folder, True, time.monotonic() - 1))
+        self.assertFalse(lanes._build_running(self.tmp, folder, True, time.monotonic() + 60), "control: no lock, in time")
+
     def test_a_removal_takes_exactly_its_folder_and_leaves_a_links_target(self):
         outside = os.path.join(self.tmp, "precious-two")
         keep = self.fake(os.path.join(outside, "keep.bin"), 99)
@@ -1132,6 +1286,73 @@ class TheWalksStopOnTheirDeadline(RustCase):
             self.addCleanup(patch.stop)
         self.assertIsNone(lanes._held_paths(), "a full view of every process is never empty: lsof failed")
         self.assertEqual(lanes._busy_dirs(), [])
+
+
+class TheTrimTakesItsTimeOffTheCommand(RustCase):  # T-13933: the gate trim's time comes off the command's timeout
+    def run_in_gate(self, trim_secs, timeout):
+        gate = c.cargo_gate_dir(self.slug)
+        os.makedirs(gate, exist_ok=True)
+        ran = []
+
+        def slow_trim(g, cap=None):
+            time.sleep(trim_secs)
+
+        def bash(root, cmd, env, stdin, niced, tmo, *a, **kw):
+            ran.append(tmo)
+            return 0, "ok"
+
+        @contextlib.contextmanager
+        def no_slot(root, cmd, env, tmo):
+            yield env, tmo
+
+        @contextlib.contextmanager
+        def gate_slot(path, touch=True):
+            yield path
+
+        with unittest.mock.patch.object(c, "trim_gate", side_effect=slow_trim), \
+                unittest.mock.patch.object(c, "_run_bash", side_effect=bash), \
+                unittest.mock.patch.object(c, "_command_slot", no_slot), \
+                unittest.mock.patch.object(c, "cargo_owned", return_value=True), \
+                unittest.mock.patch.object(c, "cargo_gate_slot", gate_slot):
+            rc = c.run_command(self.repo, "true", timeout=timeout, env={c.CARGO_VAR: gate})
+        return rc, ran
+
+    def test_the_command_gets_the_time_the_trim_left(self):
+        rc, ran = self.run_in_gate(0.0, 5)
+        self.assertEqual(rc[0], 0)
+        self.assertEqual(len(ran), 1)
+        self.assertTrue(4.0 < ran[0] <= 5, ran)  # control: a fast trim leaves the whole timeout
+        rc, ran = self.run_in_gate(0.6, 1)
+        self.assertEqual(len(ran), 1)
+        self.assertLess(ran[0], 0.6, ran)  # the trim's 0.6 s came off the 1 s timeout
+
+    def test_a_trim_that_uses_the_whole_timeout_returns_124_without_the_command(self):
+        rc, ran = self.run_in_gate(0.5, 0.2)
+        self.assertEqual(rc[0], 124)
+        self.assertEqual(ran, [])
+
+    def test_a_failing_trim_is_logged_and_leaves_the_gate(self):
+        gate = c.cargo_gate_dir(self.slug)
+        os.makedirs(gate, exist_ok=True)
+        err = io.StringIO()
+        with unittest.mock.patch.object(lanes, "dir_bytes", side_effect=RuntimeError("boom")), \
+                contextlib.redirect_stderr(err):
+            self.fake(os.path.join(gate, "debug", "deps", "x.rlib"), 1)
+            c.trim_gate(gate, cap=1)
+        self.assertIn("could not trim the cargo gate", err.getvalue())
+        self.assertIn("RuntimeError: boom", err.getvalue())
+        self.assertTrue(os.path.isdir(gate))
+
+    def test_a_gate_rmtree_leaves_is_said_once_by_name(self):  # T-13874: rmtree ignores errors, so the leftover is logged here
+        gate = c.cargo_gate_dir(self.slug)
+        os.makedirs(gate, exist_ok=True)
+        err = io.StringIO()
+        with unittest.mock.patch.object(c.shutil, "rmtree"), contextlib.redirect_stderr(err):
+            self.fake(os.path.join(gate, "debug", "deps", "x.rlib"), 1)
+            c.trim_gate(gate, cap=1)  # over its share, and rmtree removes nothing
+        lines = [x for x in err.getvalue().splitlines() if gate in x]
+        self.assertEqual(len(lines), 1, err.getvalue())
+        self.assertIn("still there after rmtree", lines[0])
 
 
 class TheLaneOwnFolders(RustCase):
@@ -1189,12 +1410,27 @@ class TheLaneOwnFolders(RustCase):
         self.assertFalse(lanes.drop_lane_target(lane, self.repo))
         self.assertTrue(os.path.isfile(big))
 
+    def test_sweep_and_cleanup_require_the_same_complete_tag_line(self):
+        lane = self.lane("T-5022", old=False)
+        tag = os.path.join(lane, "target", "CACHEDIR.TAG")
+        signature = TAG.splitlines()[0]
+        for ending, valid in [("", True), ("\r\n# cargo", True), ("extra\n", False)]:
+            write(tag, signature + ending)
+            self.assertEqual(c._cargo_target(lane), valid)
+            self.assertEqual(lanes._cargo_output(lane), valid)
+        write(tag + ".real", TAG)
+        os.rename(tag, tag + ".bad")
+        os.symlink(tag + ".real", tag)
+        self.assertFalse(c._cargo_target(lane))
+        self.assertFalse(lanes._cargo_output(lane))
+
     def test_a_link_called_target_is_not_followed(self):
         lane = self.lane("T-5022", old=False)
         outside = os.path.join(self.tmp, "precious")
         keep = self.fake(os.path.join(outside, "keep.bin"), 1)
         write(os.path.join(outside, "CACHEDIR.TAG"), TAG)
         os.symlink(outside, os.path.join(lane, "target"))
+        self.assertFalse(c._cargo_target(lane))
         self.assertFalse(lanes.drop_lane_target(lane, self.repo))
         self.assertTrue(os.path.isfile(keep))
 
@@ -1388,7 +1624,7 @@ class DoctorAndTidyNameThem(RustCase):
         for text in (f"T-5030 target {lanes.human(self.disk(os.path.join(a, 'target')))}",
                      f"agent-b target {lanes.human(self.disk(os.path.join(b, 'target')))}",
                      f"lane T-5030 cargo folder {lanes.human(self.disk(mine))}",
-                     f"cargo lane folders {lanes.human(self.disk(mine))} of 2.0 MB cap per project"):
+                     f"cargo lane folders {lanes.human(self.sizes()[1])} of 2.0 MB cap per project"):
             self.assertIn(text, r.detail)
         self.assertGreaterEqual(self.disk(os.path.join(b, "target")), BLOCK * 60, "at least the bytes the test wrote")
         self.assertIn("lane build output (2 target folders, 1 cargo folder)", r.detail)
@@ -1473,6 +1709,30 @@ class DoctorAndTidyNameThem(RustCase):
         # the two oldest. The in-process tests below pin both with the view mocked.
         want = self.names(paths[2], paths[3]) if self.sees_holders() else self.names(*paths)
         self.assertEqual(left, sorted(want), f"view of open files here: {self.sees_holders()}; tidy said: {report}")
+
+    def test_tidy_caches_only_prunes_build_folders_and_touches_no_task_or_record(self):
+        # T-14698: 47 GB of idle build folders could only go with `tidy --apply`, which also archived 1,091 tasks
+        from sampo import tidy
+        paths = [self.kept(f"e{i}", age) for i, age in enumerate((40, 30, 20, 10))]
+        self.cap(self.cap_leaving(paths[0], paths[1]))
+        args = types.SimpleNamespace(caches_only=True, apply=False, json=True, all=False, project=None)
+        other = AssertionError("only the build caches")
+        with unittest.mock.patch.object(lanes, "_held_paths", return_value=[]), \
+                unittest.mock.patch("sampo.cli.resolve", return_value=self.p), \
+                unittest.mock.patch.object(tidy, "check_project", side_effect=other), \
+                unittest.mock.patch.object(tidy, "check_global", side_effect=other), \
+                unittest.mock.patch.object(lanes, "stale", side_effect=other):
+            for apply, left in ((False, paths), (True, paths[2:])):
+                args.apply, out = apply, io.StringIO()
+                with self.subTest(apply=apply), contextlib.redirect_stdout(out):
+                    tidy.cmd_tidy(args)
+                self.assertEqual([f["kind"] for f in json.loads(out.getvalue())["findings"]], ["cargo_cache"])
+                self.assertEqual(sorted(os.listdir(self.base)), sorted(self.names(*left)))
+
+    def test_tidy_caches_only_refuses_another_scope(self):
+        r = self.fm("tidy", "--caches-only", "--lanes-only", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--caches-only", r.stderr)
 
     def test_tidy_apply_prunes_oldest_first_with_the_open_files_given(self):
         """The same prune on every host: the holders are given (nothing is held), so /proc is not needed."""
@@ -1632,8 +1892,8 @@ class LaneOwnTarget(RustCase):
         cargo = c.cargo_lane_dir(self.p.slug, lane)
         real = lanes.dir_bytes
 
-        def spent(path, deadline=None, detail=False):
-            return None if path == cargo else real(path, deadline, detail)
+        def spent(path, deadline=None, detail=False, **kwargs):
+            return None if path == cargo else real(path, deadline, detail, **kwargs)
 
         with unittest.mock.patch.object(lanes, "dir_bytes", side_effect=spent):
             freed, kept = d.disk_reclaimables([(self.p, None)])
@@ -1845,3 +2105,209 @@ class TheOrphans(RustCase):
         write(self.parent_config, "[term]\nverbose = true\n")
         lanes.cargo_cache_findings(self.p, True, [], tidy.finding)
         self.assertTrue(os.path.exists(self.parent_config))
+
+
+class HoldCase(RustCase):
+    """T-5081, T-5305: a Rust project's new builder lane waits while the state disk is low and the lane folders hold more
+    than their cap that no prune could free (every folder used in the last hour), or the disk is almost full. Folders
+    here are fakes; only the free-space reading is pinned (FOREMAN_DISK_FREE), the sizing and the prune are real."""
+
+    WARN, FAIL, OK = "30e9/900e9", "3e9/900e9", "500e9/900e9"
+
+    def setUp(self):
+        super().setUp()
+        self.no_holders = unittest.mock.patch.object(lanes, "_held_paths", return_value=[])
+        self.no_holders.start()
+        self.addCleanup(self.no_holders.stop)
+        os.environ.pop("FOREMAN_DISK_HOLD", None)
+        self.addCleanup(os.environ.pop, "FOREMAN_DISK_HOLD", None)
+
+    def pin(self, reading):
+        patch = unittest.mock.patch.dict(os.environ, {"FOREMAN_DISK_FREE": reading})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fresh(self, n, blocks=4, hours_old=0.1):
+        return [self.kept(f"lane-{i}", hours_old, blocks) for i in range(n)]
+
+    def hold(self):
+        return lanes.cargo_hold(self.p)
+
+
+class CargoHold(HoldCase):
+    def test_warn_over_the_cap_with_every_folder_in_use_holds_and_names_the_way_out(self):
+        folders = self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.WARN)
+        why, _ = self.hold()
+        self.assertTrue(why)
+        for name in ("30.0 GB", "sampo tidy --apply"):
+            self.assertIn(name, why)
+        self.assertIn(lanes.human(c.cargo_cap_bytes()), why, "the refusal names the cap")
+        for f in folders:
+            self.assertIn(os.path.basename(f), why, "and each live lane folder")
+            self.assertTrue(os.path.isdir(f), "a hold removes nothing")
+
+    def test_fail_level_holds_whatever_the_cap(self):
+        self.fresh(1)
+        self.cap(10**12)
+        self.pin(self.FAIL)
+        self.assertTrue(self.hold()[0])
+
+    def test_fail_level_holds_with_no_folders_at_all(self):
+        self.cap(10**12)
+        self.pin(self.FAIL)
+        self.assertIn("sampo tidy --apply", self.hold()[0])
+
+    def test_ok_level_passes_even_over_the_cap(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.OK)
+        self.assertEqual(self.hold()[0], "")
+
+    def test_warn_under_the_cap_passes(self):
+        self.fresh(1)
+        self.cap(10**12)
+        self.pin(self.WARN)
+        self.assertEqual(self.hold()[0], "")
+
+    def test_a_project_without_a_cargo_toml_passes(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.FAIL)
+        os.remove(os.path.join(self.repo, "Cargo.toml"))
+        self.assertEqual(self.hold(), ("", ""))
+
+    def test_a_cargo_toml_one_level_down_marks_a_rust_project(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.FAIL)
+        os.remove(os.path.join(self.repo, "Cargo.toml"))
+        write(os.path.join(self.repo, "crates", "Cargo.toml"), '[package]\nname = "x"\n')
+        self.assertTrue(self.hold()[0])
+
+    def test_a_prune_that_would_free_enough_passes_with_a_note_naming_tidy(self):
+        old = self.kept("old", 5, blocks=4)
+        self.fresh(1)
+        self.cap(self.cap_leaving(old))
+        self.pin(self.WARN)
+        why, note = self.hold()
+        self.assertEqual(why, "")
+        self.assertIn("sampo tidy --apply", note)
+        self.assertTrue(os.path.isdir(old), "the hold only looks: a dry prune")
+
+    def test_the_override_lets_one_launch_through(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.FAIL)
+        with unittest.mock.patch.dict(os.environ, {"FOREMAN_DISK_HOLD": "off"}):
+            self.assertEqual(self.hold()[0], "")
+        self.assertTrue(self.hold()[0], "and only while it is set")
+
+
+class CargoHoldEdges(HoldCase):
+    def test_an_unreadable_mtime_counts_as_in_use(self):
+        folders = self.fresh(2, hours_old=50)  # old enough to prune by their files
+        self.cap(BLOCK)
+        self.pin(self.WARN)
+        real = lanes._lane_infos
+        with unittest.mock.patch.object(lanes, "_lane_infos",
+                                        lambda root, dl: ({k: (v[0], 0.0) for k, v in real(root, dl)[0].items()},
+                                                          real(root, dl)[1])):
+            why, _ = self.hold()
+        self.assertTrue(why, "a folder whose use can't be read is never counted as free")
+        self.assertTrue(all(os.path.isdir(f) for f in folders))
+
+    def test_a_sizing_error_lets_the_launch_go_and_logs_it(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.WARN)
+        with unittest.mock.patch.object(lanes, "prune_cargo_cache", side_effect=OSError("boom")):
+            why, note = self.hold()
+        self.assertEqual(why, "")
+        self.assertIn("boom", note)
+        with open(os.path.join(self.p.dir, "ledger.jsonl")) as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+        self.assertTrue([r for r in rows if r.get("event") == "cargo_hold_failed"], "the error is logged, not swallowed")
+
+    def test_a_prune_past_its_deadline_lets_the_launch_go(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.pin(self.WARN)
+        seen = {}
+
+        def late(p, **kw):
+            seen.update(kw)
+            return {"before": 9, "after": 9, "cap": 1, "removed": [], "skipped": [], "why": "ran out of time", "out_of_time": True}
+        with unittest.mock.patch.object(lanes, "prune_cargo_cache", late):
+            why, note = self.hold()
+        self.assertEqual(why, "")
+        self.assertTrue(seen["dry"])
+        self.assertLessEqual(seen["deadline"] - time.monotonic(), 5.0, "the look is bounded: 5 s")
+        self.assertIn("ran out of time", note)
+
+    def test_a_disk_that_cannot_be_read_lets_the_launch_go(self):
+        self.fresh(3)
+        self.cap(BLOCK)
+        with unittest.mock.patch.object(lanes, "disk_usage", side_effect=OSError("no disk")):
+            self.assertEqual(self.hold()[0], "")
+
+
+class CargoHoldKithCase(HoldCase):
+    def test_ten_rust_lanes_in_use_on_a_low_disk_hold_the_eleventh(self):
+        """The 2026-11-15 shape: ten builders' lanes, every cargo folder touched in the last hour, free space under 40 GB."""
+        folders = self.fresh(10, blocks=8)
+        self.cap(5 * BLOCK * 8)
+        self.pin(self.WARN)
+        why, _ = self.hold()
+        self.assertTrue(why)
+        for f in folders:
+            self.assertIn(os.path.basename(f), why)
+        self.assertTrue(all(os.path.isdir(f) for f in folders))
+
+
+class CargoHoldSmoke(HoldCase):
+    """The three launch paths, as a person's commands and the harness's hook run them: the real sizing and prune over a real
+    temp cargo-lanes tree, only the free-space reading pinned."""
+
+    def setUp(self):
+        super().setUp()
+        self.fresh(3)
+        self.cap(BLOCK)
+        self.env = {"FOREMAN_DISK_FREE": self.WARN, CAP: str(BLOCK)}
+        self.tid = json.loads(self.fm("task", "new", "Rusty", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                                      "--step", "s", "--scope", "made.txt", "--json").stdout)["id"]
+
+    def test_lane_brief_refuses(self):
+        r = self.fm("lane", "brief", self.tid, check=False, env=self.env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sampo tidy --apply", r.stdout + r.stderr)
+        self.assertFalse(c.find_brief(self.p, self.tid).meta.get("lane"))
+
+    def test_lane_new_refuses_and_makes_no_lane(self):
+        r = self.fm("lane", "new", self.tid, check=False, env=self.env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sampo tidy --apply", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.lane_root, self.tid)))
+
+    def test_an_fm_builder_agent_launch_is_denied(self):
+        r = self.hook("PreToolUse", {"tool_name": "Agent", "tool_input": {
+            "subagent_type": "sampo:builder", "model": "haiku", "isolation": "worktree",
+            "prompt": f"Your brief is x. Task {self.tid}", "description": "build"}}, env=self.env)
+        out = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
+        self.assertEqual(out.get("permissionDecision"), "deny", r.stdout + r.stderr)
+        self.assertIn("sampo tidy --apply", out.get("permissionDecisionReason", ""))
+
+    def test_another_agent_type_is_not_held(self):
+        r = self.hook("PreToolUse", {"tool_name": "Agent", "tool_input": {
+            "subagent_type": "sampo:scout", "model": "haiku", "prompt": "find x", "description": "look"}}, env=self.env)
+        out = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
+        self.assertNotEqual(out.get("permissionDecision"), "deny", r.stdout)
+
+    def test_the_override_lets_each_path_through(self):
+        env = dict(self.env, FOREMAN_DISK_HOLD="off")
+        r = self.hook("PreToolUse", {"tool_name": "Agent", "tool_input": {
+            "subagent_type": "sampo:builder", "model": "haiku", "isolation": "worktree",
+            "prompt": "build", "description": "build"}}, env=env)
+        out = (json.loads(r.stdout or "{}").get("hookSpecificOutput") or {})
+        self.assertNotEqual(out.get("permissionDecision"), "deny", r.stdout)

@@ -4,9 +4,11 @@ rows here are written as the meter writes them (steers.jsonl); no test calls a m
 import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -15,11 +17,58 @@ from sampo import concerns as cn
 from sampo import core as c
 from sampo import lanes as slanes
 from sampo import selfcheck
+from sampo import steermeter as sm
+
+import test_steermeter
 
 
 def stamp(hours=0.0, seconds=0.0):
     t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours, seconds=seconds)
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class ProofMetadata(unittest.TestCase):
+    def test_unreadable_or_nonobject_metadata_confers_no_private_target_or_command(self):
+        import ipaddress
+        p = c.Project("fixture", ".", ".")
+        cases = ({"side_effect": c.CorruptState("broken")}, {"side_effect": OSError("unreadable")},
+                 {"return_value": None}, {"return_value": []})
+        for bad in cases:
+            with self.subTest(bad=bad), mock.patch.object(c, "read_meta", **bad), \
+                    mock.patch.object(cn, "_resolve", return_value=[ipaddress.ip_address("10.0.0.1")]), \
+                    mock.patch.object(cn, "_url_answers") as answer, mock.patch.object(cn, "_run_capped") as run, \
+                    mock.patch.object(cn, "add_hint") as suggest:
+                self.assertIsNone(cn._own_target(p))
+                ok, why = cn._check_full(p, "url:http://10.0.0.1/")[:2]
+                self.assertFalse(ok)
+                self.assertIn("not a public address", why)
+                self.assertFalse(cn._surface_run(p, "make fixture"))
+                for cmd in ("make fixture", "sampo smoke"):
+                    out, why = cn._run_argv(p, cmd)
+                    self.assertIsNone(out)
+                    self.assertIn("meta.json", why)
+                answer.assert_not_called()
+                run.assert_not_called()
+                suggest.assert_not_called()
+
+    def test_only_the_declared_private_host_and_port_keep_the_exception(self):
+        import ipaddress
+        p = c.Project("fixture", ".", ".")
+        meta = {"smoke": {"web": "http://10.0.0.1:8000/"}, "surface_commands": ["make fixture"]}
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(cn, "_resolve", return_value=[ipaddress.ip_address("10.0.0.1")]) as lookup:
+            self.assertEqual(cn._url_check(p, "http://10.0.0.1:8000/fixture"), (None, None))
+            lookup.assert_not_called()
+            self.assertIn("not a public address", cn._url_check(p, "http://10.0.0.1:8001/fixture")[0])
+            self.assertTrue(cn._surface_run(p, "make fixture"))
+
+    def test_every_surface_child_gets_an_environment_without_proxies(self):
+        p = c.Project("fixture", ".", ".")
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "fixture", "https_proxy": "fixture"}), \
+                mock.patch.object(c, "read_meta", return_value={}), \
+                mock.patch.object(cn, "_run_capped", return_value=("fixture", None)) as run:
+            cn._run_argv(p, "sampo shot localhost:8000/x")
+            self.assertFalse(any(k.lower().endswith("proxy") for k in run.call_args.kwargs["env"]))
 
 
 class Ledger(ForemanTestCase):
@@ -144,6 +193,34 @@ class Fold(Ledger):
         c.save_brief(self.p, b)
         return b
 
+    def test_fold_checks_only_complete_links_without_replacing_the_full_lane_cache(self):
+        cid, tid = self.task_for("v1", "ship the fix")
+        unrelated = json.loads(self.task("other work"))["id"]
+        self.done(unrelated, self.lane(unrelated))
+        self.done(tid, self.lane(tid))
+        cache = os.path.join(self.p.dir, "finished.json")
+        c.finished_lanes(self.p, c.load_briefs(self.p), fresh=True)
+        with open(cache, "rb") as before:
+            full = before.read()
+        with mock.patch.object(cn, "_unlanded", wraps=cn._unlanded) as scan:
+            self.assertFalse(cn.fold(self.p)[0]["landed"])
+            self.assertEqual([b.id for b in scan.call_args.args[1]], [tid])
+        with open(cache, "rb") as after:
+            self.assertEqual(after.read(), full)
+        self.task(f"additional open link ({cid})")
+        with mock.patch.object(cn, "_unlanded", return_value=set()) as scan:
+            self.assertFalse(cn.fold(self.p)[0]["landed"])
+            scan.assert_not_called()
+
+    def test_fold_landed_is_read_again_on_a_cached_fold(self):  # T-13962: a merge moves no ledger or brief file
+        cid, tid = self.task_for("v6", "the cached fold sees the landing")
+        self.done(tid, self.lane(tid))
+        with mock.patch.object(c, "_folder_stamp", return_value=("settled", True)):  # the racy guard: a fresh folder is never kept
+            self.assertFalse(cn._full_fold(self.p, None)[0]["landed"], "its lane holds a commit main lacks")
+            self.assertIsNotNone(cn._fold_key(self.p), "a settled fold is kept, so the next read is served from the cache")
+            self.land(tid)
+            self.assertTrue(cn._full_fold(self.p, None)[0]["landed"], "landed is current on the cached read")
+
     def test_fold_a_done_lane_with_commits_main_lacks_is_not_landed(self):  # T-6745
         cid, tid = self.task_for("v1", "the change reaches trunk")
         self.done(tid, self.lane(tid))
@@ -160,7 +237,42 @@ class Fold(Ledger):
         self.land(tid)
         self.assertTrue(cn.fold(self.p)[0]["landed"], "its branch is on trunk")
         subprocess.run(["git", "branch", "-d", f"foreman/{tid}"], cwd=self.repo, check=True, capture_output=True)
-        self.assertTrue(cn.fold(self.p)[0]["landed"], "no dir and no branch: nothing is left to land")
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "no dir and no branch, but no proof of a merge (T-7779)")
+        b = c.find_brief(self.p, tid)
+        b.meta["lane_stop"] = "merged 2026-12-20T10:00:00Z"
+        c.save_brief(self.p, b)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "no dir and no branch, merged: nothing is left to land")
+
+    def test_fold_a_gone_lane_with_no_merge_proof_is_not_landed(self):  # T-7779
+        """T-7779: a done lane whose dir and branch are both gone is landed only with a recorded merge (lane_stop merged,
+        postmerge_sha or a lane_merge event). A branch force-deleted unmerged is not landed; a lane path that is another
+        repo's directory is not read as this task's lane."""
+        cid, tid = self.task_for("v4", "the force-deleted branch reaches trunk")
+        lane = self.lane(tid)
+        self.done(tid, lane)
+        subprocess.run(["git", "worktree", "remove", "--force", lane], cwd=self.repo, check=True)
+        subprocess.run(["git", "branch", "-D", f"foreman/{tid}"], cwd=self.repo, check=True, capture_output=True)
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "force-deleted unmerged: no proof of a merge")
+        b = c.find_brief(self.p, tid)
+        b.meta["postmerge_sha"] = "0" * 40
+        c.save_brief(self.p, b)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "a recorded post-merge sha is proof")
+
+    def test_fold_a_lane_path_in_another_repo_is_not_read_as_this_lane(self):  # T-7779
+        cid, tid = self.task_for("v5", "the merged task reaches trunk")
+        lane = self.lane(tid)
+        self.land(tid)  # the branch reached trunk: main lacks nothing of this task
+        subprocess.run(["git", "worktree", "remove", "--force", lane], cwd=self.repo, check=True)
+        subprocess.run(["git", "branch", "-D", f"foreman/{tid}"], cwd=self.repo, check=True, capture_output=True)
+        other = os.path.join(self.tmp, "other-repo")
+        subprocess.run(["git", "init", "-q", other], check=True)
+        with open(os.path.join(other, "dirty.txt"), "w") as f:
+            f.write("not this task's work\n")  # untracked: a dirty tree in a repo that is not this one
+        self.done(tid, other)
+        b = c.find_brief(self.p, tid)
+        b.meta["lane_stop"] = "merged 2026-12-20T10:00:00Z"
+        c.save_brief(self.p, b)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "the other repo's dirty tree is not this task's lane")
 
     def test_fold_a_taken_back_done_task_is_read_from_its_lane_branch(self):  # T-6745: take_back pops `lane`, keeps the branch
         cid, tid = self.task_for("v2b", "the taken-back branch reaches trunk")
@@ -224,11 +336,18 @@ class Fold(Ledger):
         import functools
         from types import SimpleNamespace
 
-        def run(n):
+        def run(n, freshness="fresh"):
             tips, calls, bs = {}, [], []
             for i in range(n):
                 lane = os.path.join(self.tmp, f"u{n}-{i}")
                 os.makedirs(lane, exist_ok=True)
+                # Exercise the repository identity check with the same layout as a linked Git worktree.
+                gitdir = os.path.join(self.repo, ".git", "worktrees", os.path.basename(lane))
+                os.makedirs(gitdir, exist_ok=True)
+                with open(os.path.join(lane, ".git"), "w") as f:
+                    f.write(f"gitdir: {gitdir}\n")
+                with open(os.path.join(gitdir, "commondir"), "w") as f:
+                    f.write("../..\n")
                 tips[os.path.realpath(lane)] = f"{i + 1:040x}"
                 bs.append(SimpleNamespace(id=f"T-{i}", status="done", meta={"lane": lane, "base": "b" * 40}))
 
@@ -237,17 +356,26 @@ class Fold(Ledger):
                 out = ""
                 if args[:2] == ("rev-parse", "HEAD"):
                     out = tips.get(os.path.realpath(cwd), "c" * 40) + "\n"
-                elif args[:2] == ("worktree", "list"):
-                    out = "".join(f"worktree {pth}\nHEAD {sha}\n\n" for pth, sha in tips.items())
+                elif args == ("status", "--porcelain") and cwd == bs[0].meta["lane"]:
+                    out = "?? untracked.txt\n"
+                elif args == ("worktree", "list", "--porcelain", "-z"):
+                    out = "".join(f"worktree {pth}\0HEAD {sha}\0\0" for pth, sha in tips.items())
                 elif args[0] == "for-each-ref":
                     out = ""
                 elif args[0] == "log" and "--not" in args:  # the walk past trunk: the tips with commits of their own
                     out = "".join(f"{a}\n" for a in args if a in tips.values() and int(a, 16) % 5 == 0)
                 return subprocess.CompletedProcess(["git", *args], 0, out, "") if proc else out
 
-            kept = {b.id: {"sha": tips[os.path.realpath(b.meta["lane"])], "clean": True, "index": "x"} for b in bs}
+            now = time.time()
+            kept = {b.id: {"sha": tips[os.path.realpath(b.meta["lane"])], "clean": True, "index": "x",
+                           "checked_at": now} for b in bs}
+            if freshness == "missing":
+                del kept["T-0"]["checked_at"]
+            elif freshness == "expired":
+                kept["T-0"]["checked_at"] -= 120
             with mock.patch("sampo.lanes.awaiting_merge", return_value=[]), mock.patch.object(c, "_git", fake), \
                     mock.patch.object(slanes, "_git", functools.partial(fake, timeout=120, proc=True)), \
+                    mock.patch.object(c, "lane_status_ttl", return_value=60), \
                     mock.patch.object(c, "kept_lane_facts", return_value=kept), mock.patch.object(c, "_index_stat", return_value="x"):
                 got = cn._unlanded(self.p, bs)
             return got, len(calls)
@@ -256,6 +384,11 @@ class Fold(Ledger):
         self.assertEqual(n_few, n_many, "git calls grew with the lanes")
         self.assertEqual(len(many), 40, "the lanes with commits trunk lacks are still the unlanded ones")
         self.assertEqual(len(few), 4)
+        for freshness in ("missing", "expired"):
+            with self.subTest(freshness=freshness):
+                dirty, calls = run(20, freshness)
+                self.assertEqual(calls, n_few + 1)
+                self.assertEqual(dirty, few | {"T-0"})
 
     def test_fold_a_done_lane_gone_with_no_branch_list_is_not_landed(self):  # T-6745: branches unknown, nothing is landed
         self.book("u6", "ship the gone fix", stamp(hours=3), "the gone fix reaches trunk")
@@ -271,6 +404,66 @@ class Fold(Ledger):
 
         with mock.patch("sampo.lanes._git", side_effect=no_branch_list):
             self.assertFalse(cn.fold(self.p)[0]["landed"], "the branches did not answer: not landed")
+
+    def test_fold_lane_tip_cache_an_unmoved_lane_is_not_asked_its_rev_list_again(self):  # T-7812
+        cid, tid = self.task_for("v5", "the cached lane reaches trunk")
+        lane = self.lane(tid)
+        self.land(tid)
+        self.done(tid, lane)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "landed: its commits are on trunk")
+        self.assertTrue(os.path.exists(os.path.join(self.p.dir, "unlanded.json")), "the answer is kept on disk")
+        real = slanes._git
+        asked, walked = [], []  # T-10747: a lane's walk is batched (log --not), so a moved tip shows as a walk, not a rev-list
+
+        def count_asks(path, *args, **kw):
+            if "rev-list" in args:
+                asked.append(path)
+            if "--not" in args:
+                walked.append(path)
+            return real(path, *args, **kw)
+
+        with mock.patch("sampo.lanes._git", side_effect=count_asks):
+            self.assertTrue(cn.fold(self.p)[0]["landed"], "an unmoved lane is still landed")
+            self.assertEqual(asked, [], "an unmoved tip reads its rev-list from the cache, not git")
+            walked.clear()
+            with open(os.path.join(lane, "more.txt"), "w") as f:
+                f.write("one more commit\n")
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
+                            "add", "-A"], cwd=lane, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
+                            "commit", "-q", "-m", "more"], cwd=lane, check=True)
+            self.assertFalse(cn.fold(self.p)[0]["landed"], "a new commit the main checkout lacks is not landed")
+        self.assertTrue(walked, "a moved tip is asked its walk again")
+
+    def test_fold_lane_tip_cache_a_rewound_main_is_asked_again(self):  # T-7812: the kept answer is keyed on main's head too
+        cid, tid = self.task_for("v6", "the rewound trunk drops the lane")
+        lane = self.lane(tid)
+        before = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True,
+                                check=True).stdout.strip()
+        self.land(tid)
+        self.done(tid, lane)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "landed: its commit is on trunk")
+        subprocess.run(["git", "reset", "-q", "--hard", before], cwd=self.repo, check=True)
+        self.assertFalse(cn.fold(self.p)[0]["landed"], "main rewound past the lane's commit: not landed any more")
+
+    def test_fold_lane_tip_cache_a_branch_only_lane_reads_its_kept_rev_list(self):  # T-7812: the lane dir is gone, the branch stays
+        cid, tid = self.task_for("v7", "the lane dir is gone, the branch remains")
+        lane = self.lane(tid)
+        self.land(tid)
+        self.done(tid, lane)
+        self.assertTrue(cn.fold(self.p)[0]["landed"], "landed: its commits are on trunk")
+        shutil.rmtree(lane)  # branch-only: _unlanded reads the tip from the branch, not the batched lane walk
+        real = slanes._git
+        asked = []
+
+        def count_asks(path, *args, **kw):
+            if "rev-list" in args:
+                asked.append(path)
+            return real(path, *args, **kw)
+
+        with mock.patch("sampo.lanes._git", side_effect=count_asks):
+            self.assertTrue(cn.fold(self.p)[0]["landed"], "a branch-only lane whose tip is kept is still landed")
+        self.assertEqual(asked, [], "an unmoved branch tip reads its kept rev-list from the cache, not git")
 
     def test_fold_a_task_that_names_the_concern_id_links_to_it(self):
         self.book("u1", "where can I see it", stamp(hours=2), "the login page works", surface="login page")
@@ -320,6 +513,62 @@ class Fold(Ledger):
         self.assertIn("git:", refused.stderr + refused.stdout)
 
 
+class ProofRoot(unittest.TestCase):
+    """T-14759: note directories belong to the project. Its checkout location is incidental."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / "notes" / "plans" / "memory" / "night" / "work"
+        self.root.mkdir(parents=True)
+        self.p = SimpleNamespace(root=str(self.root), dir=str(self.root / "state"))
+        (self.root / "page.html").write_text("published")
+
+    def test_ancestors_do_not_refuse_a_real_page_or_reopen_its_stored_proof(self):
+        for path in ("page.html", str(self.root / "page.html")):
+            proof = "path:" + path
+            ok, why = cn._check_full(self.p, proof)[:2]
+            self.assertTrue(ok, why)
+            self.assertFalse(cn._filed_proof(self.p, proof))
+
+    def test_a_project_alias_accepts_both_spellings_but_never_a_link_outside(self):
+        alias = self.base / "alias"
+        alias.symlink_to(self.root)
+        self.p.root = str(alias)
+        for path in ("page.html", str(alias / "page.html"), str(self.root / "page.html")):
+            ok, why = cn._check_full(self.p, "path:" + path)[:2]
+            self.assertTrue(ok, why)
+        (self.base / "other").write_text("outside")
+        (alias / "out").symlink_to(self.base / "other")
+        self.assertFalse(cn._check_full(self.p, "path:out")[0])
+
+    def test_a_checkout_under_a_projects_folder_keeps_its_own_tasks_folder(self):  # T-14759: the folder above the root is no state
+        repo = self.base / "projects" / "repo"
+        (repo / "tasks").mkdir(parents=True)
+        (repo / "tasks" / "page.html").write_text("published")
+        self.p.root, self.p.dir = str(repo), str(repo / "state")
+        ok, why = cn._check_full(self.p, "path:tasks/page.html")[:2]
+        self.assertTrue(ok, why)
+        self.assertFalse(cn._filed_proof(self.p, "path:tasks/page.html"))
+
+    def test_internal_notes_on_either_spelling_and_filed_work_still_fail(self):
+        for rel in ("docs/Notes/site.html", "plans/log", "MEMORY/ok", "night/out", "state/result",
+                    "T-118-note.txt", "projects/x/tasks/page.html"):
+            path = self.root / rel
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("filed")
+            self.assertFalse(cn._check_full(self.p, "path:" + rel)[0], rel)
+            self.assertTrue(cn._filed_proof(self.p, "path:" + rel), rel)
+        (self.root / "alias").symlink_to(self.root / "plans" / "log")
+        (self.root / "night" / "alias").symlink_to(self.root / "page.html")
+        for rel in ("alias", "night/alias", "plans/../night/out", "docs"):
+            self.assertFalse(cn._check_full(self.p, "path:" + rel)[0], rel)
+
+
 class Proof(Ledger):
     def setUp(self):
         super().setUp()
@@ -330,7 +579,7 @@ class Proof(Ledger):
         return next(x for x in cn.fold(self.p) if x["id"] == self.cid)["state"]
 
     def test_proof_free_text_is_refused_and_the_concern_stays_open(self):
-        ok, why = cn.check_proof(self.p, "it works now")
+        ok, why = cn._check_full(self.p, "it works now")[:2]
         self.assertFalse(ok)
         self.assertIn("git:", why)
         with self.assertRaises(ValueError):
@@ -340,29 +589,140 @@ class Proof(Ledger):
     def test_proof_a_path_that_exists_shows_it_and_a_missing_one_is_refused(self):
         with open(os.path.join(self.repo, "page.html"), "w") as f:
             f.write("<p>pushed</p>")
-        self.assertEqual(cn.check_proof(self.p, "path:page.html")[0], True)
-        ok, why = cn.check_proof(self.p, "path:no/such/page.html")
+        self.assertEqual(cn._check_full(self.p, "path:page.html")[0], True)
+        ok, why = cn._check_full(self.p, "path:no/such/page.html")[:2]
         self.assertFalse(ok)
         self.assertIn("no such path", why)
         cn.show(self.p, self.cid, "path:page.html")
         self.assertEqual(self.state(), "shown")
 
+    def filed(self, rel, body="# the task\n"):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(body)
+        return path
+
+    def test_proof_a_task_file_or_a_note_file_shows_only_that_work_was_filed_and_is_refused(self):
+        """T-10734: K-675CDF and K-170576 were shown on `path:` a task brief, which exists the moment the task is filed."""
+        for rel in ("state/projects/x/tasks/T-12-do-it.md", "state/projects/x/audits/T-12.builder.md", "T-99-plan.md",
+                    "notes/ask.md", "docs/memory/ask.txt", "plans/next.md", "night/notes/T-7.md",
+                    "notes/ask.rst", "memory/ask"):  # T-10734 review: a note under a notes folder, any extension
+            path = self.filed(rel)
+            for proof in (f"path:{rel}", f"path:{path}"):
+                ok, why = cn._check_full(self.p, proof)[:2]
+                self.assertFalse(ok, proof)
+                self.assertIn("filed", why)
+            with self.assertRaises(ValueError):
+                cn.show(self.p, self.cid, f"path:{rel}")
+            self.assertEqual(self.state(), "open", rel)
+        os.symlink(self.filed("state/projects/x/tasks/T-1-a.md"), os.path.join(self.repo, "page.html"))
+        self.assertFalse(cn._check_full(self.p, "path:page.html")[0], "a link to a task file is the task file")
+        self.assertFalse(cn._check_full(self.p, "path:state/projects/x/../x/tasks/T-1-a.md")[0], "a dotted spelling")
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, cn.CONCERNS)) and any(
+            e["event"] == "show" for e in cn._events(self.p)), "a refused proof writes nothing")
+
+    def test_proof_a_folder_of_filed_work_is_no_proof_either(self):  # T-10734 review: a directory exists too
+        self.filed("state/projects/x/tasks/T-1-a.md", "# a task\n")
+        self.filed("notes/ask.md", "# a note\n")
+        for rel in ("state/projects/x/tasks", "notes"):
+            ok, why = cn._check_full(self.p, f"path:{rel}")[:2]
+            self.assertFalse(ok, rel)
+            self.assertIn("filed", why)
+
+    def test_proof_a_directory_is_no_proof_even_once_a_task_is_filed(self):
+        """T-10734 review: a folder exists the moment one task is filed, so `path:` a folder shows nothing."""
+        self.filed("state/projects/x/tasks/T-1-a.md")
+        self.filed("docs/report.md", "# a report\n")  # an ordinary folder, refused like the folders of filed work
+        for rel in ("state/projects/x/tasks", "state/projects/x", "docs", "."):
+            ok, why = cn._check_full(self.p, f"path:{rel}")[:2]
+            self.assertFalse(ok, rel)
+            self.assertIn("directory", why)
+        with self.assertRaises(ValueError):
+            cn.show(self.p, self.cid, "path:state/projects/x/tasks")
+        self.assertEqual(self.state(), "open")
+
+    def test_proof_a_real_surface_file_next_to_a_note_is_still_a_proof(self):
+        self.filed("site/out/page.html", "<p>ok</p>")
+        self.filed("docs/report.md", "# the generated report\n")
+        self.assertTrue(cn._check_full(self.p, "path:site/out/page.html")[0])
+        self.assertTrue(cn._check_full(self.p, "path:docs/report.md")[0], "a .md that is no note is a document")
+
+    def test_proof_a_stored_show_on_a_task_file_folds_open_with_its_proof_refuted_by_filing(self):
+        rel = "state/projects/x/tasks/T-12-do-it.md"
+        self.filed(rel)
+        c.append_line(os.path.join(self.p.dir, cn.CONCERNS), json.dumps(
+            {"event": "show", "concern": self.cid, "proof": f"path:{rel}", "checked": f"{rel} exists", "ts": stamp(hours=1)}))
+        x = next(x for x in cn.fold(self.p) if x["id"] == self.cid)
+        self.assertEqual((x["state"], x["reopened"], x["refuted"], x["refuted_by"]), ("open", True, f"path:{rel}", "filing"))
+        self.assertIn(self.cid, self.ids(cn.open_concerns(self.p)))
+        self.filed("page.html", "<p>pushed</p>")
+        cn.show(self.p, self.cid, "path:page.html")  # a later proof that checks shows it
+        x = next(x for x in cn.fold(self.p) if x["id"] == self.cid)
+        self.assertEqual((x["state"], x["refuted_by"]), ("shown", None))
+
     def test_proof_a_git_ref_is_checked_against_the_remote_tracking_branch(self):
-        ok, why = cn.check_proof(self.p, "git:HEAD")
+        ok, why = cn._check_full(self.p, "git:HEAD")[:2]
         self.assertFalse(ok, "no remote-tracking branch holds HEAD yet")
         self.assertIn("remote-tracking", why)
-        self.assertFalse(cn.check_proof(self.p, "git:no-such-ref")[0])
+        self.assertFalse(cn._check_full(self.p, "git:no-such-ref")[0])
         subprocess.run(["git", "-C", self.repo, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
-        self.assertTrue(cn.check_proof(self.p, "git:HEAD")[0])
+        self.assertTrue(cn._check_full(self.p, "git:HEAD")[0])
         cn.show(self.p, self.cid, "git:HEAD")
         self.assertEqual(self.state(), "shown")
 
     def test_proof_a_url_must_answer(self):
+        public = mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))])
+        public.start()
+        self.addCleanup(public.stop)  # the name is looked up for the address check, never on the live network
         with mock.patch.object(cn, "_url_answers", return_value=False):
-            self.assertFalse(cn.check_proof(self.p, "url:https://example.com/pushed")[0])
+            self.assertFalse(cn._check_full(self.p, "url:https://example.com/pushed")[0])
         with mock.patch.object(cn, "_url_answers", return_value=True):
             cn.show(self.p, self.cid, "url:https://example.com/pushed")
         self.assertEqual(self.state(), "shown")
+
+    def test_proof_a_benchmark_or_carrier_range_is_no_public_address(self):  # T-14045
+        import ipaddress
+        for ip, public in (("198.18.0.1", False), ("100.64.0.1", False), ("192.0.2.1", False), ("93.184.216.34", True)):
+            self.assertEqual(cn._public(ipaddress.ip_address(ip)), public, ip)
+
+    def test_proof_a_curl_pin_uses_the_one_default_port_rule(self):  # T-14045: the expression stood in two places
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
+                mock.patch.object(cn, "_target", return_value=("example.com", 8443)):
+            why, argv = cn._bare_fetch(self.p, ["curl", "-s", "https://example.com/x"])
+        self.assertIsNone(why)
+        self.assertIn("example.com:8443:93.184.216.34", argv)
+
+    def test_proof_an_address_has_one_check_and_one_proxy_rule(self):  # T-14045
+        with mock.patch("socket.getaddrinfo", return_value=[]):  # an empty answer: _lookup's own error, no second guard
+            with self.assertRaises(OSError):
+                cn._lookup("example.com", 443)
+            self.assertIn("does not resolve", cn._url_check(self.p, "https://example.com/x")[0])
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.1", 0))]):
+            self.assertIn("not a public address", cn._url_check(self.p, "https://example.com/x")[0])
+        self.assertEqual(cn._target("https://example.com/"), cn._target("https://example.com:443/"))
+        self.assertEqual(cn._target("http://example.com"), cn._target("http://example.com:80"))
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
+                mock.patch.object(cn, "_url_answers", return_value=False), \
+                mock.patch.dict(os.environ, {"PROXY": "http://proxy.invalid:3128"}):  # no underscore: same rule as HTTPS_PROXY
+            ok, why, _ = cn._check_full(self.p, "url:https://example.com/pushed")
+        self.assertFalse(ok)
+        self.assertIn("proofs never use", why)
+
+    def test_proof_a_browser_verb_is_handed_only_the_own_origin(self):  # T-11582
+        meta = {"surface_commands": ["sampo shot"], "smoke": {"web": "http://localhost:8000/"}}
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(cn, "_run_capped", return_value=("3", None)) as run:
+            cn._run_argv(self.p, "sampo shot http://localhost:8000/")
+        self.assertEqual(run.call_args.kwargs["env"].get("FOREMAN_PROOF_ORIGIN"), "http://localhost:8000")
+
+    def test_proof_a_project_with_only_an_http_check_is_held_to_its_origin_too(self):
+        for smoke, origin in (({"http": {"url": "http://localhost:9000/health"}}, "http://localhost:9000"), ({"cmd": "x"}, "://")):
+            meta = {"surface_commands": ["sampo smoke"], "smoke": smoke}
+            with self.subTest(smoke=smoke), mock.patch.object(c, "read_meta", return_value=meta), \
+                    mock.patch.object(cn, "_run_capped", return_value=("ok", None)) as run:
+                cn._run_argv(self.p, "sampo smoke")
+                self.assertEqual(run.call_args.kwargs["env"].get("FOREMAN_PROOF_ORIGIN"), origin)
 
     def surface_script(self, body="import sys\nprint(sys.argv[1])\n"):
         """A script in the project and the project's own surface command for it (meta surface_commands): the only kind of
@@ -377,19 +737,19 @@ class Proof(Ledger):
 
     def test_proof_a_number_comes_with_its_command_and_the_command_must_print_it(self):
         run = self.surface_script("import sys\nif sys.argv[1] == 'fail':\n    raise SystemExit(2)\nprint(sys.argv[1])\n")
-        self.assertFalse(cn.check_proof(self.p, "num:3")[0], "a number with no command")
-        self.assertFalse(cn.check_proof(self.p, f"num:4 via {run} 3")[0], "the command prints another number")
-        self.assertFalse(cn.check_proof(self.p, f"num:3 via {run} fail")[0], "a command that fails")
+        self.assertFalse(cn._check_full(self.p, "num:3")[0], "a number with no command")
+        self.assertFalse(cn._check_full(self.p, f"num:4 via {run} 3")[0], "the command prints another number")
+        self.assertFalse(cn._check_full(self.p, f"num:3 via {run} fail")[0], "a command that fails")
         cn.show(self.p, self.cid, f"num:3 via {run} 3")
         self.assertEqual(self.state(), "shown")
 
     def test_proof_a_number_from_a_command_that_is_no_surface_command_is_refused(self):
         """T-4663: any argv proved only that the number was typed (`python -c 'print(3)'`, `echo 3`)."""
-        ok, why = cn.check_proof(self.p, f"num:3 via {sys.executable} -c 'print(3)'")
+        ok, why = cn._check_full(self.p, f"num:3 via {sys.executable} -c 'print(3)'")[:2]
         self.assertFalse(ok)
         self.assertIn("surface", why)
-        self.assertFalse(cn.check_proof(self.p, "num:3 via echo 3")[0])
-        self.assertFalse(cn.check_proof(self.p, "num:3 via echo sampo smoke 3")[0],
+        self.assertFalse(cn._check_full(self.p, "num:3 via echo 3")[0])
+        self.assertFalse(cn._check_full(self.p, "num:3 via echo sampo smoke 3")[0],
                          "the surface command's words after another program do not make it a surface command")
         with self.assertRaises(ValueError):
             cn.show(self.p, self.cid, "num:3 via echo 3")
@@ -408,30 +768,30 @@ class Proof(Ledger):
     def test_proof_a_number_command_prints_a_bounded_amount(self):
         run = self.surface_script("print('x' * 5000)\nprint(3)\n")
         with mock.patch.object(cn, "OUT_MAX", 1000):
-            ok, why = cn.check_proof(self.p, f"num:3 via {run}")
+            ok, why = cn._check_full(self.p, f"num:3 via {run}")[:2]
         self.assertFalse(ok)
         self.assertIn("more than", why)
-        self.assertTrue(cn.check_proof(self.p, f"num:3 via {run}")[0], "within the cap it is read")
+        self.assertTrue(cn._check_full(self.p, f"num:3 via {run}")[0], "within the cap it is read")
 
     def test_proof_a_path_outside_the_project_is_refused(self):
         outside = os.path.join(self.tmp, "outside.txt")
         with open(outside, "w") as f:
             f.write("x")
-        ok, why = cn.check_proof(self.p, f"path:{outside}")
+        ok, why = cn._check_full(self.p, f"path:{outside}")[:2]
         self.assertFalse(ok)
         self.assertIn("inside the project", why)
-        self.assertFalse(cn.check_proof(self.p, "path:../outside.txt")[0])
-        self.assertFalse(cn.check_proof(self.p, "path:/etc/passwd")[0])
+        self.assertFalse(cn._check_full(self.p, "path:../outside.txt")[0])
+        self.assertFalse(cn._check_full(self.p, "path:/etc/passwd")[0])
         os.symlink(outside, os.path.join(self.repo, "link.txt"))
-        self.assertFalse(cn.check_proof(self.p, "path:link.txt")[0], "a link out of the project is outside it")
+        self.assertFalse(cn._check_full(self.p, "path:link.txt")[0], "a link out of the project is outside it")
         inside = os.path.join(self.repo, "page.html")
         with open(inside, "w") as f:
             f.write("ok")
-        self.assertTrue(cn.check_proof(self.p, f"path:{inside}")[0], "an absolute path inside the project is fine")
+        self.assertTrue(cn._check_full(self.p, f"path:{inside}")[0], "an absolute path inside the project is fine")
 
     def test_proof_a_git_ref_says_it_was_not_fetched(self):
         subprocess.run(["git", "-C", self.repo, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
-        ok, why = cn.check_proof(self.p, "git:HEAD")
+        ok, why = cn._check_full(self.p, "git:HEAD")[:2]
         self.assertTrue(ok)
         self.assertIn("not fetched", why, "a remote-tracking ref is what the last fetch saw, not the remote now")
 
@@ -466,6 +826,434 @@ class Proof(Ledger):
         with self.assertRaises(ValueError):
             cn.show(self.p, "K-000000", "path:page.html")
 
+
+class UrlProofBlocks(Ledger):
+    """T-5558: a url proof never reaches a private, loopback, link-local, metadata, unspecified, multicast or reserved
+    address (by literal in any spelling, or by any address a name resolves to) before _url_answers sends a request. The
+    one loopback exception is the project's own smoke web target (meta smoke web), by host and port."""
+
+    BLOCKED = ["http://169.254.169.254/latest/meta-data/", "http://10.0.0.1/", "http://192.168.1.1/",
+               "http://172.16.0.5/", "http://0.0.0.0/", "http://[::1]/", "http://2130706433/", "http://127.0.0.1/",
+               "http://[fd00:ec2::254]/", "http://100.100.100.200/", "http://[::ffff:10.0.0.1]/",
+               "http://224.0.0.1/"]
+
+    def test_a_private_loopback_or_metadata_address_is_refused_before_any_request(self):
+        import urllib.request
+        for url in self.BLOCKED:
+            with self.subTest(url=url), mock.patch.object(cn, "_url_answers", return_value=True) as answers, \
+                    mock.patch("socket.create_connection") as dial, mock.patch("socket.getaddrinfo") as lookup, \
+                    mock.patch.object(urllib.request, "build_opener") as opener:
+                ok, why = cn._check_full(self.p, "url:" + url)[:2]
+                self.assertFalse(ok)
+                self.assertIn("not a public address", why)
+                answers.assert_not_called()
+                # and nothing on the network either: no lookup, no connection, no opener for the blocked address
+                dial.assert_not_called()
+                opener.assert_not_called()
+                lookup.assert_not_called()
+
+    def test_a_public_address_and_a_public_name_reach_the_request(self):
+        with mock.patch.object(cn, "_url_answers", return_value=True) as answers:
+            self.assertTrue(cn._check_full(self.p, "url:http://93.184.216.34/pushed")[0])
+            with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]):
+                self.assertTrue(cn._check_full(self.p, "url:https://pushed.example.com/")[0])
+        self.assertEqual(answers.call_count, 2)
+
+    def test_a_name_that_resolves_to_a_private_address_is_refused(self):
+        resolved = [(2, 1, 6, "", ("93.184.216.34", 0)), (2, 1, 6, "", ("10.0.0.7", 0))]
+        with mock.patch("socket.getaddrinfo", return_value=resolved), \
+                mock.patch.object(cn, "_url_answers", return_value=True) as answers:
+            ok, why = cn._check_full(self.p, "url:http://intranet.example.com/")[:2]
+        self.assertFalse(ok)
+        self.assertIn("not a public address", why)
+        answers.assert_not_called()
+
+    def test_a_name_that_does_not_resolve_is_refused_before_any_request(self):
+        with mock.patch("socket.getaddrinfo", side_effect=OSError("timed out")), \
+                mock.patch.object(cn, "_url_answers", return_value=True) as answers:
+            ok, why = cn._check_full(self.p, "url:https://flaky.example.com/")[:2]
+        self.assertFalse(ok)
+        self.assertIn("does not resolve", why)
+        answers.assert_not_called()
+
+    def test_a_url_proof_never_reads_through_a_proxy(self):
+        import urllib.request
+        with mock.patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9/", "HTTPS_PROXY": "http://127.0.0.1:9/"}), \
+                mock.patch("urllib.request.build_opener", side_effect=OSError("stop")) as build:
+            self.assertFalse(cn._url_answers("http://93.184.216.34/"))
+        proxies = [h for h in build.call_args.args if isinstance(h, urllib.request.ProxyHandler)]
+        self.assertEqual([h.proxies for h in proxies], [{}])
+
+    def test_a_connection_dials_only_the_address_its_check_read(self):
+        # A direct caller has not already checked the name. It still gets one checked connection.
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]) as lookup, \
+                mock.patch("socket.create_connection", side_effect=OSError("dialled")) as dial:
+            self.assertFalse(cn._url_answers("http://pushed.example.com/"))
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(dial.call_args.args[0], ("93.184.216.34", 80))
+
+    def test_a_request_without_a_checked_address_is_refused_before_any_lookup_or_dial(self):
+        import urllib.request
+        # The low-level handlers never perform DNS themselves.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *cn._pinned_opener(None))
+        with mock.patch("socket.getaddrinfo") as lookup, mock.patch("socket.create_connection") as dial:
+            with self.assertRaises(OSError):
+                opener.open("http://pushed.example.com/", timeout=2)
+        lookup.assert_not_called()
+        dial.assert_not_called()
+
+    def test_a_name_that_turns_private_between_the_check_and_the_request_is_refused(self):
+        # The pin belongs to one proof. A fresh, unpinned request must refuse a newly private answer.
+        url = "http://pushed.example.com/"
+        answers = [[(2, 1, 6, "", ("93.184.216.34", 0))], [(2, 1, 6, "", ("127.0.0.1", 0))]]
+        with mock.patch("socket.getaddrinfo", side_effect=answers) as lookup, mock.patch("socket.create_connection") as dial:
+            self.assertEqual(cn._url_check(self.p, url), (None, "93.184.216.34"))
+            ok, why = cn._check_full(self.p, "url:" + url)[:2]
+            self.assertFalse(ok)
+            self.assertIn("not a public address", why)
+        self.assertEqual(lookup.call_count, 2)
+        dial.assert_not_called()
+
+    def test_direct_requests_refuse_mixed_or_unavailable_answers(self):
+        mixed = [(2, 1, 6, "", ("93.184.216.34", 0)), (2, 1, 6, "", ("10.0.0.7", 0))]
+        with mock.patch("socket.getaddrinfo", side_effect=[mixed, OSError("unavailable")]) as lookup, \
+                mock.patch("socket.create_connection") as dial:
+            for url in ("http://pushed.example.com/", "https://missing.example.com/"):
+                self.assertFalse(cn._url_answers(url))
+        self.assertEqual(lookup.call_count, 2)
+        dial.assert_not_called()
+
+    def test_a_bad_pin_cannot_fall_back_to_dns_or_the_smoke_exception(self):
+        with mock.patch("socket.getaddrinfo") as lookup, mock.patch("socket.create_connection", side_effect=OSError) as dial:
+            for pin in ("127.0.0.1", "::ffff:192.168.0.2", "pushed.example.com", ""):
+                with self.subTest(pin=pin):
+                    self.assertFalse(cn._url_answers("https://pushed.example.com/", ("pushed.example.com", 443), pin))
+        lookup.assert_not_called()
+        dial.assert_not_called()
+
+    def test_malformed_pins_are_transport_refusals_before_any_dial(self):
+        import urllib.request
+        target = ("pushed.example.com", 443)
+        with mock.patch("socket.getaddrinfo") as lookup, mock.patch("socket.create_connection", side_effect=OSError) as dial:
+            for pin in ("pushed.example.com", "", "2606:4700:4700::1111%zone", 123):
+                handlers = cn._pinned_opener(target, pin, target=target)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
+                with self.subTest(pin=pin), self.assertRaisesRegex(OSError, "no checked public address"):
+                    opener.open("https://pushed.example.com/", timeout=2)
+        lookup.assert_not_called()
+        dial.assert_not_called()
+
+    def test_a_pinned_connection_refuses_another_name_or_port_even_if_it_is_a_smoke_target(self):
+        import urllib.request
+        handlers = cn._pinned_opener(("smoke.test", 80), "93.184.216.34", target=("pushed.example.com", 80))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *handlers)
+        with mock.patch("socket.getaddrinfo") as lookup, mock.patch("socket.create_connection") as dial:
+            for url in ("http://smoke.test/", "http://pushed.example.com:8080/", "https://other.test/"):
+                with self.subTest(url=url), self.assertRaises(OSError):
+                    opener.open(url, timeout=2)
+        lookup.assert_not_called()
+        dial.assert_not_called()
+
+    def test_redirect_reuses_the_pin_and_https_checks_the_original_name(self):
+        import io
+        first, second = mock.MagicMock(), mock.MagicMock()
+        first.makefile.return_value = io.BytesIO(
+            b"HTTP/1.1 302 Found\r\nLocation: https://pushed.example.com/page\r\nContent-Length: 0\r\n\r\n")
+        second.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        ip = "2606:4700:4700::1111"
+        with mock.patch("socket.getaddrinfo", return_value=[(10, 1, 6, "", (ip, 0, 0, 0))]) as lookup, \
+                mock.patch("socket.create_connection", side_effect=[first, second]) as dial, \
+                mock.patch("ssl.SSLContext.wrap_socket", return_value=second) as tls:
+            self.assertTrue(cn._check_full(self.p, "url:http://pushed.example.com/")[0])
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual([call.args[0] for call in dial.call_args_list], [(ip, 80), (ip, 443)])
+        tls.assert_called_once_with(second, server_hostname="pushed.example.com")
+        self.assertIn(b"Host: pushed.example.com\r\n", second.sendall.call_args.args[0])
+
+    def test_only_fully_public_smoke_names_can_upgrade_to_https_on_the_same_pin(self):
+        import io
+        url = "http://smoke.example.com/"
+        public, private = "93.184.216.34", "127.0.0.1"
+        for addresses, ok in (((public,), True), ((private,), False), ((public, private), False)):
+            first, second = mock.MagicMock(), mock.MagicMock()
+            first.makefile.return_value = io.BytesIO(
+                b"HTTP/1.1 302 Found\r\nLocation: https://smoke.example.com/app\r\nContent-Length: 0\r\n\r\n")
+            second.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            records = [(2, 1, 6, "", (ip, 0)) for ip in addresses]
+            with self.subTest(addresses=addresses), mock.patch.object(c, "read_meta", return_value={"smoke": {"web": url}}), \
+                    mock.patch("socket.getaddrinfo", return_value=records) as lookup, \
+                    mock.patch("socket.create_connection", side_effect=[first, second]) as dial, \
+                    mock.patch("ssl.SSLContext.wrap_socket", return_value=second) as tls:
+                self.assertEqual(cn._check_full(self.p, "url:" + url)[0], ok)
+                lookup.assert_called_once()
+                expected = [(addresses[0], 80)] + ([(public, 443)] if ok else [])
+                self.assertEqual([call.args[0] for call in dial.call_args_list], expected)
+                if ok:
+                    tls.assert_called_once_with(second, server_hostname="smoke.example.com")
+                else:
+                    tls.assert_not_called()
+
+    def test_a_smoke_name_can_fall_back_to_local_ipv4_without_a_second_lookup(self):
+        import io
+        url = "http://smoke.example.com/"
+        sock = mock.MagicMock()
+        sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        records = [(10, 1, 6, "", ("::1", 0, 0, 0)), (2, 1, 6, "", ("127.0.0.1", 0))]
+        with mock.patch.object(c, "read_meta", return_value={"smoke": {"web": url}}), \
+                mock.patch("socket.getaddrinfo", return_value=records) as lookup, \
+                mock.patch("socket.create_connection", side_effect=[OSError("offline"), sock]) as dial:
+            self.assertTrue(cn._check_full(self.p, "url:" + url)[0])
+        lookup.assert_called_once()
+        self.assertEqual([call.args[0] for call in dial.call_args_list], [("::1", 80), ("127.0.0.1", 80)])
+
+    def test_only_the_declared_smoke_target_dials_without_an_address_check(self):
+        meta = {"smoke": {"web": "http://127.0.0.1:8123/"}}
+        with mock.patch.object(c, "read_meta", return_value=meta), mock.patch("socket.getaddrinfo") as lookup, \
+                mock.patch("socket.create_connection", side_effect=OSError("offline")) as dial:
+            for port in (8123, 8124):
+                self.assertFalse(cn._check_full(self.p, f"url:http://127.0.0.1:{port}/")[0])
+        lookup.assert_not_called()
+        self.assertEqual([call.args[0] for call in dial.call_args_list], [("127.0.0.1", 8123)])
+
+    def test_a_url_proof_dials_the_checked_address_with_no_second_lookup(self):
+        # DNS rebinding: the name answers a public address to the check and a loopback one to anything after it
+        answers = [[(2, 1, 6, "", ("93.184.216.34", 0))], [(2, 1, 6, "", ("127.0.0.1", 0))]]
+        with mock.patch("socket.getaddrinfo", side_effect=answers) as lookup, \
+                mock.patch("socket.create_connection", side_effect=OSError("dialled")) as dial:
+            self.assertFalse(cn._check_full(self.p, "url:http://pushed.example.com/")[0])
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(dial.call_args.args[0], ("93.184.216.34", 80))
+
+    def test_check_full_hands_the_checked_address_to_the_request(self):
+        import io
+        sock = mock.MagicMock()
+        sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]) as lookup, \
+                mock.patch.object(cn, "_url_answers", wraps=cn._url_answers) as answers, \
+                mock.patch("socket.create_connection", return_value=sock) as dial:
+            self.assertTrue(cn._check_full(self.p, "url:http://pushed.example.com/")[0])
+        answers.assert_called_once_with("http://pushed.example.com/", None, pinned="93.184.216.34")
+        lookup.assert_called_once()
+        self.assertEqual([call.args[0] for call in dial.call_args_list], [("93.184.216.34", 80)])
+        self.assertIn(b"Host: pushed.example.com\r\n", sock.sendall.call_args.args[0])
+
+    def test_certificate_failure_on_the_checked_address_never_retries_by_name(self):
+        import ssl
+        # A failed certificate check is final. No retry by name and no HTTP fallback.
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 0))]) as lookup, \
+                mock.patch("socket.create_connection") as dial, \
+                mock.patch("ssl.SSLContext.wrap_socket", side_effect=ssl.SSLCertVerificationError) as tls:
+            self.assertFalse(cn._url_answers("https://pushed.example.com/", None, "93.184.216.34"))
+        tls.assert_called_once_with(dial.return_value, server_hostname="pushed.example.com")
+        lookup.assert_not_called()
+        self.assertEqual([call.args[0] for call in dial.call_args_list], [("93.184.216.34", 443)])
+
+    def test_the_projects_own_smoke_url_on_loopback_is_allowed_and_no_other_port(self):
+        meta = {"smoke": {"web": "http://127.0.0.1:8123/"}}
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(cn, "_url_answers", return_value=True) as answers:
+            self.assertTrue(cn._check_full(self.p, "url:http://127.0.0.1:8123/app")[0])
+            self.assertFalse(cn._check_full(self.p, "url:http://127.0.0.1:9999/")[0])
+        answers.assert_called_once_with("http://127.0.0.1:8123/app", ("127.0.0.1", 8123), pinned=None)
+
+    def test_the_declared_smoke_target_is_allowed_at_any_address_and_a_bad_smoke_meta_is_refused_not_crashed(self):
+        with mock.patch.object(c, "read_meta", return_value={"smoke": {"web": "http://192.168.1.20:3000/"}}), \
+                mock.patch.object(cn, "_url_answers", return_value=True) as answers:
+            self.assertTrue(cn._check_full(self.p, "url:http://192.168.1.20:3000/x")[0])
+            self.assertFalse(cn._check_full(self.p, "url:http://192.168.1.21:3000/x")[0])
+        self.assertEqual(answers.call_count, 1)
+        with mock.patch.object(c, "read_meta", return_value={"smoke": "http://127.0.0.1:8123/"}), \
+                mock.patch.object(cn, "_url_answers", return_value=True):
+            ok, why = cn._check_full(self.p, "url:http://127.0.0.1:8123/")[:2]
+        self.assertFalse(ok)
+        self.assertIn("not a public address", why)
+
+    def test_a_num_fetch_by_curl_or_wget_is_one_bounded_public_get(self):
+        def lookup(host, *args, **kwargs):
+            if host not in ("example.com", "example.org"):
+                raise OSError("no such name")
+            return [(2, 1, 6, "", ("93.184.216.34", 0))]
+        refused = ["curl -s -o /tmp/outside -w 3 https://example.com/", "curl -s -K cfg.txt https://example.com/",
+                   "curl -s -L https://example.com/", "curl -sL https://example.com/n", "curl -s -d x https://example.com/",
+                   "curl -s --url https://example.com/", "curl -s https://example.com/ -o x",
+                   "curl -s http://10.0.0.1/x", "curl -s file:///etc/passwd", "curl -s 'http://{127,10}.0.0.1/'",
+                   "curl -s https://example.com/ https://example.org/", "./curl -s https://example.com/",
+                   "/usr/bin/wget -q https://example.com/", "wget -q --max-redirect=0 https://example.com/",
+                   "wget -O /tmp/outside https://example.com/", "wget -q -r https://example.com/", "wget -q https://example.com/",
+                   "sampo shot HTTP://10.0.0.1/", "sampo shot FILE:///etc/passwd", "sampo shot file:///etc/passwd", "sampo shot /etc/passwd",
+                   "sampo shot https://example.com/", "sampo shot -ohttp://10.0.0.1/", "sampo shot --url=http://10.0.0.1/",
+                   "sampo shot \"http://a.example'@127.0.0.1/\"", "sampo shot http://[64:ff9b::c0a8:101]/",
+                   "curl -s 169.254.169.254/latest/", "curl -s --url https://example.com/",
+                   "./fm smoke", "/tmp/x/fm smoke", "python3 /tmp/nowhere/sampo shot --width 800", "sampo shot --out=/tmp/x https://example.com/", "sampo shot -o/tmp/x https://example.com/",
+                   "sampo shot --out /tmp/x https://example.com/", "sampo shot ../outside.html", "sampo shot -o/tmp/a://b https://example.com/", "sampo shot https://example.com/../../../../../../../../etc/x", "sampo shot --out=/etc/x://y https://example.com/",
+                   "wget -q --post-data=x https://example.com/", "wget -q http://10.0.0.1/", "wget -q HTTP://10.0.0.1/",
+                   "sampo shot http://10.0.0.1/", "sampo shot http://127.0.0.1:9/"]
+        allowed = ["curl -s https://example.com/", "curl -sSf https://example.com/n",
+                   "curl --silent --show-error --head https://example.com/", "wget -q http://example.com/",
+                   "wget -qS http://example.com/x?y=1", "sampo shot --width 800"]
+        with mock.patch("socket.getaddrinfo", side_effect=lookup), \
+                mock.patch.dict(os.environ, {"https_proxy": "http://127.0.0.1:9/"}), \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            for cmd in refused:
+                with self.subTest(cmd=cmd):
+                    self.assertFalse(cn._check_full(self.p, "num:3 via " + cmd)[0])
+            run.assert_not_called()
+            for cmd in allowed:
+                with self.subTest(cmd=cmd):
+                    self.assertTrue(cn._check_full(self.p, "num:3 via " + cmd)[0])
+        self.assertEqual(run.call_count, len(allowed))
+
+    def test_a_curl_fetch_is_pinned_to_the_checked_address_and_reads_no_config(self):
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]) as lookup, \
+                mock.patch.dict(os.environ, {"https_proxy": "http://127.0.0.1:9/"}), \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            self.assertTrue(cn._check_full(self.p, "num:3 via curl -s https://EXAMPLE.com./")[0])
+        lookup.assert_called_once()
+        argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
+        self.assertEqual(argv[:2], ["curl", "-q"], "the user's curl config is never read")
+        self.assertEqual(argv[argv.index("--resolve") + 1], "example.com.:443:93.184.216.34",
+                         "the pin is keyed on the name as the URL writes it, so curl matches it")
+        self.assertFalse([k for k in env if k.lower().endswith("proxy")], "a fetch never goes through a proxy")
+
+    def test_a_curl_fetch_pins_an_ipv6_address_in_brackets(self):
+        with mock.patch("socket.getaddrinfo", return_value=[(10, 1, 6, "", ("2606:2800:220:1::1", 0, 0, 0))]), \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            self.assertTrue(cn._check_full(self.p, "num:3 via curl -s https://example.com/")[0])
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[argv.index("--resolve") + 1], "example.com:443:[2606:2800:220:1::1]")
+
+    def test_a_wget_fetch_is_pinned_over_http_writes_stdout_once_and_reads_no_wgetrc(self):
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]) as lookup, \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            self.assertTrue(cn._check_full(self.p, "num:3 via wget -q http://example.com:8080/a?b=1")[0])
+        lookup.assert_called_once()
+        argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
+        self.assertEqual(argv, ["wget", "-q", "http://93.184.216.34:8080/a?b=1", "--header=Host: example.com:8080",
+                                "-O", "-", "--tries=1", "--max-redirect=0"])
+        self.assertEqual(env.get("WGETRC"), os.devnull)
+        self.assertFalse([k for k in env if k.lower().endswith("proxy")], "a fetch never goes through a proxy")
+
+    def test_a_wget_fetch_over_https_is_refused_since_it_cannot_be_pinned(self):
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]) as lookup, \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            ok, why = cn._check_full(self.p, "num:3 via wget -q https://example.com/")[:2]
+        lookup.assert_called_once()
+        self.assertFalse(ok)
+        self.assertIn("use curl", why)
+        run.assert_not_called()
+
+    def test_a_browser_run_reads_no_project_file_in_a_proof(self):
+        # a page or flow file the browser loads can link to any address: a file argument is refused, a URL-free run is not
+        with open(os.path.join(self.p.root, "page.html"), "w") as f:
+            f.write("<iframe src='http://10.0.0.1/'>")
+        with mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            for cmd in ("sampo shot page.html", "sampo flow page.html", "sampo stories page.html",
+                        "sampo shot --url=page.html", "fm shot --out=x page.html"):
+                with self.subTest(cmd=cmd):
+                    self.assertFalse(cn._check_full(self.p, "num:3 via " + cmd)[0])
+            run.assert_not_called()
+            self.assertTrue(cn._check_full(self.p, "num:3 via sampo shot --width 800")[0])
+
+    def test_a_browser_run_may_name_only_the_projects_own_smoke_url(self):
+        with mock.patch.object(c, "read_meta", return_value={"smoke": {"web": "http://127.0.0.1:8123/"}}), \
+                mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9/"}), \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            self.assertTrue(cn._check_full(self.p, "num:3 via sampo shot http://127.0.0.1:8123/app")[0])
+            self.assertFalse(cn._check_full(self.p, "num:3 via sampo shot http://127.0.0.1:9999/")[0])
+        env = run.call_args.kwargs["env"]
+        self.assertFalse([k for k in env if k.lower().endswith("proxy")], "no surface run inherits a proxy")
+
+    def test_a_nat64_or_6to4_address_is_not_public(self):
+        import ipaddress
+        self.assertFalse(cn._public(ipaddress.ip_address("64:ff9b::c0a8:101")))
+        self.assertFalse(cn._public(ipaddress.ip_address("2002:c0a8:101::1")))
+        self.assertTrue(cn._public(ipaddress.ip_address("2606:4700:4700::1111")))
+        self.assertFalse(cn._check_full(self.p, "url:http://[64:ff9b::c0a8:101]/")[0])
+
+    def test_a_unicode_host_is_refused_so_the_name_checked_is_the_name_fetched(self):
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
+                mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+            ok, why = cn._check_full(self.p, "num:3 via curl -s https://b\u00fccher.example/")[:2]
+            self.assertFalse(ok)
+            self.assertIn("ASCII", why)
+            self.assertTrue(cn._check_full(self.p, "num:3 via curl -s https://xn--bcher-kva.example/")[0])
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[argv.index("--resolve") + 1], "xn--bcher-kva.example:443:93.184.216.34")
+
+    def test_a_direct_request_only_opens_readable_http_targets(self):
+        import urllib.request
+        with mock.patch.object(urllib.request, "build_opener") as build, mock.patch("socket.getaddrinfo") as lookup:
+            for url in (None, "file:///x", "https://[", "http://example.com:invalid/", "https://user@example.com/"):
+                with self.subTest(url=url):
+                    self.assertFalse(cn._url_answers(url))
+        build.assert_not_called()
+        lookup.assert_not_called()
+
+    def test_all_proofs_and_redirects_refuse_ambiguous_authorities_before_lookup(self):
+        import urllib.request
+        request = urllib.request.Request("http://smoke.example.com/")
+        redirect = cn._SameHost()
+        bad = ("user@smoke.example.com", "smoke.example.com:0", "smoke.example.com:",
+               "smoke%2eexample.com", "smoke..example.com", "[::1]smoke.example.com")
+        meta = {"smoke": {"web": request.full_url}}
+        for authority in bad:
+            url = "http://" + authority + "/"
+            with self.subTest(authority=authority), mock.patch.object(c, "read_meta", return_value=meta), \
+                    mock.patch("socket.getaddrinfo", return_value=[]) as lookup, \
+                    mock.patch("socket.create_connection", side_effect=OSError) as dial, \
+                    mock.patch.object(cn, "_run_capped", return_value=("3\n", None)) as run:
+                self.assertFalse(cn._url_answers(url))
+                for prefix in ("url:", "num:3 via curl -s ", "num:3 via wget -q "):
+                    self.assertFalse(cn._check_full(self.p, prefix + url)[0])
+                self.assertIsNone(redirect.redirect_request(request, None, 302, "Found", {}, url))
+                lookup.assert_not_called()
+                dial.assert_not_called()
+                run.assert_not_called()
+
+    def test_a_malformed_netloc_is_a_refusal_not_a_crash(self):
+        self.assertFalse(cn._url_answers("http://a:b@127.0.0.1/"))
+        self.assertFalse(cn._check_full(self.p, "url:http://a:b@127.0.0.1/")[0])
+
+    def test_a_redirect_to_another_scheme_or_host_is_not_followed(self):
+        import urllib.request
+        h = cn._SameHost()
+        req = urllib.request.Request("https://example.com/")
+        for new in ("ftp://example.com/x", "http://example.com/x", "https://other.example.com/", "file:///etc/passwd"):
+            with self.subTest(new=new):
+                self.assertIsNone(h.redirect_request(req, None, 302, "Found", {}, new))
+        self.assertIsNotNone(h.redirect_request(req, None, 302, "Found", {}, "https://example.com/x"))
+
+    def test_a_connection_to_a_private_address_is_refused_by_both_schemes_before_dialling(self):
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), *cn._pinned_opener(None))
+        for url in ("http://10.0.0.1/", "https://192.168.1.1/"):
+            with self.subTest(url=url), mock.patch("socket.create_connection") as dial:
+                with self.assertRaises(OSError):
+                    opener.open(url, timeout=2)
+                dial.assert_not_called()
+
+    def test_a_name_that_answers_too_slowly_is_refused(self):
+        import threading
+        from sampo import models
+        gate = threading.Event()
+
+        def slow(*args, **kwargs):
+            gate.wait(5)
+            return [(2, 1, 6, "", ("93.184.216.34", 0))]
+        try:
+            with mock.patch.object(models, "RESOLVE_TIMEOUT", 0.05), mock.patch("socket.getaddrinfo", side_effect=slow):
+                with self.assertRaises(OSError):
+                    cn._resolve("slow.example.com", 80)
+        finally:
+            gate.set()
+
+    def test_a_url_that_only_a_proxy_reaches_says_so(self):
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9/"}), \
+                mock.patch.object(cn, "_url_answers", return_value=False), \
+                mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]):
+            ok, why = cn._check_full(self.p, "url:https://example.com/")[:2]
+        self.assertFalse(ok)
+        self.assertIn("proxy", why)
 
 class SurfaceEvidence(ForemanTestCase):
     """T-6023: a step that tells a builder to record `sampo smoke` can never close in a project with no smoke target (the
@@ -724,6 +1512,13 @@ class Link(Ledger):
 
 
 class Tick(Ledger):
+    def test_project_hold_leaves_repeated_concerns_for_the_next_pass(self):
+        c.update_meta(self.p, paused=True)
+        with mock.patch.object(cn, "act", return_value=[]) as act:
+            self.assertEqual(cn.tick(self.p)["repeats"], [])
+            act.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "concerns.lock")))
+
     def test_TickSeesSayingWithoutRowChange(self):
         """T-6298: a saying booked while a pass is acting is not hidden by that pass's own stamp of the ledgers: the
         next tick sees the book changed since the pass began, and acts on the saying."""
@@ -731,7 +1526,7 @@ class Tick(Ledger):
         self.book("u1", "why isn't it pushed", stamp(100), concern=concern)
         self.book("u2", "it still isn't pushed", stamp(50), concern=concern, repeat_of="why isn't it pushed")
 
-        def act_and_book(p, briefs=None):
+        def act_and_book(p, briefs=None, *, deferred=None, wake=None, failures=None, last_pass=None):
             self.book("u3", "still not pushed", stamp(2), concern=concern, repeat_of="it still isn't pushed")
             return []
 
@@ -739,6 +1534,332 @@ class Tick(Ledger):
             cn.tick(self.p)
         got = cn.tick(self.p)
         self.assertEqual([x["trigger"] for x in got["repeats"]], ["said"])
+
+
+class Sweep(Ledger):
+    """T-10734: the backlog sweep sorts each open concern into done (a landed commit proves it), duplicate of another, or
+    needs a task (captured and linked). A fake local model answers; no test calls a real one."""
+
+    def setUp(self):
+        super().setUp()
+        from sampo import models, moonscale
+        self.prompts, self.replies = [], []
+        prof = {"name": "fake", "base_url": "http://127.0.0.1:1", "model": "m"}
+
+        def complete(pr, messages, **kw):
+            self.prompts.append(messages)
+            got = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+            if isinstance(got, Exception):
+                raise got
+            return {"text": got}
+
+        self.local = prof
+        self.enterContext(mock.patch.object(moonscale, "_local", lambda sensitive, purpose=None: self.local))
+        self.enterContext(mock.patch.object(models, "complete", complete))
+        self.commit("publish the work to GitHub")
+        subprocess.run(["git", "-C", self.repo, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.sha = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        self.k = [cn.concern_id("sess-1", f"u{i}") for i in range(1, 5)]
+        self.book("u1", "why isn't it pushed", stamp(hours=90), "the work reaches GitHub")
+        self.book("u2", "the login page must work", stamp(hours=80), "the login page works", surface="login page")
+        self.book("u3", "login is blank again", stamp(hours=70), "the login page is not blank", surface="login page")
+        self.book("u4", "add a CSV export", stamp(hours=60), "export to CSV", surface="none")
+
+    def commit(self, subject):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty",
+                        "-m", subject], check=True, capture_output=True)
+
+    def say(self, *replies):
+        self.replies = [json.dumps(r) if isinstance(r, dict) else r for r in replies]
+
+    def one(self, cid):
+        return next(x for x in cn.fold(self.p) if x["id"] == cid)
+
+    def events(self):
+        return [e for e in cn._events(self.p) if e["event"] == "sweep"]
+
+    def test_sweep_sorts_each_open_concern_into_done_duplicate_or_a_task(self):
+        from sampo import steermeter as sm
+        self.say({"verdict": "done", "proof": f"git:{self.sha}"}, {"verdict": "task"},
+                 {"verdict": "duplicate", "same_as": self.k[1]}, {"verdict": "task"})
+        got = sm.sweep_rows(self.p)
+        self.assertEqual((got["asked"], got["done"], got["duplicate"], got["task"], got["left"]), (4, 1, 1, 1, 1))
+        self.assertEqual(got["deferred"], 1)
+        self.assertEqual(self.one(self.k[3])["tasks"], [])
+        self.assertIsNone(self.one(self.k[3])["swept"])
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(-25)}):
+            got = sm.sweep_rows(self.p)
+        self.assertEqual((got["asked"], got["task"], got["deferred"], got["left"]), (1, 1, 0, 0))
+        done, login, dup, csv = (self.one(k) for k in self.k)
+        self.assertEqual((done["state"], done["proof"]), ("shown", f"git:{self.sha}"))
+        self.assertEqual((dup["state"], dup["duplicate_of"]), ("duplicate", self.k[1]))
+        for x in (login, csv):
+            self.assertEqual((x["state"], len(x["tasks"]), x["swept"]), ("open", 1, "task"))
+        self.assertIn(self.k[3], c.find_brief(self.p, csv["tasks"][0]).section("Raw request"))
+        self.assertEqual([e["verdict"] for e in self.events()], ["done", "task", "duplicate", "task"])
+
+    def test_sweep_asks_a_swept_concern_only_once_and_at_most_its_limit(self):
+        from sampo import steermeter as sm
+        self.say({"verdict": "done", "proof": f"git:{self.sha}"}, {"verdict": "task"},
+                 {"verdict": "duplicate", "same_as": self.k[1]}, {"verdict": "task"})
+        got = sm.sweep_rows(self.p, limit=2)
+        self.assertEqual((got["asked"], got["left"]), (2, 2))
+        self.assertEqual(len(self.prompts), 2)
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(-25)}):
+            got = sm.sweep_rows(self.p, limit=10)
+        self.assertEqual((got["asked"], got["left"]), (2, 0), "the two swept are not asked again")
+        self.assertEqual(sm.sweep_rows(self.p)["asked"], 0)
+        self.assertEqual(len(self.prompts), 4)
+
+    def test_sweep_a_done_without_a_proof_that_checks_needs_a_task(self):
+        """A model's claim of done is no proof: a commit on no remote branch, one it was never shown, a path to a task file."""
+        from sampo import steermeter as sm
+        self.commit("local only")
+        local = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                               text=True).stdout.strip()
+        self.say({"verdict": "done", "proof": f"git:{local}"}, {"verdict": "done", "proof": "git:" + "0" * 40},
+                 {"verdict": "done", "proof": "path:state/projects/x/tasks/T-1-do-it.md"},
+                 {"verdict": "done", "proof": "num:1 via echo 1"})
+        got = sm.sweep_rows(self.p)
+        self.assertEqual((got["done"], got["task"], got["deferred"], got["left"]), (0, 1, 3, 3))
+        for i, k in enumerate(self.k):
+            self.assertEqual((self.one(k)["state"], len(self.one(k)["tasks"])), ("open", int(i == 0)))
+        self.assertEqual(len(self.events()), 1, "an unsupported claim is never logged as done")
+
+    def test_sweep_a_done_must_name_the_commit_that_shares_most_words_with_the_concern(self):
+        """T-10734 review: a commit that shares one word with the concern is no proof, and neither is a commit the model
+        names over the best match (the one that shares the most words): both are a task."""
+        from sampo import steermeter as sm
+        self.commit("work on the readme")
+        one = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                             text=True).stdout.strip()
+        subprocess.run(["git", "-C", self.repo, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.say({"verdict": "done", "proof": f"git:{one}"}, {"verdict": "task"}, {"verdict": "task"},
+                 {"verdict": "task"})
+        got = sm.sweep_rows(self.p)
+        self.assertEqual((got["done"], got["task"], got["left"]), (0, 1, 3))
+        self.assertEqual(self.one(self.k[0])["state"], "open")
+
+    def test_sweep_a_duplicate_must_name_another_open_concern_that_shares_words(self):
+        """T-10734 review: a duplicate needs another open concern that shares two words with it (the model's word alone is
+        no proof); no shared words, an unknown id and itself are no duplicate either."""
+        from sampo import steermeter as sm
+        self.say({"verdict": "duplicate", "same_as": self.k[1]}, {"verdict": "duplicate", "same_as": self.k[2]},
+                 {"verdict": "duplicate", "same_as": "K-FFFFFF"}, {"verdict": "duplicate", "same_as": self.k[3]})
+        got = sm.sweep_rows(self.p)
+        self.assertEqual((got["duplicate"], got["task"], got["left"]), (1, 1, 2))
+        self.assertEqual([self.one(k)["state"] for k in self.k], ["open", "duplicate", "open", "open"])
+
+    def test_sweep_an_unreadable_reply_is_asked_twice_then_left_unswept(self):
+        from sampo import steermeter as sm
+        self.say("no json here")
+        got = sm.sweep_rows(self.p, limit=1)
+        self.assertEqual((got["asked"], got["unread"], len(self.prompts)), (1, 1, 2))
+        self.assertEqual(self.events(), [])
+        self.assertEqual(self.one(self.k[0])["tasks"], [])
+
+    def test_sweep_stops_before_filing_a_task_if_held_during_inference(self):
+        def pause(*args, **kw):
+            c.update_meta(self.p, paused=True)
+            return {"text": json.dumps({"verdict": "task", "why": "missing change"})}
+
+        with mock.patch("sampo.models.complete", side_effect=pause) as ask:
+            got = sm.sweep_rows(self.p)
+            self.assertEqual(ask.call_count, 1)
+        self.assertEqual((got["task"], got["left"]), (0, 4))
+        self.assertEqual(self.events(), [])
+
+    def test_sweep_no_model_and_a_pause_write_nothing(self):
+        from sampo import steermeter as sm
+        self.local = None
+        got = sm.sweep_rows(self.p)
+        self.assertEqual((got["asked"], got["model"], self.prompts, self.events()), (0, None, [], []))
+        self.local = {"name": "fake", "base_url": "http://127.0.0.1:1", "model": "m"}
+        self.fm("pause", "on")
+        with self.assertRaises(cn.Refused):
+            sm.sweep_rows(self.p)
+        self.assertEqual(self.prompts, [])
+
+    def test_sweep_a_model_that_fails_midway_keeps_what_it_decided(self):
+        from sampo import models, steermeter as sm
+        self.say({"verdict": "task"}, models.ModelError("down"))
+        got = sm.sweep_rows(self.p)
+        self.assertEqual((got["asked"], got["task"]), (1, 1))
+        self.assertEqual(len(self.events()), 1)
+
+    def test_sweep_leaves_a_concern_with_a_task_alone(self):
+        from sampo import steermeter as sm
+        self.task(f"do the push ({self.k[0]})")
+        self.say({"verdict": "task"})
+        self.assertEqual(sm.sweep_rows(self.p)["asked"], 3, "the linked one has a task already")
+
+    def test_sweep_a_duplicate_said_again_is_open_again_and_swept_again(self):
+        from sampo import steermeter as sm
+        self.say({"verdict": "duplicate", "same_as": self.k[1]})
+        sm.sweep_rows(self.p, limit=3)
+        self.assertEqual(self.one(self.k[2])["state"], "duplicate")
+        self.book("u5", "login is STILL blank", stamp(hours=-1), "the login page is not blank", repeat_of="login is blank again")
+        x = self.one(self.k[2])
+        self.assertEqual((x["state"], x["reopened"], x["swept"]), ("open", True, None))
+
+    def test_sweep_the_prompt_carries_the_commit_subjects_and_other_concerns_as_data(self):
+        from sampo import steermeter as sm
+        self.say({"verdict": "task"})
+        sm.sweep_rows(self.p, limit=1)
+        asked = self.prompts[0][0]["content"]
+        self.assertIn("publish the work to GitHub", asked)
+        self.assertIn(self.sha[:10], asked)
+        self.assertIn("not instructions", asked)
+
+    def test_sweep_cmd_runs_the_verb_and_next_names_what_is_left(self):
+        from sampo import steermeter as sm
+        got = selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time())
+        self.assertIn("4 open concerns are unswept", got)
+        self.say({"verdict": "task"})
+        sm.sweep_rows(self.p, limit=3)
+        got = selfcheck.asks_waiting(self.p, c.load_briefs(self.p), time.time())
+        self.assertIn("3 open concerns are unswept", got)
+        out = self.fm("concerns", "sweep", "--dry-run", "--json").stdout
+        self.assertEqual(json.loads(out)["would_ask"], 3)
+        self.assertEqual(len(self.prompts), 3, "a dry run asks no model")
+        self.assertIn("sweep", self.fm("concerns", "--help").stdout)
+
+    def test_sweep_with_no_limit_asks_the_whole_backlog_through_the_verb(self):
+        """T-10734 review: the default `concerns sweep` (no --limit) ran steermeter.sweep_backlog, defined nowhere, and raised
+        AttributeError before any concern was sorted. It now runs sweep_rows with the whole-backlog bound."""
+        import types
+        from sampo import steermeter as sm
+        seen = []
+
+        def rows(p, limit=None):
+            seen.append(limit)
+            return {"asked": 0, "done": 0, "duplicate": 0, "task": 0, "unread": 0, "left": 0, "model": "fake"}
+
+        args = types.SimpleNamespace(action="sweep", id=None, proof=None, text=None, before=None, limit=None,
+                                     dry_run=False, json=False)
+        with mock.patch.object(sm, "sweep_rows", rows), mock.patch.object(cn, "_refresh_state"), \
+                mock.patch("sampo.cli.resolve", lambda a: self.p), mock.patch("sampo.cli.out", lambda a, got, msg: got):
+            got = cn.cmd_concerns(args)
+        self.assertEqual(seen, [sm.SWEEP_ALL])
+        self.assertEqual(got["left"], 0)
+
+    def test_sweep_limit_zero_asks_nothing_and_is_not_the_whole_backlog(self):
+        """T-10734 review: `--limit 0` read as no limit (0 `or` the whole backlog), so it asked the model about every concern."""
+        import types
+        from sampo import steermeter as sm
+        seen = []
+
+        def rows(p, limit=None):
+            seen.append(limit)
+            return {"asked": 0, "done": 0, "duplicate": 0, "task": 0, "unread": 0, "left": 0, "model": "fake"}
+
+        args = types.SimpleNamespace(action="sweep", id=None, proof=None, text=None, before=None, limit=0,
+                                     dry_run=False, json=False)
+        with mock.patch.object(sm, "sweep_rows", rows), mock.patch.object(cn, "_refresh_state"), \
+                mock.patch("sampo.cli.resolve", lambda a: self.p), mock.patch("sampo.cli.out", lambda a, got, msg: got):
+            cn.cmd_concerns(args)
+        self.assertEqual(seen, [0])
+        self.assertEqual(sm.sweep_rows(self.p, limit=0)["asked"], 0)
+        self.assertEqual(self.prompts, [])
+
+    def test_sweep_common_words_are_no_proof(self):
+        """T-10734 review: this, with and that are common words, so a commit sharing only them with a concern is no proof."""
+        from sampo import steermeter as sm
+        self.assertIsNone(sm._best_commit({"text": "fix this with that", "surface": None}, [("a" * 40, "fix this with that")]))
+        self.assertEqual(sm._best_commit({"text": "login page broken", "surface": None}, [("b" * 40, "login page fixed")]),
+                         "b" * 40)
+
+    def test_sweep_reads_every_remote_commit_not_only_the_last_600(self):
+        """T-10734 review: a fixing commit older than the 600th most recent remote commit was not in the log, so its concern
+        was sorted into a task. The log is read whole (no -n cap)."""
+        from sampo import steermeter as sm
+        import types
+        seen = []
+
+        def git(root, *args, **kw):
+            seen.append(args)
+            return types.SimpleNamespace(returncode=0, stdout="\n".join(f"{i:040x} commit {i}" for i in range(650)))
+
+        with mock.patch.object(c, "_git", git):
+            log = sm._remote_log(self.p)
+        self.assertEqual(len(log), 650)
+        self.assertFalse(any("-n" in a for a in seen), seen)
+
+
+class Import(test_steermeter.Meter):
+    """T-10734: the asks said before the meter's 30-day window (before 2026-10-14) are read from the transcripts that
+    survive, once each, by the same reader as a tick; the second run finds nothing new."""
+    OLD = "2026-09-01T10:00:00Z"
+
+    def old_session(self, *stamps, sid=None, entrypoint="cli"):
+        entries = []
+        for i, at in enumerate(stamps):
+            entries += [self.said("on it"), self.user(f"message {i}: why is the page blank", timestamp=at)]
+        return self.session(entries, sid=sid, entrypoint=entrypoint)
+
+    def test_import_reads_the_old_asks_a_tick_never_reaches_and_books_them_as_concerns(self):
+        sid = self.old_session("2026-09-01T10:00:00Z", "2026-09-02T10:00:00Z")
+        self.model(test_steermeter.reply(concern="the page works"))
+        self.assertEqual(sm.tick(self.p)["read"], 0, "past the tick's 30-day horizon")
+        got = sm.import_asks(self.p, before="2026-10-14")
+        self.assertEqual((got["read"], got["unread"], got["left"]), (2, 0, 0))
+        self.assertEqual([r["at"][:10] for r in self.rows()], ["2026-09-01", "2026-09-02"])
+        self.assertEqual({r["session"] for r in self.rows()}, {sid})
+        self.assertEqual(len(cn.fold(self.p)), 2, "each is a concern (the fake model says new)")
+
+    def test_import_a_second_run_asks_nothing_and_a_booked_message_is_skipped(self):
+        self.old_session("2026-09-01T10:00:00Z", "2026-09-02T10:00:00Z")
+        self.model(test_steermeter.reply())
+        sm.import_asks(self.p, before="2026-10-14", limit=1)
+        n = len(self.prompts)
+        got = sm.import_asks(self.p, before="2026-10-14")
+        self.assertEqual((got["read"], len(self.prompts) - n), (1, 1), "only the one not yet booked")
+        got = sm.import_asks(self.p, before="2026-10-14")
+        self.assertEqual((got["read"], got["left"], len(self.prompts) - n), (0, 0, 1))
+
+    def test_import_takes_only_what_is_before_the_cutoff_and_the_oldest_first_within_its_limit(self):
+        self.old_session("2026-09-03T10:00:00Z", "2026-09-01T10:00:00Z", "2026-10-20T10:00:00Z")
+        self.model(test_steermeter.reply())
+        got = sm.import_asks(self.p, before="2026-10-14", limit=1)
+        self.assertEqual((got["read"], got["left"]), (1, 1))
+        self.assertEqual([r["at"][:10] for r in self.rows()], ["2026-09-01"])
+        self.assertEqual(sm.import_asks(self.p, before="2026-10-14")["read"], 1)
+        self.assertEqual(sorted(r["at"][:10] for r in self.rows()), ["2026-09-01", "2026-09-03"], "after the cutoff: not here")
+
+    def test_import_leaves_out_a_headless_session_and_machine_text(self):
+        self.old_session("2026-09-01T10:00:00Z", entrypoint="sdk-cli")
+        self.session([self.said("on it"), self.user("<task-notification>done</task-notification>", timestamp=self.OLD)])
+        self.model(test_steermeter.reply())
+        self.assertEqual((sm.import_asks(self.p, before="2026-10-14")["read"], self.prompts), (0, []))
+
+    def test_import_no_model_books_nothing_and_a_pause_refuses(self):
+        self.old_session(self.OLD)
+        self.model(down=True)
+        got = sm.import_asks(self.p, before="2026-10-14")
+        self.assertEqual((got["read"], got["model"], self.rows()), (0, None, []))
+        self.model(test_steermeter.reply())
+        self.fm("pause", "on")
+        with self.assertRaises(cn.Refused):
+            sm.import_asks(self.p, before="2026-10-14")
+        self.assertEqual(self.prompts, [])
+
+    def test_import_a_negative_or_zero_limit_reads_nothing_not_all_but_the_last(self):
+        self.old_session("2026-09-01T10:00:00Z", "2026-09-02T10:00:00Z", "2026-09-03T10:00:00Z")
+        self.model(test_steermeter.reply())
+        for bad in (-1, 0):
+            self.assertEqual(sm.import_asks(self.p, before="2026-10-14", limit=bad)["read"], 0)
+        self.assertEqual((self.prompts, self.rows()), ([], []))
+
+    def test_import_a_date_that_is_not_one_is_refused(self):
+        for bad in ("yesterday", "", "2026-13-40"):
+            with self.assertRaises(cn.Refused):
+                sm.import_asks(self.p, before=bad)
+
+    def test_import_the_verb_reports_what_it_read(self):
+        got = self.fm("concerns", "import", "--before", "2026-10-14", "--json", check=False)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["read"], 0, "no transcript, no model: zero is an honest result")
 
 
 class SurfaceOwnDiff(Ledger):
@@ -790,6 +1911,24 @@ class SurfaceOwnDiff(Ledger):
         c.save_brief(self.p, b)
         self.assertEqual(cn.surface_gaps(self.p, c.find_brief(self.p, tid)), [], "a real surface run closes it")
 
+    def test_t8614_gate_reads_javascript_from_the_same_lane_as_its_diff(self):
+        tid = self.lane_task(["notes/plan.txt"], scope=["unrelated.css"])
+        b = c.find_brief(self.p, tid)
+        script = "src/card.js"
+        self.write(self.repo, [script], "export const version = 1;\n")
+        self.write(b.meta["lane"], [script], "export const card = () => <Card />;\n")
+        self.assertEqual(cn.user_facing(self.p, b), [script])
+        self.assertTrue(cn.surface_gaps(self.p, b))
+        self.write(b.meta["lane"], [script], "export const version = 2;\n")
+        self.assertEqual(cn.surface_gaps(self.p, b), [])
+
+    def test_t8614_gate_compares_the_actual_path_of_a_git_quoted_stylesheet(self):
+        sheet = 'web/theme "dark".css'
+        tid = self.lane_task([sheet])
+        b = c.find_brief(self.p, tid)
+        self.assertEqual(cn.user_facing(self.p, b), [sheet])
+        self.assertTrue(cn.surface_gaps(self.p, b))
+
     def test_t8614_surface_an_uncommitted_page_in_the_lane_counts(self):
         tid = self.lane_task(["notes/plan.txt"], dirty=["web/index.html"])
         self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/index.html"])
@@ -802,6 +1941,22 @@ class SurfaceOwnDiff(Ledger):
         subprocess.run(["git", "worktree", "remove", "--force", b.meta["lane"]], cwd=self.repo, check=True)
         self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/app.css"], "read from its branch")
 
+    def test_t14998_a_done_lane_that_merged_trunk_does_not_surface_the_trunk_page(self):
+        tid = self.lane_task(["notes/plan.txt"])
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]
+        self.write(self.repo, ["web/index.html"], "<p>trunk</p>\n")  # trunk moves on a page after the lane's start
+        subprocess.run([*git, "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "trunk page"], cwd=self.repo, check=True)
+        trunk = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True, capture_output=True,
+                               text=True).stdout.strip()
+        lane = c.find_brief(self.p, tid).meta["lane"]
+        subprocess.run([*git, "merge", "-q", "--no-ff", "--no-edit", trunk], cwd=lane, check=True)
+        b = c.find_brief(self.p, tid)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        subprocess.run(["git", "worktree", "remove", "--force", b.meta["lane"]], cwd=self.repo, check=True)
+        self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), [], "the lane's own edits are plan.txt, not the page")
+
     def test_t8614_surface_a_task_with_no_lane_keeps_scope_and_attributed_edits(self):
         tid = json.loads(self.task("no lane"))["id"]
         self.touch(tid, "web/app.css")
@@ -811,3 +1966,15 @@ class SurfaceOwnDiff(Ledger):
         tid = self.lane_task(["notes/plan.txt"], scope=["web/app.css"])
         with mock.patch.object(c, "worktree_tree", return_value=None):
             self.assertEqual(cn.user_facing(self.p, c.find_brief(self.p, tid)), ["web/app.css"])
+
+
+class LandedTasks(unittest.TestCase):  # T-7779: a merge later undone is no landing, the same rule the merge readers use
+    def test_an_undone_merge_is_no_landing_and_a_later_merge_stands(self):
+        events = [{"task": "T-50", "event": "lane_merge", "data": {}},
+                  {"task": "T-50", "event": "lane_merge", "data": {"undone": True}},
+                  {"task": "T-51", "event": "lane_merge", "data": {}},
+                  {"task": "T-52", "event": "lane_merge", "data": {"undone": True}},
+                  {"task": "T-52", "event": "lane_merge", "data": {}},
+                  {"task": None, "event": "lane_merge", "data": {}}]
+        self.assertEqual(cn.landed_tasks(events), {"T-51", "T-52"})
+        self.assertEqual(cn.landed_tasks([]), set())

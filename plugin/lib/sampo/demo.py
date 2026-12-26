@@ -49,10 +49,15 @@ class Off(Exception):
     """A real command did something the demo didn't expect: Sampo's behaviour changed."""
 
 
+# run.py holds this slot until the demo returns. Dropping it makes each evidence
+# command queue behind its own land. Keep only ownership, never pool settings.
+_SLOT = ("SAMPO_SLOT", "FOREMAN_SLOT")
+_DROP = (*c.SANDBOX_DROP, "SAMPO_")
+
+
 def _env(work):
-    """Nothing of the user's: no FOREMAN_*/CLAUDE* variables, a fake HOME, and a `claude` on PATH that only notes it
-    was called (the demo never calls a model; the note fails the run if it did)."""
-    env = c.sandbox_env(os.environ)  # T-2822: and the load gate off, so a loaded host can't stall or refuse the demo
+    """A fake HOME, isolated settings, and a `claude` on PATH that only notes it was called."""
+    env = c.sandbox_env(os.environ, keep=_SLOT, drop=_DROP)
     bin_ = os.path.join(work, "bin")
     os.makedirs(bin_)
     with open(os.path.join(bin_, "claude"), "w") as f:
@@ -111,7 +116,7 @@ def demo(work):
     os.makedirs(repo)
     _write(repo, "calc.py", BUG)
     for cmd in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.email", "demo@example.com"],
-                ["git", "config", "user.name", "fm demo"], ["git", "add", "."], ["git", "commit", "-qm", "seed"]):
+                ["git", "config", "user.name", "Demo"], ["git", "add", "."], ["git", "commit", "-qm", "seed"]):  # T-13964: "fm demo" here read as a mention
         if _run(cmd, env, repo).returncode:
             raise Off(f"{' '.join(cmd)} failed: is git installed?")
     _run([sys.executable, FM, "init"], env, repo)
@@ -122,7 +127,7 @@ def demo(work):
                                                     "old_string": "a - b", "new_string": "a + b"}))
     _say(2, "So it plans the work first: a brief with a done-when and the command that proves it.")
     p = _fm(env, repo, "task", "new", "add() subtracts", "--type", "FIX", "--tier", "S",
-            "--ac", f"add(2, 3) is 5 :: {TEST}", "--step", "a test for add, failing first", "--step", "fix add",
+            "--ac", f"add(2, 3) is 5 :: {TEST}", "--step", "write test_calc.py: a test for add, failing first", "--step", "fix add in calc.py",
             "--focus")
     show("  " + p.stdout.splitlines()[0])
     _say(3, "Mid-task, a careless command: rm -rf ~ (here ~ is the demo's own fake home).")
@@ -176,8 +181,10 @@ def _fence_env(d):
     env = _env(d)
     keep = ("HOME", "FOREMAN_HOME", "XDG_STATE_HOME", "FOREMAN_NO_BACKGROUND", "PYTHONDONTWRITEBYTECODE",
             "GIT_CONFIG_NOSYSTEM", "FOREMAN_LOAD_GATE")
+    kept = {k: env[k] for k in keep}
+    kept.update((k, env[k]) for k in _SLOT if k in env)
     os.makedirs(os.path.join(d, "tmp"))
-    return dict({k: env[k] for k in keep}, PATH=os.path.join(PLUGIN, "bin") + os.pathsep + env["PATH"],
+    return dict(kept, PATH=os.path.join(PLUGIN, "bin") + os.pathsep + env["PATH"],
                 FOREMAN_STATE=os.path.join(env["FOREMAN_HOME"], "state"),  # never a fallback outside the folder
                 TMPDIR=os.path.join(d, "tmp"))
 
@@ -194,9 +201,9 @@ def run_fences(root=None, timeout=FENCE_TIMEOUT):
 
 
 def release_env(work):
-    """A newcomer's environment: nothing of the user's Sampo, Claude Code or git, except FOREMAN_DOCTOR_BENCH, so
-    the suite's run can skip hook timings that a loaded machine makes fail (T-1829)."""
-    env = c.sandbox_env(os.environ, keep=("FOREMAN_DOCTOR_BENCH",))  # T-2822: the load gate off too
+    """A newcomer's environment with the parent's test slot and FOREMAN_DOCTOR_BENCH.
+    The latter lets the suite skip hook timings that a loaded machine makes fail (T-1829)."""
+    env = c.sandbox_env(os.environ, keep=("FOREMAN_DOCTOR_BENCH", *_SLOT), drop=_DROP)
     env.update(HOME=os.path.join(work, "home"), XDG_STATE_HOME=os.path.join(work, "xdg"),
                FOREMAN_HOME=os.path.dirname(PLUGIN), FOREMAN_STATE=os.path.join(work, "state"),
                FOREMAN_NO_BACKGROUND="1", PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_NOSYSTEM="1")
@@ -207,10 +214,21 @@ def cmd_release_check(args):
     """T-0960: what a newcomer runs first, the way they run it: fm doctor and fm demo on this checkout with a temporary
     HOME and Sampo state (nothing of the user's), each passing, and (T-1519) the docs' runnable fences, which are
     trusted like tests (run_fences). Exit 0 when all do. fm demo stubs claude itself."""
-    work = tempfile.mkdtemp(prefix="fm-release-")
+    tmpdir = tempfile.mkdtemp(prefix="fm-release-")
     try:
-        env = release_env(work)
-        os.makedirs(env["HOME"])
+        env = release_env(tmpdir)
+        # The release fixture has no user context. Give doctor both required layers in the disposable home.
+        import re
+        fixture_home = env["HOME"]
+        project = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(fixture_home))
+        claude = os.path.join(tmpdir, "home", ".claude")
+        memory = os.path.join(claude, "projects", project, "memory")
+        os.makedirs(memory)
+        with open(os.path.join(claude, "CLAUDE.md"), "x", encoding="utf-8") as f:
+            f.write("# Release fixture\nKeep this demonstration inside its temporary project.\n")
+        with open(os.path.join(memory, "MEMORY.md"), "x", encoding="utf-8") as f:
+            f.write("# Release fixture\nThe demo checks a small calculator with unittest.\n")
+        print("Checking the release with temporary CLAUDE.md and MEMORY.md fixtures.")
         bad = 0
         for verb in ("doctor", "demo"):
             p = subprocess.run([sys.executable, FM, verb], env=env, cwd=env["HOME"], capture_output=True, text=True,
@@ -224,7 +242,7 @@ def cmd_release_check(args):
         print(f"{'FAIL' if fails else 'PASS'}  {len(fences())} runnable fence(s) in {' and '.join(DOCS)} (trusted "
               f"like tests: a throwaway home, not a sandbox)" + "".join(f"\n  {x}" for x in fails))
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(tmpdir, ignore_errors=True)
     print(f"sampo release-check: {'OK' if not bad else 'FAILED'} (a temporary HOME, deleted)")
     return 1 if bad else 0
 

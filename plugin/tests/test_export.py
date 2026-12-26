@@ -14,7 +14,7 @@ class Export(ForemanTestCase):
         super().setUp()
         self.fm("init")
         self.p = c.find_project(self.repo)
-        self.fm("fix", "add", "boom", "--do", "retry")
+        self.teach("boom", "--do", "retry")
 
     def path(self, *a):
         return os.path.join(self.repo, *a)
@@ -103,9 +103,11 @@ class CallingCards(ForemanTestCase):
         self.fm("init")
         self.cards_dir = os.path.join(self.tmp, "cards")
         os.makedirs(os.path.join(self.cards_dir, "shout-readme"))
-        spec = {"name": "shout-readme", "purpose": "shout the readme: uppercase one text file", "examples": ["x"],
-                "kind": "py", "inputs": {"type": "object", "additionalProperties": False, "required": ["path"],
-                                         "properties": {"path": {"type": "string", "format": "path"}}},
+        # a read card (T-6813: the export offers read cards only); its purpose says it changes no file
+        spec = {"name": "shout-readme", "purpose": "shout the readme: print one text file in uppercase, no file change",
+                "examples": ["x"], "kind": "py", "read": True,
+                "inputs": {"type": "object", "additionalProperties": False, "required": ["path"],
+                           "properties": {"path": {"type": "string", "format": "path"}}},
                 "files": ["README.md"], "deterministic": False}
         d = os.path.join(self.cards_dir, "shout-readme")
         with open(os.path.join(d, "card.json"), "w") as f:

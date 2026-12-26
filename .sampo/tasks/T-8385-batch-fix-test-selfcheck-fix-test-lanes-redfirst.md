@@ -11,19 +11,12 @@ created: 2026-11-29T23:27:13Z
 updated: 2026-12-03T05:31:14Z
 asked: derived
 batch: [T-7077, T-7243, T-7376, T-7585, T-7879, T-8259]
-inferred_deps: [T-6357]
-inferred_why: T-6357: named in its request
+inferred_deps: []
 rival_at: 2026-12-03T05:31:14Z
 rival_split: true
 ---
 # Batch: FIX: test_selfcheck…; FIX: test_lanes.RedFirst.test_a_test_th…; test_selfcheck test_a_stop_with_no_work…; test_h…
 ## Raw request
-> T-7077: FIX: test_selfcheck SelfCheck.test_a_stop_with_no_work_and_nothing_listed_skips_the_event_scan fails: its scan mock lambda takes no builders= kwarg that hooks._running now passes (added in 9c9b1db80, T-6705)
-> T-7243: FIX: test_lanes.RedFirst.test_a_test_that_arrives_after_the_brief_is_dropped fails on trunk (expects 'late', gets 'ready'); it fails the same on the parent of T-6357 (826105d1f), so it predates it. Found while running test_lanes during T-6357.
-> T-7376: FIX: test_selfcheck test_a_stop_with_no_work_and_nothing_listed_skips_the_event_scan: its lambda takes *a but hooks._running is called with builders=, a TypeError; the same test fails on trunk too
-> T-7585: FIX: test_hooks LockBusy flakes: the test writes time.time()-75 with :.1f, so a rounded-down stamp reads 74.96 and fails held>=75
-> T-7879: FIX: land.log lines carry only a clock time, no date, so a multi-day log is ambiguous; stamp the date.
-> T-8259: FIX: test_hooks StopOnlyWaits.test_builders_running_with_nothing_queued_end_the_turn and test_a_monitor_armed_with_nothing_queued_ends_the_turn fail on trunk (no waiting_on entry; T-6311's wait record) and PluginPins.test_GuardFriction_an_update_is_never_covered_by_a_pin fails (the guard's pin message lacks 'update')
 ## Interpretation
 Reading 1: do T-7077, T-7243, T-7376, T-7585, T-7879, T-8259 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8385. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
@@ -58,7 +51,6 @@ Readings:
 - The request is a list to triage: check which still fail at HEAD 6cb83238, close the already-fixed or duplicate ones, and fix the rest. This works as the first step of the first reading.
 - Each ticket is meant to be a separate task, lane or commit under the repo's own `.sampo/tasks` workflow, rather than one combined change.
 Approaches:
-- Reproduce first, then bisect each failure to the commit that changed the behaviour (9c9b1db80 for `builders=`, T-6311 for the wait record, T-6357's parent for `late`). Decide from that commit's intent whether the test or `plugin/lib` is stale.
 - Test-side minimal fixes: make the scan lambda accept `**kw`; in LockBusy, write the stamp with enough margin (e.g. `time.time()-76`) or freeze the clock; give the StopOnlyWaits fixtures whatever `waiting_on` record the Stop hook now requires. For `land.log`, change the one writer's timestamp format…
 - For T-7879, find every writer and reader of `land.log` (likely `plugin/lib/sampo/lanes.py` or `train.py`) and use one shared timestamp format. Parsers must accept both old time-only lines and new dated ones.
 - One commit per fix, each verified by running its named test alone, repeating LockBusy many times, then running `python3 plugin/tests/run.py` and comparing against the trunk baseline.
@@ -71,5 +63,4 @@ Failure modes:
 - [ ] rival reading: Same batch, but "make the named tests green" by editing tests only, except T-7879. This is wrong wherever the test has caught a real regression, which is possible for T-7243, T-8259 StopOnlyWaits and the pin message.
 - [ ] rival reading: The request is a list to triage: check which still fail at HEAD 6cb83238, close the already-fixed or duplicate ones, and fix the rest. This works as the first step of the first reading.
 - [ ] rival reading: Each ticket is meant to be a separate task, lane or commit under the repo's own `.sampo/tasks` workflow, rather than one combined change.
-- [ ] rival approach: Reproduce first, then bisect each failure to the commit that changed the behaviour (9c9b1db80 for `builders=`, T-6311 for the wait record, T-6357's parent for `late`). Decide from that commit's intent whether the test or `plugin/lib` is stale.
 - [ ] rival approach: Test-side minimal fixes: make the scan lambda accept `**kw`; in LockBusy, write the stamp with enough margin (e.g. `time.time()-76`) or freeze the clock; give the StopOnlyWaits fixtures whatever `waiting_on` record the Stop hook now requires. For `land.log`, change the one writer's timestamp format…

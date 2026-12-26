@@ -1,0 +1,18 @@
+T-12160 scout return shape: reply size per lookup, before and after (measured 2026-12-10). Result: no reply saving measured. The before arm is the real sampo:scout; the after arm is a Haiku proxy with the new text, because the real agent cannot load the new text until this lane lands. So the saving on the real agent is unmeasured, and the proxy shows +10%.
+Method: the same three questions, all searches under plugin/ only: (1) where the string "T-5598" is referenced; (2) which files name the agent recon; (3) where the builder model field is set. reply_bytes = the bytes of the report text the agent returned (harness wrapper and agentId excluded); reply_tokens_est = bytes / 4. Whole-call subagent_tokens are not used: they count the agent's own system prompt and tools.
+before = sampo:scout as installed on trunk (the 1500-character Output text, commit 4e75a77613). This is the real agent.
+after = a Haiku general-purpose agent with the new Output text pasted in (commit 9a5ada5dd1, plus the paths-searched cap "at most 10", which is not yet in plugin/agents/scout.md: that file is held by an unmerged branch, T-10931, and T-12679 adds the cap). Proxy: sampo:scout on trunk still has the old text until this lane lands, so the new definition cannot be loaded as the agent yet.
+proxy-before = the same Haiku proxy with the old Output text pasted in, for a matched comparison with after.
+lookup 1 before reply_bytes=1239 reply_tokens_est=310 arm=sampo:scout (old text, real agent)
+lookup 2 before reply_bytes=2512 reply_tokens_est=628 arm=sampo:scout (old text, real agent)
+lookup 3 before reply_bytes=504 reply_tokens_est=126 arm=sampo:scout (old text, real agent)
+lookup 1 after reply_bytes=1210 reply_tokens_est=303 arm=haiku-proxy (new text pasted)
+lookup 2 after reply_bytes=2910 reply_tokens_est=728 arm=haiku-proxy (new text pasted)
+lookup 3 after reply_bytes=806 reply_tokens_est=202 arm=haiku-proxy (new text pasted)
+lookup 1 proxy-before reply_bytes=1367 reply_tokens_est=342 arm=haiku-proxy (old text pasted)
+lookup 2 proxy-before reply_bytes=2187 reply_tokens_est=547 arm=haiku-proxy (old text pasted)
+lookup 3 proxy-before reply_bytes=918 reply_tokens_est=230 arm=haiku-proxy (old text pasted)
+Totals: real before 4255 bytes (~1064 tokens); matched proxy before 4472 (~1118); matched proxy after 4926 (~1232). The matched pair (proxy-before to after) is +10%, not a saving; three samples are too few to call it either way.
+Compliance: the proxy after-replies broke the new caps. Line 1 ran past 12 words in lookup 1 and lookup 2, and lookup 2 returned 17 hits. A word cap in the agent text does not by itself bound the reply.
+Earlier whole-call figures (37840, 47245, 46674 before; 37430, 46767, 46066 after) were measured on general-purpose agents with the prompt inside the total. They show nothing about the reply and are withdrawn.
+Open: once this lane lands, measure the real sampo:scout with the new text on the same three lookups and add its reply_bytes records. Until then the after numbers are a proxy.

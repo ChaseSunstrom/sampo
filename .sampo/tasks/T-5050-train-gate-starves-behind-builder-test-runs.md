@@ -83,7 +83,7 @@ none: the rule is in cpu_slot's docstring and the GATE_SUFFIX comment; no user-f
 - 2026-11-18T21:34:17Z created
 - 2026-11-18T21:34:27Z criterion 1 verify: `placeholder` → `python3 plugin/tests/run.py test_slot_priority`
 - 2026-11-18T21:34:27Z criterion 1 text: placeholder → A priority (gate) run waiting beside many ordinary waiters takes freed ordinary slots before them for its whole wait, not only DEFER_MAX; a lane run under a deadline still gets the reserve/express slots
-- 2026-11-18T21:34:27Z evidence 2026-11-18 15:20: train 4's gate (run.py, SAMPO_SLOT_PRIORITY=1) held 0 of 8 slots after 78 min, 8 prio- markers, ~30 wait- markers from builder run.py processes; 8-slot pool from sampo cpu cap 50 on 16 CPUs; DEFER_MAX=300 s ends the deferral per episode, then the gate draws about 1/N; slot holders were builder runs started 1-13 min earlier
+- 2026-11-18T21:34:27Z evidence 2026-11-18 15:20: train 4's gate (run.py, SAMPO_SLOT_PRIORITY=1) held 0 of 8 slots after 78 min, 8 prio- markers, ~30 wait- markers from builder run.py processes; 8-slot pool from sampo cpu cap N on 16 CPUs; DEFER_MAX=300 s ends the deferral per episode, then the gate draws about 1/N; slot holders were builder runs started 1-13 min earlier
 - 2026-11-18T21:35:36Z criterion 2 verify: `placeholder` → `python3 plugin/tests/run.py test_slots test_run_lend test_run_small_slot test_run_cpu test_run_wait_wall test_run`
 - 2026-11-18T21:35:40Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-5050.builder.md
 - 2026-11-18T21:35:56Z focused

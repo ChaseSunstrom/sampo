@@ -14,7 +14,7 @@ import os
 import re
 import unittest
 
-import helpers  # noqa: F401 — puts plugin/lib on the path
+from helpers import read_text  # helpers puts plugin/lib on the path
 from sampo import agents, cli, core as c, hooks, models, smithtui
 import fmguard
 
@@ -31,7 +31,7 @@ KINDS = ("verbs", "skills", "commands", "agents", "hook_events", "guard_categori
 def _names(folder, suffix=None):
     out = set()
     for n in os.listdir(os.path.join(c.PLUGIN_ROOT, folder)):
-        if n.startswith(("_", ".")):
+        if n.startswith(("_", ".")) or os.path.islink(os.path.join(c.PLUGIN_ROOT, folder, n)):  # T-5501: a link is an old name
             continue
         if suffix is None and os.path.isdir(os.path.join(c.PLUGIN_ROOT, folder, n)):
             out.add(n)
@@ -142,6 +142,48 @@ def problems(reg, found):
     return out
 
 
+INTERNAL_EVENTS = {"PostToolUseValidate", "SubagentStartContext"}  # an event's second hook: hooks.py's names, not Claude Code's
+
+
+def _names_a_test(ref):
+    path, _, name = str(ref or "").partition("::")
+    cls, _, method = name.partition(".")
+    full = os.path.join(REPO, path)
+    if not method or not os.path.isfile(full):
+        return False
+    body = re.search(rf"(?ms)^class {re.escape(cls)}\(.*?(?=^class |\Z)", read_text(full))
+    return bool(body and f"def {method}(" in body.group(0))
+
+
+def host_problems(reg, events, matrix):
+    """T-14116 (T-11470): what is wrong with hook_hosts, as sentences: each host's wiring held against the events its own
+    documentation lists, so a wrong list or a wrong name in agents.EVENTS shows here and not on the user's machine."""
+    out, plugin = [], read_text(os.path.join(c.PLUGIN_ROOT, "integrations", "opencode", "sampo.ts"))
+    for a in (a for a in agents.NAMES if events[a]):
+        h = reg["hook_hosts"][a]
+        documented = set(h["documented"])
+        if not h["source"] or not all(u.startswith("https://") for u in h["source"]) or not re.fullmatch(r"\d{4}-\d\d-\d\d", h["read"]):
+            out.append(f"{a}: no source page, or no day it was read")
+        if "wired" in h:  # opencode: Sampo's plugin turns the host's names into Claude Code's, and "wired" says which
+            wired = {n for names in h["wired"].values() for n in names}
+            out += [f"{a}: {e} is in one of EVENTS and wired, not both" for e in sorted(set(events[a]) ^ set(h["wired"]))]
+            out += [f"{a}: the plugin has no {n}" for n in sorted(wired) if not re.search(rf"(?<![\w.]){re.escape(n)}(?![\w.])", plugin)]
+        else:
+            wired = set(events[a])
+            out += [f"{a}: {n} is documented, but neither wired nor in unused" for n in sorted(documented - wired - set(h["unused"]))]
+        out += [f"{a}: {n} is not one of its documented events" for n in sorted(wired - documented)]
+        for e in agents.CLAUDE_EVENTS:
+            why, proof = h["absent"].get(e), h["proof"].get(e)
+            if matrix[a][e] == "absent":
+                if not why:
+                    out.append(f"{a}: {e} has no hook there and no reason in absent")
+            elif why:
+                out.append(f"{a}: {e} is wired, and absent says it is not")
+            elif not _names_a_test(proof):
+                out.append(f"{a}: {e} names no test that sees what it does, got {proof!r}")
+    return out
+
+
 class HarnessParity(unittest.TestCase):
     maxDiff = None  # a new feature lists every missing row, not a cut-off diff
 
@@ -151,6 +193,15 @@ class HarnessParity(unittest.TestCase):
 
     def test_every_feature_has_a_row_and_every_cell_is_justified(self):
         self.assertEqual(problems(self.reg, self.found), [])
+
+    def test_http_api_and_event_modules_have_their_own_row(self):
+        # the server and the event stream are not organizations: a row that lists them under the wrong family fails
+        fams = {f["id"]: f for f in self.reg["families"]}
+        self.assertIn("factory-http-api", fams)
+        self.assertEqual(set(fams["factory-http-api"]["members"]["factory_modules"]), {"api", "events"})
+        self.assertIn("agentapi", fams["factory-organizations"]["members"]["factory_modules"])
+        self.assertNotIn("api", fams["factory-organizations"]["members"].get("factory_modules", []))
+        self.assertNotIn("events", fams["factory-organizations"]["members"].get("factory_modules", []))
 
     def test_factory_and_provider_rows_exist(self):
         fams = {f["id"]: f for f in self.reg["families"]}
@@ -177,6 +228,24 @@ class HarnessParity(unittest.TestCase):
                 self.assertIsNotNone(t, f"{fid}/{h}: gap task {cell.get('task')} is not in tasks")
                 self.assertIn(t["status"], TASK_OK)
 
+    def test_the_aider_cells_the_conventions_file_moved_stay_partial(self):
+        # T-10612: the conventions file names the verbs for aider, so these family cells are partial. They are pinned by
+        # family id, so a revert to missing fails whatever its why says; the other T-10612 aider cells are honest gaps
+        moved = ["tasks-and-queue", "planning-and-research", "checks-and-proof", "debug-tools", "code-reading",
+                 "edit-tools", "visual-and-ui-tools", "guard", "host-adapters", "sessions-and-fleet",
+                 "release-update-and-sync", "cards-fix", "cards-panels", "provider-claude", "provider-openrouter",
+                 "provider-litellm", "provider-local", "provider-openai-compatible", "provider-anthropic-compatible"]
+        by_id = {f["id"]: f for f in self.reg["families"]}
+        for fid in moved:
+            with self.subTest(fid):
+                self.assertIn(fid, by_id)
+                cell = by_id[fid]["cells"].get("aider", {})
+                self.assertEqual(cell.get("s"), "partial")
+                self.assertEqual(cell.get("task"), "T-10612")
+        now = {f["id"] for f in self.reg["families"]
+               if f["cells"].get("aider", {}).get("s") == "partial" and f["cells"]["aider"].get("task") == "T-10612"}
+        self.assertEqual(now, set(moved), "a new aider partial that names T-10612 must be pinned here")
+
     def test_hosts_are_the_agents_sampo_wires(self):
         for a in agents.NAMES:
             self.assertEqual(self.reg["harnesses"][a]["kind"], "host")
@@ -197,7 +266,28 @@ class HarnessParity(unittest.TestCase):
                 self.assertNotEqual(dict(_cell_keys(drive["cells"]))[a]["s"], "works", f"{a} has no Stop hook")
 
     def test_every_event_the_hooks_json_wires_is_in_a_family(self):
-        self.assertTrue(self.found["hook_events"] >= {"PreToolUse", "Stop", "SessionStart"})
+        self.assertEqual(self.found["hook_events"] - INTERNAL_EVENTS, set(agents.CLAUDE_EVENTS), "agents.ROLES says what each does")
+
+    def test_each_hosts_wiring_agrees_with_its_own_documentation(self):
+        self.assertEqual(host_problems(self.reg, agents.EVENTS, agents.matrix()), [])
+
+    def test_a_wrong_host_list_or_a_wrong_wiring_is_found(self):
+        def found(edit):
+            reg, events = copy.deepcopy(self.reg), copy.deepcopy(agents.EVENTS)
+            edit(reg["hook_hosts"], events)
+            return host_problems(reg, events, agents.matrix())
+        for want, edit in {
+            "gemini: AfterAgent is not one of its documented events": lambda h, e: h["gemini"]["documented"].remove("AfterAgent"),
+            "codex: OnStop is not one of its documented events": lambda h, e: e["codex"].update(OnStop="Stop"),
+            "codex: PostCompact is documented, but neither wired nor in unused": lambda h, e: h["codex"]["unused"].pop("PostCompact"),
+            "opencode: the plugin has no session.gone": lambda h, e: h["opencode"]["wired"]["SessionEnd"].append("session.gone"),
+            "gemini: TaskCompleted has no hook there and no reason in absent": lambda h, e: h["gemini"]["absent"].pop("TaskCompleted"),
+            "codex: Stop is wired, and absent says it is not": lambda h, e: h["codex"]["absent"].update(Stop="none"),
+            "codex: Stop names no test that sees what it does, got ''": lambda h, e: h["codex"]["proof"].update(Stop=""),
+            "opencode: no source page, or no day it was read": lambda h, e: h["opencode"].update(source=[]),
+        }.items():
+            with self.subTest(want):
+                self.assertIn(want, found(edit))
 
 
 class Negative(unittest.TestCase):
@@ -209,7 +299,7 @@ class Negative(unittest.TestCase):
 
     def test_a_new_unregistered_feature_fails(self):
         for kind, name in (("verbs", "brandnewverb"), ("skills", "newskill"), ("hook_events", "NewEvent"),
-                           ("agents", "fm-newagent"), ("providers", "newprovider"), ("factory_modules", "orgs")):
+                           ("agents", "fm-newagent"), ("providers", "newprovider"), ("factory_modules", "brandnewmodule")):
             with self.subTest(kind):
                 found = {**self.found, kind: self.found[kind] | {name}}
                 self.assertTrue(any(repr(name) in p and "no row" in p for p in problems(self.reg, found)))

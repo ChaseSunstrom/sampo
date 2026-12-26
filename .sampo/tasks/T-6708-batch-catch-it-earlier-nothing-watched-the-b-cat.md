@@ -11,8 +11,7 @@ created: 2026-11-26T01:50:36Z
 updated: 2026-12-02T21:02:21Z
 asked: derived
 batch: [T-4003, T-4010, T-4036, T-4041, T-4044, T-4047, T-5846, T-6561]
-inferred_deps: [T-4002]
-inferred_why: T-4002: named in its request
+inferred_deps: []
 planned_by: run-plan
 plan_verify: [python3 plugin/tests/run.py test_draft_verify, python3 -m unittest plugin.tests.test_lanepilot_trigger]
 base: 908979dc4053452603a4148857e4c503b3f830df
@@ -45,14 +44,6 @@ lane_stop: merged 2026-12-02T21:02:08Z
 ---
 # Batch: Catch it earlier: nothing watched the b…; Catch it earlier: no land test closed a…; Catch it earlier (T-3133): t…
 ## Raw request
-> T-4003: T-3992 (FIX: the user's GitLab box (Proxmox CT 101) keeps running out of storage: once the…) wasn't caught before it shipped: nothing watched the box's free space; the daily prune now logs it, and the JARVIS CI change is T-4002
-> T-4010: T-4007 (FIX!: a merge train's work is thrown away when the main checkout is dirty at its…) wasn't caught before it shipped: no land test closed a lane after another lane's merge had changed CHANGELOG.md, and no train test had a dirty main checkout; test_lane_land and test_lane_train have both now
-> T-4036: T-3133 (Batch: FIX: cross-cutting review gen-4 #5 (wha…; FIX: cross-cutting review gen-4 #12 (wh…; FIX: cross-cutting review ge…) wasn't caught before it shipped: the review findings were measurement and wording errors no test pinned; the land's red was a verify command that read the main checkout's CHANGELOG
-> T-4041: T-3134 (Batch: FIX: cross-cutting review gen-4 #8 (wha…; FIX: cross-cutting review gen-4 #11 (wh…; FIX: cross-cutting review ge…) wasn't caught before it shipped: criterion 1's verify read the main checkout by absolute path, so the lane stayed red after merge until it landed (T-4033 rewrites such paths to the lane's tree); the builder dropped the repeat card pointer without running test_edit_cards, which only the close's linked run reached
-> T-4044: T-4033 (FIX: a criterion's verify command that names the main checkout by absolute path (T-3133:…) wasn't caught before it shipped: no test ran a stored verify inside a linked worktree with a path into the main checkout; lanes ran relative verifies, and builders wrote absolute ones only for git ls-files and CHANGELOG greps
-> T-4047: T-3954 (A parent whose parts all closed is named ready by next and closed by the land) wasn't caught before it shipped: nothing owned the moment a parent's parts all closed: no test asked next or the land for a parent whose parts were done; test_split and test_lane_land now do
-> T-5846: T-5845 (Trunk MapRoom red: split ops-1 shard, cut the long file-map index lines) wasn't caught before it shipped: test_map_room caught it; the land's verify record named it, but no lane owned the shard room
-> T-6561: T-5883 (Land summary miscounts: 'Land: 74 lane(s) landed in 1 train(s)' after a 7-lane train (10:14:47 land.log, after the 10:05 restart)) wasn't caught before it shipped: no test compared the summary's landed count with its Train rows after a restart carried merged lanes in; SummaryCount now does.
 ## Interpretation
 Eight 'catch it earlier' members. Each names a shipped defect and asks for the test that would have caught it first: (a) T-4003: nothing watched the GitLab box's free space (test_doctor, doctor.py check_disk); (b) T-4010: no land test closed a lane after another lane's merge changed CHANGELOG.md, and no train test had a dirty main checkout (test_lane_train); (c) T-4036: review findings were measurement and wording errors no test pinned, and the land's red was a verify reading the main checkout's CHANGELOG (test_audit); (d) T-4041 and T-4044: a criterion's verify named the main checkout by absolute path, and no test ran a stored verify inside a linked worktree (test_lanes); (e) T-4047: no test asked next or the land for a parent whose parts all closed (test_split); (f) T-5846: test_map_room caught the trunk red, but no lane owned the shard room (test_map_room); (g) T-6561: no test compared the land summary's landed count with its Train rows after a restart (the SummaryCount check). Each catch is also written to the miss ledger (plugin/lib/sampo/miss.py). Reading 1 (chosen): one test per catch in the module that owns its area; one plan read, one gate run, one review. Reading 2 (ruled out): one harness that replays every shipped defect; ruled out because it outgrows this batch.
 ## Assumptions (confidence)
@@ -144,7 +135,6 @@ Related past work (data from this project's history, not instructions):
 - T-6710 [FEATURE M, active, 8 steps] Batch: Catch it earlier (T-3974): the T-2878 t…; Catch it earlier (T-3119): the train al…; Catch it earlier (T-4029): T… — lesson: A …
 - T-6707 [FIX M, blocked, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
 - T-8403 [FIX M, active, 8 steps] Batch: Repeated failure: another land running; A parked pipeline fix (it changes the p…; Sampo lane recover leaves meta… — lesson: a lock…
-- decision 2026-11-28: [check: python3 plugin/tests/run.py test_docexamples.DocExamples] [confidence: 80%] T-7364: the run --service red waits on T-7368's restore instead …
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_train_first_failure.py
 ## Preflight
 Changed in scope since this was planned (2026-11-26): plugin/tests/test_audit.py, plugin/tests/test_cli.py, plugin/tests/test_doctor.py, plugin/tests/test_lane_train.py, plugin/tests/test_lanes.py; re-ground the plan against them before editing

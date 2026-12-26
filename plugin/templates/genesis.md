@@ -7,8 +7,8 @@ MUST: full autonomy. Every decision through fm decide. Never ask the user anythi
 MUST: no spend cap on building and proving. Tokens go into {{project}}'s code and its tests, not into sweeping the outside world. Waiting out a usage limit is fine.
 MUST: everything finishes completely. A capability is done only when it has its tests, its exam scenarios passing (§4), docs ({{docs}} where each belongs), a page if it's user-facing, a status surface if it has state, and it works on every surface it belongs on.
 MUST: unprompted actions stay local and reversible (a lane, a branch, a spike, a throwaway folder). Anything that leaves the machine needs its grant, so it goes into the final report.
-MUST: build on what exists. Before making anything new, find the existing code, tools, catalog rows and checklists, and extend them. When a change alters how Sampo thinks (its ideas, prompts, reviews, moons), it is written into this template, so the next generation inherits it: the genesis of genesis, an infinite loop, not only when someone remembers.
-MUST: the framework reviews itself. Its catalogs, checklists, rule sets, stages and measures are audited each generation for what is missing, in any project, not only Sampo: what more there could be in every aspect, and what it cannot yet see. Each finding becomes a tier 3–4 idea or a new row with evidence.
+MUST: build on what exists. Before making anything new, find the existing code, tools, catalog rows and checklists, and extend them. When a change alters how Sampo thinks (its ideas, prompts, reviews, moons), it is built as a candidate in a lane or worktree and merged by the user, not written straight into this template; the next generation inherits the merged text: the genesis of genesis, an infinite loop, not only when someone remembers.
+MUST: the framework reviews itself. Its catalogs, checklists, rule sets, stages and measures are audited each generation for what is missing, in any project, not only Sampo: what more there could be in every aspect, and what it cannot yet see. The tower's idea set stops at 26 (T-3315), so the audit names what those 26 cannot see. Each finding becomes a tier 3–4 idea or a new row with evidence.
 {{musts}}
 NEVER: clone or sweep outside repos to brainstorm or to benchmark. Outside material is only allowed in the targeted form in §5.
 NEVER: grant yourself anything or lower your own guard. Protected files get a built, evaluated candidate in a worktree plus `fm ask ID core` at the end. Merging stays the user's call.
@@ -34,7 +34,7 @@ Save this message verbatim with `fm genesis init` (never edited), capture it as 
 
 ## 1. Gap map first (generation 1 only, no brainstorm yet)
 
-For each capability in §2, map what {{project}} already has with file and command evidence, what's partial, and what's missing, using `sampo:fm-recon` per capability in parallel. Save it with `fm genesis put gap-map.md`. Every later idea is checked against it. Nothing is built that already exists.
+For each capability in §2, map what {{project}} already has with file and command evidence, what's partial, and what's missing, using `sampo:recon` per capability in parallel. Save it with `fm genesis put gap-map.md`. Every later idea is checked against it. Nothing is built that already exists.
 
 ## 2. The capability spec: what "complete and best-in-class" means for {{project}}
 
@@ -67,7 +67,7 @@ There are no outside repos. Build the exam in gen 1 as a permanent suite (`fm ex
 - **Generated scenarios:** throwaway repos made locally from scripts, with planted defects matching §2 (bugs, vulnerabilities, missing tests, slow paths, docs drift, a flaky test, a broken dep), plus vague goals and ambiguous requests.
 - **The user's own history:** `fm bench build` cases from finished tasks, `fm backtest` on real sessions, and `fm bench court` on past corrections, so taste is measured too.
 - **Held out:** a third of the scenarios are never shown to any Mission or used for selection. They're only used to grade a capability as done, so the tower can't overfit to the exam.
-- **Scored:** what it found or did against the answer key, false alarms, fixes that pass with a failing-test-first proof, tokens per verified result. Results go to `research/genesis/exam.jsonl`.
+- **Scored:** what it found or did against the answer key, false alarms, fixes that pass with a failing-test-first proof, tokens per verified result. Results go to the exam results file in the genesis research folder.
 
 ## 5. Outside ideas: targeted only
 

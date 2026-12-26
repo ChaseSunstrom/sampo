@@ -6,16 +6,16 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ⟨d684e2d8e8⟩
 ╭─ Activity ──────────────────────────────────────────── 8 actions ─╮╭─ Checks ────────────────────────────────── 2/2 ─╮  ⟨a5249620f4⟩
 │ ── 1  write the failing tests ─────────────────────────────────── ││  PASS   --dry-run prints every file it would    │  ⟨6e22d881cf⟩
-│   ✓ read   deploy.py                                              ││         upload                                  │  ⟨3c8430be43⟩
+│   ✓ ◔ Read    deploy.py                                           ││         upload                                  │  ⟨0444e49c72⟩
 │   ✓ search def main                                               ││  PASS   nothing is uploaded on a dry run        │  ⟨059825766b⟩
-│   ✓ write  tests/test_deploy.py                                   │╰─────────────────────────────────────────────────╯  ⟨61a701c542⟩
-│   ✓ run    python3 -m pytest tests/test_deploy.py -q              │╭─ Changed ────────────────────────────── +56 −3 ─╮  ⟨61d5faa5cc⟩
+│   ✓ ✎ Wrote   tests/test_deploy.py                                │╰─────────────────────────────────────────────────╯  ⟨85d37b0b0e⟩
+│   ✓ ❯ Ran     python3 -m pytest tests/test_deploy.py -q           │╭─ Changed ────────────────────────────── +56 −3 ─╮  ⟨47e4d6699a⟩
 │ ── 2  add the flag to deploy.py ───────────────────────────────── ││ tests/test_deploy.py ▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆ +41    │  ⟨d19e6bc528⟩
-│   ✓ edit   deploy.py                                              ││ deploy.py            ▆▆▆▆▆               +9 −2  │  ⟨03c000d83b⟩
-│   ⊘ run    git push --force origin main   GUARD                   ││ README.md            ▆▆▆▆                +6 −1  │  ⟨a64f9c3755⟩
-│   ✓ run    python3 -m pytest tests/test_deploy.py -q              │╰─────────────────────────────────────────────────╯  ⟨61a701c542⟩
+│   ✓ ✎ Edited  deploy.py                                           ││ deploy.py            ▆▆▆▆▆               +9 −2  │  ⟨4db51f8792⟩
+│   ⊘ ❯ Ran     git push --force origin main   GUARD                ││ README.md            ▆▆▆▆                +6 −1  │  ⟨13b28681b5⟩
+│   ✓ ❯ Ran     python3 -m pytest tests/test_deploy.py -q           │╰─────────────────────────────────────────────────╯  ⟨d5f679dddf⟩
 │ ── 3  document it in README.md ────────────────────────────────── │╭─ Time ────────────────────────────────── 1m37s ─╮  ⟨8480334f3a⟩
-│   ✓ edit   README.md                                              ││ plan    ▆▆▆▆▆▆                              17s │  ⟨7d8110cb13⟩
+│   ✓ ✎ Edited  README.md                                           ││ plan    ▆▆▆▆▆▆                              17s │  ⟨f19f490099⟩
 │    PASS   check 1                                                 ││ step 1       ▆▆▆▆▆▆▆▆▆▆▆▆▆                  35s │  ⟨0d2af8886b⟩
 │    PASS   check 2                                                 ││ step 2                    ▆▆▆▆▆▆▆▆▆▆        27s │  ⟨b1f4bdd73a⟩
 │  DONE   T-0042 closed; committed 4e1b9c2 (3 files)                ││ step 3                             ▆▆▆▆      8s │  ⟨3dfa59c6a3⟩

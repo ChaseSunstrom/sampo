@@ -14,9 +14,6 @@ Interpreting "user value" as: what gets the user's chores done sooner and cuts w
   Why: there are 73 cards (37 built-in, 36 authored), most of them near-identical css/html/json/jsonl audits, and 92 requests are waiting. Clustering by name misses cards that behave the same under different names.
   Done when: `sampo card doctor` prints groups of cards whose outputs match on at least 90% of the fixtures, and each group names a merge candidate.
 
-- **Add a `ward-explain` fact card that dry-runs a command against the guard** — FEATURE — value 5 — effort S — risk low — category: security / DX
-  Why: T-5379's guard hard-denied ordinary commands (HOME, TMPDIR, argv words) in unattended sessions. No one can ask "would this be denied, and which rule fires?" before running it.
-  Done when: `sampo card call ward-explain cmd='…'` returns allow or deny, the rule id, and the nearest allowed rewrite, and a regression test covers the T-5379 false denies.
 
 - **Seed honeytoken files into every card's scratch copy** — SECURITY — value 4 — effort S — risk low — category: card jail
   Why: the jail has no sockets, but a card's output is applied or returned. Nothing detects a generator that reads files outside its declared scope and smuggles them into its result.

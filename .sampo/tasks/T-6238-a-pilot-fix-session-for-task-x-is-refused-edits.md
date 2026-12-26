@@ -52,7 +52,6 @@ unproven: [docs, meaning]
 ## Raw request
 > A pilot fix session for task X is refused edits on symbols leased by task X itself (T-6227 07:08: its fix session cc257edc denied lanepilot.py::_clear_pycache, held 'task T-6227 (session e43fecc5)' by the returned builder): a lease is not held against another session working the same task's lane, and a builder's leases are released when it returns (builder_returned), not left for LEASE_S 20 min; this blocked the first live fix round after T-6229
 ## Interpretation
-bus.conflict (bus.py:722) refuses an edit when any lease on the file is held by another session. A pilot fix session (claude -p, its own session id) working task X's lane is therefore refused by task X's own leases, which its returned builder took under the lead's session (in-process subagents share it). On 2026-11-25 07:40-07:52 this refused five fix rounds (T-6158, T-5716, T-6237, T-5960, T-6303); two ended partial with an ANDON. The T-6237 ANDON also saw the leases 're-leased for about 5 more minutes' after the builder had returned. Reading 1 (chosen): a lease never blocks a session working the same task's lane, and a builder's leases go when its return is recorded. Reading 2: exempt every pilot session from leases. Ruled out: a fix session for task Y must still respect task X's leases, which is what leases are for.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] a pilot fix session editing task X's lane is not refused by task X's own lease, and a session working task Y still is — verify with `python3 plugin/tests/run.py test_bus -k SameTaskLease`
@@ -196,7 +195,6 @@ docs/map/files-lib-1.md (fmbus line)
 - 2026-11-23T07:09:02Z created
 - 2026-11-25T07:45:02Z recurrence 4 (2026-11-25 07:44): T-5716's pilot fix session refused train.py::accept held by T-5716's returned builder; lead force-dropped
 - 2026-11-25T07:49:59Z set priority=urgent
-- 2026-11-25T07:49:59Z 2026-11-25 07:40-07:50: 4 pilot fix rounds (T-6158, T-5716, T-6237, T-5960) refused edits by their own task's leases; 2 wrote ANDONs and ended partial. Urgent: launch the moment T-6158 lands
 - 2026-11-25T07:55:17Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-6238.builder.md
 - 2026-11-25T07:55:54Z focused
 - 2026-11-25T07:55:54Z predicted from its closes: 40 min, 1 attempt(s)

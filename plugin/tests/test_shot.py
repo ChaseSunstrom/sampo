@@ -1,6 +1,7 @@
 """The UI snapshot harness (mods/sampo-ui/tools/shot.py) never leaks FOREMAN_* into a tmux server's global
 environment, where every later session would inherit it (T-0138: a leaked FOREMAN_STATE pointed the user's own
 Claude Code session at the demo state)."""
+import argparse
 import json
 import os
 import shlex
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -16,6 +18,70 @@ SHOT = os.path.join(os.path.dirname(__file__), "..", "..", "mods", "sampo-ui", "
 
 
 @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
+class FakeBrowser:  # T-13897: the CDP calls shoot and load make, answered from a page with the given selectors
+    def __init__(self, selectors=(), loader="loader-1"):
+        self.sid, self.on, self.present, self.loader = "s1", {}, set(selectors), loader
+        self.events = []
+        self.sent, self.waits = [], []
+
+    def call(self, method, session=None, _within=None, **params):
+        self.sent.append((method, params))
+        if method == "Page.navigate":
+            return {"frameId": "f1", **({"loaderId": self.loader} if self.loader else {})}
+        if method == "Runtime.evaluate":
+            expr = params.get("expression", "")
+            if "querySelector(" in expr and "scrollWidth" not in expr:  # CLICK % json.dumps(selector): the selector is the last JSON string
+                return {"result": {"value": json.loads(expr[expr.rindex("(") + 1:-1]) in self.present}}
+            return {"result": {"value": [] if "fonts" in expr else None}}
+        return {}
+
+    def wait(self, event, seconds):
+        self.waits.append(event)
+        return True
+
+    def png(self):
+        return b"\x89PNG\r\n\x1a\n" + b"0" * 16
+
+
+class ClickAndLoad(unittest.TestCase):  # T-13897: a hash change fires no load event; --click reaches the page or fails
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="shot-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def test_a_same_document_navigation_is_not_waited_for_a_load_event(self):
+        from sampo import shot
+        b = FakeBrowser(loader=None)
+        self.assertEqual(shot.load(b, "http://x/#tab"), [])
+        self.assertNotIn("Page.loadEventFired", b.waits)
+        self.assertIn("fm-shot.settle", b.waits)
+        b = FakeBrowser(loader="loader-2")
+        shot.load(b, "http://x/")
+        self.assertIn("Page.loadEventFired", b.waits)
+
+    def test_a_click_reaches_the_page_before_the_shots(self):
+        from sampo import shot
+        b = FakeBrowser(selectors={"#go"})
+        pg = shot.shoot(b, "http://x/", self.folder, 0, 250, False, clicks=("#go",))
+        self.assertTrue(any(m == "Runtime.evaluate" and "querySelector" in p.get("expression", "") for m, p in b.sent))
+        self.assertIn("viewport.png", [os.path.basename(s) for s in pg["shots"]])
+
+    def test_a_selector_with_no_element_fails_the_page(self):
+        from sampo import shot
+        with self.assertRaisesRegex(RuntimeError, "no element on the page matches"):
+            shot.shoot(FakeBrowser(selectors={"#go"}), "http://x/", self.folder, 0, 250, False, clicks=("#nope",))
+
+    def test_a_page_that_gives_no_layout_is_noted_as_not_checked(self):  # T-8104
+        import types
+        from sampo import shot
+        b = FakeBrowser()
+        b.emulate, b.close = (lambda *a, **k: None), (lambda: None)
+        args = types.SimpleNamespace(frozen=False, frames=0, every=250, diff=None, no_layout=False)
+        with mock.patch.object(shot, "Browser", return_value=b):
+            pages, failed = shot._run("/bin/browser", ["http://x/"], self.folder, args)
+        self.assertEqual((failed, pages[0]["layout"]), ([], None))
+        self.assertIn(shot.UNCHECKED, " ".join(pages[0]["notes"]))
+
+
 class Harness(unittest.TestCase):
     def test_foreman_variables_stay_in_the_harness_session(self):
         env = dict(os.environ, FOREMAN_STATE="/tmp/fm-demo-state", FOREMAN_SESSION_ID="x",
@@ -32,6 +98,69 @@ class Harness(unittest.TestCase):
         self.assertIn("not inside tmux", p.stderr)
 
 
+class ChatPair(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("shot_pair", SHOT)
+        shot = self.shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        self.calls = []
+        self.art = []
+        self.terminal = iter(["loading", "❯ ", "❯ ", "❯ Sampo preview"])
+        self.original = shot.SOCKET
+        self.start = mock.Mock()
+        self.keys = mock.Mock()
+        shot.start, shot.keys = self.start, self.keys
+        shot.tmux, shot.render = self.tmux, self.render
+
+    def tmux(self, *args, **kw):
+        self.assertNotEqual(self.shot.SOCKET, self.original)
+        self.calls.append(args[0])
+        if args[0] == "capture-pane":
+            return argparse.Namespace(stdout=next(self.terminal))
+
+    def render(self, raw, path, **kw):
+        self.art.append((raw, os.path.basename(path)))
+
+    def test_the_only_keys_are_an_unsent_draft_and_both_frames_are_observed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.shot.pair(folder)
+        self.assertEqual(self.art, [("❯ ", "before.png"), ("❯ Sampo preview", "after.png")])
+        self.assertTrue(self.start.call_args.args[0].view.endswith("pane-busy.ts"))
+        self.keys.assert_called_once()
+        self.assertFalse(self.keys.call_args.args[0].enter)
+        self.assertEqual(self.keys.call_args.args[0].text, "Sampo preview")
+        self.assertEqual(self.calls[-1], "kill-server")
+        self.assertEqual(self.shot.SOCKET, self.original)
+
+    def test_a_missing_frame_stops_the_private_server_and_never_reports_a_pair(self):
+        from unittest import mock
+        self.terminal = iter(["❯ "])
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.shot, "time") as clock:
+            clock.monotonic.side_effect = [0, 1, 2, 18]
+            with self.assertRaisesRegex(RuntimeError, "draft did not appear"):
+                self.shot.pair(folder)
+        self.assertFalse(self.art)
+        self.assertEqual(self.calls[-1], "kill-server")
+        self.assertEqual(self.shot.SOCKET, self.original)
+
+
+class ServerRecord(ForemanTestCase):
+    def test_a_started_server_is_recorded_for_its_folder(self):  # T-14599: the lane's teardown ends what is on record
+        import importlib.util
+        from sampo import core as c
+        from sampo import lanes
+        spec = importlib.util.spec_from_file_location("shot_t14599", SHOT)
+        shot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shot)
+        shot.tmux = lambda *args, check=True: subprocess.CompletedProcess(args, 0, f"{os.getpid()}\n", "")
+        shot.record_server(self.repo)
+        folder = os.path.join(c.state_dir(), lanes._SHOT_SERVERS)
+        row, = [json.load(open(os.path.join(folder, n), encoding="utf-8")) for n in os.listdir(folder)]
+        self.assertEqual((row["folder"], row["socket"], row["pid"]), (os.path.abspath(self.repo), shot.SOCKET, os.getpid()))
+
+
 class OneOff(unittest.TestCase):
     def test_a_session_with_its_own_state_is_a_working_session(self):
         # T-1013: the demo recorder runs its session on a state of its own; marked one-off (T-0995) it was never driven
@@ -41,6 +170,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t1013", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         a = argparse.Namespace(dir=".", cols=10, rows=5, model=None)
@@ -67,6 +197,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t2055", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         shot.answer_trust = lambda *a, **k: False
@@ -87,6 +218,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t3254", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         shot.answer_trust = lambda *a, **k: False
@@ -109,6 +241,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t3254b", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         with self.assertRaises(ValueError):  # bad JSON, not a file
@@ -121,6 +254,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t3254f", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         with tempfile.TemporaryDirectory() as d:
             given = os.path.join(d, "extra.json")
             with open(given, "w") as f:
@@ -135,6 +269,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t3254m", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         shot.answer_trust = lambda *a, **k: False
@@ -150,6 +285,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t3254k", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         with self.assertRaises(SystemExit) as cm:
@@ -180,6 +316,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t8269k", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         for text in ("/modelx\x7f", "/model \x08\x08", "/pluginx\x7f", "/plugin install a@b", "/plugin", "\x7f", "\x1b[A"):
@@ -195,6 +332,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t3254o", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         path = shot.settings_file('{"enabledPlugins": {"sampo-ui@sampo": true}}')
         with open(path) as f:
             plugins = json.load(f)["enabledPlugins"]
@@ -232,6 +370,8 @@ class OneOff(unittest.TestCase):
             self.assertEqual([len(x) for x in plain], [len(rl.ANSI.sub("", x)) for x in screen.split("\n")])
             self.assertEqual([x.strip() for x in plain if x.strip()],
                              ["Claude Code v2", "│ foreman-ui", "│ Next  queue is empty", "> FIX: calc.add"])
+        row = "\x1b[90mctx \x1b[32m5%\x1b[0m  7d \x1b[31m━━━━\x1b[90m─\x1b[31m 84%\x1b[0m  $0.14 T-0001"  # T-7531: the recorder's own plan usage
+        self.assertEqual(rl.ANSI.sub("", rl.quiet(row)), "ctx 5%  " + " " * 12 + "  $0.14 T-0001")
 
     def test_the_harness_keeps_true_color(self):
         # T-1209: Claude Code drops to 256 colours whenever TMUX is set unless CLAUDE_CODE_TMUX_TRUECOLOR is; the demo
@@ -241,6 +381,7 @@ class OneOff(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("shot_t1209", SHOT)
         shot = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(shot)
+        shot.record_server = lambda folder: None  # no tmux server starts here, so there is no pid to record
         seen = []
         shot.tmux = lambda *args, check=True: seen.append(args)
         shot.start(argparse.Namespace(dir=".", cols=10, rows=5, model=None), cmd="true")
@@ -448,6 +589,43 @@ class ConsoleErrors(ForemanTestCase):
         self.assertIn("note: console: 55 logged errors", r.stdout)
 
 
+class ProofGuard(unittest.TestCase):
+    """T-11582: in a proof a shot's requests obey flow's rule before it navigates; an ordinary shot is unchanged."""
+
+    class Browser:
+        def __init__(self):
+            self.on, self.sid, self.sent = {}, "s1", []
+
+        def call(self, method, sid, **params):
+            self.sent.append((method, params))
+            return {}
+
+        send = call
+
+    def paused(self, b, url, kind="Script"):
+        b.on["Fetch.requestPaused"]({"requestId": url, "request": {"url": url}, "resourceType": kind})
+        return [(m, p["requestId"]) for m, p in b.sent if m.startswith("Fetch.") and m != "Fetch.enable"][-1]
+
+    def test_a_proof_fails_another_loopback_port_and_keeps_its_own_origin(self):
+        from sampo import shot
+        b = self.Browser()
+        with mock.patch.dict(os.environ, {"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"}):
+            shot._proof_guard(b)
+            self.assertEqual(self.paused(b, "http://localhost:9000/a.js"),
+                             ("Fetch.failRequest", "http://localhost:9000/a.js"))
+            self.assertEqual(self.paused(b, "http://localhost:8000/b.css", "Stylesheet"),
+                             ("Fetch.continueRequest", "http://localhost:8000/b.css"))
+
+    def test_an_ordinary_shot_installs_no_guard(self):
+        from sampo import shot
+        b = self.Browser()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FOREMAN_PROOF_ORIGIN", None)
+            shot._proof_guard(b)
+        self.assertEqual(b.sent, [], "no Fetch.enable, nothing held")
+        self.assertEqual(b.on, {})
+
+
 class Trust(unittest.TestCase):
     """T-1032: the harness stalled at Claude Code's folder-trust prompt on every new folder (each demo recording); it
     answers it itself, but only for a folder Foreman made (a temp or scratch folder, its own repo): trusting a cloned
@@ -501,3 +679,62 @@ class Trust(unittest.TestCase):
             src = f.read()
         self.assertIn("shot.answer_trust(", src)
         self.assertNotIn('"Down")', src)
+
+
+class SharedKey(unittest.TestCase):
+    """T-3631: shared() keys its one browser by (path, args, env): a caller that passes other args or env gets its own
+    browser, one that passes the same ones reuses it. The launch is faked; the key is what is under test."""
+
+    def setUp(self):
+        from unittest import mock
+        from sampo import shot
+        self.shot = shot
+        self.launched = []
+        shot._SHARED.clear()
+        self.addCleanup(shot._SHARED.clear)
+        launched = self.launched
+
+        class FakeBrowser:
+            def __init__(self, path, size, scale=1, reduced=False, env=None, args=()):
+                launched.append((path, tuple(args), None if env is None else tuple(sorted(env.items()))))
+                self.leased, self.on, self.events, self.sid = False, {}, set(), "s"
+
+            def call(self, method, *a, **k):
+                return {"browserContextId": "c", "targetId": "t", "sessionId": "s"}
+
+            def emulate(self, *a, **k):
+                pass
+
+            def close(self):
+                pass
+
+        patch = mock.patch.object(shot, "Browser", FakeBrowser)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def lease(self, **kw):
+        self.shot.shared("/bin/chromium", (800, 600), **kw).close()
+
+    def test_the_same_path_args_and_env_reuse_one_browser(self):
+        self.lease(args=("--no-network",), env={"LANG": "C"})
+        self.lease(args=("--no-network",), env={"LANG": "C"})
+        self.assertEqual(len(self.launched), 1, self.launched)
+
+    def test_a_different_env_starts_its_own_browser(self):
+        self.lease(args=(), env={"LANG": "C"})
+        self.lease(args=(), env={"LANG": "fr_FR"})
+        self.assertEqual(len(self.launched), 2, self.launched)
+
+    def test_different_args_start_their_own_browser(self):
+        self.lease(args=("--no-network",))
+        self.lease(args=())
+        self.assertEqual(len(self.launched), 2, self.launched)
+
+    def test_the_launch_gets_the_args_and_env_it_was_keyed_on(self):
+        self.lease(args=("--no-network",), env={"LANG": "C"})
+        self.assertEqual(self.launched, [("/bin/chromium", ("--no-network",), (("LANG", "C"),))])
+
+    def test_callers_with_no_args_or_env_keep_sharing_one_browser(self):
+        self.lease()
+        self.lease()
+        self.assertEqual(len(self.launched), 1, self.launched)

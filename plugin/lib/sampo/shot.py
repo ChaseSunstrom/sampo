@@ -38,6 +38,10 @@ MAX_FRAMES, MIN_EVERY, MAX_EVERY = 60, 10, 10000
 MAX_WIDTH, MAX_VIEWS = 10000, 12  # --width: a viewport's width, and how many of them one run shoots per page
 MAX_HEIGHT, MAX_FULL = 10000, 16384  # --height: a viewport's height; --full: the tallest page shot, in css px
 FULL_ROUNDS = 8  # --full: measures until the page's layout fits the viewport it is shot in (T-8008; 2 at most in practice)
+PICTURES_S = 10  # --full: how long the pictures of that last layout may take
+PICTURES_JS = ("Promise.race([new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise(r => setTimeout(r, 400))])"
+               ".then(() => !document.querySelector('[data-loading]') && [...document.images].every(i => i.complete"
+               " || i.getBoundingClientRect().top > innerHeight))")
 LOAD_S, CALL_S, SETTLE_S = 30, 30, 0.5
 FONTS_S = 10  # the fonts check: its own 5 s wait plus the walk; a slow page leaves fonts unchecked, not the run hung
 NOISY = 0.05  # a baseline floor over this share of the page's pixels: an animated baseline, a loose pass line
@@ -65,6 +69,12 @@ FREEZE = """(() => {
 # held at its start. Either way a frozen shot is the same on every run.
 HOLD = ("document.getAnimations().forEach(a => { try { const t = a.effect && a.effect.getComputedTiming(); "
         "if (t && isFinite(t.endTime)) a.finish(); else { a.pause(); a.currentTime = 0; } } catch (e) { a.pause(); } })")
+# The layout is judged at set moments, not at whichever one the check happened to meet (a box that grows and shrinks for ever
+# was a flaw in one run and none in the next): HOLD first, then each endless animation at its start, middle and end.
+MOMENTS = (0, 0.5, 0.999)
+AT = ("(at => document.getAnimations().filter(a => { try { const t = a.effect && a.effect.getComputedTiming(); "
+      "if (!t || a.timeline !== document.timeline || isFinite(t.endTime)) return false; "
+      "a.currentTime = t.delay + at * (Number(t.duration) || 0); return true; } catch (e) { return false; } }).length)")
 # T-1637: the font families the page drew text in a fallback for, once its fonts settle (5 s at most): a family that
 # visible text names first (its element's own non-blank text, outside script/style, checkVisibility() true; the first
 # 20,000 text nodes) with a face that failed or none loaded. A declared face no visible text uses isn't one, so a
@@ -86,6 +96,47 @@ FONTS = """Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 50
     bad.push({family: fam, status: [...new Set(st)].join("/")}); });
   return bad;
 })"""
+# T-8104: the flaws a person would point out, read from the page's own boxes at a phone's and at the shot's width: the page
+# scrolls sideways (named by the widest box past the edge that no scroller holds), and two texts lie on each other. A text
+# placed on purpose (absolute, fixed or sticky, or in such a box, or in an svg or a canvas) and one nobody sees is no flaw.
+NARROW, OVERLAP_SHARE, MAX_FAULTS = 390, 0.3, 5
+LAYOUT = """(([share, most]) => {
+  const out = [], root = document.scrollingElement || document.documentElement, W = document.documentElement.clientWidth;
+  const name = el => { const c = typeof el.className === "string" ? el.className.trim().split(/\\s+/)[0] : "";
+    return (el.tagName.toLowerCase() + (el.id ? "#" + el.id : c ? "." + c : "")).slice(0, 60); };
+  const seen = el => el.checkVisibility ? el.checkVisibility({visibilityProperty: true, opacityProperty: true}) : el.getClientRects().length > 0;
+  const held = el => { for (let p = el.parentElement; p && p !== root && p !== document.body; p = p.parentElement)
+    if (getComputedStyle(p).overflowX !== "visible") return true; return false; };
+  if (root.scrollWidth > W + 1 && !["hidden", "clip"].includes(getComputedStyle(root).overflowX) &&
+      !["hidden", "clip"].includes(getComputedStyle(document.body || root).overflowX)) {
+    let far = null, edge = W + 1;
+    for (const el of [...document.querySelectorAll("body *")].slice(0, 20000)) {
+      const r = el.getBoundingClientRect(), right = r.right + root.scrollLeft;
+      if (right > edge && r.width && seen(el) && !held(el)) { far = el; edge = right; }
+    }
+    out.push({kind: "sideways", by: root.scrollWidth - W, what: far ? name(far) : "the page"});
+  }
+  const placed = el => { for (let p = el; p && p !== document.body; p = p.parentElement) {
+    if (p.ownerSVGElement || p.tagName === "svg" || ["absolute", "fixed", "sticky"].includes(getComputedStyle(p).position)) return true; }
+    return false; };
+  const texts = [], walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  for (let n, i = 0; (n = walk.nextNode()) && i < 20000 && texts.length < 1500; i++) {
+    const el = n.parentElement;
+    if (!el || !n.data.trim() || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE|OPTION)$/.test(el.tagName) || !seen(el) || placed(el) || held(el)) continue;
+    const range = document.createRange(); range.selectNodeContents(n);
+    for (const r of range.getClientRects()) if (r.width > 2 && r.height > 2) texts.push({el, r, t: n.data.trim().slice(0, 40)});
+  }
+  texts.sort((a, b) => a.r.top - b.r.top);
+  for (let i = 0; i < texts.length && out.length < most; i++) for (let k = i + 1; k < texts.length && texts[k].r.top < texts[i].r.bottom; k++) {
+    const a = texts[i], b = texts[k];
+    if (a.el === b.el) continue;
+    const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+    if (w > 1 && h > 1 && w * h >= share * Math.min(a.r.width * a.r.height, b.r.width * b.r.height)) {
+      out.push({kind: "overlap", what: name(a.el) + " and " + name(b.el), text: a.t}); break; }
+  }
+  return out;
+})"""
+CLICK = "(sel => { const el = document.querySelector(sel); if (!el) return false; el.click(); return true; })(%s)"  # T-13897
 OURS = re.compile(r"(viewport|poster|frame-\d+)\.png")
 NAMES = ("chrome-headless-shell", "chromium", "chromium-browser", "google-chrome")
 NONE = ("no browser found (looked for FOREMAN_CHROME, chrome-headless-shell, chromium, chromium-browser or "
@@ -97,7 +148,7 @@ def _usable(p):
     return bool(p) and os.path.isfile(p) and os.access(p, os.X_OK)
 
 
-def chrome():
+def chrome(*, probe=None):  # Optional startup probe rejects unusable candidates in discovery order.
     """A headless Chromium: FOREMAN_CHROME, one on PATH, or Playwright's newest download; None if absent or
     FOREMAN_CHROME=none (a browser that starts, then crashes: T-1806)."""
     if os.environ.get("FOREMAN_CHROME") == "none":
@@ -108,7 +159,7 @@ def chrome():
     build = lambda p: int((re.search(r"chromium_headless_shell-(\d+)/", p) or (0, -1))[1])  # noqa: E731
     found = [os.environ.get("FOREMAN_CHROME")] + [shutil.which(n) for n in NAMES] + sorted(builds, key=build,
                                                                                          reverse=True)
-    return next((p for p in found if _usable(p)), None)
+    return next((p for p in found if _usable(p) and (probe is None or probe(p))), None)
 
 
 def painted(img):
@@ -138,7 +189,8 @@ def find_browser(who):
 def killable():
     """SIGTERM unwinds (SystemExit) while this holds, so a browser's group dies and its profile goes."""
     def stop(signum, frame):
-        raise SystemExit(128 + signum)
+        if not c.after_compile(signum, frame):
+            raise SystemExit(128 + signum)
     old = signal.signal(signal.SIGTERM, stop)
     try:
         yield
@@ -174,6 +226,7 @@ class Browser:
                                            (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
                                            (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
                                            (os.POSIX_SPAWN_OPEN, 2, self.log, os.O_WRONLY | os.O_CREAT, 0o600)])
+            killsafe.started_pid(self.pid)  # T-8023: no Popen recorded it, so close()'s killpg needs this
             for fd in fds:
                 os.close(fd)
             fds = []
@@ -314,6 +367,8 @@ class Browser:
                 self._viewport(width, h)
                 applied = h
             notes = []
+            if applied != vh and not self._pictures():
+                notes.append(f"a picture was still loading {PICTURES_S} s after the page took its full height")
             if tall > cap:
                 notes.append(f"the page is {tall} px tall; --full shot its first {cap} px "
                              f"(at most {MAX_FULL}, and {simg.MAX_PIXELS >> 20} M pixels)")
@@ -327,6 +382,19 @@ class Browser:
             if applied != vh:
                 self._viewport(width, vh)
         return base64.b64decode(data), "; ".join(notes) or None
+
+    def _pictures(self):
+        """T-5174: whether every picture in view has loaded, waited for up to PICTURES_S. A taller viewport brings lazy
+        images into view and makes a page that draws to its size (the Board) ask for new ones (data-loading) a frame
+        later, so two frames pass before the first look. A browser that can't say is not waited for."""
+        end = time.monotonic() + PICTURES_S
+        while True:
+            got = self.call("Runtime.evaluate", self.sid, expression=PICTURES_JS, awaitPromise=True, returnByValue=True)
+            if (got.get("result") or {}).get("value") is not False:
+                return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.1)
 
     def _viewport(self, width, height):
         self.call("Emulation.setDeviceMetricsOverride", self.sid, width=width, height=height,
@@ -354,7 +422,7 @@ class Browser:
         self.profile.cleanup()
 
 
-_SHARED = {}  # browser path -> the Browser this process shares; after a kill -9 (no atexit) Chromium exits itself when
+_SHARED = {}  # (path, args, env) -> the Browser this process shares; after a kill -9 (no atexit) Chromium exits itself when
 # its DevTools pipe closes (test_a_killed_test_process_leaves_no_browser_behind)
 
 
@@ -390,21 +458,26 @@ class Lease:
             self.b.call("Target.disposeBrowserContext", browserContextId=self.ctx)
 
 
-def shared(path, size, scale=1, reduced=False):
-    """A Lease on this process's one browser for `path`, launched on first use and again if it died."""
+def shared(path, size, scale=1, reduced=False, args=(), env=None):
+    """A Lease on this process's one browser for (path, args, env), launched on first use and again if it died. args and
+    env are launch-time settings (no network, a scrubbed environment), so a caller that passes others gets its own
+    browser (T-3631); a caller that passes the same ones shares it, as works, motion, flow and the rest do."""
+    key = (path, tuple(args), tuple(sorted((os.environ if env is None else env).items())))  # None is ours, as launched
     for _ in range(2):
-        b = _SHARED.get(path)
+        b = _SHARED.get(key)
         if b is None:
-            b = _SHARED[path] = Browser(path, size, scale, reduced)
+            b = _SHARED[key] = Browser(path, size, scale, reduced, env=env, args=args)
+            _arm_exit()
         try:
             return Lease(b, size, scale, reduced)
         except (OSError, RuntimeError, EOFError, ValueError):  # crashed or hung between uses: start over once
-            _SHARED.pop(path, None).close()
-    b = _SHARED[path] = Browser(path, size, scale, reduced)
+            _SHARED.pop(key, None).close()
+    b = _SHARED[key] = Browser(path, size, scale, reduced, env=env, args=args)
+    _arm_exit()
     try:
         return Lease(b, size, scale, reduced)
     except BaseException:  # a browser that can't even lease is not kept for the next test
-        _SHARED.pop(path, None)
+        _SHARED.pop(key, None)
         b.close()
         raise
 
@@ -414,12 +487,29 @@ def close_shared():
         _SHARED.popitem()[1].close()
 
 
-atexit.register(close_shared)
+_ARMED = []
 
 
-def _url(target):
+def _arm_exit():
+    """The shared browsers close at exit. The hook is registered when the first one is kept, not at import (importing every
+    module changes no state a process can see: test_land_ship.LoadCodeIsFree)."""
+    if not _ARMED:
+        _ARMED.append(True)
+        atexit.register(close_shared)
+
+
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def _url(target, remote=False):
     from sampo import cli
-    if re.match(r"(?i)(https?|file)://", target):
+    from urllib.parse import urlsplit
+    if re.match(r"(?i)https?://", target):
+        # T-13963: a shot reaches this machine's own app; another host (or a page on the open net) needs --remote
+        if not remote and (urlsplit(target).hostname or "").lower() not in _LOOPBACK:
+            raise cli.UsageError(f"fm shot takes a localhost URL unless --remote is given: {_safe(target)!r}")
+        return target
+    if re.match(r"(?i)file://", target):
         return target
     if not os.path.isfile(target):  # javascript:, data:, chrome: and the rest are refused here too
         raise cli.UsageError(f"fm shot takes an http(s) or file URL or an existing file: {_safe(target)!r}")
@@ -510,7 +600,10 @@ def load(b, url):
     nav = b.call("Page.navigate", b.sid, url=url)
     if nav.get("errorText"):
         raise RuntimeError(f"did not load: {nav['errorText']}")
-    notes = [] if b.wait("Page.loadEventFired", LOAD_S) else [f"still loading after {LOAD_S} s; taken as it stood"]
+    if not nav.get("loaderId"):  # T-13897: a same-document navigation (a hash change) fires no load event: nothing to wait for
+        notes = []
+    else:
+        notes = [] if b.wait("Page.loadEventFired", LOAD_S) else [f"still loading after {LOAD_S} s; taken as it stood"]
     b.wait("fm-shot.settle", SETTLE_S)  # an event that never comes: held requests are answered meanwhile
     return notes
 
@@ -555,16 +648,29 @@ def _log_errors(b, found):
     b.on.update({"Runtime.exceptionThrown": exception, "Runtime.consoleAPICalled": console, "Log.entryAdded": entry})
 
 
-def shoot(b, url, folder, frames, every, frozen, full=False):
+def _proof_guard(b):
+    """T-11582: in a proof (flow.PROOF_ORIGIN set), a shot's requests obey flow's rule before navigation: the page's own
+    origin and in-project files continue, and a subresource on any other origin is failed. Otherwise unchanged."""
+    from sampo import flow  # local: flow imports this module
+    if os.environ.get(flow.PROOF_ORIGIN):
+        flow.guard(b, os.getcwd(), False)
+
+
+def shoot(b, url, folder, frames, every, frozen, full=False, clicks=()):
     """One page: {url, folder, shots, animated, poster_of, fallback_fonts, notes, console}. full: every shot (the
     viewport one, each frame, so the poster) is the whole page, not the viewport (T-6029). console: the errors the
-    page logged while it loaded and shot (T-3759). ponytail: the poster's decode is pure Python, about a second a
+    page logged while it loaded and shot (T-3759). clicks: selectors clicked in order before the shots (T-13897). ponytail: the poster's decode is pure Python, about a second a
     megapixel a frame: a 16,000 px page at 1280 wide is 20 s a frame."""
     found = {"errors": {}, "more": 0}
     _log_errors(b, found)
+    _proof_guard(b)
     try:
         notes = load(b, url)
         fell = fonts(b)
+        for sel in clicks:  # T-13897: a click reaches the page before the frames; a selector with no element fails the page
+            if (b.call("Runtime.evaluate", b.sid, expression=CLICK % json.dumps(sel), returnByValue=True).get("result") or {}).get("value") is not True:
+                raise RuntimeError(f"--click {sel}: no element on the page matches")
+            b.wait("fm-shot.settle", SETTLE_S)
         if frozen:
             b.call("Runtime.evaluate", b.sid, expression=HOLD)
 
@@ -599,6 +705,48 @@ def shoot(b, url, folder, frames, every, frozen, full=False):
     return {"url": url, "folder": folder, "shots": shots, "animated": animated, "poster_of": poster_of,
             "fallback_fonts": fell, "notes": notes, "console": list(found["errors"].values()),
             "console_more": found["more"]}
+
+
+UNCHECKED = "layout not checked"  # starts the note of a page that was shot and whose layout could not be read
+
+
+def layout(b, url, size, scale, reduced=False):
+    """T-8104: the page's layout flaws (LAYOUT) at a phone's width and at the shot's own, the same on every run (MOMENTS):
+    [{width, kind, what, by|text}], or None when the page could not be read. T-13924: each width is read again in the dark
+    theme, with no second load, and a flaw that only dark has carries scheme "dark". ponytail: a page whose script asks for the
+    theme once, while it loads, keeps its light layout here; a second load per width would see it."""
+    out = []
+    for width in dict.fromkeys((min(NARROW, size[0]), size[0])):  # the shot's own size last: the browser is left at it
+        seen = set()
+        for scheme in (None, "dark"):
+            b.emulate((width, size[1]), scale, scheme, reduced)
+            if scheme is None:
+                load(b, url)
+            b.call("Runtime.evaluate", b.sid, expression=HOLD)  # for each theme: a change of theme can start animations of its own
+            found = {}
+            for at in MOMENTS:
+                moving = b.call("Runtime.evaluate", b.sid, expression=f"{AT}({at})", returnByValue=True)
+                got = b.call("Runtime.evaluate", b.sid, expression=f"{LAYOUT}({json.dumps([OVERLAP_SHARE, MAX_FAULTS])})", returnByValue=True)
+                rows = (got.get("result") or {}).get("value")
+                if not isinstance(rows, list):
+                    return None
+                for r in rows:
+                    if isinstance(r, dict):  # one flaw once, at its worst
+                        key = (r.get("kind"), r.get("what"))
+                        found[key] = max(found.get(key, r), r, key=lambda x: x.get("by") or 0)
+                if not (moving.get("result") or {}).get("value"):
+                    break  # nothing moves: one look is all
+            rows = [r for key, r in found.items() if key not in seen][:MAX_FAULTS]
+            seen |= set(found)
+            out += [dict(r, width=width, **({"scheme": scheme} if scheme else {})) for r in rows]
+        b.emulate((width, size[1]), scale, None, reduced)
+    return out
+
+
+def _layout_line(f):
+    what, at = _safe(str(f.get("what") or "")), f"{f['width']} px" + (" in dark" if f.get("scheme") == "dark" else "")
+    return (f"layout at {at}: the page scrolls sideways by {f.get('by')} px, past the edge: {what}" if f.get("kind") == "sideways"
+            else f"layout at {at}: texts lie on each other: {what} (\"{_safe(str(f.get('text') or ''))}\")")
 
 
 def height(args):
@@ -637,6 +785,12 @@ def views(args):
     return [(w, s) for w in widths for s in ({"both": ["light", "dark"], None: [None]}.get(scheme) or [scheme])]
 
 
+def _checks_layout(args):
+    """The project's own pages are checked (a file, this machine's app); another site's (--remote) and a page whose layout is
+    meant to break the rule (--no-layout) are only shot."""
+    return not getattr(args, "remote", False) and not getattr(args, "no_layout", True)
+
+
 def _run(path, urls, base, args):
     """Every page through one browser: (pages, failed). A view per --width and --scheme, in PAGE-W-SCHEME/."""
     pages, failed, taken = [], [], set()
@@ -657,7 +811,8 @@ def _run(path, urls, base, args):
                     if width or scheme:
                         b.emulate((width or size[0], size[1]), scale, scheme, getattr(args, "reduced_motion", False))
                     full = bool(getattr(args, "full", False))
-                    pages.append(shoot(b, url, _folder(base, name), args.frames, args.every, args.frozen, full))
+                    pages.append(shoot(b, url, _folder(base, name), args.frames, args.every, args.frozen, full,
+                                                 clicks=getattr(args, "click", None) or ()))
                     if width or scheme:
                         pages[-1].update(width=width or size[0], scheme=scheme)
                     if full:
@@ -673,6 +828,13 @@ def _run(path, urls, base, args):
                         break
             if dead:
                 break
+            if pages and pages[-1]["url"] == url and _checks_layout(args):
+                try:
+                    pages[-1]["layout"] = layout(b, url, size, scale, getattr(args, "reduced_motion", False))
+                    if pages[-1]["layout"] is None:
+                        raise ValueError("the page gave no answer")
+                except (RuntimeError, ValueError, TimeoutError) as e:  # the shots are taken: only the check is missing
+                    pages[-1]["notes"].append(f"{UNCHECKED}: {e}")
     except (OSError, RuntimeError, EOFError, ValueError) as e:
         failed.append({"url": ", ".join(urls), "error": f"the browser ({path}) failed: {e}"})
     finally:
@@ -688,7 +850,7 @@ def cmd_shot(args):
         raise cli.UsageError(f"--every is {MIN_EVERY} to {MAX_EVERY} ms")
     views(args)  # a bad --width or --height is refused before anything starts
     height(args)
-    urls = [_url(t) for t in args.targets]
+    urls = [_url(t, getattr(args, "remote", False)) for t in args.targets]
     if args.out:
         base = os.path.abspath(args.out)
         if os.path.islink(base):
@@ -716,6 +878,12 @@ def cmd_shot(args):
     # a second run into Foreman's folder waits for the first; --out is the user's folder: no .lock left in it
     with killable(), contextlib.nullcontext() if args.out else c.lock(base, timeout=LOCK_S):
         pages, failed = _run(path, urls, base, args)
+    if pages:
+        try:  # T-12269: the user's next message may judge this screen
+            from sampo import taste
+            taste.shown(os.path.join(pages[-1]["folder"], "viewport.png"))
+        except OSError:  # a shot never fails over it
+            pass
     lines = [f"note: {bad}; used {_safe(path)}"] if bad else []
     for pg in pages:
         names = [os.path.basename(s) for s in pg["shots"]]
@@ -743,6 +911,7 @@ def cmd_shot(args):
             lines.append(f"  note: console: {total} logged error{'s' if total != 1 else ''}: "
                          + "; ".join(f'"{_safe(e["text"][:100])}" ({e["kind"]})' for e in logged[:3])
                          + (" …" if len(logged) > 3 or more else ""))
+        lines += [f"  ✗ {_layout_line(f)}" for f in pg.get("layout") or ()]
         d = pg.get("diff")
         if d and "error" in d:
             lines.append(f"  ✗ diff: no usable baseline: {_safe(d['error'])}")
@@ -759,7 +928,7 @@ def cmd_shot(args):
                          "the page, so the pass line is loose; shoot the baseline and this run with --frozen")
     lines += [f"✗ {_safe(f['url'])}: {_safe(f['error'])}" for f in failed]
     cli.out(args, {"browser": path, "pages": pages, "failed": failed}, "\n".join(lines))
-    if failed or (args.diff is not None and any(not p["diff"]["ok"] or p["fallback_fonts"] is None
+    if failed or any(p.get("layout") for p in pages) or (args.diff is not None and any(not p["diff"]["ok"] or p["fallback_fonts"] is None
                                                 or p["fallback_fonts"] for p in pages)):
         sys.exit(1)
     return None

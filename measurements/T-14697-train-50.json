@@ -1,0 +1,160 @@
+{
+  "task": "T-14697",
+  "related": "T-7666",
+  "measured_utc": "2026-12-20 19:28–19:29",
+  "clock": "time.monotonic",
+  "units": "seconds",
+  "fixture": "plugin/tests/test_lane_train.py Train.scan_trunk, Train.lane and 50 independent temporary Git worktrees",
+  "runner": "Synthetic scan modules and front check. No real test-suite cost, live task state or production delivery credit.",
+  "host_limit": "CPU 11, quota 90%, memory maximum 896 MiB. The main suite ran concurrently.",
+  "source": "series-196/fullgate.py",
+  "script_sha256": "29a5f3020e8cd54d8d2c943747826d3eab455eaae36c3cb62d2df895b7b84ea3",
+  "median": {
+    "gate_s": 4.238379454007372,
+    "wall_s": 6.934,
+    "shape_s": 0.16184062999673188
+  },
+  "runs": [
+    {
+      "record": "fullgate196",
+      "receipt_sha256": "24c5821ff5284503ee12d2a479a2fa565f388caf50634d7d8682d26f8bff38c9",
+      "commit": "ffa15e90a870d4eff795d202671bd3d58d3a4c91",
+      "setup_s": 12.523,
+      "command_wall_s": 6.831,
+      "lanes": 50,
+      "merged": 50,
+      "gate_runs": 1,
+      "probes": 0,
+      "phases": {
+        "holds": 1.6508052599965595,
+        "smoke": 0.04646300399326719,
+        "shape": 0.16184062999673188,
+        "timing": 0.0036012580094393343,
+        "assemble": 2.1560445920040365,
+        "checks": 1.8285008629900403,
+        "prepare": 0.22308684699237347,
+        "publish": 0.015259141015121713,
+        "record": 0.03503408300457522
+      },
+      "stage_s": {
+        "gate": 4.196450346993515,
+        "land": 0.2733800710120704
+      },
+      "steps": [
+        {
+          "step": "batch",
+          "lanes": 50,
+          "seconds": 0.03,
+          "waited_s": 0.0
+        },
+        {
+          "step": "extras",
+          "lanes": 50,
+          "seconds": 0.03,
+          "waited_s": 0.0
+        }
+      ],
+      "unrun": [],
+      "calls": [
+        "test_docs test_left_out test_rename_aliases test_rename_scan test_run test_fast_equiv test_canary",
+        "test_bx test_by test_state_write_inventory test_guard_option_inventory test_outward_sink_inventory test_private_sink_inventory test_code_write_hygiene test_crash_hygiene test_suite_hygiene test_budget test_cpu_budget test_smith_budget test_map_room test_private_terms"
+      ],
+      "front": 1,
+      "retained": 50
+    },
+    {
+      "record": "fullgate196b",
+      "receipt_sha256": "c8c39a164ae34ec73987d02a7dbbe1f128c10bbc8d25681a2ee8372ae8ce4cfc",
+      "commit": "ffa15e90a870d4eff795d202671bd3d58d3a4c91",
+      "setup_s": 12.969,
+      "command_wall_s": 6.934,
+      "lanes": 50,
+      "merged": 50,
+      "gate_runs": 1,
+      "probes": 0,
+      "phases": {
+        "holds": 1.7309513500076719,
+        "smoke": 0.04585344498627819,
+        "shape": 0.1533920550136827,
+        "timing": 0.0027597119915299118,
+        "assemble": 2.1763118620146997,
+        "checks": 1.8600623800011817,
+        "prepare": 0.24513287999434397,
+        "publish": 0.013716893998207524,
+        "record": 0.03437235500314273
+      },
+      "stage_s": {
+        "gate": 4.238379454007372,
+        "land": 0.2932221289956942
+      },
+      "steps": [
+        {
+          "step": "batch",
+          "lanes": 50,
+          "seconds": 0.03,
+          "waited_s": 0.0
+        },
+        {
+          "step": "extras",
+          "lanes": 50,
+          "seconds": 0.02,
+          "waited_s": 0.0
+        }
+      ],
+      "unrun": [],
+      "calls": [
+        "test_docs test_left_out test_rename_aliases test_rename_scan test_run test_fast_equiv test_canary",
+        "test_bx test_by test_state_write_inventory test_guard_option_inventory test_outward_sink_inventory test_private_sink_inventory test_code_write_hygiene test_crash_hygiene test_suite_hygiene test_budget test_cpu_budget test_smith_budget test_map_room test_private_terms"
+      ],
+      "front": 1,
+      "retained": 50
+    },
+    {
+      "record": "fullgate196c",
+      "receipt_sha256": "ff5a446252073ef2b0c2224815e31caa4c26e769dca62a89d915e3d50880d014",
+      "commit": "ffa15e90a870d4eff795d202671bd3d58d3a4c91",
+      "setup_s": 13.778,
+      "command_wall_s": 7.316,
+      "lanes": 50,
+      "merged": 50,
+      "gate_runs": 1,
+      "probes": 0,
+      "phases": {
+        "holds": 1.9058301229961216,
+        "smoke": 0.04736694801249541,
+        "shape": 0.17789894601446576,
+        "timing": 0.003935467975679785,
+        "assemble": 2.34440083798836,
+        "checks": 1.8573341279989108,
+        "prepare": 0.23651743101072498,
+        "publish": 0.011528088012710214,
+        "record": 0.034809318982297555
+      },
+      "stage_s": {
+        "gate": 4.430936327989912,
+        "land": 0.28285483800573274
+      },
+      "steps": [
+        {
+          "step": "batch",
+          "lanes": 50,
+          "seconds": 0.03,
+          "waited_s": 0.0
+        },
+        {
+          "step": "extras",
+          "lanes": 50,
+          "seconds": 0.03,
+          "waited_s": 0.0
+        }
+      ],
+      "unrun": [],
+      "calls": [
+        "test_docs test_left_out test_rename_aliases test_rename_scan test_run test_fast_equiv test_canary",
+        "test_bx test_by test_state_write_inventory test_guard_option_inventory test_outward_sink_inventory test_private_sink_inventory test_code_write_hygiene test_crash_hygiene test_suite_hygiene test_budget test_cpu_budget test_smith_budget test_map_room test_private_terms"
+      ],
+      "front": 1,
+      "retained": 50
+    }
+  ]
+}

@@ -20,11 +20,13 @@ from sampo import core as c
 from sampo import lanes as slanes
 from sampo import train
 
-AGENT = os.path.join(os.path.dirname(__file__), "..", "agents", "fm-builder.md")
-MODULES = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_run", "test_fast_equiv")
+AGENT = os.path.join(os.path.dirname(__file__), "..", "agents", "builder.md")
+MODULES = ("test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_run", "test_fast_equiv",
+           "test_canary")
 OLD_FOUR = ("test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified")
 CLASSES = OLD_FOUR + ("test_run.ClosureReuse",  # T-10628: the sweep class the train judges and no import reaches
-                      "test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed")  # 2026-12-04: the registries
+                      "test_train.ExcuseSitesKnownRed", "test_train.EveryPathToTrunkIsReviewed",
+                      "test_core.LazyPatterns", "test_hooks.StageClock", "test_playbook_check.Repo")
 
 
 class ContractShape(unittest.TestCase):
@@ -63,6 +65,23 @@ class ContractShape(unittest.TestCase):
 
 
 class ContractRepoRules(unittest.TestCase):
+    def test_brief_carries_values_and_evidence_ownership_once(self):
+        base = "a" * 40
+        with tempfile.TemporaryDirectory() as main:
+            for proof in (True, False, None):
+                text = slanes.brief_contract("T-12825", base, main, steps=[1, 2, 3], covered=[2, 1, 2], proof=proof)
+                self.assertEqual(slanes.BRIEF_BASE.search(text).group(1), base)
+                self.assertIn("<ID> = T-12825", text)
+                self.assertIn("<MAIN> = " + main, text)
+                self.assertIn("<BASE> = " + base, text)
+                self.assertLessEqual(len(text) - len(main), 550)
+                self.assertIn("Sampo records evidence for steps 1, 2", text)
+                self.assertIn("Step 3 names no criterion", text)
+                self.assertIn("final report", text)
+                self.assertEqual("Sampo records the FIX proof" in text, proof is True)
+                self.assertEqual("no red→green proof" in text, proof is False)
+                self.assertEqual("the main thread records the proof" in text, proof is False)
+
     def test_repo_rules_reach_a_builder_only_in_a_project_with_the_test_runner(self):  # T-5595
         """The Sampo-repo-only rules (plugin/bin, run.py's --deadline, the repo-shape modules) leave the agent definition
         every builder loads; a brief carries them only where plugin/tests/run.py exists (kith builders carry less)."""
@@ -112,6 +131,23 @@ class ShapeRun(unittest.TestCase):
         self.assertTrue(kw.get("niced"))
         self.assertEqual(argv[2], train.SHAPE_WALL_S)
 
+    def test_a_batch_run_cut_after_a_slot_wait_gets_the_wait_back_once(self):
+        # T-8502: a batch's run spent its 1800 s waiting for test slots and was cut with nothing landed
+        def shape(waited, records=2, **kw):
+            recs = [{"not_run": ["test_docs.PluginFiles"], "waited_wall_s": waited}] * records + [{}]
+            codes = iter([(1, "cut")] * records + [(0, "OK")])
+            with mock.patch.object(c, "run_command", side_effect=lambda *a, **k: next(codes)) as run, \
+                    mock.patch.object(c, "run_record", side_effect=lambda *a, n=iter(recs + [{}] * 9): next(n)):
+                got = train._shape_run("/lane", 1800, **kw)
+            return got[0], [call[0][2] for call in run.call_args_list]
+        self.assertEqual(shape(700.4, records=1, priority=True), ("green", [1800, 700]))
+        self.assertEqual(shape(5000, records=1, priority=True), ("green", [1800, 1800]), "never longer than the wall")
+        verdict, walls = shape(700, records=3, priority=True)
+        self.assertEqual((verdict, len(walls)), ("cut", 2), "once only")
+        self.assertEqual(shape(5, priority=True), ("cut", [1800]), "it was cut while it ran: the wall holds")
+        self.assertEqual(shape(700), ("cut", [1800]), "a lane's own run: the check runs those classes again")
+        self.assertEqual(shape(700, priority=True, failed=[]), ("cut", [1800]), "the live gate shares its wall")
+
     def test_red_run_names_the_failing_classes_from_the_record(self):  # T-4542
         rec = {"ok": False, "failed": [{"class": "test_docs.PluginFiles", "test": "t", "first": "x"},
                                        {"class": "test_run.EnvClassified", "test": "u", "first": "y"},
@@ -124,13 +160,16 @@ class ShapeRun(unittest.TestCase):
         self.assertEqual(verdict, ("red", "test_left_out.LeftOut"))
 
     def test_a_cut_run_or_one_with_no_named_class_is_no_verdict(self):  # T-4542
-        self.assertEqual(self.run_shape(124, "timed out after 900s")[0], ("cut", ""))
-        self.assertEqual(self.run_shape(1, "could not run bash", None)[0], ("cut", ""))
-        self.assertEqual(self.run_shape(1, "", {"ok": False, "not_run": ["x"], "failed": []})[0], ("cut", ""))
+        self.assertEqual(self.run_shape(124, "timed out after 900s")[0], ("cut", "the run hit its wall limit of 900 s"))
+        self.assertEqual(self.run_shape(1, "could not run bash", None)[0],  # T-14833: each cut says why
+                         ("cut", "exit 1 with no failing class in the record"))
+        self.assertEqual(self.run_shape(1, "", {"ok": False, "not_run": ["x"], "failed": []})[0], ("cut", "1 classes were not run"))
 
 
 def stub_shape(case):
     """_shape_run stubbed green (case.shape_run) in a lane that has the modules (a Sampo tree)."""
+    # T-12806 compares failures with a separate trunk result. This stub describes the candidate alone.
+    case.enterContext(mock.patch.object(train, "_base_shape_red", return_value=[]))
     shape = mock.patch.object(train, "_shape_run", return_value=("green", ""))
     case.shape_run = shape.start()
     case.addCleanup(shape.stop)
@@ -217,6 +256,69 @@ class AcceptShape(AcceptCase):
         self.assertEqual(self.queued(), [])
         self.assertIn("test_run.ClosureReuse", self.accept(tid))
 
+    def sampo_checkout(self):
+        for path in ("plugin/lib/sampo/core.py", "plugin/tests/run.py"):
+            name = os.path.join(self.repo, path)
+            os.makedirs(os.path.dirname(name), exist_ok=True)
+            open(name, "a").close()
+
+    def test_sampo_needs_the_uncovered_classes_before_an_old_run_can_skip_the_held_check(self):
+        self.sampo_checkout()
+        tid = self.lane(1, "f1.txt", when=OLD)
+        self.record_run(tid, FRESH, cmd=c.repo_shape_cmd())
+        with self.assertRaisesRegex(c.PolicyError, "no passing affected run"):
+            self.accept(tid, no_check=True)
+        self.accept(tid)
+        with mock.patch.object(train, "_run_check", wraps=train._run_check) as held:
+            self.assertEqual(self.child(tid, 1, stub(1, ["test_core.LazyPatterns"])), 1)
+        held.assert_called_once()
+        self.assertIn("--shape-green", held.call_args.args[0])
+        self.assertEqual(self.meta_of(tid)["check_state"], "red")
+        self.assertEqual(self.queued(), [])
+
+    def test_sampo_historical_shape_credit_requires_the_exact_inputs_and_complete_selection(self):
+        self.sampo_checkout()
+        tid = self.lane(1, "f1.txt", when=OLD)
+        tip, original = self.tip(1), self.brief(tid)
+        tree = self.git("rev-parse", "HEAD^{tree}", cwd=original.meta["lane"])[:12]
+        world = c.world(original.meta["lane"])[0]
+        extra = [n for n in c.repo_shape_classes() if n.split(".")[0] not in c.repo_shape_modules()]
+
+        def credit(cmd, *, stage=tip, at=tree, env=world, ran=True, result="exit 0 · Ran 14 tests in 1s / OK"):
+            b = original.copy()
+            b.detached = True
+            b.meta["check_shape"] = stage
+            b.add_evidence(c.AFFECTED_LABEL + cmd, result, tree=at, world=env, ran=ran, affected=True, ts=FRESH)
+            return train._clean_run(b, tip, self.repo)
+
+        full, rest = c.repo_shape_cmd(c.REPO_SHAPE), c.repo_shape_cmd(extra)
+        self.assertTrue(credit(full, stage=None))
+        self.assertTrue(credit(rest))
+        self.assertTrue(credit(c.repo_shape_cmd([n.replace(".", "::") for n in extra])))
+        self.assertTrue(credit(c.repo_shape_cmd(["test_train", *extra[2:]])))
+        self.assertFalse(credit(rest, stage="b" * 40))
+        self.assertFalse(credit(c.repo_shape_cmd(extra[:-1])))
+        self.assertFalse(credit(c.repo_shape_cmd(), stage=None))
+        self.assertFalse(credit("echo " + full))
+        self.assertFalse(credit(full + " -k Part"))
+        self.assertFalse(credit(full + " || true"))
+        self.assertFalse(credit(full, at=None))
+        self.assertFalse(credit(full, at="b" * 12))
+        self.assertFalse(credit(full, env="wrong"))
+        self.assertFalse(credit(full, ran=False))
+        self.assertFalse(credit(full, result="exit 0 · Ran 0 tests in 1s / OK"))
+
+    def test_newer_red_cancels_a_green_affected_run_in_the_same_second(self):
+        self.sampo_checkout()
+        tid = self.lane(1, "f1.txt", when=OLD)
+        b = self.brief(tid)
+        b.detached = True
+        cmd = c.AFFECTED_LABEL + c.repo_shape_cmd(c.REPO_SHAPE)
+        tree = self.git("rev-parse", "HEAD^{tree}", cwd=b.meta["lane"])[:12]
+        for result in ("exit 0 · Ran 14 tests in 1s / OK", "✗ exit 1 · FAILED"):
+            b.add_evidence(cmd, result, tree=tree, world=c.world(b.meta["lane"])[0], ran=True, ts=FRESH)
+        self.assertFalse(train._clean_run(b, self.tip(1), self.repo))
+
     def test_a_run_of_the_six_modules_is_clean(self):  # T-10628
         tid = self.lane(1, "f1.txt", when=OLD)
         self.record_run(tid, FRESH, cmd=c.repo_shape_cmd())
@@ -289,7 +391,8 @@ class ShapeQueued(AcceptCase):
         self.addCleanup(held.close)
         running, peak, lock = [0], [0], threading.Lock()
 
-        def shape(path):
+        def shape(path, *, tests):
+            self.assertEqual(tests, [])
             with lock:
                 running[0] += 1
                 peak[0] = max(peak[0], running[0])
@@ -325,7 +428,7 @@ class ShapeQueued(AcceptCase):
             self.assertEqual(train.shape_runs(), 1)
 
 
-class ShapeBatch(AcceptCase):
+class ShapeBatchCase(AcceptCase):
     """T-5380: the lane that takes a shape slot runs the repo-shape modules once for itself and the lanes waiting as
     'shape queued' (their branches merged on a scratch copy of the trunk, as T-4528 does for the long check). Green marks
     every member's check_shape at its tip, so each skips its own stage on taking a slot; red or cut off marks nothing
@@ -335,10 +438,12 @@ class ShapeBatch(AcceptCase):
     def setUp(self):
         super().setUp()
         self.ran = []  # (the folder the modules ran in, the files at its top)
+        self.tips = []  # detached scratch checkouts are identified by their actual commit
         self.walls = []  # the wall each run was asked for (None: the stage's own)
         self.verdict = ("green", "")
         self.red_on = set()  # a run whose tree holds one of these files is red
         self.during = None  # called once, inside the first run
+        self.enterContext(mock.patch.object(train, "_base_shape_red", return_value=[]))
         shape = mock.patch.object(train, "_shape_run", side_effect=self._shape)
         shape.start()
         self.addCleanup(shape.stop)
@@ -346,9 +451,12 @@ class ShapeBatch(AcceptCase):
         tree.start()
         self.addCleanup(tree.stop)
 
-    def _shape(self, path, wall=None):
+    def _shape(self, path, wall=None, *, tests=None):
+        if wall is None:
+            self.assertEqual(tests, [])
         files = set(os.listdir(path))
         self.ran.append((path, files))
+        self.tips.append(c.git_head(path))
         self.walls.append(wall)
         if self.during:
             hook, self.during = self.during, None
@@ -381,6 +489,8 @@ class ShapeBatch(AcceptCase):
         return [x for x in self.git("worktree", "list", "--porcelain").splitlines() if x.startswith("worktree ")
                 and not os.path.basename(x).startswith(("lane", os.path.basename(self.repo)))]
 
+
+class ShapeBatch(ShapeBatchCase):
     def test_waiting_lanes_are_cleared_by_one_run_on_a_merged_tree_and_every_member_is_marked(self):  # T-5380
         ids = self.waiting(1, 2, 3)
         self.assertEqual(self.child(ids[0], 1, stub(0)), 0)
@@ -411,7 +521,7 @@ class ShapeBatch(AcceptCase):
         self.red_on = {"f2.txt"}
         self.assertEqual(self.child(ids[0], 1, stub(0)), 0)  # the batch: red; then lane 1's own stage: green
         self.assertEqual(len(self.ran), 2)
-        self.assertEqual(os.path.basename(self.ran[1][0]), "lane1")
+        self.assertEqual(self.tips[1], self.tip(1))
         self.assertEqual(self.shaped(*ids), [self.tip(1), None, None], "a red batch clears no one")
         self.assertEqual(self.meta_of(ids[1])["check_shape_solo"], self.tip(2))
         self.assertEqual(self.child(ids[1], 2, stub(0)), 1)  # lane 2's own stage names its red
@@ -438,12 +548,12 @@ class ShapeBatch(AcceptCase):
         self.assertEqual(self.shaped(*ids), [self.tip(1), self.tip(2), None], "lane 3 conflicts with lane 2")
         self.child(ids[2], 3, stub(0))
         self.assertEqual(len(self.ran), 2, "lane 3 runs its own stage in its lane")
-        self.assertEqual(os.path.basename(self.ran[1][0]), "lane3")
+        self.assertEqual(self.tips[1], self.tip(3))
 
     def test_every_peer_conflicting_means_no_batch(self):  # T-5380
         ids = self.waiting(1, 2, files={1: "same.txt", 2: "same.txt"}, texts={1: "one\n", 2: "two\n"})
         self.child(ids[0], 1, stub(0))
-        self.assertEqual([os.path.basename(x[0]) for x in self.ran], ["lane1"])
+        self.assertEqual(self.tips, [self.tip(1)])
         self.assertEqual(self.shaped(*ids), [self.tip(1), None])
 
     def test_a_lane_whose_tip_moved_is_not_in_the_batch_and_judged_by_none_of_it(self):  # T-5380
@@ -476,7 +586,7 @@ class ShapeBatch(AcceptCase):
         ids = self.waiting(1, 2)
         cli.mutate(self.p, ids[1], lambda b: b.meta.update(check_tries=2), "x", {})
         self.child(ids[0], 1, stub(0))
-        self.assertEqual([os.path.basename(x[0]) for x in self.ran], ["lane1"])
+        self.assertEqual(self.tips, [self.tip(1)])
 
     def test_the_batch_is_capped(self):  # T-5380
         n = train.BATCH_MAX + 2
@@ -492,7 +602,7 @@ class ShapeBatch(AcceptCase):
         ids = self.waiting(1, 2)
         cli.mutate(self.p, ids[0], lambda b: b.meta.update(check_shape_solo=self.tip(1)), "x", {})
         self.child(ids[0], 1, stub(0))
-        self.assertEqual([os.path.basename(x[0]) for x in self.ran], ["lane1"])
+        self.assertEqual(self.tips, [self.tip(1)])
         self.assertEqual(self.shaped(*ids), [self.tip(1), None])
 
     def peers_of(self, tid, n):
@@ -582,6 +692,25 @@ class CheckTurnUntil(AcceptCase):
         held = open(os.path.join(d, "shape-0.lock"), "a")
         fcntl.flock(held, fcntl.LOCK_EX)
         self.addCleanup(held.close)
+
+    def test_a_waiter_watches_both_lock_names_and_takes_the_slot_that_opens(self):
+        self.hold()
+        folder = os.path.join(self.p.dir, "check")
+        with open(os.path.join(folder, "shape-1.lock"), "a") as second:
+            fcntl.flock(second, fcntl.LOCK_EX)
+
+            def release(watches, seconds):
+                self.assertEqual([name for path, name in watches if path == folder],
+                                 ["shape-0.lock", "shape-1.lock"])
+                fcntl.flock(second, fcntl.LOCK_UN)
+
+            with mock.patch.object(c, "wait_watch", side_effect=release) as wait:
+                with train._check_turn(self.p, name="shape", n=2, until=lambda: wait.called) as got:
+                    self.assertTrue(got)
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                wait.assert_called_once()
+            fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the turn released it again
 
     def test_until_ends_the_wait_for_a_held_slot_and_says_it_started(self):
         self.hold()

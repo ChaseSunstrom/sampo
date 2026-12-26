@@ -17,7 +17,7 @@ class LaneStall(ForemanTestCase):
 
     def builder(self, live=True):
         tid = json.loads(self.fm("task", "new", "Built", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true",
-                                 "--step", "s", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
+                                 "--step", "work in notes.md", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--json").stdout)["id"]
         self.path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
         p = c.find_project(self.repo)
         b = c.find_brief(p, tid)
@@ -85,6 +85,128 @@ class LaneStall(ForemanTestCase):
         out = self.fm("lane", "list", env=self.ENV).stdout
         self.assertNotIn("STALLED", out)
         self.assertIn(f"fm lane recover {tid}", self.fm("next", env=self.ENV).stdout)
+
+
+class RecoverAllDormant(ForemanTestCase):
+    """T-7786: the same DORMANT reading as lane list, including lanes no automatic recovery can touch."""
+    builder = LaneStall.builder
+
+    def dormant(self, status=None):
+        from sampo import lanes
+        self.fm("init")
+        tid = self.builder()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        old = time.time() - 7 * 3600
+        b.meta.update(builder=c.iso(old), updated=c.iso(old))
+        if status:
+            b.meta["status"] = status
+        c.save_brief(p, b, touch=False)
+        os.utime(self.wip, (old, old))
+        os.utime(os.path.join(self.path, ".git"), (old, old))
+        self.assertIn(tid, lanes._slots(p, c.load_briefs(p))[2])
+        return p, tid
+
+    def run_all(self, p):
+        import contextlib
+        import io
+        import types
+        from unittest import mock
+        from sampo import lanes
+        buf = io.StringIO()
+        with mock.patch.object(lanes, "resume", side_effect=lambda *a, **k: print('{"agent":"fixture"}')) as resume, \
+                contextlib.redirect_stdout(buf):
+            lanes.recover_all(p, self.repo, types.SimpleNamespace(agent_stopped=False, force=None, json=True))
+        return json.loads(buf.getvalue()), resume
+
+    def test_a_dormant_builder_is_offered_once_without_force(self):
+        p, tid = self.dormant()
+        data, resume = self.run_all(p)
+        self.assertEqual([x["id"] for x in data["launch"]], [tid])
+        self.assertEqual(data["left"], [])
+        resume.assert_called_once()
+        self.assertIsNone(resume.call_args.args[3].force)
+
+    def test_a_dormant_blocked_lane_is_left_with_the_reason(self):
+        p, tid = self.dormant("blocked")
+        data, resume = self.run_all(p)
+        resume.assert_not_called()
+        self.assertEqual([x["id"] for x in data["left"]], [tid])
+        self.assertIn("blocked", data["left"][0]["why"])
+
+
+class NoBuilderStall(ForemanTestCase):
+    """T-11406: an open lane whose builder is gone and that has sat with nothing new past the stall limit is resumed
+    by the queue runner's pass if clean. T-7419: a returned dirty lane needs a separate reason to resume.
+    A returned lane with commits past its base is the pilot's, and a live builder's lane is not a stall."""
+    ENV = {"FM_STALL_MIN": "0.02"}  # 1.2 s
+
+    def lane(self, returned=True, commits=False, live=False, dirty=False):
+        tid = json.loads(self.fm("task", "new", "Stalled work", "--type", "FIX", "--tier", "S", "--ac", "ok :: true",
+                                 "--step", "s", "--json").stdout)["id"]
+        path = json.loads(self.fm("lane", "new", tid, "--json").stdout)["path"]
+        if commits:
+            with open(os.path.join(path, "work.py"), "w") as f:
+                f.write("x = 1\n")
+            subprocess.run(["git", "-C", path, "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", path, "commit", "-qm", "work"], check=True, capture_output=True)
+        if dirty:  # uncommitted work the returned builder left, written before the stall clock starts
+            with open(os.path.join(path, "wip.py"), "w") as f:
+                f.write("y = 2\n")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        proc = (f"{bus.host_id()}|{os.getpid()}|{bus._proc(os.getpid())[1]}" if live
+                else f"{bus.host_id()}|999999999|1")
+        b.meta.update(lane=path, builder=c.now(), builder_proc=proc)
+        if returned:
+            b.meta["builder_returned"] = c.now()
+        c.save_brief(p, b)
+        os.environ["FM_STALL_MIN"] = "0.02"  # read in this process too: _stall_limit is the limit the runner uses
+        self.addCleanup(os.environ.pop, "FM_STALL_MIN", None)
+        time.sleep(2)  # the lane is past the stall limit
+        return p, c.find_brief(p, tid), path
+
+    def test_a_returned_builder_with_no_commit_is_a_stall_and_resumes(self):
+        from sampo import lanes
+        p, b, path = self.lane(returned=True, commits=False)
+        self.assertGreater(lanes.stalled_no_builder(b), 0)
+        why = lanes.resume_cause(p, b)
+        self.assertIn("nothing new in its lane", why)
+
+    def test_a_builder_that_never_returned_is_resumed_past_the_stall_limit(self):
+        from sampo import lanes
+        p, b, path = self.lane(returned=False, commits=False)
+        self.assertGreater(lanes.stalled_no_builder(b), 0)
+        self.assertTrue(lanes.resume_cause(p, b))
+
+    def test_a_returned_lane_with_commits_is_the_pilots_not_a_stall(self):
+        from sampo import lanes
+        p, b, path = self.lane(returned=True, commits=True)
+        self.assertEqual(lanes.stalled_no_builder(b), 0)
+        self.assertNotIn("nothing new in its lane", lanes.resume_cause(p, b))
+
+    def test_a_live_builder_is_not_a_stall(self):
+        from sampo import lanes
+        p, b, path = self.lane(returned=False, commits=False, live=True)
+        self.assertEqual(lanes.stalled_no_builder(b), 0)
+
+    def test_a_stalled_returned_lane_with_uncommitted_work_needs_a_stop_and_quiet(self):
+        from unittest import mock
+        from sampo import lanes
+        p, b, path = self.lane(returned=True, commits=False, dirty=True)
+        self.assertGreater(lanes.stalled_no_builder(b), 0)
+        with mock.patch.object(lanes, "ORPHAN_QUIET_S", 0):
+            self.assertEqual(lanes.resume_cause(p, b), "", "elapsed time alone cannot reclaim returned edits")
+
+        # A run started by this builder with no exit marker records an unknown exit (T-14214: no rc, not a claimed kill).
+        with open(os.path.join(p.dir, f"builder-{b.id}.log"), "w") as log:
+            log.write(json.dumps({"type": "sampo_start", "builder": b.meta["builder"]}) + "\n")
+        self.assertEqual(lanes.run_stop_of(p, b), "unknown exit")
+        self.assertEqual(lanes.resume_cause(p, b), "", "the lane is still fresh")
+        with mock.patch.object(lanes, "ORPHAN_QUIET_S", 0):
+            self.assertIn("uncommitted work", lanes.resume_cause(p, b))
+        with open(os.path.join(path, "wip.py")) as work:
+            self.assertEqual(work.read(), "y = 2\n")
 
 
 if __name__ == "__main__":

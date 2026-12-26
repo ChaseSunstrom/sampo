@@ -29,7 +29,7 @@ class Render(ForemanTestCase):
         b = self.brief(tid)
         if not b.steps():
             b.add_step("do it")
-        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=1, ran=True, **({"ts": ts} if ts else {}))
+        b.add_evidence(cmd, "exit 0" if ok else "✗ exit 1", step=1, tree=c.worktree_id(self.repo), ran=True, **({"ts": ts} if ts else {}))
         c.save_brief(self.p, b)
 
     def gated(self, tid, then=()):

@@ -14,6 +14,44 @@ class LaneHookBench(ForemanTestCase):
     """T-6181: a builder lane gets hook latency from one sanctioned form. The guard refuses plugin/tests/bench_hooks.py
     from a lane (the script sets FOREMAN_HOME), so `sampo bench hooks` is the admitted way to measure it."""
 
+    def test_concern_hold_probe_measures_an_isolated_book_and_ledger(self):
+        from unittest import mock
+        legacy = os.path.join(self.tmp, "legacy-output")
+        with mock.patch.dict(os.environ, {"HOLD_BENCH": legacy}):
+            rows = self.fm_json("bench", "hooks", "--json", "--hook", "Stop:concern-hold", "--runs", "3")
+        self.assertEqual(set(rows), {"quiet", "fresh", "backlog"})
+        for name, row in rows.items():
+            self.assertEqual(row["runs"], 3)
+            self.assertGreater(row["p50"], 0)
+            self.assertGreaterEqual(row["p95"], row["p50"])
+            self.assertEqual(row["held"], 0 if name == "quiet" else 3)
+            self.assertEqual(row["ledger_rows"], 50000)
+            self.assertGreaterEqual(row["book_rows"], 5000)
+            self.assertLess(row["bytes_per_call"], 64 * 1024)
+            self.assertTrue(row["ok"], row)
+        self.assertGreater(rows["fresh"]["bytes_per_call"], rows["quiet"]["bytes_per_call"])
+        self.assertGreater(rows["backlog"]["bytes_per_call"], rows["fresh"]["bytes_per_call"])
+        self.assertFalse(os.path.exists(legacy))
+
+    def test_concern_probe_is_bounded_and_does_not_resolve_or_publish_to_a_real_project(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import bench, cli, concerns, core, hooks
+        args = SimpleNamespace(hook="Stop:concern-hold", runs=1, json=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(cli, "resolve", side_effect=AssertionError), \
+                mock.patch.object(core, "log_event", side_effect=AssertionError), \
+                mock.patch.object(hooks, "_event", side_effect=AssertionError):
+            bench.hooks_bench(args)
+            for args.runs in (0, 1001):
+                with self.assertRaises(cli.UsageError):
+                    bench.hooks_bench(args)
+        self.assertIn("bytes/call", out.getvalue())
+        self.assertIn("p95 ms", out.getvalue())
+        self.assertIsNone(concerns._read_sizes.get())
+
     def test_the_bench_verb_names_p50_and_p95_for_each_hook(self):
         got = self.fm("bench", "hooks", "--json", "--hook", "PreToolUse:Bash", "--runs", "3", timeout=300)
         rows = json.loads(got.stdout)
@@ -29,6 +67,26 @@ class LaneHookBench(ForemanTestCase):
         self.assertEqual(g.state_env_run("sampo bench hooks --json --runs 3", self.repo), [])
         self.assertEqual(g.state_env_run("FOREMAN_HOME=$HOME/.claude/foreman python3 plugin/tests/bench_hooks.py --runs 3",
                                          self.repo), ["FOREMAN_HOME"])
+
+    def test_stages_aggregate_existing_timings_without_showing_commands_or_paths(self):  # T-13034
+        from sampo import core as c
+        os.makedirs(c.state_dir(), exist_ok=True)
+        bash = dict(kind="hook_ms", event="PreToolUse", tool="Bash", target="private command")
+        with open(os.path.join(c.state_dir(), "events.jsonl"), "w") as f:
+            for row in (dict(bash, phases={"parse": 2, "note.fix": 8, "/private/path": 3}),
+                        dict(bash, phases={"parse": 6, "note.fix": "bad", "asks": True}),
+                        dict(bash, tool="Read", phases={"parse": 90}), dict(bash, phases=[]),
+                        dict(bash, kind="tool", phases={"parse": 99}), None):
+                f.write(json.dumps(row) + "\n")
+        args = ("bench", "hooks", "--stages", "--hook", "PreToolUse:Bash")
+        got = self.fm(*args, "--json").stdout
+        self.assertNotIn("private", got)
+        rows = json.loads(got)
+        self.assertEqual(rows["PreToolUse"]["parse"], {"calls": 2, "p50": 4, "p95": 6})
+        self.assertEqual(rows["PreToolUse"]["note.fix"]["calls"], 1)
+        self.assertNotIn("asks", rows["PreToolUse"])
+        self.assertIn("note.fix", self.fm(*args).stdout)
+        self.assertIn("No recorded", self.fm("bench", "hooks", "--stages", "--hook", "Stop").stdout)
 
 
 class Bench(ForemanTestCase):

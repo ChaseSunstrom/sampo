@@ -1,0 +1,243 @@
+[
+  {
+    "name": "a failing test module: the counts, the failing test, its message and the frames down to the line that raised",
+    "files": {
+      "app.py": "def avg(xs):\n    return sum(xs) / len(xs)\n\n\ndef report(xs):\n    return f\"mean {avg(xs):.1f}\"\n",
+      "test_app.py": "import unittest\nfrom app import report\n\n\nclass T(unittest.TestCase):\n    def test_report(self):\n        self.assertEqual(report([1, 2]), \"mean 1.5\")\n\n    def test_empty(self):\n        self.assertEqual(report([]), \"mean 0.0\")\n"
+    },
+    "inputs": {
+      "target": "test_app.py",
+      "runner": "unittest",
+      "mode": "run",
+      "sources": [
+        "app.py"
+      ]
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"failed\": true",
+      "\"runner\": \"unittest\"",
+      "\"counts\": {\"passed\": 1, \"failed\": 0, \"errors\": 1, \"skipped\": 0}",
+      "\"test\": \"test_app.T.test_empty\"",
+      "\"exception\": \"ZeroDivisionError\"",
+      "\"message\": \"division by zero\"",
+      "\"where\": {\"file\": \"app.py\", \"line\": 2, \"function\": \"avg\"",
+      ">   2 |     return sum(xs) / len(xs)"
+    ]
+  },
+  {
+    "name": "two failures at once: both are listed, the counts say two failed, and the first is the one named as first",
+    "files": {
+      "app.py": "def one(x):\n    return 1 / x\n\n\ndef two(x):\n    return x[5]\n",
+      "test_app.py": "import unittest\nfrom app import one, two\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        one(0)\n\n    def test_two(self):\n        two([1])\n"
+    },
+    "inputs": {
+      "target": "test_app.py",
+      "runner": "unittest",
+      "mode": "run",
+      "sources": [
+        "app.py"
+      ]
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"counts\": {\"passed\": 0, \"failed\": 0, \"errors\": 2, \"skipped\": 0}",
+      "\"test\": \"test_app.T.test_one\"",
+      "\"test\": \"test_app.T.test_two\"",
+      "\"exception\": \"IndexError\"",
+      "\"message\": \"list index out of range\"",
+      "\"where\": {\"file\": \"app.py\", \"line\": 6, \"function\": \"two\""
+    ]
+  },
+  {
+    "name": "a green run reports its counts only, with no failure and no frames",
+    "files": {
+      "app.py": "def one():\n    return 1\n",
+      "test_app.py": "import unittest\nfrom app import one\n\n\nclass T(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(one(), 1)\n"
+    },
+    "inputs": {
+      "target": "test_app.py",
+      "runner": "unittest",
+      "mode": "run",
+      "sources": [
+        "app.py"
+      ]
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"failed\": false",
+      "\"counts\": {\"passed\": 1, \"failed\": 0, \"errors\": 0, \"skipped\": 0}",
+      "\"failures\": []"
+    ],
+    "facts_lacks": [
+      "\"frames\": [{",
+      "\"tail\": ["
+    ]
+  },
+  {
+    "name": "a Rust panic log is digested in log mode: the panic's file and line, its message, and the source line",
+    "files": {
+      "cargo.log": "running 2 tests\ntest tests::halves ... FAILED\ntest tests::ok ... ok\n\nfailures:\n\n---- tests::halves stdout ----\nthread 'tests::halves' panicked at src/lib.rs:11:9:\nassertion `left == right` failed\n  left: 2\n right: 3\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::halves\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+      "src/lib.rs": "pub fn half(n: i32) -> i32 {\n    n / 2\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn halves() {\n        assert_eq!(half(4), 3);\n    }\n}\n"
+    },
+    "inputs": {
+      "mode": "log",
+      "log": "cargo.log",
+      "sources": [
+        "src/lib.rs"
+      ]
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"runner\": \"cargo\"",
+      "\"counts\": {\"passed\": 1, \"failed\": 1, \"errors\": 0, \"skipped\": 0}",
+      "\"test\": \"tests::halves\"",
+      "\"exception\": \"panic\"",
+      "\"message\": \"assertion `left == right` failed\"",
+      "\"where\": {\"file\": \"src/lib.rs\", \"line\": 11, \"function\": \"tests::halves\"",
+      "        assert_eq!(half(4), 3);"
+    ],
+    "facts_lacks": [
+      "\"truncated\": true"
+    ]
+  },
+  {
+    "name": "a truncated log has no counts: it is said to be cut, and its last lines are kept",
+    "files": {
+      "run.log": "test_one (test_app.T.test_one) ... ok\ntest_two (test_app.T.test_two) ... FAIL\n\n======================================================================\nFAIL: test_two (test_app.T.test_two)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/app.py\", line 6, in two\n    return x[5]\n"
+    },
+    "inputs": {
+      "mode": "log",
+      "log": "run.log"
+    },
+    "expect": "facts",
+    "facts_has": [
+      "\"truncated\": true",
+      "\"counts\": null",
+      "\"summary_line\": \"\"",
+      "\"tail\": [\"test_one (test_app.T.test_one) ... ok\"",
+      "\"test\": \"test_app.T.test_two\""
+    ],
+    "facts_lacks": [
+      "\"counts\": {"
+    ]
+  },
+  {
+    "name": "a missing target names the nearest test file and runs nothing",
+    "files": {
+      "test_app.py": "assert True\n"
+    },
+    "inputs": {
+      "target": "tests_app.py",
+      "mode": "run",
+      "runner": "unittest"
+    },
+    "expect": "bad_input",
+    "error_has": [
+      "did you mean 'test_app.py'"
+    ]
+  },
+  {
+    "name": "log mode without a log says what it needs",
+    "files": {
+      "app.py": "x = 1\n"
+    },
+    "inputs": {
+      "mode": "log",
+      "sources": [
+        "app.py"
+      ]
+    },
+    "expect": "generator_failed",
+    "error_has": [
+      "log mode needs log"
+    ]
+  },
+  {
+    "name": "plausible but wrong: a frame's line does not hold the code it names",
+    "files": {
+      "app.py": "def avg(xs):\n    return sum(xs) / len(xs)\n",
+      "test_app.py": "from app import avg\n\navg([])\n",
+      "saved.log": "FAIL: test_avg (test_app.T.test_avg)\nTraceback (most recent call last):\n  File \"app.py\", line 2, in avg\nZeroDivisionError: division by zero\nRan 1 test in 0.01s\nFAILED (failures=1)\n"
+    },
+    "inputs": {
+      "mode": "log",
+      "log": "saved.log",
+      "sources": [
+        "app.py"
+      ]
+    },
+    "expect": "checker_failed",
+    "error_has": [
+      "digest does not match"
+    ],
+    "inject_facts": {
+      "failed": true,
+      "runner": "pytest",
+      "counts": {
+        "passed": 0,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0
+      },
+      "summary_line": "1 failed in 0.01s",
+      "truncated": false,
+      "failures": [
+        {
+          "test": "test_app.py::test_avg",
+          "exception": "ZeroDivisionError",
+          "message": "division by zero",
+          "frames": [
+            {
+              "file": "app.py",
+              "line": 1,
+              "function": "avg",
+              "code": "return sum(xs) / len(xs)"
+            }
+          ],
+          "where": {
+            "file": "app.py",
+            "line": 1,
+            "function": "avg",
+            "code": "return sum(xs) / len(xs)",
+            "source": "    1 | def avg(xs):"
+          }
+        }
+      ],
+      "summary": "x"
+    }
+  },
+  {
+    "name": "plausible but wrong: the counts disagree with the run's own result line",
+    "files": {
+      "app.py": "def avg(xs):\n    return sum(xs) / len(xs)\n",
+      "test_app.py": "from app import avg\n\navg([])\n",
+      "saved.log": "FAIL: test_avg (test_app.T.test_avg)\nTraceback (most recent call last):\n  File \"app.py\", line 2, in avg\nZeroDivisionError: division by zero\nRan 1 test in 0.01s\nFAILED (failures=1)\n"
+    },
+    "inputs": {
+      "mode": "log",
+      "log": "saved.log",
+      "sources": [
+        "app.py"
+      ]
+    },
+    "expect": "checker_failed",
+    "error_has": [
+      "digest does not match"
+    ],
+    "inject_facts": {
+      "failed": true,
+      "runner": "pytest",
+      "counts": {
+        "passed": 2,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0
+      },
+      "summary_line": "1 failed in 0.01s",
+      "truncated": false,
+      "failures": [],
+      "summary": "x"
+    }
+  }
+]

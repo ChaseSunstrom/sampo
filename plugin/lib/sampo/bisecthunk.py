@@ -29,6 +29,8 @@ def run_group(argv, cwd, timeout, capture=False):
         out, _ = p.communicate(timeout=timeout)
         return p.returncode, out or ""
     except subprocess.TimeoutExpired:
+        # T-7460: a child that started its own session (setsid) is in no group of ours: walk the tree while the leader lives
+        c.kill_tree(p.pid, signal.SIGKILL)
         return None, ""
     finally:
         try:
@@ -39,7 +41,71 @@ def run_group(argv, cwd, timeout, capture=False):
 
 def _passes(cmd, cwd, timeout):
     """The check's verdict in cwd: exit 0 within timeout seconds (a timeout counts as failing)."""
+    if callable(cmd):
+        return cmd(cwd, timeout)
     return run_group(["sh", "-c", cmd], cwd, timeout)[0] == 0
+
+
+def card_predicate(root, name, pairs):
+    """Pin the selected checker outside the historical worktrees. Only its input files come from each revision."""
+    from sampo import callcards as cards
+    from sampo.cli import UsageError
+    card = cards.cards(root)[0].get(name)
+    if (not card or card["kind"] != "py" or not card["read"] or not card["deterministic"]
+            or card["picture"] or card.get("post") or cards._hooks(card)):
+        raise UsageError("bisect --card needs a deterministic read-only Python checker without hooks")
+    try:
+        with c.open_regular(os.path.join(card["dir"], "check.py")) as check:
+            if not check.read(65536).strip():
+                raise ValueError("empty checker")
+        inputs = cards._coerce(card, pairs)
+        if len(inputs) != len(pairs):
+            raise ValueError("duplicate input")
+    except (OSError, ValueError) as e:
+        raise UsageError("bisect --card needs check.py and unique key=value inputs") from e
+    if not cards.confinement()[0]:
+        raise UsageError("bisect --card needs card confinement")
+
+    def passes(wt, timeout):
+        try:
+            if cards._load(card["dir"])["digest"] != card["digest"]:
+                raise UsageError("bisect checker changed during the search")
+            clean, errors = cards.check_inputs(card, inputs, wt)
+            if errors:
+                raise UsageError("invalid bisect --card inputs: " + "; ".join(errors))
+            # Same confined generator and independent checker as call(), without apply, cache or session inference.
+            result = cards._run_in(card, clean, wt, cards._scope(card, clean, wt), None, None, None, {}, {},
+                                   trial_timeout=timeout / 2)
+        except (OSError, ValueError) as e:
+            raise UsageError("bisect could not read the checker or its scoped inputs") from e
+        if result["status"] not in ("facts", "checker_failed"):
+            raise UsageError(f"bisect --card gave no verdict ({result['status']})")
+        return result["status"] == "facts"
+
+    return passes
+
+
+def bisect_predicate(wt, check, good, bad, timeout):
+    """Drive Git directly with verdicts. Check both endpoints before trusting Git's initial good and bad labels."""
+    deadline = time.monotonic() + max(60, timeout * 20)
+    if not _ours(wt) or check(wt, timeout) or not _reset(wt, good) or not check(wt, timeout):
+        return None
+    step = ("start", bad, good)
+    seen = set()
+    while time.monotonic() < deadline:
+        output = c._git(wt, "bisect", *step, timeout=60, fail=None)
+        if output is None:
+            break
+        first = re.match(r"([0-9a-f]{40}) is the first '?bad'? commit", output)
+        if first:
+            return first[1]
+        rev = c._git(wt, "rev-parse", "HEAD", timeout=10, fresh=True).strip()
+        left = deadline - time.monotonic()
+        if left <= 0 or not rev or rev in seen:
+            break
+        seen.add(rev)
+        step = ("good" if check(wt, min(timeout, left)) else "bad",)
+    return None
 
 
 @contextlib.contextmanager
@@ -105,7 +171,7 @@ def culprit_hunks(root, sha, cmd, timeout):
     if diff is None:
         res["error"] = f"git can't diff {sha[:12]} against its parent, so no hunk was tested"
         return res
-    hunks = cli._hunks(diff)
+    hunks = cli._hunks(diff, diagnostic=True)
     res["total"] = sum(1 for x in diff.splitlines() if x.startswith("@@ "))
     res["skipped"] = res["total"] - len(hunks)
     if not hunks:
@@ -126,7 +192,7 @@ def culprit_hunks(root, sha, cmd, timeout):
                 res["error"] = "git reset failed in the throwaway worktree, so the rest of the hunks weren't tested"
                 break
             res["tested"] += 1
-            if cli._revert_hunk(os.path.join(wt, f), head, h):  # its lines moved: not testable alone
+            if cli._link_on(wt, f) or cli._revert_hunk(os.path.join(wt, f), head, h):  # a link, or its lines moved: not testable alone
                 res["unreverted"] += 1
                 continue
             if _passes(cmd, wt, max(1, min(timeout, left))):
@@ -159,5 +225,5 @@ def report(found):
     if found["tested"] < testable:
         lines.append(f"  tested {found['tested']} of {testable} hunks (the cap of {MAX_HUNKS}, the time budget or an error)")
     if found["unreverted"]:
-        lines.append(f"  {found['unreverted']} hunk(s) didn't revert alone: their lines moved")
+        lines.append(f"  {found['unreverted']} hunk(s) didn't revert alone: their lines moved, or the file is a link")
     return "\n".join(lines)

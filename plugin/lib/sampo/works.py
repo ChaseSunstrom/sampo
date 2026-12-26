@@ -31,7 +31,12 @@ NOT_COLOURS = {"none", "currentcolor", "transparent", "inherit", "initial", "uns
 # bytes, shapes (low, high), palette, render width (px of the longer side)
 TYPES = {"icon": (3000, (1, 24), 3, 48), "spot": (40000, (2, 200), 12, 320),
          "card": (120000, (2, 1500), 24, 640), "scene": (200000, (20, 3000), 64, 640),
-         "figure": (200000, (2, 3000), 24, 1280)}  # T-3247: a README table or chart, rendered near its shown size
+         "figure": (200000, (2, 3000), 24, 1280),  # T-3247: a README table or chart, rendered near its shown size
+         # T-3112: the user's "many different types"
+         "logo": (8000, (1, 40), 4, 160), "emblem": (40000, (4, 300), 12, 320), "pattern": (120000, (4, 3000), 12, 480),
+         "diagram": (120000, (6, 1500), 16, 960), "screen": (200000, (10, 3000), 32, 960), "map": (200000, (20, 3000), 32, 960)}
+BLEEDS = ("scene", "pattern")  # drawn past the viewBox on purpose: the clip gate is not for them
+TOLD_BY_TEXT = ("figure", "diagram", "screen")  # alike as a thumb and told apart by what they say
 THEMES = {"light": ("#ffffff", "#1b1f24"), "dark": ("#111318", "#e6e8eb")}  # page background, ink (currentColor)
 MAX_READ, MAX_ELEMENTS, MAX_DEPTH, MAX_USES = 1 << 20, 20000, 200, 5000  # MAX_USES: copies, all expanded
 MAX_RULES = 64  # T-3198: stylesheet rules naming a url(#id), each matched against every element
@@ -46,6 +51,8 @@ FRAMES, FRAME_S = 4, 0.15
 BLANK_PCT, TEXT_BAR, INK_BAR, SHARE = 0.5, 4.5, 3.0, 0.10
 MIN_TEXT, NEAR = 12, 0.03  # T-3226: pixels of one text colour on one background before its contrast is read (a glyph
 # or two); a colour within NEAR per channel of a commoner one is that colour's hinting variant
+SMALL_TEXT = 6  # T-14199: pixels of a small run's colour (a label of a few glyphs) on a background that has no MIN_TEXT colour;
+# fewer are the antialiased edges of other colours, which read as false faint text
 NOISE = 2  # T-3247: a pixel the text changed by at most this many levels per channel is raster noise between the two
 # renders (a shape's edge where the tiles rasterised apart), not ink: it read 1.01:1 on a clear chart in a busy batch
 GRID, LEVEL = 24, 96  # thumb: a 24×24 grid of grey means stretched to 0-255; a cell off by over LEVEL differs
@@ -482,7 +489,9 @@ def _text_ratio(words, without):
     """Text's contrast: each pixel the text changed, as (with text, without), grouped by the background it covered.
     In each group a text colour with at least MIN_TEXT pixels counts unless it lies between the background and another
     of the group's colours (antialiasing); the lowest ratio of all (T-3226: a small badge or one faint line under SHARE
-    of the text went unread). The commonest pair when no colour reaches MIN_TEXT; None when the text changed none."""
+    of the text went unread). A background whose changed pixels all fall under MIN_TEXT (a small label) is judged among
+    its own colours instead of dropped (T-14199: a faint label beside large good text read as the good text's ratio).
+    The commonest pair when nothing is judged; None when the text changed none."""
     from sampo import design
     pairs = collections.Counter((a, b) for a, b in zip(words, memoryview(without.rgba).cast("I")) if a != b
                                 and max(abs(x - y) for x, y in zip(a.to_bytes(4, "little"), b.to_bytes(4, "little")))
@@ -494,9 +503,11 @@ def _text_ratio(words, without):
     for b, cols in groups.items():  # ponytail: the group's 64 commonest colours, compared pairwise
         bg = _rgb(b)
         top = [_rgb(a) for n, a in sorted(cols, reverse=True)[:64] if n >= MIN_TEXT]
-        ratios += [design.contrast(x, bg) for i, x in enumerate(top)  # a hinting variant of a commoner one is that one
-                   if not any(y is not x and _shade(x, bg, y) for y in top)
-                   and not any(max(abs(x[k] - y[k]) for k in range(3)) <= NEAR for y in top[:i])]
+        small = [_rgb(a) for n, a in sorted(cols, reverse=True)[:64] if n >= SMALL_TEXT]
+        pool = top or small  # T-14199: a background whose colours are all small runs is judged among its own colours
+        ratios += [design.contrast(x, bg) for i, x in enumerate(pool)  # a hinting variant of a commoner one is that one
+                   if not any(y is not x and _shade(x, bg, y) for y in pool)
+                   and not any(max(abs(x[k] - y[k]) for k in range(3)) <= NEAR for y in pool[:i])]
     if not ratios and pairs:
         (a, b), _ = pairs.most_common(1)[0]
         ratios = [design.contrast(_rgb(a), _rgb(b))]
@@ -572,7 +583,7 @@ def _judge(work, m, kept):
     light, dark = m["light"], m["dark"]
     share = min(light["share"], dark["share"])
     gate("blank", share >= BLANK_PCT, f"{share:.1f}% painted", f"bar ≥ {BLANK_PCT}% painted")
-    if work["type"] != "scene":
+    if work["type"] not in BLEEDS:
         out = max(light["outside"], dark["outside"])
         gate("clip", out == 0, f"{out} px outside", "bar 0 px outside the viewBox")
     bar = TEXT_BAR if work["text"] else INK_BAR
@@ -590,8 +601,8 @@ def _judge(work, m, kept):
     if share < BLANK_PCT:
         gate("unique", None, "blank: nothing to compare", bar)
         return
-    if work["type"] == "figure":  # T-3247: figures share a plate and differ by their text, which a thumb can't see
-        gate("unique", None, "a figure: told apart by its text", bar)
+    if work["type"] in TOLD_BY_TEXT:  # T-3247: figures share a plate and differ by their text, which a thumb can't see
+        gate("unique", None, f"a {work['type']}: told apart by its text", bar)
         return
     h = thumb(*_layout(work)[:2], light["centre"])
     work["thumb"] = h.hex()
@@ -608,7 +619,7 @@ def _judge(work, m, kept):
 
 def _unrendered(work, why=None):
     for name in ("blank", "clip", "contrast", "motion", "unique"):
-        if (name != "clip" or work["type"] != "scene") and (name != "motion" or work["animated"]):
+        if (name != "clip" or work["type"] not in BLEEDS) and (name != "motion" or work["animated"]):
             work["gates"].append({"gate": name, "ok": None, "got": "not rendered", "bar": "bar a render"})
     work["error"] = why
 
@@ -629,7 +640,7 @@ def _save(out, work, m, taken):
 def _browser(path):
     """A browser holding none of our secrets that can reach nothing: every work it shows is untrusted."""
     from sampo import shot
-    return shot.Browser(path, (640, 480), env={k: os.environ[k] for k in ENV_KEEP if k in os.environ}, args=NET_OFF)
+    return shot.shared(path, (640, 480), env={k: os.environ[k] for k in ENV_KEEP if k in os.environ}, args=NET_OFF)
 
 
 FAILS = (OSError, RuntimeError, EOFError, ValueError, ArithmeticError)  # TimeoutError is an OSError
@@ -938,6 +949,9 @@ def shot_safe(text):
 
 def cmd_works(args):
     from sampo import cli, shot, worksgrow
+    if getattr(args, "action", "check") == "pick" and len(args.files) == 2 and args.files[1] in ("pick", "veto", "clear"):
+        from sampo import worksgallery  # T-3111: the user's verdict (ID pick|veto|clear; WINNER LOSER stays T-3104's Elo)
+        return worksgallery.cmd_pick(args)
     if getattr(args, "action", "check") == "grow":
         if args.files:
             raise cli.UsageError("works grow takes no FILE: it writes its own (see --grid, --target)")

@@ -9,7 +9,7 @@ method, not when a gate stays green.
   Raw request, and each part of it gets a step (UI, settings, environment are areas too).
 - Inventory first: `git ls-files | cut -d/ -f1-2 | sort | uniq -c` → the brief's **Coverage** section, one row per
   area: `area · files · method · found · fixed · captured`. Before/after numbers: files, lines, tool findings.
-- Big repos: one `sampo:fm-recon` per area in parallel (≤ 3), each returning candidates with `path:line` and the
+- Big repos: one `sampo:recon` per area in parallel (≤ 3), each returning candidates with `path:line` and the
   evidence; the main thread verifies and removes.
 
 ## Areas and how each is checked

@@ -316,6 +316,29 @@ class StuckAgentCallThird(StuckKit, ForemanTestCase):
     def with_a_stamp(self):
         c.stamp_call("toolu_x", agent="agent-a", command=CMD, cwd=self.repo, tool="Bash")
 
+    def test_stamps_and_tick_share_a_large_tool_payload_but_the_guard_gets_the_original(self):
+        from sampo import hooks
+        raw = self.raw(agent_id="agent-a", tool_name="Write",
+                       tool_input={"file_path": "src/file", "content": "x" * 524288})
+        with mock.patch.object(hooks, "_pre_tool_use", return_value=0) as guard, \
+                mock.patch.object(hooks, "_stuck_tick") as tick, \
+                mock.patch.object(json, "loads", wraps=json.loads) as parse:
+            self.assertEqual(hooks._pre_typed(raw), 0)
+        guard.assert_called_once_with(raw)
+        self.assertEqual(tick.call_args.args[0], json.loads(raw))
+        self.assertTrue(os.listdir(c.calls_dir()))
+        self.assertEqual(sum(call.args[0] is raw for call in parse.call_args_list), 1)
+
+    def test_the_tick_probe_reads_one_stamp_without_listing_every_call(self):
+        from sampo import hooks
+        entries = iter(["one", "two"])
+        with mock.patch.object(os, "scandir") as scan, mock.patch.object(hooks, "_stuck_tick") as tick:
+            scan.return_value.__enter__.return_value = entries
+            hooks._stuck_tick_after(self.raw())
+            tick.assert_called_once()
+            self.assertEqual(next(entries), "two")
+            scan.return_value.__exit__.assert_called_once()
+
     def test_the_tick_runs_after_the_guard_has_answered(self):
         from sampo import hooks
         self.with_a_stamp()

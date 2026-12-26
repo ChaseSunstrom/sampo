@@ -162,14 +162,14 @@ class DegradeOnPace(HookCase):
         queued = self.task("Second fix", focus=False)
         self.task("Current work")
         usage(**AHEAD)
-        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:fm-reviewer"})
+        self.hook("SubagentStart", {"agent_id": "a1", "agent_type": "sampo:reviewer"})
         p = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Waiting for the review.",
                                "session_id": "sess-1"})
         reason = (parse(p) or {}).get("reason", "")
         self.assertNotIn(f"lane brief {queued}", reason, "no side task while usage runs ahead of pace")
         self.assertNotIn(f"second plan {queued}", reason)
-        self.assertIn("Optional work is dropped (weekly usage 78%", reason)
-        self.assertIn(queued, reason, "the queue is the user's work: it's still named as what comes next")
+        self.assertIn("optional work is dropped (weekly usage 78%", reason.lower())
+        self.assertRegex(reason, rf"(?i)\bstart(?:ing)? {queued}\b", "T-4611: keep starting queued user work")
 
     def test_ideas_deepen_runs_no_rounds_and_over_the_cap_still_blocks(self):
         bindir = os.path.join(self.tmp, "bin")

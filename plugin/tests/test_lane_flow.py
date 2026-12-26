@@ -104,6 +104,8 @@ class LiveFlow(PilotCase):
 
     def setUp(self):
         super().setUp()
+        # The reviewers run in ideas.fresh_cwd. A test worker with no private folder refuses it in the pilot's own log, never in
+        # this class's output, so run.py learns it from these words (workers.PRIVATE_GATE) and keeps the class on this machine.
         self.fm("lane", "mode", "live")
         # the hook matches a lane by its agent-<id> path, which this test lane does not have: the worktree moves there, as a
         # real folder (T-6227: the pilot opens the lane root O_NOFOLLOW, so a link at the lane path is refused), and the old
@@ -123,9 +125,9 @@ class LiveFlow(PilotCase):
         os.environ.pop("FOREMAN_NO_BACKGROUND", None)  # PilotCase's patch.dict restores it at cleanup
 
     def hook_return(self):
-        """The builder's own stop. spar.py's payload names the agent bare (fm-builder), which the namespace check of
+        """The builder's own stop. spar.py's payload names the agent bare (builder), which the namespace check of
         pilotsig.returned never matches; Claude Code sends the namespaced name, so that is the one sent here."""
-        r = self.hook("SubagentStop", {"session_id": "spar", "agent_type": "sampo:fm-builder", "stop_hook_active": False,
+        r = self.hook("SubagentStop", {"session_id": "spar", "agent_type": "sampo:builder", "stop_hook_active": False,
                                        "agent_id": "a1b2c3d4", "last_assistant_message": report(self.tid, "Lane 1")})
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -150,7 +152,8 @@ class LiveFlow(PilotCase):
         self.background_on()
         t0 = time.monotonic()
         self.hook_return()
-        self.wait(lambda: self.brief().status in c.CLOSED, "the lane closes")
+        # the close saves the brief, then writes its event: the last stage is the end of it, the status alone can be read between
+        self.wait(lambda: self.brief().status in c.CLOSED and "closed" in self.stages(), "the lane closes")
         chain = time.monotonic() - t0
         self.assertEqual(self.brief().meta.get("pilot_outcome"), "accepted")
         self.assertLessEqual({"adversary", "intent"}, set(self.audits()), "the clean lenses are recorded on the lane")
@@ -182,7 +185,7 @@ class LiveFlow(PilotCase):
         # the check, gated or live): with none, a gated accept must go to its check stage, where a live one queues
         p = c.find_project(self.repo)
         x = self.brief()
-        x.add_evidence(c.AFFECTED_LABEL + CLEAN_CMD, "✗ 1 failed", step=1, ran=True,
+        x.add_evidence(c.AFFECTED_LABEL + CLEAN_CMD, "✗ 1 failed", step=1, affected=True, ran=True,
                        ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60)))
         c.save_brief(p, x)
         tip = subprocess.run(["git", "-C", self.link, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()

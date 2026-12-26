@@ -1,0 +1,23 @@
+{
+  "name": "read-ranges",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "hand_patterns": ["\\bsed\\s{1,16}-n(?:e|\\s{1,16}-e)?\\s{1,16}['\"]?\\d{1,8}(?:,\\d{1,8})?p\\b"],
+  "purpose": "Read line ranges of several files in one call: each range printed numbered under a header that names its file, its lines and the def or class it sits in; snap widens a range to that def, overlapping ranges merge, an end past the file is clipped with a note, and a reversed or out-of-range start is refused with the file's line count.",
+  "examples": ["read lines 3 to 9 of app.py and 20 to 30 of util.py", "read the line ranges app.py 10-40 and config.py 1-12 in one call",
+               "read line 42 of worker.py and the whole def it sits in", "print the lines 5 to 8 of a.py and 100 to 120 of b.py",
+               "sed -n 3,9p app.py and sed -n 20,30p util.py in one call"],
+  "inputs": {"type": "object", "required": ["files"], "properties": {
+    "files": {"type": "array", "minItems": 1, "maxItems": 8,
+              "items": {"type": "string", "format": "path", "maxLength": 300,
+                        "description": "a file the ranges read, relative to the worktree"},
+              "description": "the files the ranges name; a range may only name one of these"},
+    "ranges": {"type": "array", "maxItems": 40,
+               "items": {"type": "string", "maxLength": 300, "pattern": "^.+:\\d+(-\\d+)?$",
+                         "description": "path:from or path:from-to, 1-based and inclusive"},
+               "description": "the lines to read; omit to print each file whole"},
+    "snap": {"type": "boolean", "description": "widen each range to the def or class it sits in, so the def is read whole"}
+  }},
+  "files": ["$files"]
+}

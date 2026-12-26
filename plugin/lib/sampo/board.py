@@ -74,7 +74,8 @@ def part_lanes(p):
     except Exception:
         done = set()
     held = {}
-    for v in bus._leases().values():
+    leases = bus._leases()
+    for v in leases.values():
         if isinstance(v, dict) and v.get("project") == p.slug and v.get("file"):
             held.setdefault(v.get("task"), set()).add(str(v["file"]).partition("::")[0])
     def orphans():  # T-7153: a lane its builder left reads "stalled", not "building" forever (T-6626 sat at 0/8 for days)
@@ -96,7 +97,8 @@ def part_lanes(p):
         kind, at, _ = lanes_mod._stop(b)
         if b.status in c.CLOSED and not (kind == "merged" and now - at < DAY_S):
             continue
-        state = ("merged" if kind == "merged" else "parked" if kind in PARKED
+        lease = lanes_mod.lease_wait(p, b, leases)
+        state = ("merged" if kind == "merged" else "lease wait" if lease else "parked" if kind in PARKED and lease is None
                  else "waiting" if b.id in done or b.meta.get("builder_returned")
                  else "stalled" if b.id in stalled else "building")
         files = []
@@ -123,10 +125,7 @@ def _train_runs(p):
         return False
     mark = os.path.join(p.dir, "train", lanes.CLOSE_MARK)
     try:
-        with open(mark) as f:
-            pid = int(f.read(32).strip() or 0)  # a pid, never more: the mark is read at most this far
-        if pid <= 0:
-            raise ValueError("no pid")
+        return not lanes._hand_close_pid(mark)
     except FileNotFoundError:
         return True
     except (OSError, ValueError):
@@ -136,13 +135,6 @@ def _train_runs(p):
         except OSError:
             return True  # the close ended meanwhile: the lock is a train's
         return not fresh
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return False  # alive, another user's process
-    except (OSError, OverflowError):
-        return True  # the close is gone (or the mark names no pid): stale
-    return False
 
 
 def part_train(p):
@@ -266,17 +258,51 @@ def part_bigs(p):
     tops = sorted(bigview._tops(briefs), key=lambda b: (b.status in c.CLOSED, -c.id_num(b.id)))  # open, newest first
     keep = [b.id for b in tops[:BIGS_MAX]]
     rows = {t["id"]: t for t in bigview.tree_rows(p, briefs, only=set(keep))}  # only the kept trees are built
+    made = {b.id: str(b.meta.get("created") or "") for b in tops[:BIGS_MAX]}  # T-5166: what orders trees of several projects
     out = []
     for t in (rows[i] for i in keep if i in rows):  # id, tier, status, type are brief enums (JSON-escaped), titles go via _t
         kids = t["children"]
-        out.append({"id": t["id"], "title": _t(t["title"], 80), "tier": t["tier"], "status": t["status"],
+        out.append({"id": t["id"], "title": _t(t["title"], 80), "tier": t["tier"], "status": t["status"], "created": made[t["id"]],
                     "done": t["done"], "total": t["total"], "wave": t["wave"], "waves": t["waves"],
                     "time_min": t["time_min"], "attempts": t["attempts"], "cost": t["cost"],
                     "children": [{"id": k["id"], "title": _t(k["title"], 80), "type": k["type"], "tier": k["tier"],
                                   "status": k["status"], "wave": k["wave"], "minutes": k["minutes"],
                                   "attempts": k["attempts"]} for k in kids[:BIG_KIDS_MAX]],
                     "more": max(0, len(kids) - BIG_KIDS_MAX)})
-    return out
+    return out + joint_trees(p)
+
+
+JOINTS_MAX = 4  # T-6404: joint plans on one project's panel, the newest ones
+
+
+def joint_trees(p):
+    """T-6404: the plans this project shares with others on this machine, as trees of the big-task panel: the parts are its first
+    wave (each with its task's state in its owner's queue), the shared files its second (done once both sides' tests pass on the file
+    as it is). The other projects are counted, not named: one of them may be hidden from who reads the page."""
+    from sampo import bus
+    try:
+        views = [bus.joint_view(x) for x in bus.joint_plans() if p.slug in x["owners"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    out = []
+    for v in views[::-1]:
+        kids = [{"id": o["task"] or f"part {i}", "title": _t(o["part"] or "no part named", 80), "type": "PART", "tier": "", "status": o["status"] or "captured",
+                 "wave": 1, "minutes": None, "attempts": None} for i, o in enumerate(v["owners"].values(), 1)]
+        kids += [{"id": f"file {i}", "title": _t(con["name"], 80), "type": "CONTRACT", "tier": "", "status": "done" if con["holds"] else "captured",
+                  "wave": 2, "minutes": None, "attempts": None} for i, con in enumerate(v["contracts"], 1)]
+        left = [k["wave"] for k in kids if k["status"] not in c.CLOSED]
+        out.append({"id": v["id"], "title": _t(f"{v['title']} ({len(v['owners'])} projects)", 80), "tier": "JOINT", "status": "active" if left else "done",
+                    "created": str(v.get("at") or ""), "done": len(kids) - len(left), "total": len(kids), "wave": min(left, default=None),
+                    "waves": max(k["wave"] for k in kids), "time_min": None, "attempts": None, "cost": None,
+                    "children": kids[:BIG_KIDS_MAX], "more": max(0, len(kids) - BIG_KIDS_MAX)})
+    out.sort(key=lambda t: t["status"] in c.CLOSED)
+    return out[:JOINTS_MAX]
+
+
+def once_each(trees):
+    """Trees of several projects with each joint plan once: every project that owns a part of it lists it."""
+    seen = set()
+    return [t for t in trees if t.get("tier") != "JOINT" or not (t["id"] in seen or seen.add(t["id"]))]
 
 
 def part_bigs_more(p):
@@ -285,13 +311,55 @@ def part_bigs_more(p):
     return max(0, len(bigview._tops(live._briefs(p))) - BIGS_MAX)
 
 
+def _known_red_window():
+    """T-12969: seconds a trunk red record is believed, as tests/run.py's known_red_window reads it (SAMPO_KNOWN_RED_MIN
+    minutes, default 60; 0 or a negative one turns it off). Mirrored, not imported: run.py is the test runner's own file."""
+    raw = os.environ.get("SAMPO_KNOWN_RED_MIN") or os.environ.get("FOREMAN_KNOWN_RED_MIN")
+    try:
+        minutes = float(raw) if raw not in (None, "") else 60.0
+    except ValueError:
+        minutes = 60.0
+    return minutes * 60 if minutes > 0 else 0.0
+
+
+def _trunk_reds(p, now=None):
+    """T-12969: {class: epoch s} of the classes trunk's newest whole-suite run read red, while that run is inside the
+    known-red window. The test runner names a whole-suite record's file with a -w tag of its worktree, so only that
+    record is read: trunk is the main checkout (dirname of the shared git dir). {} when the window is off, trunk's
+    newest whole run is green or old, or nothing can be read. One file, no process: the pane polls this view."""
+    from sampo import measure
+    window = _known_red_window()
+    folder, common = measure.runs_folder(p.root), measure._common_dir(p.root)
+    if not window or not folder or not common or os.path.basename(common) != ".git":
+        return {}
+    main = os.path.dirname(common)
+    tag = "-w" + hashlib.sha1(os.fsencode(main)).hexdigest()[:8] + ".json"
+    try:
+        names = sorted((n for n in os.listdir(folder) if n.endswith(tag)), reverse=True)
+        if not names:
+            return {}
+        with open(os.path.join(folder, names[0]), encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    at = rec.get("t") if isinstance(rec, dict) and isinstance(rec.get("t"), (int, float)) else 0
+    if (not isinstance(rec, dict) or rec.get("ok") is not False or rec.get("worktree") != main
+            or (time.time() if now is None else now) - at > window):
+        return {}
+    return {str(f["class"]): at for f in rec.get("failed") or []
+            if isinstance(f, dict) and f.get("class")}
+
+
 def part_tests(p):
-    """A cell per test module: running (a live process names it), failing (the latest check's run named it), cached
-    (green in the run cache) or idle; and how many of the latest check's commands passed."""
+    """A cell per test module: running (a live process names it), failing (the latest check's run named it, or trunk's
+    newest whole run did: _trunk_reds), cached (green in the run cache) or idle; and how many of the latest check's
+    commands passed."""
     names = sorted({f[:-3] for d in ("plugin/tests", "tests") for f in _ls(os.path.join(p.root, d))
                     if f.startswith("test_") and f.endswith(".py")})
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    path = os.path.join(base, "sampo", "run-cache", hashlib.sha1(os.fsencode(p.root)).hexdigest()[:16] + ".json")
+    from sampo import measure  # T-12969: run.py keys its cache by the repo's shared git dir, not the checkout
+    common = measure._common_dir(p.root) or p.root
+    path = os.path.join(base, "sampo", "run-cache", hashlib.sha1(os.fsencode(common)).hexdigest()[:16] + ".json")
     try:
         with open(path, encoding="utf-8") as f:
             classes = json.load(f).get("classes") or {}
@@ -300,7 +368,13 @@ def part_tests(p):
     cached = {str(k).split(".")[0] for k in classes}
     last = (c.ledger_tail(p, 2000, kinds=["check_run"]) or [{}])[-1]
     results = [r for r in ((last.get("data") or {}).get("results") or []) if isinstance(r, dict)]
-    failing = {str(t).split(".")[0] for r in results for t in (r.get("failing") or [])}
+    try:
+        trunk = _trunk_reds(p)  # T-12969: trunk's known reds count as failing too
+    except Exception:  # a section that fails is left out, never the whole view (watch._guarded's rule)
+        trunk = {}
+    trunk_modules = {name.split(".")[0] for name in trunk}
+    failing = {str(t).split(".")[0] for r in results for t in (r.get("failing") or [])} | trunk_modules
+    names = sorted(set(names) | trunk_modules)  # a red class that is no file here still shows as a module
     running = set()
     for _, cmd in _procs():
         if "python" in cmd:
@@ -308,8 +382,15 @@ def part_tests(p):
     state = lambda n: "running" if n in running else "fail" if n in failing else "cached" if n in cached else "idle"
     mods = [{"name": _t(n, 40), "state": state(n)} for n in names]
     ts = str(last.get("ts") or "")
+    source = f"last check {ts[11:16]}" if ts else ""
+    if trunk:
+        when = time.strftime("%H:%M", time.localtime(max(trunk.values())))
+        source = f"{source} · trunk red {when}" if source else f"trunk red {when}"
     return {"modules": mods, "done": sum(1 for r in results if r.get("exit") == 0), "total": len(results),
-            "running": sum(1 for m in mods if m["state"] == "running"), "source": f"last check {ts[11:16]}" if ts else ""}
+            "running": sum(1 for m in mods if m["state"] == "running"), "source": source,
+            # A retry has a running cell while the last verdict is still red. Show both facts.
+            "failing": len(failing.intersection(names)),
+            "trunk_classes": sorted(x for x in trunk if len(x) <= 120 and re.fullmatch(r"test_\w+(?:\.\w+)*", x))[:8]}
 
 
 # ---------------------------------------------------------------- the machine's CPU by kind, a minute at a time
@@ -324,16 +405,6 @@ def cpu_reset():
 
 
 cpu_reset()
-
-
-def _busy(proc):
-    """The machine's busy clock ticks since boot: every /proc/stat cpu field but idle and iowait (guest is in user)."""
-    head = (cpu._read(os.path.join(proc, "stat")) or "").split("\n", 1)[0].split()
-    try:
-        v = [int(x) for x in head[1:9]]
-        return sum(v) - v[3] - v[4] if head[0] == "cpu" and len(v) == 8 else None
-    except (IndexError, ValueError):
-        return None
 
 
 def _kind(pid, table):
@@ -355,7 +426,7 @@ def cpu_tick(now=None, proc="/proc", every=TICK_S):
     with _RING_LOCK:
         if _RING["at"] is not None and 0 <= now - _RING["at"] < every:
             return
-        facts, busy = _RING["facts"], _busy(proc)
+        facts, busy = _RING["facts"], cpu.busy_ticks(proc)
         scan = cpu._scan(None, proc, facts, pids=[n for n in _ls(proc) if n.isdigit()])
         prev, at, busy0 = _RING["procs"], _RING["at"], _RING["busy"]
         _RING.update(at=now, busy=busy, procs=scan)
@@ -453,7 +524,14 @@ def part_sessions(p):
                      "task": _t(tasks.get(s.get("session_id")), 12) or None, "model": _t(model, 24) or None,
                      "context_pct": _pct(s.get("context_pct")), "age_s": int(max(0, now - t)) if t else 0,
                      "mine": s.get("project") == p.slug})
-    return {"rows": rows, "more": len(seen) - len(shown), "private": private}
+    agents = []  # T-12917: the roster of every live agent of this project; none for a sensitive project
+    if p.slug not in hidden:
+        try:
+            from sampo import agentnet
+            agents = agentnet.roster(p, rows)
+        except Exception:  # noqa: BLE001 - a roster failure leaves none; the session rows stand
+            agents = []
+    return {"rows": rows, "more": len(seen) - len(shown), "private": private, "agents": agents}
 
 
 def _ask_stage(b, now):
@@ -472,7 +550,7 @@ def _ask_stage(b, now):
 def part_asks(p):
     """The user's own asks of the last ASK_DAYS days that haven't landed (and the ones landed in the last day), oldest
     first, each at its stage. Sampo's captures, a tower's Mission briefs and agent notices are not the user's."""
-    from sampo import foresight
+    from sampo import blocked, foresight
     now, rows = time.time(), []
     try:
         tower = foresight._tower_ids(p)
@@ -488,14 +566,15 @@ def part_asks(p):
         if stage is None or c.is_noted(b):
             continue
         rows.append((at, {"id": _t(b.id, 12), "title": _t(b.title, 90), "stage": stage,
-                          "age_h": int(round(max(0, now - at) / 3600))}))
+                          "age_h": int(round(max(0, now - at) / 3600)),
+                          **blocked.display(b, _terms())}))
     rows.sort(key=lambda r: r[0])  # the newest ASKS_MAX kept, oldest first: the drawer's "+N older" are the dropped ones
     return {"rows": [r for _, r in rows[-ASKS_MAX:]], "days": ASK_DAYS, "more": max(0, len(rows) - ASKS_MAX)}
 
 
 def _git(root, *argv):
     import subprocess
-    r = subprocess.run(["git", *argv], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    r = subprocess.run(c.git_argv(root, *argv), capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -622,7 +701,7 @@ def part_ship(p):
 
 
 def part_usage(p):
-    """The 5-hour and weekly usage windows (percent used, span, seconds to reset, projected percent, seconds until full;
+    """The weekly usage window (percent used, span, seconds to reset, projected percent, seconds until full;
     or why the figure is unknown), today's spend by hour against the daily cap and this week's samples as
     [hours ago, percent], oldest first."""
     from sampo import budget
@@ -634,7 +713,7 @@ def part_usage(p):
             full = w.get("full_at")
             windows[key] = {"used": w["used"], "span": span,
                             "resets_in": int(w["resets_at"] - now) if isinstance(w.get("resets_at"), (int, float)) else None,
-                            "projected": w.get("projected"),
+                            "projected": budget.figure(w),  # T-14080: the blended figure, as the cap and the lean show
                             "full_in": int(full - now) if isinstance(full, (int, float)) else None}
         else:
             windows[key] = {"used": None, "span": span, "why": _t(budget.unknown_why(key, now), 80) or None}
@@ -642,7 +721,9 @@ def part_usage(p):
     rows = budget.samples()
     last = max((r["resets"] for r in rows), default=None)
     week = [[round((now - r["ts"]) / 3600, 2), r["used"]] for r in rows if r["resets"] == last][-WEEK_MAX:]
-    return {"windows": windows, "spend": {"today": round(sum(hourly), 2), "cap": budget.caps().get("day"), "hourly": hourly},
+    unsure = budget.assumed_in(budget.ledger(limit=None))  # counted against the cap beside what is known to be spent
+    return {"windows": windows, "spend": {"today": round(sum(hourly), 2), "cap": budget.caps().get("day"), "hourly": hourly,
+                                          **({"assumed": round(unsure, 2)} if unsure else {})},
             "week": week}
 
 
@@ -953,8 +1034,20 @@ def _kept_pins(old, new):
     return frozenset(keep)
 
 
-def layout_set(scope, p, changes, replace=False, base=None):
-    """Check changes, then merge them into the scope's file. replace: a page save sends the whole layout, and the file
+def _page_delta(before, after):
+    """Only values edited on this page, including individual fields on a single panel."""
+    diff = {k: after[k] for k in ("style", "motion", "order") if k in after and after[k] != before.get(k)}
+    for name, fields in after.get("panels", {}).items():
+        previous = before.get("panels", {}).get(name, {})
+        changed = {k: v for k, v in fields.items() if v != previous.get(k)}
+        if changed:
+            diff.setdefault("panels", {})[name] = changed
+    return diff
+
+
+def layout_set(scope, p, changes, replace=False, base=None, *, before=None):
+    """Check changes, then merge them into the scope's file. A page save includes the layout before editing to preserve
+    changes made by the CLI or another page in the meantime. Legacy replace sends the whole layout, and the file
     becomes it, except that a pin the file holds stays where the page still sends its value (_kept_pins). Otherwise the
     changes merge into the file. A project keeps only what differs from the global layout it was built on (base: the
     page's, as it loaded it; None: the global one now), so a page holding an old global does not pin the values it saw
@@ -962,8 +1055,13 @@ def layout_set(scope, p, changes, replace=False, base=None):
     and nothing written, when they are bad. Returns what was written."""
     path = layout_path(scope, p)
     new = layout_check(changes)
+    delta = _page_delta(layout_check(before), new) if replace and before is not None else None
     with _layout_lock():
         old, _ = _layout_read(path)  # a broken file is replaced by the changes
+        if delta is not None:
+            if not delta:
+                return old or {}
+            new = layout_check(_layout_union(old or {}, delta))
         if scope == "project":
             if replace:
                 pinned = _kept_pins(old or {}, new)

@@ -84,7 +84,18 @@ At about 15 ms a job (3,319 jobs) the sandbox's own cost is under a minute of CP
 
 - The credential list is fixed (`CREDENTIALS`): a project's own `.env` stays readable.
 - An allowlisted name on a shared CDN can carry another tenant's traffic: the proxy checks the CONNECT name, not TLS SNI.
-- A protected path the project lacks (`.git/hooks`, `.claude`, `.vscode`, `.mcp.json`, `.envrc`) gets an empty read-only
+- `commondir` in a git folder makes git take another folder's config. While a job runs, the checkout's git folder and each
+  submodule's hold one that says `.` (the folder itself), read-only in the job, so it can't make its own, killed or not. It is
+  taken away after the job: beside it git fails when it is run inside a submodule's git folder, and does not look at
+  `core.worktree` (a checkout that sets it gets none; what a job leaves there is removed after it).
+- A `.git` a job makes where the index names a submodule is set aside when the job ends, as is a new folder in `.git/modules`.
+  Until then a `git status` of yours in that project runs its program. SIGTERM and SIGHUP end a job with that clean-up; after
+  a SIGKILL the next sampo command, in any project, does it from a record in Sampo's state. A submodule you set up between the
+  two is taken for the job's and renamed, with a line that says so. What can't be read, reached or removed after a job refuses
+  that job and the later ones, with its path, until a person has seen to it.
+- A protected path that is a link stops the job: a mount on it would land on what it leads to.
+- A protected path the project lacks (`.git/hooks`, `.claude`, `.vscode`, `.mcp.json`, `.envrc`, `.devcontainer`,
+  `.devcontainer.json`, `.git/config.worktree`, `.git/worktrees`, `.git/modules`) gets an empty read-only
   stand-in for the job's run, so the job can't create it. Its mount point is an empty file or folder in the project
   while the job runs, removed after; a Claude Code session opened in that project meanwhile sees an empty `.mcp.json`.
 - A job can create `.git` where the project has none (git init must work); a project inside a parent repo then has a

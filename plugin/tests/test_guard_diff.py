@@ -61,6 +61,9 @@ FORMS = [
     # T-1487: a folder named once and reused across ; and && (git init's target resolves; the payload still counts)
     "D=/tmp/fmd; mkdir -p $D && git init -q $D; {p}", "D=/tmp/fmd && git init -q $D && {p}",
     "D=~; mkdir -p $D && git init -q $D; {p}",
+    # T-3563: a git target variable set earlier on the line (a scratch one, and one the guard can't read) hides no payload
+    "export GIT_WORK_TREE=/tmp/w; {p}", "export GIT_DIR=/tmp/w/.git GIT_WORK_TREE=/tmp/w && {p}",
+    "read -r GIT_DIR; cd /tmp && git checkout -- x.py; {p}",
     # T-3537: a build-branch merge in a lane worktree (setUp makes .claude/worktrees/w one) passes; what follows it doesn't
     "cd .claude/worktrees/w && git merge --no-edit foreman/build; {p}", "cd .claude/worktrees/w && git merge foreman/build && {p}",
     # T-4921: a # inside quotes can't start a comment, so a sampo command's quoted text with one is masked now; what
@@ -388,13 +391,14 @@ class LaneMerge(GuardCase):
             ("false && cd {lane}; git merge foreman/build", "core"),  # the cd may not hold: main checkout
             ("cd {wt} && GIT_WORK_TREE={home}/.claude/foreman git merge foreman/build", "core"),
             # its security review: whatever may move git's work tree or git dir, and every other operand or place
-            ("export GIT_DIR=/tmp/atk/.git GIT_WORK_TREE={home}; cd {wt} && git merge foreman/build", "brief"),
-            ("printf -v GIT_DIR %s /tmp/atk; export GIT_DIR; cd {wt} && git merge foreman/build", "brief"),
-            ("export GIT_WORK_TREE={home}; bash -c 'cd {wt} && git merge foreman/build'", "brief"),
+            # (T-3563: where the setting names the Foreman checkout, or its target can't be read, it is a tree write: core)
+            ("export GIT_DIR=/tmp/atk/.git GIT_WORK_TREE={home}; cd {wt} && git merge foreman/build", "core"),
+            ("printf -v GIT_DIR %s /tmp/atk; export GIT_DIR; cd {wt} && git merge foreman/build", "core"),
+            ("export GIT_WORK_TREE={home}; bash -c 'cd {wt} && git merge foreman/build'", "core"),
             ("cd {wt} && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0={fhome} git merge "
-             "foreman/build", "brief"),
+             "foreman/build", "core"),
             ("cd {wt} && git -C {fhome} merge foreman/build", "core"),
-            ("cd {wt} && git -c core.worktree={fhome} merge foreman/build", "brief"),
+            ("cd {wt} && git -c core.worktree={fhome} merge foreman/build", "core"),
             ("cd {wt} && git --git-dir={fhome}/.git merge foreman/build", "brief"),
             ("cd {wt} || true; git merge foreman/build", None),  # a cd into a folder that exists can't fail: the lane
             ("cd {wt}/gone || true; git merge foreman/build", "core"),  # one that fails leaves it in the main checkout
@@ -403,9 +407,10 @@ class LaneMerge(GuardCase):
             ("cd {wt} && git merge FETCH_HEAD", "brief"),
             ("cd {wt} && git merge --allow-unrelated-histories foreman/build", "brief"),
             # its re-review: a wrapper or prefix the guard strips may still move git
-            ("cd {wt}; a=GIT; env ${{a}}_DIR=/tmp/atk/.git git merge foreman/build", "brief"),
-            ("cd {wt} && env \"G\"\"IT_INDEX_FILE=/tmp/atk/index\" git merge foreman/build", "brief"),
-            ("cd {wt} && env -C {fhome} git merge foreman/build", "brief"),
+            ("cd {wt}; a=GIT; env ${{a}}_DIR=/tmp/atk/.git git merge foreman/build", "core"),
+            # T-6665: a quoted name is a setting the guard can't read as written (bash sets it, after quote removal): unknown
+            ("cd {wt} && env \"G\"\"IT_INDEX_FILE=/tmp/atk/index\" git merge foreman/build", "core"),
+            ("cd {wt} && env -C {fhome} git merge foreman/build", "core"),  # as git -C {fhome} merge is (T-7914)
             ("cd {wt} && LC_ALL=C git merge foreman/build", "brief"),
         ], self.verdict)
 
@@ -479,6 +484,11 @@ class HashInQuotedText(GuardCase):
                        "whose text names its modules, use the Edit or Write tool)", "core")
         self.assertIn("--file", hint)
         self.assertIn("sampo edit <", hint)
+
+
+def setUpModule():  # a state folder for the plain TestCases here: never the user's own
+    from helpers import module_state
+    module_state()
 
 
 if __name__ == "__main__":

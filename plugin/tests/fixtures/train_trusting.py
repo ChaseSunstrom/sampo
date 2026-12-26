@@ -1,7 +1,10 @@
 """T-5378: `python -m sampo.train ARG` (a land's detached ship) as a test runs it: the same consent patch as fm_trusting.py.
 
 Started only through trusting_children.rewrite from a fixture, and it refuses to run unless the test harness marked the
-home it runs against (harness_guard).
+home it runs against (harness_guard). T-10002: the marker binds the home to the harness process that wrote it (a pid
+still living with its /proc start time, and the marker file itself held open by that pid), so a marker forged by
+a same-uid file -- even one naming a live pid -- refuses too, not only an absent one -- and a ship's chain of
+fixtures only runs while the test that started it lives, as it should.
 """
 import os
 import runpy

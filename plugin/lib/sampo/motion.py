@@ -716,7 +716,7 @@ def sample(url, root):
     if not src:
         return None, "smoke_web.cjs has no sampleMotion to run", []
     try:
-        b = shot.Browser(path, shot.SIZE)
+        b = shot.shared(path, shot.SIZE)
     except (OSError, RuntimeError, EOFError, ValueError) as e:  # TimeoutError is an OSError
         return None, f"no browser: {shot.safe(path)} did not start: {e}", []
     try:
@@ -802,7 +802,7 @@ def cmd_motion(args):
             if out and os.path.exists(out) and os.path.samefile(out, path):
                 raise ValueError(f"--out {args.out} is the score it compiles")
             if out:
-                core.write_atomic(out, text)  # via a temp file: a symlink at out is replaced, never written through
+                core.write_atomic(out, core.redact_local(core.redact(text)))  # via a temp file: a symlink at out is replaced, never written through
                 cli.out(args, {"out": args.out, "to": to, "bytes": len(text.encode())}, f"wrote {args.out}")
             else:
                 cli.out(args, {"to": to, "text": text}, text.rstrip("\n"))

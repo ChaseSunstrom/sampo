@@ -10,6 +10,7 @@ import os
 from helpers import ForemanTestCase
 
 from sampo import core as c
+from sampo import hooks as h
 
 AGENT = "a1b2c3d4e5f6"  # a subagent's agent id (the builder's worktree is agent-<id>)
 OTHER_AGENT = "ffff0000aaaa"  # a second subagent of the same session
@@ -36,6 +37,13 @@ class SubagentCompact(ForemanTestCase):
         for d in (self.sub_cwd, self.other_cwd):  # a hook runs in its payload's cwd, which must exist
             os.makedirs(d, exist_ok=True)
 
+    def assertSubagentLine(self, ctx):
+        """The line is capped at 300 characters by hooks.fit, and the T-14455 rule follows it after one space."""
+        self.assertTrue(ctx.endswith(" " + h.SUBAGENT_RULE), ctx)
+        line = ctx[:-len(h.SUBAGENT_RULE) - 1]
+        self.assertLessEqual(len(line), 300, line)
+        self.assertLessEqual(len(ctx), 300 + 1 + len(h.SUBAGENT_RULE), ctx)
+
     def start(self, source="compact", sid="sess-1", **extra):
         proc = self.hook("SessionStart", dict({"source": source, "session_id": sid}, **extra),
                          env={"CLAUDE_ENV_FILE": self.env_file})
@@ -55,10 +63,10 @@ class SubagentCompact(ForemanTestCase):
             return []
 
     def test_subagent_compact_gets_one_line(self):
-        ctx = self.start(agent_id=AGENT, agent_type="sampo:fm-builder")
+        ctx = self.start(agent_id=AGENT, agent_type="sampo:builder")
         self.assertTrue(ctx, "a subagent's compaction still starts knowing its task")
         self.assertNotIn("\n", ctx)
-        self.assertLessEqual(len(ctx), 300, ctx)
+        self.assertSubagentLine(ctx)
         self.assertIn(self.tid, ctx)
         self.assertIn("Fix login", ctx)
         self.assertIn("lane main", ctx)
@@ -83,7 +91,7 @@ class SubagentCompact(ForemanTestCase):
         ctx = self.start(sid="sess-1", transcript_path=SUB_T)  # the marker names this transcript: the subagent's start
         self.assertEqual(self.markers("sess-1"), [], "the SessionStart the marker names consumes it")
         self.assertNotIn("Sampo project", ctx)
-        self.assertLessEqual(len(ctx), 300)
+        self.assertSubagentLine(ctx)
         self.assertIn(self.tid, ctx)
         self.assertTrue(self.start(sid="sess-1").startswith("Sampo project"),
                         "the marker is spent: the next compaction of this session is the lead's, whole")
@@ -125,12 +133,21 @@ class SubagentCompact(ForemanTestCase):
         self.assertTrue(ctx.startswith("Sampo, after compaction"), ctx[:80])
         self.assertEqual(self.markers("sess-1"), [])
 
+    def test_a_lead_and_a_subagent_in_one_folder_are_told_apart_by_their_transcripts(self):  # no worktree of its own
+        self.sub_pre(cwd=self.repo)
+        self.assertTrue(self.start(sid="sess-1", cwd=self.repo, transcript_path=LEAD_T).startswith("Sampo project"),
+                        "the lead's start, in the same folder")
+        self.assertEqual(len(self.markers("sess-1")), 1, "and it takes no marker")
+        ctx = self.start(sid="sess-1", cwd=self.repo, transcript_path=SUB_T)
+        self.assertTrue(ctx.startswith("Sampo, after compaction"), ctx[:80])
+        self.assertEqual(self.markers("sess-1"), [])
+
     def test_a_transcript_under_subagents_is_a_subagent(self):
         ctx = self.start(transcript_path="/projects/app/fake/subagents/agent-x.jsonl")
         self.assertTrue(ctx.startswith("Sampo, after compaction"), ctx[:80])
 
     def test_agent_type_alone_is_not_a_subagent(self):  # a session started with --agent carries agent_type too
-        self.assertTrue(self.start(agent_type="sampo:fm-builder").startswith("Sampo project"))
+        self.assertTrue(self.start(agent_type="sampo:builder").startswith("Sampo project"))
 
     def test_a_start_takes_only_the_marker_it_names(self):
         self.sub_pre(agent=AGENT, cwd=self.sub_cwd, transcript=SUB_T)

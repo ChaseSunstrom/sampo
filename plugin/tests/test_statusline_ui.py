@@ -1,6 +1,7 @@
 """The line under the prompt (T-0092): one clean Foreman layout by default — a session line (model, folder, branch,
-context, rate limits, cost) and a Foreman line, or a chip on the session line when the foreman-ui mod draws the band;
-the old stack (your original command, claude-hud, two Foreman lines) only when opted in."""
+context, rate limits, cost) and a Foreman line; when a ui mod draws its band, the session line stands alone (T-12891:
+the band names the task and its steps, so the line does not repeat them); the old stack (your original command,
+claude-hud, two Foreman lines) only when opted in."""
 import json
 import os
 import re
@@ -30,19 +31,61 @@ class StatuslineUi(ForemanTestCase):
         with open(os.path.join(self.uhome, ".claude", "settings.json"), "w") as f:
             json.dump(kw, f)
 
-    def run_line(self, columns="160"):
+    def run_line(self, columns="160", extra=None, **terminal):
         payload = {"session_id": "s-ui", "cwd": self.repo, "model": {"display_name": "Opus 5.5"},
                    "workspace": {"current_dir": self.repo, "project_dir": self.repo},
                    "cost": {"total_cost_usd": 12.89, "total_lines_added": 737, "total_lines_removed": 31},
                    "context_window": {"used_percentage": 31, "context_window_size": 1000000},
                    "rate_limits": {"five_hour": {"used_percentage": 5, "resets_at": 4102444800},
                                    "seven_day": {"used_percentage": 25, "resets_at": 4102444800}}}
+        payload.update(extra or {})
         env = dict(os.environ, FOREMAN_HOME=self.home, HOME=self.uhome, COLUMNS=columns)
-        env.pop("CLAUDE_CONFIG_DIR", None)
+        for key in ("CLAUDE_CONFIG_DIR", "COLORFGBG", "SAMPO_TERMINAL", "NO_COLOR"):
+            env.pop(key, None)
+        env.update(terminal)
         p = subprocess.run([STATUSLINE], input=json.dumps(payload), capture_output=True, text=True, env=env,
                            timeout=15, cwd=self.repo)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.rstrip("\n").split("\n")
+
+    def test_effort_and_cache_show_only_when_the_payload_carries_them(self):  # T-6803: a bool or a missing field is not shown
+        self.assertNotIn("cache", ANSI.sub("", self.run_line()[0]))
+        full = ANSI.sub("", self.run_line(extra={"effort": {"level": "high"}, "prompt_cache": {"hit_ratio": 0.93}})[0])
+        self.assertIn("high", full)
+        self.assertIn("cache 93%", full)
+        odd = ANSI.sub("", self.run_line(extra={"effort": "high", "prompt_cache": {"hit_ratio": True}})[0])
+        self.assertNotIn("high", odd)
+        self.assertNotIn("cache", odd)
+
+    def test_snapshot_carries_the_effort_level_for_fm_watch(self):  # T-5454: the snapshot keeps effort next to the cache ratio
+        self.run_line(extra={"effort": {"level": "high"}, "prompt_cache": {"hit_ratio": 0.93}})
+        with open(os.path.join(self.home, "state", "sessions", "s-ui.json")) as f:
+            snap = json.load(f)
+        self.assertEqual((snap["effort_level"], snap["cache_hit_ratio"]), ("high", 0.93))
+
+    def test_the_snapshot_counts_the_context_tokens_and_the_drive_reads_them(self):  # T-14170: the percent is of the compaction window
+        from sampo import hooks
+        usage = {"input_tokens": 1000, "output_tokens": 9000, "cache_creation_input_tokens": 4000, "cache_read_input_tokens": 370000}
+        path = os.path.join(self.home, "state", "sessions", "s-ui.json")
+        for current, tokens, read in ((usage, 375000, 375000), (None, None, 500000), ("odd", None, 500000)):
+            with self.subTest(current=current):
+                self.run_line(extra={"context_window": {"used_percentage": 50, "context_window_size": 1000000,
+                                                        "current_usage": current}})
+                with open(path) as f:
+                    self.assertEqual(json.load(f)["context_tokens"], tokens)
+                self.assertEqual(hooks._context("s-ui"), (50, read))
+
+    def test_a_field_that_is_no_object_costs_neither_the_line_nor_the_snapshot(self):  # T-6803: hit_ratio was read off a string
+        path = os.path.join(self.home, "state", "sessions", "s-ui.json")
+        odd = [{field: "odd"} for field in ("prompt_cache", "effort", "cost", "context_window", "model", "rate_limits")]
+        for extra in (*odd, {"rate_limits": {"seven_day": "odd"}}):
+            with self.subTest(extra=extra):
+                if os.path.exists(path):
+                    os.remove(path)
+                lines = self.run_line(extra=extra)
+                self.assertEqual(len(lines), 2, lines)
+                with open(path) as f:
+                    self.assertEqual(json.load(f)["session_id"], "s-ui")
 
     def test_default_is_one_session_line_and_one_foreman_line_in_true_color(self):
         self.fm("task", "step", "T-0001", "done", "1", "--evidence", "repro.sh", "fails as reported")
@@ -50,9 +93,17 @@ class StatuslineUi(ForemanTestCase):
         lines = [ANSI.sub("", l) for l in raw]
         self.assertEqual(len(lines), 2, lines)
         self.assertNotIn("OLD-LINE", "\n".join(lines), "the old stack is opt-in now")
-        for needle in ("Opus 5.5", os.path.basename(self.repo), "ctx", "31%", "5h", "5%", "7d", "25%", "$12.89",
+        for needle in ("Opus 5.5", os.path.basename(self.repo), "ctx", "31%", "7d", "25%", "$12.89",
                        "+737", "−31"):
             self.assertIn(needle, lines[0])
+        # T-12891: the line's shape — one 6-cell context bar, the branch after a dim dot (⎇ drew over the space before
+        # it in some fonts), and the rate windows as bare numbers: one gauge is a bar, the windows are not
+        self.assertIn("ctx ━━──── 31%", lines[0])
+        self.assertIn("· main", lines[0])
+        self.assertNotIn("⎇", lines[0])
+        self.assertNotIn("5h", lines[0], "the 5-hour window is not shown (T-3848)")
+        self.assertIn("7d 25%", lines[0])
+        self.assertNotIn("7d ━", lines[0])
         for needle in ("⊖ T-0001", "FIX · small", "executing", "━━━━━─────", "step 2/2", "fix", "audits 0/1", "q0 in0", "standard",
                        "guard on"):
             self.assertIn(needle, lines[1])
@@ -64,11 +115,30 @@ class StatuslineUi(ForemanTestCase):
         lines = self.run_line()
         self.assertEqual(lines[0], "OLD-LINE")
 
-    def test_with_the_mod_on_foreman_is_a_chip_on_the_session_line(self):
+    def test_with_a_ui_mod_on_the_session_line_stands_alone(self):  # T-12891
+        # the band and the pane name the task and its steps; a chip here said it a third time (the user: nothing
+        # duplicated between the line and the band), so the mod-on line is the session line alone
         self.settings(enabledPlugins={"sampo-ui@sampo": True})
         lines = [ANSI.sub("", l) for l in self.run_line()]
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn("⊖ T-0001 0/2", lines[0])
+        self.assertNotIn("⊖", lines[0], "no chip: the band says the task")
+        self.assertNotIn("T-0001", lines[0], "the line does not repeat the band's task")
+        for needle in ("Opus 5.5", "ctx", "31%"):
+            self.assertIn(needle, lines[0])
+
+    def test_T_3032_light_terminal_detection_and_explicit_overrides(self):
+        gold = "\x1b[38;2;255;194;77m"
+        for opts in ({}, {"COLORFGBG": "15;0"}, {"COLORFGBG": "0;" + "8" * 5000},
+                     {"SAMPO_TERMINAL": "dark", "COLORFGBG": "0;15"}):
+            self.assertIn(gold, self.run_line(**opts)[1], opts)
+        for opts in ({"COLORFGBG": "0;15"}, {"COLORFGBG": "0;default;7"},
+                     {"SAMPO_TERMINAL": " Light ", "COLORFGBG": "15;0"}):
+            lines = self.run_line(**opts)
+            self.assertEqual(len(lines), 2)
+            for line in lines:
+                self.assertNotIn(gold, line, opts)
+                self.assertIn("\x1b[38;2;143;90;0m", line, opts)
+        self.assertNotIn("\x1b[", "".join(self.run_line(NO_COLOR="1", SAMPO_TERMINAL="light")))
 
     def test_narrow_terminals_get_a_cut_line_not_a_wrapped_one(self):
         for line in self.run_line(columns="40"):
@@ -93,10 +163,33 @@ class StatuslineUi(ForemanTestCase):
         self.assertIn("\x1b[38;2;200;220;90m⌂", raw)  # WARN: the forge's warning (T-2876)
 
     def test_regen_views_writes_the_structured_status(self):
-        st = json.loads(open(os.path.join(c.find_project(self.repo).dir, "status.json")).read())
+        with open(os.path.join(c.find_project(self.repo).dir, "status.json"), encoding="utf-8") as stream:
+            st = json.load(stream)
         self.assertEqual(st["active"]["id"], "T-0001")
         self.assertEqual((st["active"]["done"], st["active"]["total"], st["active"]["step"]), (0, 2, "reproduce"))
         self.assertEqual((st["queue"], st["inbox"], st["autonomy"]), (0, 0, "standard"))
+
+    def test_gating_uses_only_the_cached_highest_count_and_keeps_the_guard(self):
+        p = c.find_project(self.repo)
+        sd = c.state_dict(p)
+        self.assertNotIn("Gating", ANSI.sub("", self.run_line("300")[1]))
+        sd["gating"] = [{"id": "T-0015", "gates": 81, "why": "blocked", "days": 1},
+                        {"id": "T-0016", "gates": 34, "why": "untouched", "days": 5}]
+        st = c.status_dict(sd)
+        self.assertEqual(st["gating"], {"id": "T-0015", "gates": 81, "more": 1})
+        path = os.path.join(p.dir, "status.json")
+        c.write_atomic(path, json.dumps(st))
+        lines = self.run_line("300")
+        self.assertEqual(len(lines), 2)
+        line = ANSI.sub("", lines[1])
+        self.assertIn("Gating: T-0015 gates 81 open +1", line)
+        self.assertIn("guard on", line)
+        self.assertNotIn("T-0016", line)
+        for bad in ({"id": "T-42\nsecret", "gates": 21, "more": 0}, {"id": "T-42", "gates": True}, []):
+            c.write_atomic(path, json.dumps(dict(st, gating=bad)))
+            line = ANSI.sub("", self.run_line("300")[1])
+            self.assertIn("guard on", line)
+            self.assertNotIn("Gating", line)
 
     def test_a_failing_snapshot_or_odd_columns_never_costs_the_lines(self):
         sessions = os.path.join(self.home, "state", "sessions")
@@ -111,18 +204,15 @@ class StatuslineUi(ForemanTestCase):
 
 
 class Palette(ForemanTestCase):
-    """T-2876 audit: the forge colours the line takes still read on a dark terminal and a light one (the line can't
-    tell which it is on): text 4.5:1 on a dark one and 3:1 on white, the empty track a 3:1 graphic on a dark one."""
+    """Check the actual text and graphic colours chosen at startup on both backgrounds."""
 
-    def colours(self):
-        import ast
-        with open(STATUSLINE, encoding="utf-8") as f:
-            for node in ast.parse(f.read()).body:
-                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
-                    names = [t.id for t in node.targets[0].elts if isinstance(t, ast.Name)]
-                    if "DIM" in names:
-                        return dict(zip(names, ast.literal_eval(node.value)))
-        raise AssertionError("no colour tuple in the statusline")
+    def colours(self, theme="dark"):
+        import runpy
+        import sys
+        from unittest import mock
+        with mock.patch("sampo.py.reexec"), mock.patch.dict(os.environ, SAMPO_TERMINAL=theme), \
+                mock.patch.object(sys, "path", list(sys.path)):
+            return runpy.run_path(STATUSLINE)
 
     @staticmethod
     def contrast(a, b):
@@ -140,3 +230,8 @@ class Palette(ForemanTestCase):
         self.assertGreaterEqual(self.contrast(c_["DIM"], white), 3)
         self.assertGreaterEqual(self.contrast(c_["TRACK"], dark), 3)
         self.assertEqual(c_["ACCENT"], 0xFFC24D, "the forge's gold, as the pane")
+
+    def test_T_3032_light_terminal_text_and_track_contrast(self):
+        palette = self.colours("light")
+        for name in ("ACCENT", "ACCENT2", "OK", "WARN", "ERR", "DIM", "BRANCH", "TRACK"):
+            self.assertGreaterEqual(self.contrast(palette[name], 0xFFFFFF), 3 if name == "TRACK" else 4.5, name)

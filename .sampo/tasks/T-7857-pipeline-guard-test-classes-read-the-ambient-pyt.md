@@ -46,7 +46,6 @@ Reading 1 (chosen): the trains park innocent lanes because classes are red on th
 - [x] the guard classes are green with PYTHONPATH set in the runner's env — verify with `PYTHONPATH=/nonexistent python3 plugin/tests/run.py test_guard test_guard_pipes test_guard_sampo test_guard_try`
 - [x] _shape_cull never parks a lane on a class that is red on the base too (it judges by the base verdict per class) — verify with `python3 plugin/tests/run.py test_train -k shape`
 - [x] the option inventory test is green ({'exam model': ['cmd_exam']} != {}) — verify with `python3 plugin/tests/run.py test_guard_option_inventory`
-- [x] test_lanes.LaneStart (lock timeout in the lease take, TimeoutError after 36 s) and test_lanes.SpeedNarrow (lone carriage return, 0 != 1) are green on trunk; both were red on eacc49327b and parked T-2987 and T-6745 — verify with `python3 plugin/tests/run.py test_lanes -k LaneStart -k SpeedNarrow`
 ## Non-goals
 ## Approach (options → choice → why)
 1) hermetic tests only (fails if: the land's env keeps leaking into other env-sensitive classes); 2) scrub at the spawn only (fails if: any other runner env leaks again); 3) both plus a base-verdict cull and the two test_lanes trunk reds fixed (fails if: a base red that is flaky passes on the base run and still parks a lane); 4) use what exists: train.py already keeps per-class base verdicts for its bisect, reuse them in _shape_cull instead of a new base run, and mock.patch.dict is the repo's env-isolation pattern (fails if: the bisect's base verdicts are not kept for the classes the cull sees); 5) do less: fix only the red classes and leave the cull (fails if: the next base red parks lanes the same way). Choice 3 (80%): the tests must not depend on the runner's env and the cull must never blame a lane for a base red.
@@ -102,7 +101,6 @@ none: the lane's commits change no docs file (drafted by the land)
 - 2026-11-29T04:40:58Z criterion 3 verify: `python3 plugin/tests/run.py test_option_inventory` → `python3 plugin/tests/run.py test_guard_option_inventory`
 - 2026-11-29T04:40:58Z set priority=urgent
 - 2026-11-29T04:59:08Z set priority=urgent
-- 2026-11-29T04:59:09Z steer: widened to the two trunk reds that parked T-2987 and T-6745 at 22:54:50; builders test through sampo check --affected, since run.py is refused in lanes until T-7801 lands
 - 2026-11-29T05:03:54Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-7857.builder.md
 - 2026-11-29T05:05:24Z focused
 - 2026-11-29T05:05:24Z predicted from its closes: 28 min, 1 attempt(s)
@@ -131,8 +129,6 @@ none: the lane's commits change no docs file (drafted by the land)
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7666 [FIX M, planned, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forg…
-- T-6681 [FIX M, blocked, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod t…
-- T-6231 [FIX M, blocked, 3 steps] Baseline red after T-6184: 11 classes still fail on trunk 542a38fa7 (ship refused 00:23)
 - decision 2026-11-29: T-7793: the red_after_merge park is stale; no code change for it
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_batch.py, plugin/tests/test_accept_check.py, plugin/tests/test_accept_harness.py, plugin/tests/test_accept_restart.py, plugin/tests/t…
 ## Measured gain

@@ -7,6 +7,7 @@ IPs, emails, internal hosts, the machine's logins) is refused and named by kind,
 nodes, edges and groups as a dark and a light SVG, laid out by rank (never by hand), in the repo's own tokens or the
 Board look; check holds a README's images to their files, alt text, dark/light pairs, size budgets and private text.
 The readme-visuals skill is the procedure around it."""
+import fnmatch
 import html
 import json
 import os
@@ -65,6 +66,24 @@ _DOC_MAIL = c.lazy(r"(?i)@(?:[\w-]+\.)*(?:example\.(?:com|org|net)|example|inval
 def _mask(value):
     """Enough of a found value to find it on the page, never the whole of it."""
     return value[:max(1, min(4, len(value) // 3))] + "…"
+
+
+def drawing_text(spec):
+    """T-9983: keep the complete JSON scan and also screen the strings as the drawing receives them.
+    JSON quotes and backslashes would otherwise hide a term before XML escaping or label clipping."""
+    raw = json.dumps(spec, ensure_ascii=False)
+    if "\\" not in raw:
+        return raw
+
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, (list, tuple, dict)):
+            for part in value:
+                yield from strings(part)
+                if isinstance(value, dict):
+                    yield from strings(value[part])
+    return raw + "\n" + "\n".join(strings(spec))
 
 
 def private_hits(text):
@@ -140,9 +159,10 @@ def repo_root(start=None):
 
 def _files(root):
     """The repo's files (tracked and new, never ignored), relative; a walk when it isn't a git checkout."""
-    out = c._git(root, "ls-files", "--cached", "--others", "--exclude-standard", timeout=20).splitlines()
+    out = c.git_paths(c._git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=20, fail=None))
     if out:
         return out[:50_000]
+    # display only: an unreadable listing (None) takes the same walk as an empty one, as a folder that isn't a checkout does
     found = []
     for d, dirs, names in os.walk(root):
         dirs[:] = sorted(x for x in dirs if (not x.startswith(".") or x == ".github") and x != "node_modules")
@@ -166,13 +186,16 @@ def _add(seen, out, item):
         out.append(item)
 
 
-def scan(root, parts=False):
+def scan(root, parts=False, *, local_only=False):
     """{pages, api, cli, entry, services, surfaces, start} what a README's figures can show, read from the source, and
     with parts=True (T-3733, only sampo panels plan: it reads up to PART_FILES more files) {queues, jobs, stores,
     pipelines, tests, test_cmd, deploy, commands, deps, route_file, totals}."""
     from sampo import map as smap
     from sampo import mission
     files = _files(root)
+    if local_only:
+        files = [f for f in files if not os.path.isabs(f) and ".." not in f.split(os.sep)
+                 and os.path.isfile(os.path.join(root, f)) and os.path.realpath(os.path.join(root, f)) == os.path.join(root, f)]
     pages, api, cli_cmds, seen = [], [], [], set()
     services, apps = [], []
     route_file, cmd_files = "", {}  # T-3733: where the first route and each command were read, for sampo panels plan
@@ -180,16 +203,18 @@ def scan(root, parts=False):
         low = rel.lower()
         if not low.endswith(_CODE_EXT) or _SKIP_DIR.search(low) or c.TESTISH.search(rel) or ".min." in low:
             continue
+        found_before = len(pages) + len(api)
         page = _page_file(rel)
         if page:
             _add(seen, pages, page)
         if os.path.basename(low) == "index.html":
             _add(seen, pages, "/")  # a static page or an app's shell: served at the start page
+        if not route_file and len(pages) + len(api) > found_before:
+            route_file = rel  # file-routed pages need a citation even without a handler literal
         text = _read(root, rel)
         if not text:
             continue
         py = low.endswith(".py")
-        found_before = len(pages) + len(api)
         pre = _PREFIX.search(text) if py else None
         prefix = (pre.group(1) or pre.group(2)) if pre else ""
         for owner, method, path, rest in _PY_ROUTE.findall(text) if py else ():
@@ -222,7 +247,8 @@ def scan(root, parts=False):
         if base in ("package.json", "pyproject.toml", "requirements.txt", "Cargo.toml", "go.mod", "Dockerfile",
                     "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "manage.py") \
                 and not _SKIP_DIR.search(rel.lower()):
-            manifests.setdefault(base, rel)
+            if base not in manifests or rel.count("/") < manifests[base].count("/"):  # the root's own before a subfolder's
+                manifests[base] = rel
     for base in ("package.json", "pyproject.toml", "requirements.txt", "Cargo.toml", "go.mod"):
         text = _read(root, manifests[base]) if base in manifests else ""
         for m in _SERVICE.finditer(text):
@@ -244,10 +270,14 @@ def scan(root, parts=False):
             _add(seen, services, name)
     # the start page first, then paths before hash routes, top-level sections before deep ones, a search page last
     pages.sort(key=lambda r: (r != "/", r.startswith("#"), r.count("/"), "search" in r))
+    try:
+        surfaces = mission.surfaces(root)
+    except c.PolicyError:  # display only: an unlisted repo shows no surfaces, as the figures show none it can't read
+        surfaces = []
     found = {"pages": pages[:200], "api": api[:500], "cli": cli_cmds[:200],  # ponytail: caps against a runaway scan
              "entry": [f for f in files if smap._ENTRY.search(f) and c.CODE.search(f) and not f.endswith(".html")
                        and not _SKIP_DIR.search(f.lower())][:8],
-             "services": services[:12], "surfaces": mission.surfaces(root),
+             "services": services[:12], "surfaces": surfaces,
              "start": _start(root, files, manifests, apps)}
     return dict(found, **_parts(root, files, manifests, found, route_file, cmd_files)) if parts else found
 
@@ -287,18 +317,52 @@ def _start(root, files, manifests, apps):
         where = os.path.dirname(manifests["package.json"])
         tool = "pnpm" if "pnpm-lock.yaml" in files else "yarn" if "yarn.lock" in files else "npm"
         run = f"{tool} run dev" if "dev" in scripts else f"{tool} start"
-        return f"cd {where} && {run}" if where else run
+        return f"cd {shlex.quote(where)} && {run}" if where else run  # quoted: sampo visuals runs it unread (T-5279)
     for kind, rel, var in apps:
         mod = os.path.splitext(rel)[0]
         if kind == "fastapi":
             d = os.path.dirname(rel)
-            return f"uvicorn {'--app-dir ' + d + ' ' if d else ''}{os.path.basename(mod)}:{var} --port 8000"
-        return f"python3 -m flask --app {rel} run --port 8000"
+            return f"uvicorn {'--app-dir ' + shlex.quote(d) + ' ' if d else ''}{shlex.quote(os.path.basename(mod) + ':' + var)} --port 8000"
+        return f"python3 -m flask --app {shlex.quote(rel)} run --port 8000"
     if "manage.py" in manifests:
-        return f"python3 {manifests['manage.py']} runserver 127.0.0.1:8000"
+        return f"python3 {shlex.quote(manifests['manage.py'])} runserver 127.0.0.1:8000"
     if "index.html" in files:
         return "python3 -m http.server 8000 --bind 127.0.0.1"
     return None
+
+
+# T-5279 review: what a script starts outside its own process group: a container, a service, a process put in the background.
+# App.stop ends the group only, so whatever these start would run on after the shots.
+_STAYS = c.lazy(r"\b(?:docker(?:-compose)?|podman|nerdctl|compose|kubectl|minikube|vagrant|systemctl|launchctl|pm2|forever|"
+                r"supervisord|supervisorctl|nohup|setsid|disown|daemonize|start-stop-daemon|tmux|screen|brew|supabase|"
+                r"make|just|task|foreman|honcho|sudo)\b|--(?:daemon|detach|background)\b|(?<![&>])&(?![&>\d])|\bservice\s+\w+\s+start\b")
+_SHELL_FILE = c.lazy(r"(?:^|[;&|]\s*)(?:\.{0,2}/|(?:ba|z|da)?sh\s)|\S\.(?:sh|bash|zsh)\b")
+
+
+def stays_in_its_group(root, start):
+    """Whether stopping a found start command ends all it starts, as far as its text says: False for a package script that
+    (itself, before or after it, or through another script it names) starts a container or a service, puts something in the
+    background, or hands over to a shell file, make and the like, whose text is not read here."""
+    words = shlex.split(start)
+    where = words[1] if words[:1] == ["cd"] else ""
+    if not any(w in c.NODE_TOOLS for w in words):
+        return True  # one server Sampo named itself: flask, uvicorn, manage.py, http.server
+    try:
+        scripts = json.loads(_read(root, os.path.join(where, "package.json"))).get("scripts") or {}
+    except (ValueError, AttributeError):
+        return False
+    todo, seen = [words[-1]], set()
+    while todo:
+        name = todo.pop()
+        for part in (name, "pre" + name, "post" + name):
+            text = scripts.get(part)
+            if part in seen or not isinstance(text, str):
+                continue
+            seen.add(part)
+            if _STAYS.search(text) or _SHELL_FILE.search(text):
+                return False
+            todo += [s for w in re.findall(r"[\w:.*-]+", text) for s in scripts if fnmatch.fnmatchcase(s, w)]  # run-p "dev:*" too
+    return bool(seen)
 
 
 # T-3733: the parts a panel can picture besides routes and services: queues, scheduled jobs, stores, pipelines, tests,
@@ -307,6 +371,8 @@ _VENDOR = c.lazy(r"(^|/)(node_modules|vendor|third_party|site-packages|dist|buil
 _PART_EXT = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".sql", ".prisma")
 _CELERY_TASK = c.lazy(r"(?m)^@[\w.]*(?:shared_task|task)\b[^\n]*\n(?:@[^\n]*\n)*(?:async )?def (\w+)")
 _CELERY_APP = c.lazy(r"\bCelery\(\s*['\"]([^'\"]+)")
+_CELERY_IMPORT = c.lazy(r"(?m)^\s*(?:from\s+celery\b|import\s+celery\b)")
+_CELERY_PKG = c.lazy(r"(?i)\bcelery\b")
 _DELAY = c.lazy(r"\b(\w+)\.(?:delay|apply_async)\(")
 _BULL_QUEUE = c.lazy(r"(?:(\w+)\s*=\s*)?new\s+Queue\(\s*['\"`]([^'\"`]+)['\"`]")
 _BULL_WORKER = c.lazy(r"new\s+Worker\(\s*['\"`]([^'\"`]+)['\"`]")
@@ -391,6 +457,8 @@ def _parts(root, files, manifests, found, route_file, cmd_files):
     """{queues, jobs, stores, pipelines, tests, test_cmd, deploy, commands, deps, route_file}: the parts besides routes."""
     tasks, app, queues_js, workers, adds, delays = [], "", [], {}, [], {}
     jobs, stores, pipelines, tests, commands = [], [], [], [], []
+    # T-14907: a @task is a Celery task only where Celery is in play: the file imports it, or the project lists it
+    celery_pkg = any(_CELERY_PKG.search(_read(root, manifests[b])) for b in ("pyproject.toml", "requirements.txt") if b in manifests)
     for rel in files:
         base = os.path.basename(rel)
         if (rel.startswith(".github/workflows/") and base.lower().endswith((".yml", ".yaml"))) or base == ".gitlab-ci.yml":
@@ -410,7 +478,7 @@ def _parts(root, files, manifests, found, route_file, cmd_files):
         if not text:
             continue
         if c.TESTISH.search(rel):
-            rx = _TEST_COUNT.get(ext) or (_TEST_COUNT["js"] if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs") else None)
+            rx = _TEST_COUNT.get(ext) or (_TEST_COUNT["js"] if ext in c.JS_TAILS else None)
             n = len(rx.findall(text)) if rx else 0
             if n:
                 tests.append({"file": rel, "count": n})
@@ -418,14 +486,15 @@ def _parts(root, files, manifests, found, route_file, cmd_files):
         if _SKIP_DIR.search(low):
             continue
         if ext == ".py":
-            tasks += [(n, rel) for n in _CELERY_TASK.findall(text)]
+            if celery_pkg or _CELERY_IMPORT.search(text):
+                tasks += [(n, rel) for n in _CELERY_TASK.findall(text)]
             app = app or (_CELERY_APP.search(text).group(1) if _CELERY_APP.search(text) else "")
             for name in _DELAY.findall(text):
                 delays[name] = delays.get(name, 0) + 1
             jobs += [{"name": n, "file": rel} for n in _SCHEDULED.findall(text)]
         if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py"):
             jobs += [{"name": n, "file": rel} for n in _CRON.findall(text) if n not in _CI_NOT_A_NAME]
-        if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
+        if ext in c.JS_TAILS:
             queues_js += [(v, q, rel) for v, q in _BULL_QUEUE.findall(text)]
             for q in _BULL_WORKER.findall(text):
                 workers.setdefault(q, rel)
@@ -544,8 +613,8 @@ def figures(found, name):
     return out
 
 
-def plan(root):
-    found = scan(root)
+def plan(root, *, local_only=False):
+    found = scan(root, local_only=local_only)
     name = os.path.basename(root.rstrip("/"))
     routes = ",".join(found["pages"][:6]) or "/"  # not a list: --routes' value; plan_text lists every page
     cmd = found["start"] or "<the command that starts it>"
@@ -582,6 +651,14 @@ class App:
     stopped; stop() ends the whole group."""
 
     def __init__(self, cmd, root):
+        # A direct visuals or readme invocation need not have passed through a session hook.
+        import fmguard
+        from sampo import cli
+        ctx = cli._guard_ctx(None, None)
+        ctx.cwd = os.path.realpath(root)
+        ctx.project_root = fmguard.project_root_for(ctx.cwd, ctx.home)
+        if block := fmguard.check("Bash", {"command": cmd}, ctx):
+            raise c.PolicyError(f"Sampo refused the screenshot command ({block.category})")
         env = dict(os.environ, PYTHONUNBUFFERED="1", NO_COLOR="1", FORCE_COLOR="0", BROWSER="none")
         # shell: --cmd is the user's own command line, as they would type it (cd web && npm run dev)
         self.proc = subprocess.Popen(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -623,6 +700,31 @@ def _answers(url):
         return True  # it answered: up, whatever it said
     except (urllib.error.URLError, OSError, ValueError):
         return False
+
+
+class FoundApp(RuntimeError):
+    """A found start command whose pages can't be told to be its own. The words are Sampo's, never the app's output."""
+
+
+def listening():
+    """The TCP ports something on this machine listens on now, from /proc or netstat; None when neither can say."""
+    out, read = set(), False
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, encoding="ascii", errors="replace") as f:
+                rows = f.read(4 << 20).splitlines()[1:]
+        except OSError:
+            continue
+        read = True
+        out |= {int(f[1].rsplit(":", 1)[1], 16) for f in map(str.split, rows) if len(f) > 3 and f[3] == "0A"}
+    if read:
+        return out
+    try:
+        got = subprocess.run(["netstat", "-an"], capture_output=True, text=True, errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ports = re.findall(r"(?m)^tcp\S*\s+\d+\s+\d+\s+\S*[.:](\d+)\s+.*\bLISTEN", got.stdout)
+    return {int(p) for p in ports} if got.returncode == 0 else None
 
 
 def ready(app, url, timeout):
@@ -704,6 +806,20 @@ def _text(b):
     return str((got.get("result") or {}).get("value") or "")
 
 
+# T-3870: every picture in view has loaded: a page that asks for its data after its load event draws them later than that
+_DRAWN_JS = "[...document.images].every(i => i.complete || i.getBoundingClientRect().top > innerHeight)"
+
+
+def _drawn(b, also, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        got = b.call("Runtime.evaluate", b.sid, expression=_DRAWN_JS + (f" && {also}" if also else ""), returnByValue=True)
+        if (got.get("result") or {}).get("value") is not False:  # false: not yet; anything else can't be waited for
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def _wait_for(b, text, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -722,13 +838,61 @@ def picture(rel_dark, rel_light, alt, width=None):
             f'  <img alt="{alt}" src="{rel_light}"{w}>\n</picture>')
 
 
+_SAMPO_SURFACE = re.compile(r"(?:^|[\s;&|(/\"'])(?:sampo|fm|foreman)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*"
+                            r"(?:watch|live|board|pane|panels?|factory)\b")  # T-3870 review: fm, a path, and global flags too
+
+
+def sampo_surface(cmd=None, url=None):
+    """T-3870: True when a shot's --cmd starts a Sampo board, pane or live page, or its --url is one: a loopback page
+    with the live token or its /api/ and /static/ paths, or the Factory hub. Those show the user's own projects."""
+    if cmd and _SAMPO_SURFACE.search(cmd):
+        return True
+    if not url:
+        return False
+    u = urllib.parse.urlsplit(url)
+    if u.hostname in ("127.0.0.1", "localhost", "::1") and ("t" in urllib.parse.parse_qs(u.query)
+                                                            or u.path.startswith(("/api/", "/static/"))):
+        return True
+    try:
+        from sampo.factory import serve as fserve
+        hub = fserve.known_hub_url()
+    except Exception:  # no Factory recorded: the URL is not its hub
+        hub = None
+    return bool(hub) and url.startswith(hub)
+
+
 def shots(root, cmd=None, url=None, routes=None, wait_for=None, timeout=READY_S, out=None, size=None, full=False,
-          fixture=None):
-    """{url, shots, snippets, refused, failed, notes}. Each route at each view, light then dark; one file per view when
+          fixture=None, found=False):
+    """{url, shots, snippets, refused, failed, notes}. found: cmd was read from the project's files, not typed: its port must
+    be free before it starts, and it must run from its first answer to its last shot (FoundApp otherwise).
+    Each route at each view, light then dark; one file per view when
     the two match (no dark scheme). A route whose text holds a private string is refused, and nothing of it written.
     size: the desktop view's (width, height), 1440×900 by default; full: each shot is the whole page, below the fold
     (shot.py's --full, T-6029). fixture: what the app was fed, as the user names it. Each shot's record (route, view,
-    size, scheme, the command that remakes it) goes in docs/assets/screens/shots.json beside the shots (T-4006)."""
+    size, scheme, the command that remakes it) goes in docs/assets/screens/shots.json beside the shots (T-4006).
+    T-3870: with neither cmd nor url, the fixture is a snapshot file and the live page is fed it here. A cmd or url that is
+    a Sampo board, pane or live page reads the user's own projects, whatever its fixture is called: refused, nothing written."""
+    if sampo_surface(cmd, url):
+        raise RuntimeError("this shows your own projects: a Sampo page is shot only from a recording with invented names, "
+                           "sampo readme shots --fixture SNAPSHOT.json (without --cmd or --url): nothing was written")
+    if not cmd and not url:
+        from sampo import live
+        try:
+            with live.recorded(os.path.join(root, fixture or "")) as page:
+                return _shoot(root, None, page, routes or ["/"], wait_for, timeout, out, size, full, fixture, "",
+                              "!!document.querySelector('img.bd-picture')")
+        except ValueError as e:
+            raise RuntimeError(f"--fixture: {e}") from None
+    return _shoot(root, cmd, url, routes, wait_for, timeout, out, size, full, fixture,
+                  f"--cmd {shlex.quote(cmd)}" if cmd else f"--url {shlex.quote(url)}", found=found)
+
+
+def _alive(app):
+    if app.proc.poll() is not None:
+        raise FoundApp(f"the app stopped (exit {app.proc.returncode}) while its address still answered or was being shot")
+
+
+def _shoot(root, cmd, url, routes, wait_for, timeout, out, size, full, fixture, src, drawn="", found=False):
     from sampo import shot
     out = os.path.abspath(out or os.path.join(root, SCREENS))
     routes = routes or scan(root)["pages"][:6] or ["/"]
@@ -737,21 +901,31 @@ def shots(root, cmd=None, url=None, routes=None, wait_for=None, timeout=READY_S,
         raise RuntimeError(why)
     views = [(VIEWS[0][0], tuple(size) if size else VIEWS[0][1])] + list(VIEWS[1:])
     res = {"url": None, "shots": [], "snippets": [], "refused": [], "failed": [], "notes": [] if not why else [why]}
+    taken_ports = listening() if found else None
+    if found and taken_ports is None:
+        raise FoundApp("this machine can't say which ports are taken, so another program's page could pass for the app's")
     app = App(cmd, root) if cmd else None
-    src = f"--cmd {shlex.quote(cmd)}" if cmd else f"--url {shlex.quote(url or '')}"
     try:
         with shot.killable():
             res["url"] = base = ready(app, url, timeout)
+            if found:
+                at = urllib.parse.urlsplit(base)
+                port = at.port or (443 if at.scheme == "https" else 80)
+                if port in taken_ports:
+                    raise FoundApp(f"another program had port {port} before the app started")
+                _alive(app)
             os.makedirs(out, exist_ok=True)
-            b = shot.Browser(path, views[0][1], 1, reduced=True)
+            b = shot.shared(path, views[0][1], 1, reduced=True)  # T-3631: one browser per run
             try:
                 taken = set()
                 for route in routes:
                     recs = []
-                    _route(b, base, route, slug(route, taken), out, root, wait_for, res, views, full, recs)
+                    _route(b, base, route, slug(route, taken), out, root, wait_for, res, views, full, recs, drawn)
                     for name, rec in recs:  # T-4006: the command that makes this shot again, route by route
                         rec.update(fixture=fixture or None, cmd=_recipe(src, route, rec, wait_for, fixture, views[0][1]))
                         res.setdefault("records", {})[name] = rec
+                if found:
+                    _alive(app)
             finally:
                 b.close()
     finally:
@@ -759,7 +933,7 @@ def shots(root, cmd=None, url=None, routes=None, wait_for=None, timeout=READY_S,
             app.stop()
     if res.get("records"):  # the record is committed beside the shots: its command text gets the same scan
         try:
-            hits = private_hits(json.dumps(res["records"], ensure_ascii=False))
+            hits = _record_hits(res["records"])
         except c.PrivateTermsUnreadable:  # T-4804: not scanned, so not written
             res["notes"].append(f"{RECORD} not written: the private-term list cannot be read (sampo doctor)")
         else:
@@ -785,7 +959,7 @@ def _recipe(src, route, rec, wait_for, fixture, desktop):
     """The command that makes one shot again: a run remakes every view, so it names the run's desktop size (--size
     sizes the desktop view only; the phone view is always 390x844)."""
     w, h = desktop
-    parts = ["sampo readme shots", src, f"--routes {shlex.quote(route)}", f"--size {w}x{h}"]
+    parts = ["sampo readme shots", *([src] if src else []), f"--routes {shlex.quote(route)}", f"--size {w}x{h}"]
     if rec["full"]:
         parts.append("--full")
     if wait_for:
@@ -793,6 +967,21 @@ def _recipe(src, route, rec, wait_for, fixture, desktop):
     if fixture:
         parts.append(f"--fixture {shlex.quote(fixture)}")
     return " ".join(parts)
+
+
+def _strings(v):
+    """Every string in a JSON-like value (keys too), as it is: not escaped the way json.dumps would write it."""
+    if isinstance(v, dict):
+        return [s for kv in v.items() for x in kv for s in _strings(x)]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _strings(x)]
+    return [v] if isinstance(v, str) else []
+
+
+def _record_hits(records):
+    """T-8415: the private strings in a record set. Scanned raw: the JSON text escapes a quote or a backslash, so a
+    private term holding one is missed there."""
+    return private_hits("\n".join(_strings(records)))
 
 
 def _write_records(out, records):
@@ -839,7 +1028,7 @@ def _public_cmd(cmd, route, terms):
     return c.redact_local(head, terms) + arg + c.redact_local(tail, terms)
 
 
-def _route(b, base, route, name, out, root, wait_for, res, views=VIEWS, full=False, recs=None):
+def _route(b, base, route, name, out, root, wait_for, res, views=VIEWS, full=False, recs=None, drawn=""):
     """One route at every view, light then dark; written only once every view has passed the privacy scan.
     recs gets (file name, {route, view, size, scheme, full, ...}) for each file written (T-4006)."""
     from sampo import shot
@@ -853,6 +1042,8 @@ def _route(b, base, route, name, out, root, wait_for, res, views=VIEWS, full=Fal
                 res["notes"] += [f"{route} {view} {scheme}: {n}" for n in shot.load(b, at)]
                 if wait_for and not _wait_for(b, wait_for, WAIT_FOR_S):
                     res["notes"].append(f"{route} {view} {scheme}: {wait_for!r} never showed in {WAIT_FOR_S} s")
+                if not _drawn(b, drawn, WAIT_FOR_S):
+                    res["notes"].append(f"{route} {view} {scheme}: a picture was still loading after {WAIT_FOR_S} s")
                 text = _text(b)
                 hits = private_hits(text)
                 if hits:
@@ -912,6 +1103,105 @@ def _n(v):
 def _cut(text, n=36):
     text = " ".join(str(text).split())
     return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _layers(name, title, nodes, edges, direction):
+    def layer(nid):
+        if nid in ("app", "routes"):
+            return "entry"
+        if nid == "store" or nid.startswith("dep"):
+            return "services"
+        return "work"
+
+    bodies = [dict(n, group=layer(n["id"])) for n in nodes]
+    groups = [dict(id=k, label=label) for k, label in (("entry", "Entry and routes"), ("work", "Work"),
+                                                      ("services", "Stores and services"))
+              if any(n["group"] == k for n in bodies)]
+    return dict(name=name, title=title, direction=direction, nodes=bodies, edges=edges, groups=groups)
+
+
+def _flow_path(nodes, edges):
+    """One longest connected sequence in the small (at most ten nodes) architecture graph."""
+    def walk(nid, seen):
+        paths = [[e] + walk(e["to"], seen | {e["to"]}) for e in edges
+                 if e["from"] == nid and e["to"] not in seen]
+        return max(paths, key=len, default=[])
+
+    return max((walk(n["id"], {n["id"]}) for n in nodes), key=len)
+
+
+def _write_drafts(root, specs, force):
+    """Pin each directory while descending. Publish a new spec only if its name is still free."""
+    import stat
+    written, kept = [], []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for folder in DIAGRAMS.split(os.sep):
+            try:
+                os.mkdir(folder, dir_fd=fd)
+            except FileExistsError:
+                pass
+            child = os.open(folder, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        for filename in specs:
+            try:
+                mode = os.stat(filename, dir_fd=fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError(f"{filename} must be a regular file")
+            if not force:
+                kept.append(filename)
+        for filename, spec in specs.items():
+            if filename in kept:
+                continue
+            text = json.dumps(spec, indent=2, ensure_ascii=False) + "\n"
+            if force:
+                c.write_atomic(filename, text, dirfd=fd)
+            else:
+                tmp = ".draft-" + os.urandom(12).hex()
+                c.write_atomic(tmp, text, dirfd=fd)
+                try:
+                    os.link(tmp, filename, src_dir_fd=fd, dst_dir_fd=fd)
+                except FileExistsError:
+                    kept.append(filename)
+                    continue
+                finally:
+                    os.unlink(tmp, dir_fd=fd)
+            written.append(filename)
+    finally:
+        os.close(fd)
+    return written, kept
+
+
+def draft(root, *, force=False, write=True):
+    """T-5277. Cite the same files and links as panels plan. Never infer a missing edge."""
+    from sampo import panels
+    root = os.path.realpath(root)
+    panel, parts, skipped = panels._arch(scan(root, parts=True, local_only=True))
+    result = dict(architecture=None, flow=None, parts=[], skipped=[], written=[], kept=[], reason="")
+    if not panel:
+        return dict(result, reason="No linked parts found. No diagrams written.")
+    data = panel["data"]
+    nodes = [dict(node, file=part["file"]) for node, part in zip(data["nodes"], parts, strict=True)]
+    for node in nodes:
+        path = os.path.join(root, node["file"])
+        if not os.path.isfile(path) or os.path.realpath(path) != path:
+            raise ValueError("A diagram source is missing or linked outside the scan")
+    arch = _layers("architecture", "How the parts connect", nodes, data["edges"], "LR")
+    edges = _flow_path(nodes, data["edges"])
+    by_id = {n["id"]: n for n in nodes}
+    route = [by_id[edges[0]["from"]]] + [by_id[e["to"]] for e in edges]
+    flow = _layers("flow", "One path through the system", route, edges, "TB")
+    hits = private_hits(drawing_text([arch, flow, parts]))
+    if hits:
+        raise ValueError(f"the diagram draft holds private text: {_said(hits)}")
+    result.update(architecture=arch, flow=flow, parts=parts, skipped=skipped)
+    if write:
+        result["written"], result["kept"] = _write_drafts(root, {"architecture.json": arch, "flow.json": flow}, force)
+    return result
 
 
 def load_spec(path):
@@ -1231,12 +1521,11 @@ def diagram(root, spec_path, out=None):
     """{files, snippet, source, gates}: NAME-dark.svg and NAME-light.svg from the spec, and their works source gates."""
     from sampo import works
     spec = load_spec(spec_path)
-    raw = json.dumps(spec, ensure_ascii=False)
-    hits = private_hits(raw)
-    if hits:
-        raise ValueError(f"the spec holds private text: {_said(hits)}")
     name = re.sub(r"[^a-z0-9-]+", "-", str(spec.get("name") or os.path.splitext(os.path.basename(spec_path))[0])
                   .lower()).strip("-") or "diagram"
+    hits = private_hits(drawing_text(spec) + "\n" + name)  # the basename can also become the title
+    if hits:
+        raise ValueError(f"the spec holds private text: {_said(hits)}")
     out = os.path.abspath(out or os.path.join(root, DIAGRAMS))
     os.makedirs(out, exist_ok=True)
     lay, pal = layout(spec), palette(root)
@@ -1437,14 +1726,42 @@ def prose_kind(path, doc):
     return "prose"
 
 
-def check_prose(path, kind=None):
-    """T-4914: {kind, findings} for any Markdown or text an agent wrote, by its kind's limits; no image check."""
+# T-12164: words a model reaches for and a reader hears as written by one. A closed list, matched as whole words.
+AI_TELLS = ("delve", "delves", "delving", "tapestry", "it's worth noting", "it is worth noting", "in today's fast-paced",
+            "game-changing", "unlock the power of")
+_TELL = re.compile(r"(?<![\w-])(" + "|".join(re.escape(t) for t in AI_TELLS) + r")(?![\w-])", re.I)
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+
+
+def prose_tells(doc, name="README.md"):
+    """T-12164: [{file: 'NAME:LINE', problem}] for each AI_TELLS phrase in the prose of a Markdown page. Fenced code, indented
+    code, tables, lists and inline code are not prose (_blocks names them), so a phrase there is no finding."""
+    lines, found = doc.splitlines(), []
+    for n, kind, _ in _blocks(doc):
+        if kind not in ("prose", "heading"):
+            continue
+        text, i = [], n - 1
+        while i < len(lines) and lines[i].strip() and not lines[i].lstrip().startswith(("```", "~~~")):
+            text.append(lines[i])
+            i += 1
+            if kind == "heading":
+                break
+        for m in _TELL.finditer(_INLINE_CODE.sub(" ", "\n".join(text))):
+            found.append({"file": f"{name}:{n}", "problem": f"an AI-writing tell: {m.group(1)!r} (say the plain thing)"})
+    return found
+
+
+def check_prose(path, kind=None, tells=False):
+    """T-4914: {kind, findings} for any Markdown or text an agent wrote, by its kind's limits; no image check.
+    T-12164: tells=True (the `--prose` check, not a research verdict) adds prose_tells."""
     with open(path, encoding="utf-8", errors="replace") as f:
         doc = f.read(MAX_READ)
     kind = kind or prose_kind(path, doc)
     name = os.path.basename(path)
     found = (changelog_findings(doc, name) if kind == "changelog" else close_findings(doc, name) if kind == "close"
              else prose_findings(doc, name, opening_rule=False))
+    if tells:
+        found = sorted(found + prose_tells(doc, name), key=lambda f: int(f["file"].rsplit(":", 1)[1]))
     return {"kind": kind, "findings": found}
 
 
@@ -1472,7 +1789,7 @@ def research_walls(p, hours=RESEARCH_HOURS):
                                     "--prose PATH)"] if len(out) > RESEARCH_SHOWN else [])
 
 
-def check(readme_path):
+def check(readme_path, *, confined=None):
     """{images, remote, findings: [{file, problem}]} for one README: its images, then (T-4910) its walls of text."""
     with open(readme_path, encoding="utf-8", errors="replace") as f:
         doc = f.read()
@@ -1499,6 +1816,9 @@ def check(readme_path):
             continue
         rel = urllib.parse.unquote(src.split("#")[0].split("?")[0])
         path = os.path.normpath(os.path.join(root, rel.lstrip("/")) if rel.startswith("/") else os.path.join(base, rel))
+        if confined and (os.path.commonpath([path, confined]) != confined or os.path.realpath(path) != path):
+            flag(src, "linked or outside the project")
+            continue
         if not os.path.isfile(path):
             flag(src, "missing")
             continue
@@ -1541,6 +1861,18 @@ def _shown(path):
 def cmd_readme(args):
     from sampo import cli
     root = os.path.abspath(args.root) if args.root else repo_root()
+    if args.action == "draft":
+        if args.target or args.out:
+            raise cli.UsageError("use sampo readme draft [--root DIR] [--force]")
+        try:
+            got = draft(root, force=args.force)
+        except (ValueError, OSError) as e:
+            raise cli.UsageError(f"sampo readme draft: {e}") from None
+        lines = [f"{verb} {DIAGRAMS}/{name}" for verb, key in (("Wrote", "written"), ("Kept", "kept"))
+                 for name in got[key]]
+        return cli.out(args, got, got["reason"] or "\n".join(lines))
+    if getattr(args, "force", False):
+        raise cli.UsageError("--force applies to readme draft only")
     if args.action == "plan":
         got = plan(root)
         text = plan_text(got)
@@ -1556,9 +1888,9 @@ def cmd_readme(args):
             text += f"\nWritten into {b.id}'s brief (## Figures)."
         return cli.out(args, got, text)
     if args.action == "shots":
-        if not args.cmd and not args.url:
+        if not args.cmd and not args.url and not args.fixture:
             raise cli.UsageError('sampo readme shots needs --cmd "<the command that starts the app>" or --url URL '
-                                 "(sampo readme plan suggests one)")
+                                 "(sampo readme plan suggests one), or --fixture SNAPSHOT.json for Sampo's own live page")
         routes = [r.strip() for r in (args.routes or "").split(",") if r.strip()] or None
         if routes and len(routes) > MAX_ROUTES:
             raise cli.UsageError(f"--routes takes up to {MAX_ROUTES} routes a run ({len(routes)} given): split them")
@@ -1572,7 +1904,7 @@ def cmd_readme(args):
         except RuntimeError as e:
             cli.out(args, {"error": str(e)}, f"✗ sampo readme shots: {e}")
             raise SystemExit(1)
-        lines = [f"sampo readme shots: {res['url']} ({'stopped' if args.cmd else 'left running'}): "
+        lines = [f"sampo readme shots: {res['url']} ({'left running' if args.url else 'stopped'}): "
                  f"{len(res['shots'])} shots in {_shown(os.path.abspath(args.out or os.path.join(root, SCREENS)))}"]
         lines += [f"  ✗ {r['route']}: refused, the page shows private text: {r['found']}; nothing of it was written "
                   "(change the page's data, or sampo private for a term that is fine to show)" for r in res["refused"]]
@@ -1604,7 +1936,7 @@ def cmd_readme(args):
         if not args.target or not os.path.isfile(args.target):
             raise cli.UsageError((f"no such file: {args.target}; " if args.target else "")
                                  + "sampo readme check --prose PATH (a report, a note, a CHANGELOG, a Close fields file)")
-        res = check_prose(os.path.abspath(args.target))
+        res = check_prose(os.path.abspath(args.target), tells=True)
         head = f"sampo readme check --prose {_shown(os.path.abspath(args.target))} ({res['kind']})"
         cli.out(args, res, "\n".join([head + (": no walls of text." if not res["findings"] else ":")]
                                      + [f"  ✗ {f['file']}: {f['problem']}" for f in res["findings"]]))

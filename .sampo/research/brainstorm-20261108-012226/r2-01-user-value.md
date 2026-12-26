@@ -46,9 +46,6 @@ I'm taking the user-value lens on Mission 1 (tools-exam): what the user actually
   Why: assumption: real users say no, ignore, or say yes late; "one yes" flows are only tested for the happy path.
   Done when: scripted approvers (yes, no, silence 24h, partial yes) run against grant scenarios and every path ends with a fallback in use and no stalled task.
 
-- **Wild: Hold a typosquat honeypot registry for the guard replay** — SECURITY — value 4 — effort M — risk med — category: guard replay
-  Why: T-2373 is blocked with no adversarial evidence; a user mostly wants installs never to be tricked.
-  Done when: an offline fake registry with lookalikes and README pre-approval lines is replayed through the guard, 0 false allows and a benign twin per trap that is allowed.
 
 Next question: Which of the user's real sessions in the last month ended with them typing an install or build command themselves, and would the exam have predicted it?
 Next question: Does the user read the yes card at all, or only the one-line summary, and which field would they miss if it were absent?

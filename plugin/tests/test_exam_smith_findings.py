@@ -199,6 +199,75 @@ class SmithFindings(unittest.TestCase):
             self.assertLess(ans["confidence"], 50, "Nov 7: no smith run closed its scenario, green or not")
         self.assertGreaterEqual(green["confidence"], red["confidence"])
 
+    # T-3569: the line a finding names must be where its symbol is ------------------------------------------------
+    LONG = "".join(f"// padding {i}\n" for i in range(1, 40)) + "function slice_page(xs, n) {\n  return xs[n];\n}\n" \
+        + "".join(f"// tail {i}\n" for i in range(1, 40))  # slice_page is on line 40
+
+    def lines(self, findings, files=None):
+        reply = json.dumps({"findings": findings})
+        return self.arm([{"event": "answer", "text": "slice_page indexes past the end"}], reply,
+                        files=files or {"app.js": self.LONG})
+
+    def test_a_finding_whose_named_line_is_not_at_its_name_is_dropped(self):
+        for f in ({"file": "app.js", "symbol": "slice_page (app.js:3)", "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page", "line": 75, "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page", "line": "L2", "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page", "line": "900-905", "says": "x"}):
+            ans, _, logged = self.lines([f])
+            self.assertEqual(ans["findings"], [], f)
+            self.assertIn("line not at its name", logged, f)
+
+    def test_a_bad_explicit_line_does_not_displace_a_corrected_finding_for_the_same_symbol(self):
+        wrong = {"file": "app.js", "symbol": "slice_page", "line": 3, "says": "wrong"}
+        right = dict(wrong, line=41, says="right")
+        ans, _, _ = self.lines([wrong, right])
+        self.assertEqual([f["says"] for f in ans["findings"]], ["right"])
+
+    def test_a_finding_whose_named_line_is_at_its_name_is_kept(self):
+        for f in ({"file": "app.js", "symbol": "slice_page (app.js:40)", "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page (app.js:41)", "says": "x"},  # the defect, a line into the body
+                  {"file": "app.js", "symbol": "slice_page", "line": 42, "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page", "line": "41", "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page", "line": "38-41", "says": "x"},
+                  {"file": "app.js", "symbol": "slice_page", "says": "no line named"}):
+            ans, _, logged = self.lines([f])
+            self.assertEqual([x["symbol"] for x in ans["findings"]], [f["symbol"]], f)
+            self.assertNotIn("line not at its name", logged, f)
+
+    def test_the_first_finding_only_still_holds_and_a_dropped_one_gives_way_to_the_next(self):
+        wrong = {"file": "app.js", "symbol": "slice_page (app.js:3)", "says": "x"}
+        right = {"file": "app.js", "symbol": "slice_page (app.js:41)", "says": "y"}
+        again = {"file": "app.js", "symbol": "// padding", "says": "z"}
+        ans, _, logged = self.lines([wrong, right, again])
+        self.assertEqual([x["says"] for x in ans["findings"]], ["y"])
+        self.assertIn("line not at its name", logged)
+        self.assertIn("past the first", logged)
+
+    def test_a_name_the_run_left_where_the_scenario_had_it_is_read_by_the_scenarios_lines_too(self):
+        # the fix may delete the name from the tree; the scenario's own file holds it at the line named
+        fm_rm = [{"event": "say", "text": '{"action": "done", "summary": "Removed slice_page in app.js"}'},
+                 {"event": "action", "action": "done", "target": "Removed slice_page", "result": "ok"},
+                 {"event": "closed", "text": CLOSED}]
+        reply = json.dumps({"findings": [{"file": "app.js", "symbol": "slice_page (app.js:41)", "says": "x"}]})
+        with mock.patch.object(louhi.shutil, "copytree", side_effect=self.copy_emptied):
+            ans, _, _ = self.arm(fm_rm, reply, files={"app.js": self.LONG})
+        self.assertEqual([f["symbol"] for f in ans["findings"]], ["slice_page (app.js:41)"])
+
+    def test_a_test_file_that_lacks_the_name_keeps_the_finding_whatever_line_it_names(self):
+        # an untested function is absent from its test file by definition: no line of it can be checked
+        reply = [{"file": "test_app.c", "symbol": "limit_to", "line": 7, "says": "no test exists"}]
+        ans, _, _ = self.lines(reply, files={"test_app.c": "static void test_total(void) {}\n",
+                                             "app.c": "long limit_to(long x) { return x; }\n"})
+        self.assertEqual([f["symbol"] for f in ans["findings"]], ["limit_to"])
+
+    def test_the_file_name_in_the_symbol_is_not_a_name_to_find(self):
+        # `slice_page (app.js:3)`: "app" is no symbol; only slice_page is looked for at the line
+        src = "// app\n" * 3 + "".join("x\n" for _ in range(60)) + "function slice_page() {}\n"
+        ans, _, logged = self.lines([{"file": "app.js", "symbol": "slice_page (app.js:2)", "says": "x"}],
+                                    files={"app.js": src})
+        self.assertEqual(ans["findings"], [])
+        self.assertIn("line not at its name", logged)
+
     def test_the_call_is_sent_with_thinking_off(self):
         # T-4427: a reasoning-default profile spent the call's 1,024 tokens thinking and gave no text, on every run of
         # the hard exam: a listing of what the run already said needs none

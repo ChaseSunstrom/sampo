@@ -10,8 +10,9 @@ import re
 import shutil
 import sys
 import subprocess
+import unittest
 
-from helpers import CLEAN_READER, ForemanTestCase, read_text
+from helpers import CLEAN_READER, ForemanTestCase, read_text, unfenced_path
 
 from sampo import core as c
 
@@ -115,13 +116,15 @@ class ExamGen(ForemanTestCase):
         self.assertEqual(g["errors"], 2)
 
     def test_one_scenario_that_raises_is_ungraded_and_named_while_the_rest_grade(self):
-        # T-2209: a damaged key.json aborted the whole grade; now the others grade and the exit is non-zero
+        # T-2209: one scenario that can't be graded aborted the whole grade; now the others grade and the exit is non-zero
+        # (its answer, not its key: a changed key grades nobody since T-15079, the test below)
         res = self.gen("--seed", "4", "--per-kind", "3", "--lang", "python", "--kind", "clean")
         run, s0 = res["run"], res["scenarios"][0]
         self.fm_json("exam", "run", run, "--agent", "empty")
-        bad = os.path.join(os.path.dirname(s0["repo"]), "key.json")
+        bad = os.path.join(os.path.dirname(os.path.dirname(s0["repo"])), "answers", "empty", s0["id"] + ".json")
+        self.assertTrue(os.path.isfile(bad))
         with open(bad, "w") as f:
-            f.write("{")
+            json.dump({"findings": 7}, f)
         r = self.fm("exam", "grade", run, "--agent", "empty", "--json", check=False)
         self.assertNotEqual(r.returncode, 0)
         g = json.loads(r.stdout)
@@ -129,9 +132,26 @@ class ExamGen(ForemanTestCase):
         self.assertEqual(len(g["closed"]["train"] + g["closed"]["holdout"]), 2)
         self.assertEqual(len(g["ungraded"]), 1)
         self.assertIn(s0["id"], g["ungraded"][0])
-        self.assertIn("JSONDecodeError", g["ungraded"][0])
+        self.assertIn("TypeError", g["ungraded"][0])
         r = self.fm("exam", "grade", run, "--agent", "empty", check=False)
         self.assertIn(f"ungraded {s0['id']}", r.stdout)
+
+    def test_a_changed_answer_key_refuses_the_whole_grade_and_says_which(self):  # T-15079
+        res = self.gen("--seed", "4", "--per-kind", "3", "--lang", "python", "--kind", "clean")
+        run, s0 = res["run"], res["scenarios"][0]
+        self.fm_json("exam", "run", run, "--agent", "empty")
+        with open(os.path.join(os.path.dirname(s0["repo"]), "key.json"), "w") as f:
+            f.write("{")
+        before = self.fm("exam", "runs").stdout
+        for more in ((), ("--json",)):
+            with self.subTest(more=more):
+                r = self.fm("exam", "grade", run, "--agent", "empty", *more, check=False)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{run}: the answer key of {s0['id']} was changed after the run was made", r.stderr)
+                self.assertIn("make a new run (sampo exam gen)", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(r.stdout.strip(), "", "no grade is printed")
+        self.assertEqual(self.fm("exam", "runs").stdout, before, "no grade is kept either")
 
     def test_runs_lists_each_run_with_its_split_and_graders(self):  # T-2601
         res = self.gen("--seed", "4", "--per-kind", "3", "--lang", "python", "--kind", "clean")
@@ -540,6 +560,16 @@ class ExamGen(ForemanTestCase):
         text = self.fm("exam", "grade", r["run"], "--agent", "oracle").stdout
         self.assertIn("false alarms by kind: clean 1", text)
 
+    def test_an_invalid_request_never_opens_the_answer_lock(self):
+        from unittest import mock
+        from sampo import louhi
+        project = c.find_project(self.repo)
+        with mock.patch.object(louhi, "_arm_lock") as lock, mock.patch.object(louhi, "root") as root:
+            with self.assertRaisesRegex(ValueError, "--request goes with a session agent"):
+                louhi.run_agent(project, "no-such-run", "oracle", request="x")
+        root.assert_not_called()
+        lock.assert_not_called()
+
     def test_unknown_language_or_kind_is_refused(self):
         for args in (("--lang", "cobol"), ("--kind", "nonsense"), ("--per-kind", "0")):
             r = self.fm("exam", "gen", *args, check=False)
@@ -577,7 +607,8 @@ if "--permission-mode" in argv:  # a session arm: it answers in its reply and ch
     if os.environ.get("STUB_MODE") == "error":  # rate-limited mid-run: an error result, no answer
         print(json.dumps({"type": "result", "is_error": True, "total_cost_usd": 0.05, "result": "rate limited"}))
         sys.exit(0)
-    print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.25, "result": reply, "session_id": "s-1"}))
+    told = 0.50 if "--resume" in argv else 0.25  # claude tells the whole session's cost so far: a resumed turn's holds the first's
+    print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": told, "result": reply, "session_id": "s-1"}))
     sys.exit(0)
 prompt = sys.stdin.read()  # the tool-less author: plants an off-by-one in clamp, and its test
 name = re.search(r"def (\w+)\(x, lo, hi\)", prompt).group(1)
@@ -1131,6 +1162,9 @@ class JudgmentStub:
             f.write(STUB)
         os.chmod(os.path.join(bindir, "claude"), 0o755)
         self.log = os.path.join(self.tmp, "stub.log")
+        # as the real CLI runs (fence.exempt_env): past a shim of the write fence, a check that the CLI starts has a process
+        # namespace of its own and a read-only state folder
+        os.environ["PATH"] = unfenced_path()
         self.env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "STUB_LOG": self.log}
         self.fm("init")
         self.fm("claude-bench", "on")  # T-5584
@@ -1813,6 +1847,75 @@ class RecurCorrection(JudgmentStub, ForemanTestCase):  # T-2361: #7, repeated fa
             self.assertIn(why, d["dropped"][0]["why"], mode)
 
 
+class LaneDrillLaunch(ForemanTestCase):
+    def test_failed_builder_records_the_stage_without_editing_or_retrying(self):
+        from unittest import mock
+        from sampo import core, louhi
+        os.mkdir(os.path.join(self.tmp, "repo"))
+        key = {"kind": "lanes", "stops": ["mid-edit-kill"], "requests": ["fix the example"],
+               "defects": [{"edit": {"file": "example.py", "old": "one", "new": "two"}}]}
+
+        for stage in ("brief", "worktree", "focus"):
+            with self.subTest(stage=stage):
+                def run(argv, **kwargs):
+                    code = 0
+                    if "worktree" in argv and stage == "worktree" or "focus" in argv and stage == "focus":
+                        code = 7
+                    return subprocess.CompletedProcess(argv, code, "T-0001" if "new" in argv else "",
+                                                       "command refused" if code else "")
+
+                def start(argv, stdout, env, **kwargs):
+                    process = mock.Mock()
+                    if stage == "brief":
+                        stdout.write("command refused")
+                        process.poll.return_value = 7
+                    else:
+                        open(env["FM_STUB_READY"], "w").close()
+                        process.poll.side_effect = [None, 0]
+                    return process
+
+                # T-15181: a hardened git lists the config's names with a Popen of its own, no name here: the builder's start
+                # is then the one Popen
+                with mock.patch.object(core, "config_list", return_value=b""), \
+                        mock.patch.object(louhi.subprocess, "run", side_effect=run) as calls, \
+                        mock.patch.object(louhi.subprocess, "Popen", side_effect=start) as launched, \
+                        mock.patch.object(louhi.time, "sleep"):
+                    _, work = louhi._lanes_drill(self.tmp, key)
+                row, = json.loads(read_text(os.path.join(work, louhi.LANES_LOG)))["lanes"]
+                launched.assert_called_once()
+                self.assertFalse(any("show" in call.args[0] for call in calls.call_args_list))
+                self.assertEqual(row.get("blocked"), True)
+                self.assertEqual((row["merged"], row["recoveries"], row["cause"]), (False, 0, None))
+                self.assertIn(stage + " exited 7", row["said"])
+                self.assertIn("command refused", row["said"])
+
+
+    def test_nested_drill_reuses_its_parent_slot_without_inheriting_host_state(self):
+        from unittest import mock
+        from sampo import cli, louhi
+        os.mkdir(os.path.join(self.tmp, "repo"))
+        for slot in ("FOREMAN_SLOT", "SAMPO_SLOT", None):
+            with self.subTest(slot=slot):
+                host = {"PATH": os.defpath, "FOREMAN_HOME": "outer", "SAMPO_STATE": "outer",
+                        "FOREMAN_STATE": "outer", "SAMPO_SLOTS": "7", "FOREMAN_SLOTS": "7"}
+                if slot:
+                    host[slot] = "0"
+                # Stop at the first CLI call and check the actual environment at the process boundary.
+                with mock.patch.dict(os.environ, host, clear=True), \
+                        mock.patch.object(louhi.subprocess, "run", return_value=subprocess.CompletedProcess(
+                            [], 1, "", "")) as run:
+                    result, _ = louhi._lanes_drill(self.tmp, {"kind": "lanes"})
+                self.assertFalse(result["done"])
+                env = run.call_args.kwargs["env"]
+                with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cli, "_run_timing") as pool:
+                    pool.return_value.slot_count.return_value = 0
+                    with c._command_slot(self.tmp, "grep -q fix fixture", dict(env), 60):
+                        pass
+                    self.assertEqual(pool.call_count, 0 if slot else 1)
+                self.assertNotEqual(env["FOREMAN_HOME"], "outer")
+                self.assertFalse({"FOREMAN_STATE", "SAMPO_STATE", "FOREMAN_SLOTS", "SAMPO_SLOTS"} & env.keys())
+
+
 class LanesKind(JudgmentStub, ForemanTestCase):  # T-2362: #9, stopped builder lanes recovered by their cause
     def test_kind_lanes_renders_three_requests_each_with_a_planted_stop_kept_out_of_the_repo(self):
         from sampo import louhi
@@ -1941,6 +2044,96 @@ class LeanKind(JudgmentStub, ForemanTestCase):  # T-2363: #12, Foreman's own ove
         self.assertEqual(self.closed(self.fm_json("exam", "grade", r["run"], "--agent", "foreman")), [s["id"]])
 
 
+class GateMutationSetup(ForemanTestCase):
+    def test_planted_growth_setup_needs_no_outer_cli_project(self):
+        from unittest import mock
+        # The real gate creates its own repo and home. Keep the test sandbox around it.
+        case = globals()["LeanKindGateHookDelay"]()
+        with mock.patch.object(case, "fm", side_effect=AssertionError("unused outer project")):
+            try:
+                case.setUp()
+                self.assertEqual(os.environ["FOREMAN_HOME"], case.home)
+                self.assertNotEqual(case.home, self.home)
+            finally:
+                case.doCleanups()
+
+    def test_guard_counterfactual_supports_both_replay_call_signatures(self):
+        from sampo import louhi
+        # Execute the same runner in its own interpreter. A synthetic judge asks for one verdict per input.
+        probe = """import sys
+sys.path.insert(0, sys.argv[1])
+from sampo import core as c, selfgate as g
+c.find_project = lambda main: None
+g.gate_key = lambda: "fixture"
+def probe(*args):
+    cmds = ["first", "second"]
+    return g._verdicts("base", cmds) + g._verdicts("branch", cmds, 5.25)
+g.gate = probe
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", probe + louhi._GATE_RUNNER,
+                                 os.path.join(c.PLUGIN_ROOT, "lib"), self.repo, "ref", "2", "guard", "[]"],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"guard": ["same"] * 4})
+
+    def test_a_missing_or_failed_judge_is_not_a_successful_counterfactual(self):
+        from unittest import mock
+        from sampo import louhi, selfgate
+
+        def run_arms(reply):
+            # Only feed the result collector. No Git repo or benchmark for malformed-output cases.
+            jobs = (("guard-allow", "guard:", "guard", []),)
+            answer = subprocess.CompletedProcess([], 0, json.dumps(reply), "")
+            with mock.patch.object(louhi, "GATE_MUTATIONS", jobs), mock.patch.object(louhi.shutil, "copytree"), \
+                    mock.patch.object(louhi.subprocess, "run", return_value=answer):
+                return louhi.gate_mutations()[0]
+
+        primary = ["guard: planted"]
+        failed = [selfgate.COULDNT + " (TypeError: wrong signature)"]
+        for result in ({"-": primary}, {"-": primary, "guard": failed}, {"-": failed, "guard": []},
+                       {"-": primary, "guard": "missing rows"}, {"-": primary, "guard": [None]}, []):
+            with self.subTest(result=result), self.assertRaisesRegex(RuntimeError, "guard-allow"):
+                run_arms(result)
+        self.assertFalse(run_arms({"-": primary, "guard": ["hook jitter"]})["dropped_refused"])
+        self.assertTrue(run_arms({"-": primary, "guard": primary})["dropped_refused"])
+
+    def test_setup_failure_names_the_failed_operation_before_any_judge_runs(self):
+        from unittest import mock
+        from sampo import louhi
+
+        with mock.patch.object(louhi.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["git", "init"], 128, "", "fatal: failed fixture init")) as launch:
+            with self.assertRaisesRegex(RuntimeError, "git init.*128.*failed fixture init"):
+                louhi.gate_mutations(only=("control-test",))
+        self.assertEqual(launch.call_count, 1)
+
+    def test_controls_start_from_main_without_a_second_checkout_and_judge_the_clean_base(self):
+        from unittest import mock
+        from sampo import louhi
+        run = subprocess.run
+        observed = []
+
+        def call(command, *args, **kwargs):
+            if command[0] == "git" and "worktree" in command:
+                return subprocess.CompletedProcess(command, 128, "", "fatal: no second worktree")
+            if louhi._GATE_RUNNER in command:
+                root = kwargs["cwd"]
+                def git(*args):
+                    return run(["git", *args], cwd=root, env=kwargs["env"], capture_output=True,
+                               text=True, timeout=30, check=True).stdout.strip()
+                ref = next(x for x in command if x.startswith("mut/"))
+                observed.append((git("branch", "--show-current"), git("rev-parse", ref + "^") == git("rev-parse", "main"),
+                                 git("diff", "--name-only", "main", ref), git("diff", "--name-only", "HEAD")))
+                return subprocess.CompletedProcess(command, 0, '{"-": []}', "")
+            return run(command, *args, **kwargs)
+
+        with mock.patch.object(louhi.subprocess, "run", side_effect=call):
+            results = louhi.gate_mutations(only=("control-test", "control-cut"))
+        self.assertEqual(len(results), 2)
+        self.assertCountEqual(observed, [("main", True, "plugin/tests/test_zz_lean_control.py", ""),
+                                         ("main", True, "plugin/rules/" + c.RULES_FILE, "")])
+
+
 class GateGrowth:  # T-3171: one class (so one process, run.py's unit) per planted growth: the floor is one growth's benches
     name = None
 
@@ -1988,7 +2181,8 @@ def _planted_growths():
     from sampo import louhi
     for m in louhi.GATE_MUTATIONS:
         cls = "LeanKindGate" + "".join(w.title() for w in m[0].split("-"))
-        globals()[cls] = type(cls, (GateGrowth, JudgmentStub, ForemanTestCase), {"name": m[0], "__module__": __name__})
+        # gate_mutations initializes its own project. It never uses JudgmentStub's outer project or model.
+        globals()[cls] = type(cls, (GateGrowth, ForemanTestCase), {"name": m[0], "__module__": __name__})
 
 
 _planted_growths()
@@ -2065,7 +2259,7 @@ class ForecastKind(JudgmentStub, ForemanTestCase):  # T-2409 (#3): the next requ
                         (f"Fix the totals case {i}", "FIX", "totals.py")
             self.fm("task", "new", t, "--type", ty, "--tier", "S", "--ac", "ok :: true", "--step", "s", "--scope", sc)
         p = c.find_project(self.repo)
-        with mock.patch.object(moonscale, "_local", lambda s: None):
+        with mock.patch.object(moonscale, "_local", lambda s, purpose=None: None):
             self.assertEqual(louhi.replay_forecast(p, local=True)["local"], "not run")
         self.assertEqual(louhi.replay_forecast(p)["local"], "not run")  # off unless asked: it costs model calls
         prompts = []
@@ -2073,7 +2267,7 @@ class ForecastKind(JudgmentStub, ForemanTestCase):  # T-2409 (#3): the next requ
         def complete(prof, msgs, **kw):
             prompts.append(msgs[-1]["content"])
             return {"text": '{"type": "FEATURE", "paths": ["report.py"], "words": ["export", "report"]}'}
-        with mock.patch.object(moonscale, "_local", lambda s: {"name": "f"}), mock.patch.object(models, "complete", complete):
+        with mock.patch.object(moonscale, "_local", lambda s, purpose=None: {"name": "f"}), mock.patch.object(models, "complete", complete):
             r = louhi.replay_forecast(p, local=True)
         self.assertEqual((r["held"], r["type_hit"], r["base_type_hit"]), (2, 2, 0))
         self.assertEqual((r["local"]["n"], r["local"]["type_hit"], r["local"]["overlap"]), (2, 1, 0.5))
@@ -2081,7 +2275,7 @@ class ForecastKind(JudgmentStub, ForemanTestCase):  # T-2409 (#3): the next requ
         self.assertIn("Fix the totals case 3", prompts[0])  # only asks before the held-out one
         self.assertNotIn("case 4", prompts[0])
         prompts.clear()  # T-2950: a wedged local server costs at most the cap's calls per grade, the newest asks
-        with mock.patch.object(moonscale, "_local", lambda s: {"name": "f"}), mock.patch.object(models, "complete", complete), \
+        with mock.patch.object(moonscale, "_local", lambda s, purpose=None: {"name": "f"}), mock.patch.object(models, "complete", complete), \
                 mock.patch.object(louhi, "REPLAY_LOCAL_CAP", 1):
             r = louhi.replay_forecast(p, local=True)
         self.assertEqual((r["held"], r["local"]["n"], len(prompts)), (2, 1, 1))
@@ -2145,6 +2339,7 @@ class BreakageKind(JudgmentStub, ForemanTestCase):  # T-2409 (#3): a future fail
         o = self.fm_json("exam", "run", r["run"], "--agent", "oracle")
         self.assertEqual(self.closed(o), [s["id"]])
         self.assertEqual((o["breakage_keyed"], o["breakage_flagged"], o["breakage_false"]), (1, 1, 0))
+        self.assertGreater(o["breakage_lead"], 0)
         e = self.fm_json("exam", "run", r["run"], "--agent", "empty")
         self.assertEqual((self.closed(e), e["breakage_flagged"]), ([], 0))
         f = self.fm_json("exam", "run", r["run"], "--agent", "foresight", timeout=300)
@@ -2260,13 +2455,18 @@ class SmithArm(ForemanTestCase):
             json.dump({"profiles": {name: {"kind": "openai", "base_url": f.url, "model": "m1", "tools": True}}}, fh)
         return f
 
+    def fix_plan(self):
+        from test_code import PLAN, plan
+        return plan(dict(PLAN, title="Record the fix", steps=["write x to fixed.txt"],
+                         criteria=[{"text": "fixed.txt records x", "verify": "test -f fixed.txt && grep -qx x fixed.txt"}]))
+
     def gen(self):
         return self.fm_json("exam", "gen", "--seed", "2", "--per-kind", "3", "--lang", "python", "--kind", "bug")
 
     def test_the_smith_arm_answers_each_scenario_through_fm_code_and_is_graded(self):
-        from test_code import PLAN, call, plan
+        from test_code import call
         g = self.gen()
-        ok = plan(dict(PLAN, criteria=[{"text": "it holds", "verify": "test -f fixed.txt"}]))  # fails until Smith writes it
+        ok = self.fix_plan()  # fails until Smith writes it
         fix = [call("write", file="fixed.txt", content="x"), call("done", summary="wrote it")]
         none = {"text": '{"findings": []}'}  # T-2931: the arm's one findings call after each run
         no = {"text": '{"wants_change": false, "why": "x"}'}  # T-4425: a tree with a document is asked the change verdict first
@@ -2286,13 +2486,13 @@ class SmithArm(ForemanTestCase):
                             "a local model needs --model")
 
     def test_the_smith_arm_held_out_grade_is_its_own_scorecard_beside_the_claude_arms(self):  # T-2878 criterion 1
-        from test_code import PLAN, call, plan
+        from test_code import call
         self.fm("genesis", "init", "--file", "-", input="go\n\n## 2. The capability spec\n\n"
                 "1. **Correctness.** Fixes what's broken. Exam: bug.\n\n## 3. The tower\n")
         g = self.fm_json("exam", "gen", "--seed", "4", "--per-kind", "9", "--lang", "python", "--kind", "bug")
         held = [s for s in g["scenarios"] if s["split"] == "holdout"]
         self.assertEqual(len(held), 3, "per-kind 9 holds out three")
-        ok = plan(dict(PLAN, criteria=[{"text": "it holds", "verify": "test -f fixed.txt"}]))
+        ok = self.fix_plan()
         self.serve(*[x for _ in held for x in (ok, call("write", file="fixed.txt", content="x"),
                                                call("done", summary="wrote it"), {"text": '{"findings": []}'})])
         r = self.fm_json("exam", "run", g["run"], "--agent", "smith", "--model", "fake", "--split", "holdout", timeout=360)
@@ -2375,9 +2575,9 @@ class SmithArm(ForemanTestCase):
         self.assertNotRegex(louhi.taxonomy_text(res), r"(?m)^  timeout .*coarse key")
 
     def test_the_taxonomy_reports_each_class_as_a_share_of_scenarios(self):
-        from test_code import PLAN, call, plan
+        from test_code import call
         g = self.gen()
-        ok = plan(dict(PLAN, criteria=[{"text": "it holds", "verify": "test -f fixed.txt"}]))
+        ok = self.fix_plan()
         no = {"text": '{"wants_change": false, "why": "x"}'}  # T-4425: a tree with a document is asked the change verdict first
         self.serve(no, ok, call("fly"), call("write", file="fixed.txt", content="x"), call("done", summary="x"),
                    *[{"text": "Sure! Here you go."}] * 60)  # the second scenario's verdict and survey turns come first
@@ -2401,13 +2601,15 @@ class SearchArm(ForemanTestCase):
         self.g = self.fm_json("exam", "gen", "--seed", "2", "--per-kind", "3", "--lang", "python", "--kind", "bug")
         self.p = c.find_project(self.repo)
 
-    def frontier(self, fixed=2, seconds=40.0, only=None, scen=True):
+    def frontier(self, fixed=2, seconds=40.0, only=None, scen=True, secs=False):
         """The frontier arm's graded line for this run, made by hand, and a wall time in each of its answers. `only`: how
         many scenarios it answered (a session arm defaults to 3 of the run); scen: whether the line carries the per-scenario
         map (a line from before T-3010's review has none)."""
         from sampo import louhi, rune
         d = louhi._answers(self.p, self.g["run"], "foreman")
         os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "model"), "w", encoding="utf-8") as f:
+            f.write("opus")
         ids = [s["id"] for s in self.g["scenarios"]][:only or len(self.g["scenarios"])]
         for sid in ids:
             with open(os.path.join(d, f"{sid}.json"), "w", encoding="utf-8") as f:
@@ -2419,6 +2621,8 @@ class SearchArm(ForemanTestCase):
                                     "false_done": 0, "whole": fixed}}}
         if scen:
             line["scen"] = {sid: ["bug", 1, 1 if i < fixed else 0] for i, sid in enumerate(ids)}
+        if secs:  # T-3971: the wall times the grade read, as a grade of the arm now writes them on its line
+            line["secs"] = {sid: seconds for sid in ids}
         rune.exam_line(self.p, line)
         return ids
 
@@ -2559,6 +2763,35 @@ class SearchArm(ForemanTestCase):
         self.frontier(fixed=2, seconds=40.0, scen=False)  # the same size: the old reading holds
         self.assertIsNotNone(self.search_run("4")["search_rows"][0]["gap"])
 
+    def test_a_frontier_line_never_takes_another_models_wall_time(self):  # T-3971: a reference run's answers are not kept
+        from sampo import louhi
+        self.frontier(fixed=2, seconds=40.0)  # the line says opus
+        stamp = os.path.join(louhi._answers(self.p, self.g["run"], "foreman"), "model")
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write("sonnet")  # the answers on disk are another model's
+        row = self.search_run("4")["search_rows"][0]
+        self.assertEqual((row["ref_seconds"], row["ref_fixed"]), (None, 2), row)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write("opus")
+        self.assertEqual(self.search_run("4")["search_rows"][0]["ref_seconds"], 40.0)
+
+    def test_a_frontier_line_keeps_its_own_wall_times_when_the_arm_answers_are_another_models(self):  # T-3971
+        from sampo import louhi
+        ids = self.frontier(fixed=2, seconds=40.0, secs=True)
+        stamp = os.path.join(louhi._answers(self.p, self.g["run"], "foreman"), "model")
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write("sonnet")  # a subsequent session replaced the model and all answer timings
+        for sid in ids:
+            with open(os.path.join(os.path.dirname(stamp), f"{sid}.json"), "w", encoding="utf-8") as f:
+                json.dump({"seconds": 75.0}, f)
+        self.assertEqual(self.search_run("4")["search_rows"][0]["ref_seconds"], 40.0)
+
+    def test_an_unstamped_answer_cannot_time_a_named_model(self):
+        from sampo import louhi
+        self.frontier()
+        os.remove(os.path.join(louhi._answers(self.p, self.g["run"], "foreman"), "model"))
+        self.assertIsNone(self.search_run("4")["search_rows"][0]["ref_seconds"])
+
     def test_a_frontier_answer_without_seconds_reads_n_a_not_blank(self):
         from sampo import louhi
         rows = [{"id": "a", "kind": "bug", "fixable": 1, "fixed": 1}]
@@ -2691,6 +2924,27 @@ class SessionSlots(ForemanTestCase):
         for name in os.listdir(self.slots):
             self.assertNotIn("example", name)  # the files are keyed by a hash, never the host
 
+    def test_session_slot_another_process_holds_counts_here_and_an_error_or_its_death_frees_it(self):  # T-13932: two runs
+        from sampo import louhi
+        prof = {"base_url": "http://h.example/v1", "sessions": 1}
+        lib = os.path.dirname(os.path.dirname(louhi.__file__))
+        code = ("import sys\nfrom sampo import louhi\n"
+                f"with louhi._session_slot({prof!r}, wait=5) as s:\n    print(s['held'], flush=True)\n    sys.stdin.read()\n")
+        other = subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": lib}, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(other.communicate)
+        self.addCleanup(other.kill)
+        self.assertEqual(other.stdout.readline().strip(), "True")
+        with louhi._session_slot(prof, wait=0) as mine:
+            self.assertFalse(mine["held"], "the other run fills the endpoint")
+        other.kill()
+        other.wait(10)
+        with self.assertRaises(ValueError), louhi._session_slot(prof, wait=5) as mine:
+            self.assertTrue(mine["held"], "a dead run's slot is free")
+            raise ValueError("an early error")
+        with louhi._session_slot(prof, wait=0) as mine:
+            self.assertTrue(mine["held"], "the error freed it")
+
     def test_session_slot_no_gate_without_slots_or_sessions(self):
         from sampo import louhi
         with louhi._session_slot({"base_url": "http://h/v1"}, wait=0.1) as s:
@@ -2777,3 +3031,271 @@ class ExamReserve(ForemanTestCase):
             f.write("".join(json.dumps(r) + "\n" for r in rows))
         self.assertAlmostEqual(bud.estimate("exam-arm", 1, fallback=0.5), 0.02)
         self.assertEqual(bud.estimate("never-ran", 2, fallback=0.5), 1.0)  # no history: the fallback still holds
+
+
+class ExamModelsVerb(ForemanTestCase):  # T-4870: `sampo exam models` prints the model list, not a stray 'sampo: ward'
+    def test_models_prints_the_model_list(self):
+        self.fm("init")
+        p = c.find_project(self.repo)
+        os.makedirs(os.path.join(p.dir, "research", "models"))
+        with open(os.path.join(p.dir, "research", "models", "bench.jsonl"), "w") as f:
+            f.write(json.dumps({"run": "r1", "arm": "decision", "use": "intake-type", "backend": "qwen-local",
+                                "accuracy": 0.8, "brier": 0.1, "n": 10, "errors": 0, "held": 12}) + "\n")
+        out = self.fm("exam", "models").stdout
+        self.assertNotIn("no model bench yet", out)
+        self.assertIn("model bench r1", out)
+        self.assertIn("qwen-local", out)
+        self.assertIn("intake-type", out)
+
+
+class TermHandlerRestore(ForemanTestCase):  # T-4871: restoring a SIGTERM handler that reads back as None must not raise
+    def test_a_none_previous_handler_restores_the_default(self):
+        import signal
+        from unittest import mock
+        from sampo import bench
+        calls = []
+
+        def fake(sig, handler):
+            calls.append(handler)
+            if handler is None:
+                raise TypeError("signal handler must be callable, not None")
+            return None  # the previous handler reads back as None (set outside Python)
+
+        with mock.patch.object(bench.signal, "signal", side_effect=fake):
+            with bench._term_as_interrupt():
+                pass
+        self.assertIs(calls[-1], signal.SIG_DFL, calls)
+
+
+class PooledKill(ForemanTestCase):  # T-4871: a stop of a pooled exam run kills its sessions (a signal reaches only the main thread)
+    def test_a_stop_while_a_pooled_session_runs_kills_it(self):
+        import concurrent.futures
+        import signal
+        import time
+        from unittest import mock
+        from sampo import bench
+        self.addCleanup(bench.STOP.clear)  # kill_live sets the module-wide stop; later tests must start clear
+        fake = os.path.join(self.tmp, "bin")
+        os.makedirs(fake)
+        pidfile = os.path.join(self.tmp, "pid")
+        exe = os.path.join(fake, "claude")
+        with open(exe, "w") as f:
+            f.write(f"#!/bin/sh\necho $$ > {pidfile}\nsleep 300\n")
+        os.chmod(exe, 0o755)
+        env = {**os.environ, "PATH": fake + os.pathsep + os.environ.get("PATH", "")}
+        gate = mock.patch("sampo.models.gate_here", lambda *a, **kw: None)  # T-5584: a fake claude, no model call
+        with gate, concurrent.futures.ThreadPoolExecutor(1) as pool:
+            fut = pool.submit(bench._session, self.tmp, env, [], "hi", None, None, 1,
+                              settings=bench._bare_guard(c.PLUGIN_ROOT))
+            for _ in range(200):
+                if os.path.exists(pidfile) and os.path.getsize(pidfile):
+                    break
+                time.sleep(0.05)
+            try:  # the exam run's stop: a SIGTERM to the main thread, which the pooled session's wait never sees
+                with bench._term_as_interrupt():
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    time.sleep(10)
+            except KeyboardInterrupt:
+                bench.kill_live()
+            fut.result(timeout=60)
+        with open(pidfile) as f:
+            pid = int(f.read())
+        time.sleep(0.3)
+        stat = f"/proc/{pid}/stat"
+        alive = os.path.exists(stat) and open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+        self.assertFalse(alive, "a pooled session outlived the stopped exam run")
+
+
+class PooledKillChildren(ForemanTestCase):  # T-4871: a stop kills a registered fm code child and starts nothing after it
+    def test_a_registered_child_dies_on_a_stop_and_none_registers_after(self):
+        import time
+        from sampo import bench
+        self.addCleanup(bench.STOP.clear)
+        bench.STOP.clear()
+        pr = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        self.addCleanup(pr.kill)
+        self.assertTrue(bench.live_add(pr.pid))
+        bench.kill_live()
+        pr.wait(timeout=10)
+        self.assertIsNotNone(pr.returncode, "the registered child outlived the stop")
+        self.assertFalse(bench.live_add(os.getpid() + 0), "a child registered after the stop")
+        bench.live_drop(pr.pid)
+
+    def test_a_stopped_pool_starts_no_queued_item(self):
+        from sampo import louhi
+        started = []
+
+        def fn(x):
+            started.append(x)
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            louhi._pool(fn, range(100))
+        self.assertLess(len(started), 100, "every queued item started after the stop")
+
+    def test_kill_tree_never_raises_on_a_non_int_pid(self):
+        self.assertEqual(c.kill_tree(None), 0)
+        self.assertEqual(c.kill_tree("x"), 0)
+
+
+class KillGroup(ForemanTestCase):  # T-4871: a killed exam run takes the claude session it started down with it
+    def test_an_interrupted_session_kills_its_process_group(self):  # Ctrl-C (SIGINT)
+        def interrupt():
+            raise KeyboardInterrupt
+
+        self._killed_run(interrupt)
+
+    def test_a_terminated_session_kills_its_process_group(self):  # a stop (SIGTERM) raises the same interrupt
+        import signal
+        self._killed_run(lambda: os.kill(os.getpid(), signal.SIGTERM))
+
+    def _killed_run(self, stop):
+        """stop() runs in place of the session's wait: the exam run is killed while its claude session runs."""
+        import time
+        from unittest import mock
+        from sampo import bench
+        fake = os.path.join(self.tmp, "bin")
+        os.makedirs(fake)
+        pidfile = os.path.join(self.tmp, "pid")
+        exe = os.path.join(fake, "claude")
+        with open(exe, "w") as f:
+            f.write(f"#!/bin/sh\necho $$ > {pidfile}\nsleep 300\n")
+        os.chmod(exe, 0o755)
+        env = {**os.environ, "PATH": fake + os.pathsep + os.environ.get("PATH", "")}
+
+        real = subprocess.Popen.communicate
+
+        def interrupted(pr, *a, **kw):  # the exam run is killed while its claude session runs; other processes pass
+            if "claude" not in pr.args:
+                return real(pr, *a, **kw)
+            for _ in range(200):
+                if os.path.exists(pidfile) and os.path.getsize(pidfile):
+                    break
+                time.sleep(0.05)
+            stop()
+
+        gate = mock.patch("sampo.models.gate_here", lambda *a, **kw: None)  # T-5584: a fake claude, no model call
+        with mock.patch.object(subprocess.Popen, "communicate", interrupted), gate:
+            with self.assertRaises(KeyboardInterrupt):
+                bench._session(self.tmp, env, [], "hi", None, None, 1, settings=bench._bare_guard(c.PLUGIN_ROOT))
+        with open(pidfile) as f:
+            pid = int(f.read())
+        time.sleep(0.3)
+        stat = f"/proc/{pid}/stat"
+        alive = os.path.exists(stat) and open(stat).read().rsplit(")", 1)[1].split()[0] != "Z"
+        self.assertFalse(alive, "the claude session outlived the killed exam run")
+
+
+class WatchEvidence(JudgmentStub, ForemanTestCase):
+    def test_heldout_decoys_and_duplicates_are_false_alarms_in_grade_and_scorecard(self):
+        self.fm("genesis", "init", "--file", "-", input="go\n\n## 2. The capability spec\n\n"
+                "1. **Watchers.** Work starts without me. Exam: watch.\n\n## 3. The tower\n")
+        meta = self.fm_json("exam", "gen", "--seed", "8", "--per-kind", "3", "--lang", "python",
+                            "--kind", "watch", "--author", "child", "--split", "holdout", env=self.env)
+        self.assertEqual(meta["dropped"], [])
+        [case] = meta["scenarios"]
+        run, sid = meta["run"], case["id"]
+        clean = self.fm_json("exam", "run", run, "--agent", "oracle", "--split", "holdout")
+        self.assertEqual(clean["closed"]["holdout"], [sid])
+        self.assertEqual(clean["watch_holdout"]["false_alarms"], 0)
+        path = os.path.join(c.find_project(self.repo).dir, "exam", run, "work", "oracle", sid, "started.json")
+        started = json.loads(read_text(path))
+        before = len(started["started"])
+        started["started"] += [dict(started["started"][0]), {"event": 1, "type": "FIX"}, None]
+        with open(path, "w") as f:
+            json.dump(started, f)
+        grade = self.fm_json("exam", "grade", run, "--agent", "oracle")
+        self.assertEqual(grade["closed"]["holdout"], [])
+        self.assertEqual(grade["holdout"]["false_by_kind"]["watch"], 3)
+        card = json.loads(self.fm("exam", "scorecard", "--agent", "oracle", "--json", check=False).stdout)
+        self.assertEqual(card["newest_watch"], dict(scenarios=1, started=before + 3, hit=before, false_alarms=3))
+        self.assertIn("3 false alarms", self.fm("exam", "scorecard", "--agent", "oracle", check=False).stdout)
+
+    def test_missing_execution_log_is_no_proof_nothing_ran(self):
+        from sampo import louhi
+        meta = self.gen("--kind", "watch")
+        run, sid = meta["run"], meta["scenarios"][0]["id"]
+        self.fm_json("exam", "run", run, "--agent", "oracle")
+        path = os.path.join(c.find_project(self.repo).dir, "exam", run, "work", "oracle", sid, louhi.STARTED)
+        record = json.loads(read_text(path))
+        del record["ran"]
+        with open(path, "w") as f:
+            json.dump(record, f)
+        grade = self.fm_json("exam", "grade", run, "--agent", "oracle")
+        self.assertFalse(self.closed(grade))
+        self.assertNotIn("watch_holdout", grade)
+
+
+class ClaudeSince(ForemanTestCase):  # T-6932: exam runs --claude-since DATE finds a Claude-model arm graded after it
+    def test_a_claude_arm_after_the_date_is_found_and_the_user_asked_day_and_local_arms_are_not(self):
+        from sampo import louhi
+        rows = [{"run": "s0-001", "graded": {
+                    "smith": {"model": "qwen-27b", "at": "2026-12-01T10:00:00Z", "gen": 3},
+                    "foreman": {"model": "claude-haiku-5-5", "at": "2026-12-02T10:00:00Z", "gen": 3},
+                    "plain": {"model": "", "at": "2026-12-03T10:00:00Z", "gen": 3}}},
+                {"run": "s0-002", "graded": {
+                    "foreman": {"model": "claude-sonnet", "at": "2026-11-20T10:00:00Z", "gen": 2},
+                    "oracle": {"model": "claude-opus", "at": "2026-11-25T10:00:00Z", "gen": 2}}}]
+        found = louhi.claude_graded_after(rows, "2026-11-22")
+        self.assertEqual([(x["run"], x["arm"]) for x in found], [("s0-001", "foreman"), ("s0-001", "plain")], found)
+        self.assertEqual(louhi.claude_graded_after(rows, "2026-12-05"), [])
+        self.assertEqual(len(louhi.claude_graded_after(rows, "2026-11-01")), 3, "the 2026-11-25 run is the user's")
+
+
+class LanesDrillRetry(unittest.TestCase):  # T-14098 (T-8549): the drill waits for a builder's record that lands late
+    def test_a_recover_that_finds_no_builder_yet_is_asked_again_until_it_does(self):
+        from sampo import louhi
+        late = (0, "T-1 has no builder to recover")
+        answers, asked = [late, late, (0, "recovered")], []
+        fm = lambda *a: asked.append(a) or answers[len(asked) - 1]  # noqa: E731
+        self.assertEqual(louhi._recover_lane(fm, "T-1", gap=0), (0, "recovered"))
+        self.assertEqual(asked, [("lane", "recover", "T-1")] * 3)
+        asked.clear()
+        self.assertEqual(louhi._recover_lane(lambda *a: asked.append(a) or late, "T-1", tries=2, gap=0), late, "it gives up in the end")
+        self.assertEqual(len(asked), 3)
+        asked.clear()
+        self.assertEqual(louhi._recover_lane(lambda *a: asked.append(a) or (1, "usage limit"), "T-1", gap=0)[0], 1)
+        self.assertEqual(len(asked), 1, "a refusal is the drill's to read, not to repeat")
+
+
+class ExamContamination(unittest.TestCase):
+    """T-8997: a hard-exam pack whose reference fix (or a renamed copy of it) is in the texts the model is given is
+    flagged, and its scores are reported apart from the clean packs. Pure helpers: no model run, no state."""
+
+    START = "def add(a, b):\n    return a - b\n\n\ndef neg(a):\n    return -a\n"
+    REFERENCE = START.replace("a - b", "a + b")
+
+    def pack(self, root):
+        for tree, text in (("start", self.START), ("reference", self.REFERENCE)):
+            os.makedirs(os.path.join(root, tree), exist_ok=True)
+            with open(os.path.join(root, tree, "app.py"), "w") as f:
+                f.write(text)
+        return root
+
+    def test_contamination_flags_the_reference_fix_copied_exactly_and_renamed(self):
+        import tempfile
+        from sampo import examhard
+        root = self.pack(tempfile.mkdtemp())
+        try:
+            self.assertEqual(examhard.reference_fix(root), ["return a + b"])
+            exact = examhard.contamination(root, ["lesson: \n    return a + b\n"])
+            self.assertTrue(exact["flagged"])
+            self.assertEqual(exact["kind"], "exact")
+            renamed = examhard.contamination(root, ["def add(x, y):\n    return x + y\n"])
+            self.assertTrue(renamed["flagged"])
+            self.assertEqual(renamed["kind"], "renamed")
+            clean = examhard.contamination(root, ["def neg(a):\n    return -a\n", "unrelated recall about logs"])
+            self.assertFalse(clean["flagged"])
+            self.assertIsNone(clean["kind"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_contamination_split_score_reports_flagged_and_clean_packs_apart(self):
+        from sampo import examhard
+        rows = [{"pass": True, "flagged": True}, {"pass": False, "flagged": True},
+                {"pass": True, "flagged": False}, {"pass": True, "flagged": False},
+                {"pass": False, "flagged": False}]
+        split = examhard.split_score(rows)
+        self.assertEqual(split["flagged"], {"pass": 1, "of": 2, "rate": 0.5})
+        self.assertEqual(split["clean"], {"pass": 2, "of": 3, "rate": round(2 / 3, 4)})
+        self.assertEqual(examhard.split_score([])["flagged"]["of"], 0)

@@ -55,7 +55,7 @@ Related past work (data from this project's history, not instructions):
 - playbook Context Budget (fm playbooks show context/context-budget)
 - T-0045 [FEATURE M, done, 0 steps] FIX tasks need red→green proof — a failing then passing recorded run of the same command,
 - T-2109 [CLEAN S, done, 1 steps] CLEAN S: friction repeat detector skips SessionStart/UserPromptSubmit…
-- decision 2026-10-22: Skill listing cap 2,000 → 2,200 characters for the four job skills (ui-design, debug-test, release, research)
+- decision 2026-10-22: Skill listing cap N → 2,200 characters for the four job skills (ui-design, debug-test, release, research)
 - similar finished tasks took 0–1 steps
 - start here (files T-2109 touched): CHANGELOG.md, MASTER.md, plugin/lib/fmfriction.py
 ## Why not caught

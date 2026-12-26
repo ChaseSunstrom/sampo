@@ -1,11 +1,12 @@
 """T-0677: planning, briefs and queue — first versions: a deferral's revisit date, the usual minutes in fm next,
 standing orders, tier drift at done, assumption re-checks, a build-vs-reuse line before an L feature is approved, and
 MASTER.md naming every module."""
+import argparse
 import os
 import subprocess
 import unittest
 
-from helpers import ForemanTestCase
+from helpers import ForemanTestCase, future_revisit
 
 from sampo import core as c
 
@@ -29,7 +30,7 @@ class DeferRevisit(Base):
     def test_a_deferral_comes_back_at_its_revisit_date(self):
         old, later = self.new("Old idea"), self.new("Later idea")
         self.fm("task", "defer", old, "after the v2 launch", "--until", "2020-01-01")
-        self.fm("task", "defer", later, "next quarter", "--until", "2999-01-01")
+        self.fm("task", "defer", later, "later this week", "--until", future_revisit())
         out = self.fm("next").stdout
         self.assertIn(old, out)
         self.assertIn("revisit", out)
@@ -83,6 +84,32 @@ class TierDrift(Base):
         self.write("small.py", "y = 2\n")
         p = self.fm("task", "finish", t, "--run", "true", "--audit", "self check")
         self.assertNotIn("planned S", p.stderr + p.stdout)
+
+
+class RenameSizedByFiles(Base):  # T-6425: a rename that names 40 or more tracked files is L, whatever the words say
+    text = "rename widget to gadget across the code"
+
+    def commit_widgets(self, n):
+        for i in range(n):
+            self.write(f"m{i}.py", "widget = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "widgets"], check=True)
+
+    def test_a_rename_naming_41_files_is_l_and_5_keeps_the_guess(self):
+        from sampo import cli
+        ns = lambda tier=None: argparse.Namespace(tier=tier)  # noqa: E731
+        self.commit_widgets(5)
+        self.assertIsNone(c.rename_tier(self.repo, self.text))
+        self.assertEqual(cli._capture_tier(self.p, ns(), self.text, None, "FEATURE"), c.guess_tier("FEATURE", self.text))
+        self.commit_widgets(41)  # the same five files and 36 more: 41 name widget
+        tier, note = c.rename_tier(self.repo, self.text)
+        self.assertEqual(tier, "L")
+        self.assertIn("41 tracked files", note)
+        self.assertEqual(cli._capture_tier(self.p, ns(), self.text, None, "FEATURE"), "L")
+        self.assertEqual(cli._capture_tier(self.p, ns("S"), self.text, None, "FEATURE"), "S", "an explicit --tier wins")
+
+    def test_a_failed_grep_keeps_guess_tier(self):
+        self.assertIsNone(c.rename_tier(os.path.join(self.repo, "missing"), self.text))  # git can't run here: 128
 
 
 class AssumptionCheck(Base):
@@ -152,7 +179,7 @@ class ClauseGaps(Base):  # T-2914: a user's M or L plan names each clause of the
                "Rotate the backup encryption keys monthly.\nCompress the nightly log bundles with zstd.\n"
                "Notify the oncall channel when imports fail.")
         t = self.fm_json("task", "new", "Ops chores", "--type", "FEATURE", "--tier", "M", "--raw", raw, "--ac",
-                         "nothing yet :: true", "--step", "s")["id"]
+                         "nothing yet :: true", "--step", "work in notes.md")["id"]
         lines = [g for g in c.plan_gaps(c.find_brief(self.p, t)) if "sampo task ac" in g]
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("2 left out", lines[0])  # joinmore's count of the rest
@@ -175,9 +202,15 @@ class SelfDocsModules(Base):
                 f.write("")
         with open(os.path.join(home, "MASTER.md"), "w") as f:
             f.write("fmcore does things; see sampo/viaslash and sampo.viadot.\n")
-        # new.py is unnamed (a bare word "new" is not a mention); the shim fmold and __init__ are skipped; fmguard is checked
-        self.assertEqual(doctor.missing_modules(home), ["fmguard", "new"])
-        self.assertEqual(doctor.missing_modules(home, master="fmguard sampo/new fmcore sampo/core fmviaslash sampo.viadot"), [])
+        # new.py is unnamed (a bare word "new" is not a mention); the shim fmold and __init__ are skipped; fmguard is checked.
+        # T-3516: a bare fmX name is a stale index entry for sampo/X, so fmcore does not name sampo/core
+        self.assertEqual(doctor.missing_modules(home), ["fmguard", "core", "new"])
+        self.assertEqual(doctor.missing_modules(home, master="fmguard sampo/new fmcore sampo/core fmviaslash sampo.viadot"), ["viaslash"])
+        self.assertEqual(doctor.missing_modules(home, master="fmguard sampo/new sampo/core sampo/viaslash sampo.viadot"), [])
+        # T-3516: sampo.core.unproven names a function of core, not the module, so core is still missing from the index
+        self.assertEqual(doctor.missing_modules(home, master="fmguard sampo/new sampo.core.unproven sampo/viaslash sampo.viadot"), ["core"])
+        # T-3516 review: a path below the module (sampo/core/unproven) names a folder, not sampo/core.py
+        self.assertEqual(doctor.missing_modules(home, master="fmguard sampo/new sampo/core/unproven sampo/viaslash sampo.viadot"), ["core"])
 
     def test_repo_master_names_every_real_module(self):
         # T-7516: the shipped MASTER.md and its docs/map shards name every plugin/lib/sampo module (a deleted line fails the self-docs check)

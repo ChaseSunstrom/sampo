@@ -14,7 +14,6 @@ batched_in: T-8402
 ---
 # A ship's overlapping known-red classes run once: _baseline_red_first skips classes…
 ## Raw request
-> FIX: a ship's overlapping known-red classes run once: _baseline_red_first skips classes _red_first already ran green (T-6831 review, edge LOW)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

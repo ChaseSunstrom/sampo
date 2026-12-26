@@ -168,6 +168,52 @@ The page must be readable with animation and JS absent. Loading motion decorates
 - The cause column, the storyboard and the Reduced column exist in the task's brief or PR, and the built version matches them at 10% speed.
 - Performance recording: no Layout or Paint inside animated frames; Lighthouse shows no non-composited animations.
 
+## Effect cards
+
+Each card is a runnable file, written for Sampo and small enough to read in one sitting; the site's Effects page runs all of them. Start from the template, keep its reduced-motion path, and cut what the brief doesn't need.
+
+### Effect: Scroll-driven animation with a fallback
+Technique: CSS scroll() and view() timelines tie keyframes to the scroll offset, so a progress bar, a drifting disc and each card's entrance run on the compositor with no listener, all inside one `@supports (animation-timeline: view())` block.
+Template: `references/ui/templates/effect-scroll-driven.html`
+Budget: transform and opacity only, no per-scroll script on the supported path; the fallback is one IntersectionObserver and a passive scroll read.
+Fallback: where timelines are missing a class and an observer reveal each card once; with reduced motion every card is simply in place and the bar is hidden.
+
+### Effect: View Transition page morph
+Technique: a tile and the detail panel take one `view-transition-name` in turn inside `document.startViewTransition`, so the browser morphs the swatch from the tile's box to the panel's box while focus moves with the view.
+Template: `references/ui/templates/effect-view-transition.html`
+Budget: the browser animates snapshots on the compositor; the name sits on one element at a time, so only that pair is captured, and the duration is set on `::view-transition-group`.
+Fallback: without `startViewTransition`, or under reduced motion, the same update runs with no animation; Escape and Back return focus to the tile.
+
+### Effect: Text scramble and split-letter reveal
+Technique: the heading is split into word and letter spans once and each letter rises on a CSS stagger from `--i`, while a phrase line scrambles toward the next phrase on a seeded, frame-counted schedule that writes one text node.
+Template: `references/ui/templates/effect-text-scramble.html`
+Budget: no per-frame allocation beyond one joined string; typed arrays are made once, the loop sleeps offscreen through IntersectionObserver and in a hidden tab, and cancelAnimationFrame stops it.
+Fallback: the real words sit in a visually hidden twin and an aria-label; reduced motion swaps the phrase instantly on the button and never auto-cycles.
+
+### Effect: Variable-font weight wave
+Technique: each letter of one display line takes a weight from a travelling wave or from the pointer's x position, written as a single custom property that feeds both `font-variation-settings` "wght" and `font-weight`, in steps of 20.
+Template: `references/ui/templates/effect-variable-weight-wave.html`
+Budget: no per-frame allocation (one shared function, an Int16Array of last weights, writes only on change), a `contain: layout paint` box because weight changes reflow, and a loop that sleeps offscreen or hidden.
+Fallback: a face without a wght axis steps through its real weights; reduced motion paints one graded, still line and starts no loop.
+
+### Effect: Infinite marquee and kinetic type
+Technique: each track holds its list twice and moves by exactly -50% with `translate`, so the second copy lands where the first began and the loop has no seam; a staggered hop animates the letters of one word.
+Template: `references/ui/templates/effect-marquee-kinetic.html`
+Budget: transform only, no script in the loop; a pause button and an IntersectionObserver stop the tracks, and the copy is aria-hidden so it is read once.
+Fallback: reduced motion hides the copy and makes each row a plain scrollable strip with no pause button needed.
+
+### Effect: Page-load intro sequence
+Technique: two curtain halves part, the title rises out of a mask and the line and buttons fade in, all from CSS delays on transform and opacity, with the content in the DOM the whole time.
+Template: `references/ui/templates/effect-page-intro.html`
+Budget: about two seconds in total, transform and opacity only, no layout or paint work and no script until Skip or Replay; any key or click collapses every delay to the end state.
+Fallback: reduced motion hides the curtain and shows the end state; with no CSS animation support the page is simply the finished content.
+
+### Effect: SVG path draw and morph
+Technique: `pathLength="1"` with a dasharray of 1 lets `stroke-dashoffset` trace any path, and a CSS `d: path()` transition tweens between two shapes written with the same commands in the same order.
+Template: `references/ui/templates/effect-svg-draw-morph.html`
+Budget: paint only on small vector shapes, no script in the animation; a redraw swaps one keyframe name and the morph toggles one class.
+Fallback: browsers without `d` in CSS swap the shapes with no tween; reduced motion shows the finished drawing and swaps instantly.
+
 ## Library cards
 
 The code side lives in the stack library: `sampo lib show animation` (CSS, WAAPI, view transitions), `sampo lib show framer-motion` (variants, presence, layout), `sampo lib show skeleton-loading`, `sampo lib show layout-shift`, `sampo lib show css-custom-properties` (token plumbing), `sampo lib show toasts`, `sampo lib show dialogs`, `sampo lib show web-performance`, `sampo lib show accessibility`. Add `--section verify` for just the checks.

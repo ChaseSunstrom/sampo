@@ -6,7 +6,10 @@ import os
 from helpers import ForemanTestCase, read_text
 
 STUB = r'''#!/usr/bin/env python3
-import json, os, sys
+import atexit, io, json, os, sys
+said, out = io.StringIO(), sys.stdout
+sys.stdout = said  # the answer goes out as claude's one result line, which tells its cost
+atexit.register(lambda: out.write(json.dumps({"type": "result", "result": said.getvalue(), "total_cost_usd": 0}) + "\n"))
 args = sys.argv[1:]
 stdin = sys.stdin.read()
 with open(os.environ["STUB_LOG"], "a") as f:

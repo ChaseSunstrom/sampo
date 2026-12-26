@@ -10,13 +10,10 @@ source: followup
 created: 2026-11-29T10:59:42Z
 updated: 2026-11-29T10:59:42Z
 asked: derived
-inferred_deps: [T-7540]
-inferred_why: T-7540: named in its request
+inferred_deps: []
 ---
 # _hides_claude and _strip_wrappers both read env's option words: one reader would keep…
 ## Raw request
-> _hides_claude and _strip_wrappers both read env's option words: one reader would keep them in step (T-7540 maintainer note)
-> (a follow-up captured on T-7540)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

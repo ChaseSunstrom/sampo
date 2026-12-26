@@ -1,8 +1,10 @@
 {
   "name": "art-landscape",
   "kind": "py",
+  "needs": ["chromium"],
   "deterministic": true,
   "picture": true,
+  "post": "works",
   "purpose": "Draw a landscape as dark and light SVG in the design tokens' colours (board, blueprint or paper): hills, mountains, dunes or sea at dawn, day, dusk or night, layered far to near, still or looping.",
   "examples": [
     "draw a landscape",

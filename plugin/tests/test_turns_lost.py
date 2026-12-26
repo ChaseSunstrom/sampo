@@ -11,9 +11,9 @@ Each criterion (T-7343 .. T-8088) has its own test, named with its ID, so `-k T7
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -92,13 +92,12 @@ class PythonImportCase(unittest.TestCase):
 
 class HookDeadlineCase(unittest.TestCase):
     def test_T8088_a_killed_hook_row_states_the_watchdog_deadline(self):
-        dead = subprocess.Popen(["true"])  # a pid that has exited: the sweep sees its marker as a killed call
-        dead.wait()
         d = tempfile.mkdtemp(prefix="turns-lost-")
         try:
-            with open(os.path.join(d, f"{dead.pid}.json"), "w", encoding="utf-8") as f:
+            with open(os.path.join(d, "123.json"), "w", encoding="utf-8") as f:
                 json.dump({"session_id": "sess-1", "cwd": d}, f)
             with mock.patch.object(hooks, "_watch_dir", return_value=d), \
+                 mock.patch.object(hooks.os, "kill", side_effect=ProcessLookupError), \
                  mock.patch.object(c, "log_turn_waste") as log_turn_waste:
                 hooks._sweep_killed()
         finally:
@@ -111,6 +110,94 @@ class HookDeadlineCase(unittest.TestCase):
         gap = args.kwargs["gap"]
         self.assertEqual(gap, f"killed while still running past {hooks.HOOK_WATCH_S:g} s")
         self.assertNotIn("4.5", gap)
+
+    def test_T14427_oversized_marker_does_not_abort_the_stop_sweep(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
+                mock.patch.object(hooks, "_watch_dir", return_value=d), \
+                mock.patch.object(hooks, "_typed_end"), mock.patch.object(hooks, "_quiet", return_value=True), \
+                mock.patch.object(c, "find_project", return_value=PROJECT), mock.patch.object(c, "log_turn_waste") as log:
+            raw = json.dumps({"session_id": "lost", "cwd": d})
+            names = ["9" * 20 + ".json", "9999999999.json", "0.json", "123.json"]
+            for name in names:
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(raw)
+
+            def probe(pid, signal):
+                if pid > 2**31 - 1:
+                    raise OverflowError("pid outside signed range")
+                raise ProcessLookupError
+
+            with mock.patch.object(hooks.os, "listdir", return_value=names), \
+                    mock.patch.object(hooks.os, "kill", side_effect=probe) as kill:
+                hooks._run_body("Stop", raw)
+            log.assert_called_once()
+            self.assertEqual(log.call_args.kwargs["session"], "lost")
+            kill.assert_called_once_with(123, 0)
+            self.assertCountEqual(os.listdir(d), names[:-1])
+
+    def test_T14432_sweep_leaves_non_marker_entries_in_place(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hooks, "_watch_dir", return_value=d), \
+                mock.patch.object(hooks.os, "kill", side_effect=ProcessLookupError), \
+                mock.patch.object(c, "find_project", return_value=PROJECT), mock.patch.object(c, "log_turn_waste") as log:
+            os.mkdir(os.path.join(d, "111.json"))
+            with open(os.path.join(d, "222.json"), "w", encoding="utf-8") as f:
+                json.dump({"session_id": "dead", "cwd": d}, f)
+            hooks._sweep_killed()
+            hooks._sweep_killed()
+            self.assertEqual(os.listdir(d), ["111.json"])
+            log.assert_called_once()
+            self.assertEqual(log.call_args.kwargs["session"], "dead")
+
+    def test_T5730_an_old_marker_whose_pid_another_process_took_is_still_a_killed_call(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hooks, "_watch_dir", return_value=d), \
+                mock.patch.object(hooks.os, "kill"), mock.patch.object(c, "find_project", return_value=PROJECT), \
+                mock.patch.object(c, "log_turn_waste") as log:  # every pid answers: live
+            for name in ("111.json", "222.json"):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    json.dump({"session_id": name[:3], "cwd": d}, f)
+            old = time.time() - hooks.HOOK_WATCH_STALE_S - 5
+            os.utime(os.path.join(d, "111.json"), (old, old))
+            hooks._sweep_killed()
+            hooks._sweep_killed()
+            self.assertEqual(os.listdir(d), ["222.json"], "a call that may still run keeps its marker")
+            log.assert_called_once()
+            self.assertEqual(log.call_args.kwargs["session"], "111")
+
+    def test_T14430_sweep_cleans_only_abandoned_claims_without_double_counting(self):
+        def probe(pid, signal):
+            if pid == 222:
+                raise ProcessLookupError
+            if pid == 444:
+                raise PermissionError
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hooks, "_watch_dir", return_value=d), \
+                mock.patch.object(hooks.os, "kill", side_effect=probe), mock.patch.object(c, "log_turn_waste") as log:
+            kept = ["111.json.333.claimed", "111.json.444.claimed", "111.json.0.claimed", "other.json.222.claimed",
+                    "111.json.99999999999999999999.claimed", "unrelated.claimed"]
+            for name in [*kept, "111.json.222.claimed"]:
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    json.dump({"session_id": "possibly-already-logged", "cwd": d}, f)
+            hooks._sweep_killed()
+            hooks._sweep_killed()
+            self.assertCountEqual(os.listdir(d), kept)
+            log.assert_not_called()
+
+    def test_T9219_a_session_that_ends_after_a_kill_writes_its_row_once(self):
+        for event in ("Stop", "SubagentStop", "SessionEnd"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ), \
+                    mock.patch.object(hooks, "_watch_dir", return_value=d), \
+                    mock.patch.object(hooks, "_typed_end"), mock.patch.object(hooks, "_quiet", return_value=True), \
+                    mock.patch.object(c, "find_project", return_value=PROJECT), \
+                    mock.patch.object(hooks.os, "kill", side_effect=ProcessLookupError), \
+                    mock.patch.object(c, "log_turn_waste") as log_turn_waste:
+                raw = json.dumps({"session_id": "sess-9", "cwd": d})
+                with open(os.path.join(d, "123.json"), "w", encoding="utf-8") as f:
+                    f.write(raw)
+                hooks._run_body(event, raw)
+                hooks._run_body(event, raw)
+                log_turn_waste.assert_called_once()
+                self.assertEqual(log_turn_waste.call_args.args[1], "hook_timeout")
+                self.assertEqual(log_turn_waste.call_args.kwargs["session"], "sess-9")
 
 
 class MaxTurnsCase(unittest.TestCase):

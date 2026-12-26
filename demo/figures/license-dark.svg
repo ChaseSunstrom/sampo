@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 194" width="880" height="194" role="img" aria-label="License: a table of 2 rows (Use, License): Personal and other noncommercial use; At or for a company, or any commercial purpose. Its text follows">
+<title>License: a table of 2 rows (Use, License): Personal and other noncommercial use; At or for a company, or any commercial purpose. Its text follows</title>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#98a4ba}.b{font-weight:600;fill:#d6deeb}.i{fill:#d6deeb}.d{fill:#717e97}.h{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600;letter-spacing:.08em}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#5ee6a0}.k{fill:#5ee6a0;fill-opacity:.13;stroke:#5ee6a0;stroke-opacity:.28}</style>
+<rect x="0.5" y="0.5" width="879" height="193" fill="#0a0e16" stroke="#1c2433"/>
+<rect x="1" y="1" width="878" height="37" fill="#0e1420"/>
+<path d="M0.5 38H879.5M0.5 66H879.5" stroke="#1c2433"/>
+<rect x="14" y="11" width="24.4" height="17" fill="#5ee6a0"/>
+<text x="19" y="23.5" font-size="11" class="h" style="fill:#0a0e16">09</text>
+<text x="50.4" y="23.5" font-size="11.5" class="h i">LICENSE</text>
+<text x="864" y="23.5" font-size="10.5" class="h" text-anchor="end" style="fill:#5ee6a0">2 ROWS</text>
+<text x="46" y="56" font-size="10" class="h d">USE</text>
+<text x="333.4" y="56" font-size="10" class="h d">LICENSE</text>
+<text x="14" y="91.5" font-size="10.5" class="h d">01</text>
+<text x="46" y="92" font-size="14" class="b" xml:space="preserve">Personal and other noncommercial</text>
+<text x="46" y="112" font-size="14" class="b" xml:space="preserve">use</text>
+<text x="333.4" y="92" font-size="14" xml:space="preserve">Free under the</text>
+<text x="434.4" y="92" font-size="14" class="i" xml:space="preserve">PolyForm Noncommercial License 1.0.0</text>
+<text x="692.6" y="92" font-size="14" xml:space="preserve">; ported files keep their</text>
+<text x="333.4" y="112" font-size="14" textLength="91.4" lengthAdjust="spacing" xml:space="preserve">own licences (</text>
+<rect x="426.8" y="97.9" width="234.8" height="18.6" rx="3" class="k"/>
+<text x="430.8" y="111.5" font-size="12.6" textLength="226.8" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">plugin/THIRD_PARTY_LICENSES.md</text>
+<text x="663.6" y="112" font-size="14" xml:space="preserve">)</text>
+<rect x="1" y="128" width="878" height="62" fill="#0e1420"/>
+<path d="M14 128H864" stroke="#141b28"/>
+<text x="14" y="153.5" font-size="10.5" class="h d">02</text>
+<text x="46" y="154" font-size="14" class="b" xml:space="preserve">At or for a company, or any</text>
+<text x="46" y="174" font-size="14" class="b" xml:space="preserve">commercial purpose</text>
+<text x="333.4" y="154" font-size="14" xml:space="preserve">A paid commercial license:</text>
+<text x="511.3" y="154" font-size="14" class="i" xml:space="preserve">COMMERCIAL.md</text>
+<text x="631.9" y="154" font-size="14" xml:space="preserve">says who needs one and how to</text>
+<text x="333.4" y="174" font-size="14" xml:space="preserve">ask</text>
+<path d="M1 13V1H13M867 193H879V181" fill="none" stroke="#4cc9f0" stroke-width="2"/>
+</svg>

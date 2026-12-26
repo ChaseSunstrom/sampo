@@ -19,7 +19,14 @@ the guard ran 2.7 times slower under it (T-3712's red latency tests).
 T-4288: a "sampo.stamp" audit event names files the code is about to stat only as the stamp of a cache in its own state
 (recall._own_stamp: its own source files); the stats that follow record nothing, so a class that makes a task no
 longer holds all of core.py. Accepted gap: a later stat of the same path by the same process, for any reason, is not
-recorded either."""
+recorded either.
+T-5098: cli's `_build_parser` is recorded per verb, not whole: its start (and its nested functions') records nothing,
+and a "sampo.parser" audit event from cli's add() names each verb it registers for real, which records
+"c PATH _build_parser@VERB" (run.py keys that verb's statements of the builder), so a class that ran one verb reruns
+only for edits to that verb's part. An only= that no verb answers to names every verb, so such a class reruns for any of them.
+Accepted gaps: a partial build also writes every verb's help tier (HELP_TIERS), so a class that built one verb is not rerun for a
+tier edit on another (no test reads it; the 1-in-10 rerun is the backstop); the commands in cli's `_reg_` functions and the
+`verbs/` package are shared, not split (their functions record whole: a superset, T-11679)."""
 import os
 import re
 import shlex
@@ -28,6 +35,7 @@ import sys
 VAR, ROOTS_VAR = "RUNPY_COVER", "RUNPY_COVER_ROOTS"
 PY = ""  # this venv's python: a child started with it records too
 TOOL = 3  # T-3603: the sys.monitoring tool id; debug.py's flight recorder takes 4
+PARSER, PARSER_FILE = "_build_parser", os.path.join("lib", "sampo", "cli.py")  # T-5098: the verb-keyed builder
 HELD_MAX = 8 << 20  # T-3691: a record file read back past this costs more than the lines it saves
 MEMO_MAX = 1 << 16  # T-3691: the paths a process stats it remembers judging, cleared past this
 _ST = {"ctx": None, "seen": set(), "fd": -1, "ino": None, "out0": None, "rs": None, "roots": (), "roots0": "",
@@ -63,8 +71,9 @@ def _start(code, offset):
     try:
         if code.co_flags & 1 and (p := _where(code.co_filename)):
             q = code.co_qualname.split(".<locals>", 1)[0]
-            _ST["funcs"].add((p, q))
-            _put([f"c {p} {q}"])
+            if not (q == PARSER and p.endswith(os.sep + PARSER_FILE)):  # T-5098: keyed per verb by sampo.parser
+                _ST["funcs"].add((p, q))
+                _put([f"c {p} {q}"])
     except Exception:  # never fail the code under test
         pass
     return sys.monitoring.DISABLE
@@ -241,6 +250,10 @@ GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_
            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
            "GIT_CEILING_DIRECTORIES", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL",
            "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG")  # T-5484: a config the environment names is unbounded
+PROGRAM_ENV = ("GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_PROXY_COMMAND",
+               "GIT_SEQUENCE_EDITOR", "GIT_TEMPLATE_DIR", "SSH_ASKPASS")
+PATHSPEC_GLOBALS = ("--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs")
+DIFF_FORMAT = ("diff.noprefix=false", "diff.mnemonicPrefix=false", "diff.renameLimit=1000")
 READ_GIT = frozenset(("rev-parse", "symbolic-ref", "show", "status", "log", "ls-files", "ls-tree", "rev-list", "show-ref",
                       "for-each-ref", "cat-file", "describe", "version", "help", "var", "init", "clone"))  # T-5484: no merge driver
 MERGE_KEY = re.compile(r"merge\.[^.]+\.(driver|name|recursive)", re.I)  # T-5484: a git config write of one of these runs nothing
@@ -254,12 +267,21 @@ HARMLESS_EXACT = frozenset((
     "commit.gpgSign=false", "tag.gpgSign=false", "gpg.program=false", "gpg.openpgp.program=false", "gpg.ssh.program=false",
     "gpg.x509.program=false", "core.alternateRefsCommand=", "core.sshCommand=false", "protocol.allow=never",
     "core.editor=true", "sequence.editor=true", "gc.auto=0", "maintenance.auto=false",
+    "protocol.ext.allow=never", "protocol.fd.allow=never", "protocol.file.allow=never", "protocol.git.allow=never",
+    "protocol.http.allow=never", "protocol.https.allow=never", "protocol.ftp.allow=never", "protocol.ftps.allow=never",
+    "protocol.ssh.allow=never", "safe.bareRepository=explicit",
     # the fixed pairs core.driver_args adds after HARDEN_GIT (a lane's calls carry them): no attributes source, no submodules
     "core.attributesFile=/dev/null", "attr.tree=", "submodule.recurse=false", "diff.ignoreSubmodules=all",
-    "status.submoduleSummary=false"))
+    "status.submoduleSummary=false", "diff.submodule=short"))
 # ... and its per-driver pairs, each emptying or disabling one driver the repo's config names: matched whole
+# T-12707: a merge driver becomes git's own text merge (core.GIT_TEXT_MERGE), or Sampo's own driver from this checkout
+_LIB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "sampo")
+_OWN_MERGE = "|".join(re.escape(f"merge.{n}.driver=python3 -I {shlex.quote(os.path.abspath(os.path.join(_LIB, f)))} "
+                                "%O %A %B %P %L") for n, f in (("sampo-py", "pymerge.py"), ("sampo-map", "mapmerge.py")))
 DISABLED_DRIVER = re.compile(r"hook\.[^=]+\.enabled=false|filter\.[^=]+\.(?:clean|smudge|process)=|filter\.[^=]+\.required=false"
-                             r"|diff\.[^=]+\.(?:textconv|command)=|merge\.[^=]+\.driver=true")
+                             r"|diff\.[^=]+\.(?:textconv|command)=|merge\.[^=]+\.driver="
+                             + re.escape("git merge-file --diff3 -L ours -L base -L theirs --marker-size=%L %A %O %B")
+                             + "|" + _OWN_MERGE)
 HARMLESS_LEFT_OUT = frozenset()  # a HARDEN_GIT pair judged not harmless: none yet
 
 
@@ -345,20 +367,29 @@ def _gitdir(top):
     commondir file names the dir holding the shared config; None when neither can be read."""
     dot = os.path.join(top, ".git")
     if os.path.isdir(dot):
-        return dot, dot
-    try:
-        with open(dot, encoding="utf-8") as f:
-            line = f.read(4096).strip()
-        if not line.startswith("gitdir:"):
+        gd = dot
+    elif os.path.isfile(dot):
+        try:
+            with open(dot, encoding="utf-8") as f:
+                line = f.read(4097)
+            if len(line) > 4096 or not line.startswith("gitdir:") or not line[7:].strip() or "\0" in line:
+                return None
+            gd = os.path.realpath(os.path.join(top, line[7:].strip()))
+        except (OSError, UnicodeDecodeError):
             return None
-        gd = os.path.normpath(os.path.join(top, line[7:].strip()))
-    except (OSError, UnicodeDecodeError):
+    else:
         return None
     try:
-        with open(os.path.join(gd, "commondir"), encoding="utf-8") as f:
-            return gd, os.path.normpath(os.path.join(gd, f.read().strip()))
-    except FileNotFoundError:
-        return gd, gd
+        common = os.path.join(gd, "commondir")
+        if not os.path.lexists(common):
+            return gd, gd
+        if not os.path.isfile(common):
+            return None
+        with open(common, encoding="utf-8") as f:
+            target = f.read(4097)
+        if len(target) > 4096 or not target.strip() or "\0" in target:
+            return None
+        return gd, os.path.realpath(os.path.join(gd, target.strip()))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -381,7 +412,23 @@ def _config_files(top, e):
     return list(dict.fromkeys(files))
 
 
-def _drivers(top, e):
+def _redirected(top):
+    """T-14392: whether the repo at `top` may name another work tree in a config of its own (core.worktree, or an include
+    that could hold one); an unreadable one may. The user's and the system's config name no work tree."""
+    for path in (_config_files(top, {}) or ["", None])[1:]:  # past /etc/gitconfig: an empty env leaves only the repo's own
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read().lower()
+        except FileNotFoundError:
+            continue
+        except (OSError, TypeError, UnicodeDecodeError):
+            return True
+        if re.search(r"(?m)^\s*(?:\[core\]\s*)?worktree\s*(?:=|$)|^\s*\[include", text):
+            return True
+    return False
+
+
+def _drivers(top, e, *, scratch=False):
     """T-5484: (the scripts, blind) for the merge drivers git may run in the work tree at `top` (every [merge "NAME"] and
     [merge.NAME] with a driver, in the config files _config_files names). A python driver's script is the .py word of
     its command (resolved in the work tree); blind when a driver is no python script that exists, a driver is a program
@@ -396,10 +443,22 @@ def _drivers(top, e):
             continue
         cfg = configparser.RawConfigParser(interpolation=None, strict=False)
         try:
-            cfg.read(path, encoding="utf-8")
+            if scratch:  # ConfigParser.read silently ignores an unreadable file.
+                with open(path, encoding="utf-8") as source:
+                    cfg.read_file(source)
+            else:
+                cfg.read(path, encoding="utf-8")
         except (OSError, UnicodeDecodeError, configparser.Error):
             return [], True
         for sec in cfg.sections():
+            if scratch:
+                # The narrower record is for plain fixture repositories only.
+                # Unknown config may redirect the work tree or start a helper.
+                safe = {"core": {"repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase",
+                                 "precomposeunicode", "symlinks", "autocrlf", "quotepath"},
+                        "user": {"name", "email"}, "init": {"defaultbranch"}}
+                if sec.lower() not in safe or not set(cfg.options(sec)) <= safe[sec.lower()]:
+                    return [], True
             if sec.lower() == "include" or sec.lower().startswith("includeif"):
                 return [], True  # T-5484: the file it includes is read by git, and not followed here
             if not (MERGE_SECTION.fullmatch(sec) and cfg.has_option(sec, "driver")):
@@ -417,6 +476,50 @@ def _drivers(top, e):
             else:
                 blind = True  # not a python script that exists: env, sh -c, an in-tree program, a missing script
     return scripts, blind
+
+
+def _own_index(where, e):
+    """T-9215: a git whose only environment change is GIT_INDEX_FILE, a throwaway index, in a folder outside the repo
+    (a test's scratch repo, as core.worktree_tree runs on one): it reads and writes nothing of the repo, so it records
+    nothing. Real paths decide: a link outside the repo that leads into it names the repo."""
+    keys = [k for k in GIT_ENV if k in e]
+    idx = e.get("GIT_INDEX_FILE") or ""
+    where = os.path.realpath(where)
+    idx = os.path.realpath(os.path.join(where, idx)) if idx else ""  # git reads a relative index from its own folder
+    return keys == ["GIT_INDEX_FILE"] and not _inside(where) and bool(idx) and not _inside(idx)
+
+
+def _own_c_dir(argv, a):
+    """T-14392: `--git-dir=.git` names the folder a -C moved git into only when that -C comes before it and no other -C
+    follows (git takes the .git of the folder it is in when it reads the option); a repeat of the option is refused."""
+    i = argv.index(a) if argv.count(a) == 1 else -1
+    return i > 0 and "-C" in argv[:i] and "-C" not in argv[i:]
+
+
+def _plain_gitdir(where):
+    """T-14392: a folder whose own .git is a real repository (no file link, no shared common dir): `--git-dir=.git` run
+    there reads what a plain `-C` reads, so the read is judged as one."""
+    git = os.path.join(where, ".git")
+    return os.path.isdir(git) and not os.path.islink(git) and not os.path.lexists(os.path.join(git, "commondir"))
+
+
+def _scratch_git(where, sub, rest):
+    """T-14392: only narrow the key for ordinary reads and staging in a private fixture.
+    A worktree link, an unknown command or a config redirect still requires the full tree."""
+    tmp = os.environ.get("TMPDIR")
+    if not tmp or not os.path.isabs(tmp) or _inside(where):
+        return False
+    if sub not in ("diff", "add", "status", "ls-files", "rev-parse", "write-tree", "diff-index", "diff-files"):
+        return False
+    if any(a.startswith(("--no-index", "--ext-diff", "--textconv", "--pathspec-from-file")) for a in rest):
+        return False
+    real = os.path.realpath(where)
+    top = _top(real)
+    if not top or real != os.path.abspath(where) or _inside(real) or not top.startswith(os.path.realpath(tmp) + os.sep):
+        return False
+    git = os.path.join(top, ".git")
+    return (os.path.isdir(git) and not os.path.islink(git) and not os.path.lexists(os.path.join(git, "commondir"))
+            and not os.path.lexists(os.path.join(git, "hooks", "post-index-change")))
 
 
 def _blind(prog, argv, cwd, env, wrapper=False, driven=False):
@@ -442,31 +545,56 @@ def _blind(prog, argv, cwd, env, wrapper=False, driven=False):
         return "browser"  # it loads pages later (Page.navigate) that no driver of ours tells the recorder
     if name == "git":
         where, it, sub, plain = cwd, iter(argv[1:]), None, True  # plain: no option moving what it reads (T-3691)
+        extra = paths = False
         for a in it:
             if a in ("-C", "--git-dir", "--work-tree"):
                 where = os.path.join(where, next(it, ""))
                 plain = plain and a == "-C"
+            elif a == "--git-dir=.git" and _own_c_dir(argv, a) and _plain_gitdir(where):  # T-14392: the -C folder's own .git
+                continue
             elif a.startswith(("--git-dir=", "--work-tree=")):
                 where, plain = os.path.join(where, a.split("=", 1)[1]), False
             elif a in ("-c", "--namespace", "--exec-path"):
                 v = next(it, "")
+                if a == "-c" and v in DIFF_FORMAT:
+                    extra = True
+                    continue
                 plain = plain and a == "-c" and (v.lower().startswith(HARMLESS_C) or v in HARMLESS_EXACT
                                                      or DISABLED_DRIVER.fullmatch(v))  # T-5484: a value naming no program
             elif not a.startswith("-"):
                 sub = a
                 break
-            elif a not in ("--no-pager", "-P", "--no-optional-locks"):
+            elif a in PATHSPEC_GLOBALS:
+                paths = True
+            elif a not in ("--no-pager", "-P", "--no-optional-locks", "--no-replace-objects"):  # each reads no more than without it
                 plain = False
         cwd, rest = where, list(it)  # git reads its paths from there
-        if any(k in e for k in GIT_ENV):
-            return "g"  # T-5484: a config or repo the environment names is read where no key sees
+        # T-14392: how git reads a pathspec opens no file, so a reading command is judged as without the flag; it was the first
+        # cause of a third of the whole-tree CPU (status, ls-files and log in a fixture's repo or its lane)
+        extra = extra or paths and sub not in READ_GIT
+        if not plain or any(k in e for k in PROGRAM_ENV):
+            # T-14471: a program option can read this tree even on status in an unrelated checkout.
+            return "g"
+        if any(k in e for k in GIT_ENV) and not _own_index(where, e):
+            if (e.get("GIT_CONFIG_GLOBAL") != os.devnull or e.get("GIT_CONFIG_NOSYSTEM") != "1"
+                    or any(k in e for k in GIT_ENV if k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"))):
+                return "g"  # a named configuration or repository can redirect reads
+            extra = True
+        if extra and not _scratch_git(where, sub, rest):
+            return "g"
+        # T-14472: the worktree can be elsewhere but share this tree's Git state.
+        outside = not _inside(where)
+        top = _top(os.path.realpath(where)) if outside and os.path.isdir(where) else None
+        if top:
+            dirs = _gitdir(top)
+            if not dirs or _inside(top) or any(_inside(os.path.realpath(d)) for d in dirs):
+                return "g"
+            if _redirected(top):  # T-14392: its work tree may be this one, whatever the command
+                return "g"
         if sub == "config" and len(rest) == 2 and not rest[0].startswith("-") and MERGE_KEY.fullmatch(rest[0]):
             return ""  # T-5484: a write of a merge driver's key runs nothing: the driver is judged where git runs it
-        if sub and sub not in READ_GIT and not plain:
-            return "g"  # T-5484: a git that moves what it reads (--git-dir, --namespace) may run a driver anywhere
-        if sub and sub not in READ_GIT and plain and not _inside(where) and os.path.isdir(where) and (
-                top := _top(where)):  # T-5484: any git but a read-only one may run a merge driver the repo's config names
-            scripts, blind = _drivers(top, e)
+        if sub and (extra or sub not in READ_GIT) and top:  # T-5484: an outside repo may run a merge driver
+            scripts, blind = _drivers(top, e, scratch=extra)
             if blind:
                 return "runs-python"  # git may run a merge driver that no file here holds: unseen
             if scripts:  # git runs each python driver its config names: the script is what it reads
@@ -474,7 +602,7 @@ def _blind(prog, argv, cwd, env, wrapper=False, driven=False):
                 return ""
         if sub not in ("init", "clone") and _inside(where) or any(_inside(v) for k in ("GIT_DIR", "GIT_WORK_TREE")
                                                                    if (v := e.get(k))):
-            if plain and not any(k in e for k in GIT_ENV) and os.path.isdir(real := os.path.realpath(where)) and (
+            if not any(k in e for k in GIT_ENV) and os.path.isdir(real := os.path.realpath(where)) and (
                     top := _top(real)) and (reads := _git_reads(sub, rest, top)) is not None:  # isdir: an "s" line
                 if reads:
                     _put(reads)
@@ -498,7 +626,7 @@ def _blind(prog, argv, cwd, env, wrapper=False, driven=False):
 
 EVENTS = frozenset(("exec", "open", "sqlite3.connect", "cpython.run_file", "os.listdir", "os.scandir",
                     "subprocess.Popen", "os.exec", "os.posix_spawn", "os.system", "sampo.page", "sampo.stamp",
-                    "os.putenv", "os.unsetenv"))  # what _hook judges
+                    "os.putenv", "os.unsetenv", "sampo.parser"))  # what _hook judges
 
 
 def _hook(ev, args):
@@ -544,6 +672,12 @@ def _hook(ev, args):
             memo = _ST["memo"] if os.environ is _ST["env"] else _env()
             for p in args[0]:  # judged, as _watch's memo holds a path it has judged: the stat that follows writes nothing
                 memo[p if p[:1] == "/" else (p, os.getcwd())] = None
+        elif ev == "sampo.parser":  # T-5098: cli's add() registered verb args[0] for real: its segment of the builder
+            p = _where(sys._getframe(1).f_code.co_filename)
+            if p and p.endswith(os.sep + PARSER_FILE):
+                q = f"{PARSER}@{args[0]}"
+                _ST["funcs"].add((p, q))
+                _put([f"c {p} {q}"])
         elif ev == "sampo.page":  # T-3691: a page a driver sends its browser; one of these can't load a file:// URL
             if not str(args[0]).lower().startswith(("about:", "data:", "http://", "https://")):
                 _put([f"* page {' '.join(str(args[0]).split())[:200]}"])

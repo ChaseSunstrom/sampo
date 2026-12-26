@@ -33,7 +33,7 @@ export type FmBoard = {
   counts?: { cards: number; ui: number; moons: number; calling: number } | null
   state?: { tree: { name: string; dir: boolean; at: string; n: number; kb: number }[]; newest: string;
     doc: { kind: string; title: string; text: string; at: string } | null } | null
-  tests?: { modules: { name: string; state: 'running' | 'fail' | 'cached' | 'idle' }[]; done: number; total: number; running: number; source: string } | null
+  tests?: { modules: { name: string; state: 'running' | 'fail' | 'cached' | 'idle' }[]; done: number; total: number; running: number; source: string; failing?: number; trunk_classes?: string[] } | null
   commands?: { at: string; cmd: string; ok: boolean }[] | null
   /** the machine's cores by kind now, and a row a minute of the last 30 ([minute epoch, cores per kind…]), for CPU */
   cpu?: { kinds: string[]; goal_pct: number; cores: number; minutes: number[][]; now: Record<string, number> | null } | null
@@ -60,6 +60,7 @@ export type FmHypothesis = { n: number; status: 'open' | 'ruled out' | 'confirme
 // T-0228: what fm budget, fm bench/evolve and fm research ask add
 export type FmBudget = {
   today_usd: number
+  all_in_today_usd?: number | null // T-14206: today's all-in bill over every transcript family (null: no priced reply yet)
   subagent_tokens: number
   caps: { day: number; run: number }
   halved: string | null
@@ -81,12 +82,26 @@ export type FmSkills = {
   unread: string[] // suggested cards not read this week
 }
 export type FmApproval ={ task: string; allow: string[]; why: string }
+export type FmJob = {
+  state: 'queued' | 'running' | 'ended'; name: string; kind: string
+  match?: string; place?: number; result?: string; why?: string; last?: string
+  elapsed?: number | null; typical?: number | null; ratio?: number | null
+  progress?: { done: number; total: number; unit?: string }
+}
+export type FmPanel = { key: string; n: number; kind: string; title: string; what: string; accent: number; stat: string; foot: string }
+export type FmKit = {
+  cols: number; digest: string; panels: FmPanel[]
+  frames?: Record<string, string[]>; svg?: Record<string, string>
+}
 export type FmView = {
+  kit?: FmKit
+  jobs?: { rows: FmJob[]; more: number }
   v: number
   project: string | null
   root?: string
   mode?: { autonomy: string; drive: boolean; sensitive: boolean; trust?: boolean; risk_off?: string | null; standing?: string[] }
   active?: FmActive | null
+  map_core?: { id: string; stage: string; done: number; total: number } | null // the map only, never an action target
   next?: string | null
   // T-2118: the Genesis tower's next action (fmgenesis.step, cached); kind ok|blocked|fatal|stopped|done
   genesis?: { stage: string; gen: number; action: string; command: string; kind: string } | null
@@ -100,6 +115,9 @@ export type FmView = {
   cpu?: FmCpu | null // T-3701: the Sampo sessions' CPU against the goal, from sampo cpu's state/cpu.json
   train?: FmTrain | null // T-3701
   flows?: FmFlow[] | null // T-3701
+  flow_totals?: { calls: number; hot: number; targets: number; routed: boolean } | null
+  // T-14295 UTC samples. Test results use 1 for pass, 0 for fail and -1 for incomplete.
+  station_history?: Record<'models' | 'tests' | 'train' | 'sessions' | 'you', [string, number][]>
   board?: FmBoard | null // T-3701
   // T-3739: the Board's layout (project over global over built-in): the panels' order by the web Board's keys, the
   // hidden ones, each one's column span (1-3) and height (1-3), and the scope it came from
@@ -117,6 +135,7 @@ export type FmView = {
   watch?: string[] // paths whose mtime moves when the record changes (busy: at most one fm ui per 10 s)
   watch_now?: string[] // T-3580: what the user acts on (meta, asks, trust, pause, the active brief): a move reruns fm ui at once
   cached?: boolean // T-3542: fm printed its kept view (up to 10 s old); absent on a fresh build
+  stale?: boolean // T-12968: a heavy part (next, worktrees, proof, revisits, signals) is its last answer, refreshing
   latency?: number[] // the latest hook run times (ms), oldest first
   palette_custom?: Record<string, string> // T-1717: fm design tokens --to pane --save, checked: C's keys, #rrggbb
   weekly_lean?: boolean // T-3049: false: weekly usage never puts this project in economy mode
@@ -132,7 +151,7 @@ export type FmView = {
   worktrees?: FmWorktree[] | null // T-1023: git worktrees beside the main checkout
   history?: FmHistory[] | null // T-1026: what happened, structured, newest last
   budget?: FmBudget | null // T-0228: today's spend on child runs and subagents
-  unproven?: { n: number; top: string | null } // T-2395: done tasks no run proved, and the kind most need
+  unproven?: { n: number; top: string | null } | null // T-2395: done tasks no run proved, and the kind most need; T-14312: null = not read yet
   bench?: FmBench | null // T-0228: bench cases, the newest run, evolve generations
   research?: FmResearchAsk[] // T-0228: the newest fm research ask notes
   revisit?: { date: string; decision: string; why: string }[] // T-0247: decisions whose revisit trigger fired

@@ -24,12 +24,11 @@ paused_tree: 279d9095f666e0ffee808ca6028fe92c18f4aaeb
 parked_tip: 905de0c0ab79c8ea6701088789c34e5966e4587d
 parked_for: T-10124
 builder: 2026-12-03T06:43:23Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # "no start commit on record" stops 19 pilot runs in two days: a lane whose brief has no…
 ## Raw request
 > FIX: "no start commit on record" stops 19 pilot runs in two days: a lane whose brief has no start commit (a recovered or adopted lane) is reviewed against its merge base with trunk instead of ending in an exception, and the start commit is recorded at lane creation for every path that makes a lane (brief, recover, adopt, headless runner).
-> CONTEXT: the user, 2026-11-29: "How can we make it so fix rounds dont need as much, and everything gets one shot more, etc. and how can we have more builders running? Etc." Ledger since 2026-11-22: 558 lanes landed, 59% in one shot; 605 of 691 pilot fix rounds were followed by another changes request (88%); 835 of 930 fix answers said "no shell, nothing run"; 68 lanes that took 3+ review rounds cost USD 185 in review against USD 43 for 380 one-shot lanes; review spend about USD 187 a day.
+> CONTEXT: the user, 2026-11-29: "How can we make it so fix rounds dont need as much, and everything gets one shot more, etc. and how can we have more builders running? Etc." Ledger since 2026-11-22: 558 lanes landed, 59% in one shot; 605 of 691 pilot fix rounds were followed by another changes request (88%); 835 of 930 fix answers said "no shell, nothing run"; 68 lanes that took 3+ review rounds cost USD N in review against USD N for 380 one-shot lanes; review spend about USD N a day.
 > DONE-WHEN: a test makes a lane by each path and the pilot finds its start commit.
 ## Interpretation
 Reading 1: a lane whose brief lacks a start commit should be reviewed against its merge base with trunk instead of ending in an exception. Reading 2: every path that makes a lane should record the start commit so the fallback is rarely needed. Both are in scope.

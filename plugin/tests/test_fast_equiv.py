@@ -18,15 +18,35 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from helpers import HOOK, PLUGIN, SampoTestCase, busy_factor
+from helpers import HOOK, PLUGIN, SampoTestCase, after, busy_factor, unfenced_path
 
-from sampo import budget, core as c, fastbuild, hooks
+from sampo import budget, core as c, fastbuild, hooks, proccpu, spawn
 
 REAL_TREE_STATE = fastbuild.tree_state  # the Installer tests mock it clean; test_tree_state_reads_git uses this
 NATIVE = os.path.join(PLUGIN, "native")
 SHIM = os.path.join(PLUGIN, "hooks", "fast")
+def host_has_room():
+    """K37 (T-14453): sampo-fast answers a typed haiku launch only while the host has room under the spawn bars (the
+    Python rule, hooks._admission_denial, read the same way: MemAvailable at least SPAWN_MEM_GB, the 1-minute load at
+    most SPAWN_LOAD_PER_CPU per CPU). A test that expects a native answer for such a launch expects it only then."""
+    if any(os.environ.get(k) for k in SPAWN_KEYS):  # an override is Python's, whatever the host has
+        return False
+    try:
+        avail_mb = c._mem_available_mb()
+        load = os.getloadavg()[0]
+    except (OSError, StopIteration, ValueError):
+        return False
+    return (avail_mb >= hooks.SPAWN_MEM_GB * 1024 and load <= hooks.SPAWN_LOAD_PER_CPU * (os.cpu_count() or 1)
+            and (c._memory_stall() or 0) <= c.MEM_PSI_BAR)
+
+
+SPAWN_KEYS = ("SAMPO_MEM_PSI_BAR", "FOREMAN_MEM_PSI_BAR",
+              "SAMPO_SPAWN_MEM_GB", "SAMPO_SPAWN_LOAD_PER_CPU", "FOREMAN_SPAWN_MEM_GB", "FOREMAN_SPAWN_LOAD_PER_CPU")
+
+
 VOLATILE = ("ts", "ms", "load", "fast", "guard_ms")
 OS_ADDED = ("__CF_USER_TEXT_ENCODING",)  # T-4993: macOS puts it in every process's environment at exec (env -i shows it)
 REAL_STATE = c.state_dir()  # read before any test points FOREMAN_HOME at its own folder: recorded inputs, read only
@@ -40,8 +60,13 @@ def find_cargo():
 
 
 def target_root():
-    return os.environ.get("CARGO_TARGET_DIR") or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "sampo", "cargo-target")
+    if root := os.environ.get("CARGO_TARGET_DIR"):
+        return root
+    # helpers gives each test its own XDG cache. Split methods can still share the
+    # source-keyed, locked build in the private directory that run.py owns and removes.
+    if shared := getattr(sys, "_sampo_run_pyc", None):
+        return os.path.join(shared, "cargo-target")
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "sampo", "cargo-target")
 
 
 KEPT_HOURS = 6  # a build folder nobody used for this long goes
@@ -151,26 +176,31 @@ data = sys.stdin.buffer.read()
 with open(os.environ["STUB_OUT"], "w") as f:
     json.dump({"argv": sys.argv, "stdin": data.hex(), "env": dict(os.environ)}, f)
 print("stub ran")
-sys.exit(3)
+sys.exit(2)
 """
 # the files whose logic sampo-fast mirrors: a copy with the same size and mtime counts as the one it was built from
 WATCHED = ("hooks/hook", "lib/sampo/__init__.py", "lib/sampo/py.py", "lib/sampo/hooks.py", "lib/sampo/core.py",
-           "lib/sampo/kinds.py", "lib/sampo/budget.py", "lib/sampo/spawn.py", "lib/sampo/killsafe.py", "lib/fmguard.py")
+           "lib/sampo/proccpu.py", "lib/sampo/kinds.py", "lib/sampo/budget.py", "lib/sampo/spawn.py", "lib/sampo/killsafe.py", "lib/sampo/jobgit.py",
+           "lib/sampo/base/__init__.py", "lib/sampo/base/infra.py", "lib/sampo/base/text.py", "lib/sampo/base/clock.py",
+           "lib/sampo/base/paths.py", "lib/fmguard.py")
 # the Python it mirrors, function by function: a change to one fails this test until main.rs is checked against it
-MIRRORED = ("hooks.run", "hooks._run", "hooks._run_body", "hooks._pre_tool_use", "hooks._credential_like", "hooks._credential_read",
-            "hooks._outline_first", "hooks._outward_denial", "hooks._event", "hooks._rev", "hooks._cwd",
+MIRRORED = ("proccpu.own_cpu_ms", "hooks.run", "hooks._run", "hooks._run_body", "hooks._pre_tool_use", "hooks._credential_like", "hooks._credential_read",
+            "hooks._scout_slots", "hooks._investigation_note", "hooks._job_owner",
+            "hooks._non_source_outline", "hooks._outward_denial", "hooks._event", "hooks._rev", "hooks._cwd",
             "hooks._read_seen_path", "hooks._read_range", "hooks._read_load", "hooks._read_dedupe",
-            "budget.check_subagent", "budget.subagent_pause", "budget.rate_limits", "budget._recent_snaps",
+            "hooks._admission_denial", "core._mem_env_number", "core._env_number", "core._mem_available_mb", "core._memory_stall",  # K37 (T-14453): the spawn bars agent_ok's spawn_room mirrors
+            "budget.subagent_pause", "budget.rate_limits", "budget._recent_snaps",
             "core.mirror_env", "core.state_dir", "core.foreman_home", "core.state_fallbacks", "core.gettempdir",
             "core._marker_default", "core._private", "core._writable", "core.now", "core.clock", "core.host_load",
-            "core.append_line", "core.find_project", "core._project", "core.projects_dir", "core.read_meta")
+            "core.append_line", "core.find_project", "core._project", "core.projects_dir", "core.read_meta",
+            "hooks._is_read", "hooks._reuse_note", "budget.session_snapshots", "budget._session_subagents", "core.worker_log")
 
 
 def mirror_hashes():
     out = {}
     for name in MIRRORED:
         mod, fn = name.split(".")
-        f = getattr({"hooks": hooks, "budget": budget, "core": c}[mod], fn, None)
+        f = getattr({"hooks": hooks, "budget": budget, "core": c, "proccpu": proccpu}[mod], fn, None)
         if f is None:  # gone (renamed, or a revert on the base): named in the diff below, not an AttributeError
             continue
         src = inspect.getsource(f)
@@ -184,11 +214,271 @@ def mirror_hashes():
         src = f.read()  # the committed-library fallback, the bench's module dump, the regex cache) is the Python
     # process's own mechanics, never part of an answer sampo-fast gives; an edit anywhere still defers (WATCHED)
     out["hooks/hook"] = hashlib.sha1((src[src.index("\nARGV = "):src.index("\nSTDIN = None\n")] +
-                                      src[src.index("\n_data = "):]).encode()).hexdigest()[:12]
+                                      src[src.index("\ntry:  # T-4450: bytes"):]).encode()).hexdigest()[:12]
     return out
 
 
 _WARM = {}
+
+
+class RemovalGuards(SampoTestCase):
+    """T-12366: the build removes only folders this user made directly inside its own folder; a link is removed as itself,
+    never followed, so a planted link never sends a removal (or a chmod) to another folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.work = os.path.join(self.tmp, "work")
+        self.outside = os.path.join(self.tmp, "outside")
+        os.makedirs(self.work)
+        os.makedirs(os.path.join(self.outside, "keep"))
+        with open(os.path.join(self.outside, "keep", "file"), "w") as f:
+            f.write("not the build's")
+        keep = os.path.join(self.outside, "keep")
+        os.chmod(keep, 0o555)
+        self.addCleanup(os.chmod, keep, 0o755)  # so the temporary folder can be removed
+
+    def test_a_link_is_unlinked_as_itself_and_its_target_keeps_its_modes(self):
+        link = os.path.join(self.work, "build-link")
+        os.symlink(self.outside, link)
+        fastbuild._rm_tree(link, self.work)
+        self.assertFalse(os.path.lexists(link))
+        self.assertEqual(os.stat(os.path.join(self.outside, "keep")).st_mode & 0o777, 0o555)
+        self.assertTrue(os.path.isfile(os.path.join(self.outside, "keep", "file")))
+
+    def test_a_folder_not_directly_inside_the_parent_is_left_alone(self):
+        fastbuild._rm_tree(os.path.join(self.outside, "keep"), self.work)
+        self.assertTrue(os.path.isfile(os.path.join(self.outside, "keep", "file")))
+
+    def test_a_build_folder_is_removed_read_only_files_and_folders_included(self):
+        build = os.path.join(self.work, "build-y")
+        os.makedirs(os.path.join(build, "crate"))
+        with open(os.path.join(build, "crate", "lib.rs"), "w") as f:
+            f.write("x")
+        os.chmod(os.path.join(build, "crate", "lib.rs"), 0o444)
+        os.chmod(os.path.join(build, "crate"), 0o555)
+        fastbuild._rm_tree(build, self.work)
+        self.assertFalse(os.path.lexists(build))
+
+    def test_sweep_removes_only_the_builds_own_files_and_folders(self):
+        native = os.path.join(self.tmp, "native")
+        os.makedirs(native)
+        own = os.path.join(native, ".sampo-fast-a")
+        with open(own, "w") as f:
+            f.write("stale")
+        os.chmod(own, 0o600)
+        planted = os.path.join(native, ".sampo-fast-b")
+        os.symlink(os.path.join(self.outside, "keep", "file"), planted)
+        build = os.path.join(self.work, "build-c")
+        os.makedirs(build)
+        os.symlink(self.outside, os.path.join(self.work, "build-d"))
+        fastbuild._sweep(native, self.work)
+        self.assertFalse(os.path.lexists(own))
+        self.assertTrue(os.path.islink(planted), "a planted link is not the build's to remove")
+        self.assertFalse(os.path.lexists(build))
+        self.assertFalse(os.path.lexists(os.path.join(self.work, "build-d")))
+        self.assertTrue(os.path.isfile(os.path.join(self.outside, "keep", "file")))
+
+
+    def test_read_only_hard_links_keep_the_outside_file_mode(self):
+        build = os.path.join(self.work, "build-links")
+        os.makedirs(build)
+        shared = os.path.join(self.outside, "keep", "file")
+        os.chmod(shared, 0o444)
+        os.link(shared, os.path.join(build, "shared"))
+        os.symlink(self.outside, os.path.join(build, "external"))
+        fastbuild._rm_tree(build, self.work)
+        self.assertFalse(os.path.lexists(build))
+        self.assertEqual(os.stat(shared).st_mode & 0o777, 0o444)
+        self.assertEqual(os.stat(os.path.dirname(shared)).st_mode & 0o777, 0o555)
+
+    def test_a_build_named_link_outside_the_parent_is_left_alone(self):
+        link = os.path.join(self.outside, "build-link")
+        os.symlink(self.work, link)
+        fastbuild._rm_tree(link, self.work)
+        self.assertTrue(os.path.islink(link))
+
+
+class BuildRoots(unittest.TestCase):
+    def test_two_real_jobs_of_one_class_resolve_the_same_private_target(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            shutil.copy(Path(__file__).with_name("run.py"), folder)
+            times = folder / "times.json"
+            times.write_text(json.dumps({"test_parts.Parts": 99}))
+            # A tiny runner fixture uses the actual selector and boot code without
+            # building Rust. Give each method its own cache as helpers.py does.
+            (folder / "test_parts.py").write_text(
+                "import os, sys, unittest, json\nfrom pathlib import Path\n" + inspect.getsource(target_root) + """
+class Parts(unittest.TestCase):
+    def record(self, name):
+        root = Path(__file__).parent
+        os.environ['XDG_CACHE_HOME'] = str(root / name)
+        (root / name).write_text(json.dumps([os.getpid(), target_root(), sys._sampo_run_pyc]))
+
+    def test_a(self):
+        self.record('a')
+
+    def test_b(self):
+        self.record('b')
+""")
+            env = dict(os.environ, FM_TEST_TIMES=str(times), FOREMAN_NO_TEST_CACHE="1",
+                       XDG_CACHE_HOME=root, XDG_RUNTIME_DIR=root, FOREMAN_FORK_CLI="0")
+            env.pop("CARGO_TARGET_DIR", None)
+            result = subprocess.run([sys.executable, str(folder / "run.py"), "-j", "2", "test_parts.Parts"],
+                                    env=env, cwd=root, timeout=120, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("(2 jobs", result.stderr)
+            first, second = [json.loads((folder / name).read_text()) for name in "ab"]
+            self.assertNotEqual(first[0], second[0])
+            self.assertEqual(first[1:], second[1:])
+            self.assertEqual(first[1], os.path.join(first[2], "cargo-target"))
+
+    def test_split_processes_share_build_inputs_only_inside_one_runner(self):
+        with mock.patch.dict(os.environ), mock.patch.object(sys, "_sampo_run_pyc", "/run/first", create=True):
+            os.environ.pop("CARGO_TARGET_DIR", None)
+            os.environ["XDG_CACHE_HOME"] = "/fixture/one"
+            first = target_root()
+            os.environ["XDG_CACHE_HOME"] = "/fixture/two"
+            self.assertEqual(target_root(), first)
+            self.assertEqual(os.path.dirname(first), "/run/first")
+            sys._sampo_run_pyc = "/run/second"
+            self.assertNotEqual(target_root(), first)
+            self.assertEqual(os.path.dirname(target_root()), "/run/second")
+
+    def test_an_explicit_target_and_the_standalone_cache_keep_their_locations(self):
+        with mock.patch.dict(os.environ, CARGO_TARGET_DIR="/explicit", XDG_CACHE_HOME="/fixture"), \
+                mock.patch.object(sys, "_sampo_run_pyc", "/run/first", create=True):
+            self.assertEqual(target_root(), "/explicit")
+            os.environ.pop("CARGO_TARGET_DIR")
+            sys._sampo_run_pyc = None
+            self.assertEqual(target_root(), "/fixture/sampo/cargo-target")
+
+class WarmIndex(unittest.TestCase):
+    def test_only_the_clock_of_each_hook_deduplication_row_is_volatile(self):
+        with tempfile.TemporaryDirectory() as home:
+            def observed(at, digest):
+                Path(home, "hooks.log.last").write_bytes(b"100 " + b"a" * 40 + b"\n" + at + b" " + digest + b"\n")
+                return Base.tree(self, home)[0]["hooks.log.last"]
+            first = observed(b"101", b"b" * 40)
+            self.assertEqual(first, observed(b"102", b"b" * 40))
+            self.assertNotEqual(first, observed(b"102", b"c" * 40))
+            self.assertNotEqual(observed(b"101", b"bad"), observed(b"102", b"bad"))
+            Path(home, "other.last").write_bytes(b"107 value\n")
+            self.assertEqual(Base.tree(self, home)[0]["other.last"], b"107 value\n")
+
+    def test_pair_only_primes_the_writer_index_for_commands(self):
+        with mock.patch.object(sys.modules[__name__], "warm_index") as prime:
+            for tool in ("Agent", "Task", "Read", "SendMessage"):
+                body = _pair_input("home", "repo", {"tool_name": tool}, None)
+                self.assertEqual(json.loads(body)["tool_name"], tool)
+            for body in (b"{nope", b"[]", b"\xff"):
+                self.assertEqual(_pair_input("home", "repo", None, body), body)
+            prime.assert_not_called()
+            _pair_input("home", "repo", {"tool_name": "Monitor"}, None)
+            body = b'{"tool_name":"Bash"}'
+            self.assertEqual(_pair_input("home", "repo", None, body), body)
+            self.assertEqual(prime.call_args_list, [mock.call("home"), mock.call("home")])
+
+    def test_guarded_pair_indexes_the_same_private_source_both_hooks_run(self):
+        import fmguard
+        with tempfile.TemporaryDirectory() as parent, mock.patch.dict(_WARM, {"text": "old"}, clear=True):
+            with _guard_fixture(parent):
+                root = Path(HOOK).parents[1] / "lib" / "sampo"
+                self.assertEqual(root.parent.parent.parent, Path(parent))
+                self.assertFalse(list(root.rglob("__pycache__")))
+                self.assertEqual((root / "hooks.py").read_bytes(), Path(PLUGIN, "lib/sampo/hooks.py").read_bytes())
+                with mock.patch.object(fmguard, "_index_files", return_value=[]) as files, \
+                        mock.patch.object(fmguard, "_index_stamp", return_value="key"), \
+                        mock.patch.object(fmguard, "_build_stamped", return_value={"version": 7}) as build:
+                    warm_index(parent)
+                    files.assert_called_once_with(str(root))
+                    build.assert_called_once_with(str(root), "key")
+            self.assertEqual(_WARM, {"text": "old"})
+            self.assertEqual(HOOK, os.path.join(PLUGIN, "hooks", "hook"))
+
+    def test_command_pair_ignores_sibling_imports_but_checks_its_own_tree(self):
+        import fmguard
+        import py_compile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp, "shared")
+            source = shared / "lib" / "sampo" / "sample.py"
+            source.parent.mkdir(parents=True)
+            source.write_text("value = 1\n")
+            hook = shared / "hooks" / "hook"
+            hook.parent.mkdir()
+            hook.write_text("# fixture\n")
+            case = Base()
+            case.tmp, case.home, case.repo = tmp, str(Path(tmp, "home")), tmp
+            build = fmguard._build_index
+
+            def sibling_import(root, reads):
+                result = build(root, reads)
+                # A sibling can populate the shared checkout after the index read.
+                level = builds.call_count - 1
+                py_compile.compile(str(source), cfile=fmguard._pyc_of(str(source), level), optimize=level, doraise=True)
+                return result
+
+            with mock.patch.object(sys.modules[__name__], "PLUGIN", str(shared)), \
+                    mock.patch.object(sys.modules[__name__], "HOOK", str(hook)), \
+                    mock.patch.object(sys.modules[__name__], "fast_bin", return_value="native"), \
+                    mock.patch.dict(_WARM, clear=True), \
+                    mock.patch.object(fmguard, "_build_index", side_effect=sibling_import) as builds, \
+                    mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")) as run:
+                try:
+                    case.pair({"tool_name": "Bash"})
+                    case.pair(raw=b'{"tool_name":"Monitor"}')
+                    builds.assert_called_once()
+                    root = builds.call_args.args[0]
+                    self.assertNotEqual(root, str(source.parent))
+                    private = Path(root).parents[1] / "hooks" / "hook"
+                    self.assertEqual(private.read_bytes(), hook.read_bytes())
+                    self.assertEqual([call.args[0] for call in run.call_args_list],
+                                     [[str(private), "PreToolUse"], ["native", "--hook", str(private), "PreToolUse"]] * 2)
+                    self.assertEqual(_WARM["name"], f"ward-index-{fmguard._index_stamp(root, fmguard._index_files(root))}.json")
+                finally:
+                    case.doCleanups()
+                self.assertEqual(HOOK, str(hook))
+                self.assertEqual(_WARM, {})
+
+    def test_a_moving_tree_gets_one_new_build_with_its_own_stamp(self):
+        import fmguard
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(_WARM, clear=True), \
+                mock.patch.object(fmguard, "_index_files", return_value=[]), \
+                mock.patch.object(fmguard, "_index_stamp", side_effect=["old", "new"]), \
+                mock.patch.object(fmguard, "_build_stamped",
+                                  side_effect=[fmguard.IndexBroken("TreeChanged"), {"version": 7}]) as build:
+            warm_index(home)
+            self.assertEqual([args[1] for args, _ in build.call_args_list], ["old", "new"])
+            directory = Path(home, "state", "ward-index")
+            self.assertEqual(os.listdir(directory), ["ward-index-new.json"])
+            self.assertEqual(json.loads((directory / "ward-index-new.json").read_text()), {"version": 7})
+
+    def test_instability_stops_and_other_guard_failures_are_never_retried(self):
+        import fmguard
+        for cause, attempts in (("TreeChanged", 2), ("ForeignBytecode", 1)):
+            with self.subTest(cause=cause), tempfile.TemporaryDirectory() as home, mock.patch.dict(_WARM, clear=True), \
+                    mock.patch.object(fmguard, "_index_files", return_value=[]), \
+                    mock.patch.object(fmguard, "_index_stamp", return_value="key"), \
+                    mock.patch.object(fmguard, "_build_stamped", side_effect=fmguard.IndexBroken(cause)) as build:
+                with self.assertRaisesRegex(fmguard.IndexBroken, cause):
+                    warm_index(home)
+                self.assertEqual(build.call_count, attempts)
+                self.assertEqual(_WARM, {})
+                self.assertEqual(os.listdir(home), [])
+
+
+@contextlib.contextmanager
+def _guard_fixture(parent):
+    """Concurrent suites can create bytecode beside the source while Ward reads it.
+    Give both the real hook and its native launcher the same isolated plugin and index."""
+    dest = os.path.join(parent, "plugin")
+    def ignore(folder, names):
+        return {"tests", "native", "__pycache__"} if folder == PLUGIN else {"__pycache__"}
+    shutil.copytree(PLUGIN, dest, symlinks=True, ignore=ignore)
+    with mock.patch.object(sys.modules[__name__], "HOOK", os.path.join(dest, "hooks", "hook")), \
+            mock.patch.dict(_WARM, clear=True):
+        yield
 
 
 def warm_index(home):
@@ -196,14 +486,41 @@ def warm_index(home):
     guarded call: built cold, it is a second's work inside the hook, which the two runs' slow-hook lines time apart."""
     import fmguard
     if "text" not in _WARM:
-        root = os.path.join(os.path.dirname(os.path.abspath(fmguard.__file__)), "sampo")
-        idx = fmguard._writer_index()
-        _WARM["name"] = f"ward-index-{fmguard._index_stamp(root, fmguard._index_files(root))}.json"
+        root = str(Path(HOOK).parents[1] / "lib" / "sampo")
+        # Other test processes can populate bytecode during the cold build. Never
+        # attach a later stamp to earlier bytes. Rebuild once on a changed tree.
+        for attempt in range(2):
+            stamp = fmguard._index_stamp(root, fmguard._index_files(root))
+            try:
+                idx = fmguard._build_stamped(root, stamp)
+                break
+            except fmguard.IndexBroken as error:
+                if attempt or error.cause != "TreeChanged":
+                    raise
+        _WARM["name"] = f"ward-index-{stamp}.json"
         _WARM["text"] = json.dumps({k: v for k, v in idx.items() if not k.startswith("_")})
     d = os.path.join(home, "state", "ward-index")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, _WARM["name"]), "w", encoding="utf-8") as f:
         f.write(_WARM["text"])
+
+
+def _pair_input(home, repo, payload, raw, prepare_guard=None):
+    """Only shell commands use the guard's interpreter writer index. Avoid a cold scan of the whole
+    source tree on agent, read and malformed cases while keeping the bytes sent to both hooks identical."""
+    if raw is None:
+        raw = json.dumps(dict({"session_id": "sess-1", "cwd": repo, "hook_event_name": "PreToolUse"},
+                              **payload)).encode()
+    else:
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            return raw
+    if isinstance(payload, dict) and payload.get("tool_name") in ("Bash", "Monitor"):
+        if prepare_guard is not None:
+            prepare_guard()
+        warm_index(home)
+    return raw
 
 
 class Base(SampoTestCase):
@@ -217,6 +534,8 @@ class Base(SampoTestCase):
     def setUp(self):
         super().setUp()
         os.makedirs(os.path.join(self.home, "state", "sessions"))
+        # an agent's shell has the write fence's python3 shim on PATH: under it a hook writes nothing outside its mounts
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": unfenced_path()}))
         host = os.environ.pop("FOREMAN_HOST", None)  # helpers' fake load is a test knob: sampo-fast leaves it to Python
         if host is not None:
             self.addCleanup(os.environ.__setitem__, "FOREMAN_HOST", host)
@@ -241,39 +560,112 @@ class Base(SampoTestCase):
                 with open(path, "rb") as fh:
                     data = fh.read()
                 if f == "events.jsonl":
-                    rows = [json.loads(x) for x in data.decode().splitlines()]
+                    rows = [fastbuild.comparable_event(json.loads(x)) for x in data.decode().splitlines()]
                     fast = fast or any(r.get("fast") is True for r in rows)
                     load = rows[-1].get("load") if rows else None
                     data = [([k for k in r if k != "fast"], {k: v for k, v in r.items() if k not in VOLATILE})
                             for r in rows]
-                elif f.endswith(".last"):  # hooks.log.last: "<epoch seconds> <digest>"; the two runs may straddle a second
-                    data = re.sub(rb"^\d+ ", b"{t} ", data)
+                elif f == "hooks.log.last":  # Up to eight rows. Preserve every digest and its position.
+                    data = re.sub(rb"(?m)^\d+ (?=[0-9a-f]{40}$)", b"{t} ", data)
                 elif f == ".lock":  # core.lock's holder line, "<pid> <epoch> <who>": two runs, two pids and moments
                     data = re.sub(rb"^\d+ [\d.]+ ", b"{pid} {t} ", data)
-                else:  # a log line's time
+                else:
+                    if f == "ledger.jsonl":
+                        # A denial can write two rows a second apart. Check each
+                        # raw link before ignoring its time-dependent digest.
+                        data = self.checked_ledger(data)
+                    # a log line's time
                     data = re.sub(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", b"{ts}", data)
                 out[os.path.relpath(path, home)] = data
+        # A busy host can push just one side across the one-second diagnostic threshold.
+        # Match complete timing records to their own deduplication hashes. Keep errors and stray hashes.
+        log = os.path.join("state", "logs", "hooks.log")
+        side = log + ".last"
+        if out.get(log) and out.get(side):
+            lines, hashes = [], out[side].splitlines(keepends=True)
+            for line in out[log].splitlines(keepends=True):
+                digest = b"{t} " + hashlib.sha1(line.removeprefix(b"{ts} ")).hexdigest().encode() + b"\n"
+                total = re.search(rb" total (\d+(?:\.\d+)?);", line)
+                threshold = total and float(total[1]) >= 1000 or b"hook still running at 1000 ms," in line
+                if threshold and digest in hashes and Base.timing.fullmatch(line):
+                    hashes.remove(digest)
+                    if total and float(total[1]) >= 2000:
+                        Base._slow_event(out)
+                else:
+                    lines.append(line)
+            for path, rows in ((log, lines), (side, hashes)):
+                if rows:
+                    out[path] = b"".join(rows)
+                else:
+                    del out[path]
+        elif out.get(side):
+            # The guard writes its sidecar before the log line, so a hook stopped between the two (a slow run under load) leaves a
+            # sidecar with no log beside it: a load note of a line that was never written, left out as the others are
+            del out[side]
         return out, fast, load
 
-    def pair(self, payload=None, raw=None, env=None, cwd=None):
+    @staticmethod
+    def _slow_event(out):
+        # At two seconds the same diagnostic has a second representation and a per-session throttle stamp.
+        stamp = os.path.join("state", "logs", "hook-slow.json")
+        rows = out.get(os.path.join("state", "events.jsonl"), [])
+        if len(rows) < 2 or not re.fullmatch(rb'\{"sess-1": \d+(?:\.\d+)?\}', out.get(stamp, b"")):
+            return
+        keys, row = rows[-1]
+        previous = rows[-2][1]
+        if (keys == "ts kind event tool session_id ms phase phase_ms load".split()
+                and previous.get("kind") == "hook_ms" and row.get("tool") == previous.get("tool")
+                and row.get("kind") == "hook_slow" and row.get("event") == "PreToolUse" and row.get("session_id") == "sess-1"
+                and type(row.get("phase_ms")) in (float, int) and 0 <= row["phase_ms"] < float("inf")
+                and re.fullmatch(r"[a-z][a-z0-9.-]*", str(row.get("phase")))):
+            rows.pop()
+            del out[stamp]
+
+    timing = re.compile(
+        rb"\{ts\} PreToolUse (?:slow hook \(ms\):|hook still running at 1000 ms, last mark [\w.-]+ \(ms so far\):)"
+        rb"(?: (?:start|imports|state|parse|check|rules|asks|snapshot|said|after|total|note\.[a-z][a-z0-9-]*)"
+        rb" \d+(?:\.\d+)?)+; load per cpu (?:\d+\.\d|\?)"
+        rb"(?:; at [^:\n]+:[^:\n]+:\d+(?: < [^:\n]+:[^:\n]+:\d+)*)?\n")
+
+    def checked_ledger(self, data):
+        previous = b""
+        lines = []
+        for line in data.splitlines(keepends=True):
+            link = json.loads(line)["prev"]
+            self.assertEqual(link, c.ledger_hash(previous))
+            lines.append(line.replace(link.encode(), b"{prev}", 1))
+            previous = line.removesuffix(b"\n")
+        return b"".join(lines)
+
+    def _prepare_guard(self):
+        # GuardReplay and BashEdit also use pair(), outside the corpus fixture.
+        # Keep one private tree alive through all calls in this test, reusing
+        # an enclosing fixture if the caller already installed one.
+        if HOOK == os.path.join(PLUGIN, "hooks", "hook"):
+            scope = contextlib.ExitStack()
+            self.addCleanup(scope.close)
+            scope.enter_context(_guard_fixture(self.tmp))
+
+    def pair(self, payload=None, raw=None, env=None, cwd=None, *, expected_code=None):
         """Run the Python hook and sampo-fast on the same bytes, each in its own copy of this test's home ({home} in
         an env value is that copy); assert they agree; True when sampo-fast decided the call itself."""
-        if raw is None:
-            raw = json.dumps(dict({"session_id": "sess-1", "cwd": self.repo, "hook_event_name": "PreToolUse"},
-                                  **payload)).encode()
+        raw = _pair_input(self.home, self.repo, payload, raw, self._prepare_guard)
         runs = []
-        warm_index(self.home)
         home = os.path.join(self.tmp, "run")  # one path for both: what they print and store may name it
         for cmd in ([HOOK, "PreToolUse"], [self.bin, "--hook", HOOK, "PreToolUse"]):
             shutil.rmtree(home, True)
             shutil.copytree(self.home, home, symlinks=True)
-            e = dict(os.environ, FOREMAN_HOME=home)
+            # Both see the same plugin tree. A first import's new .pyc would
+            # change the second process's writer-index memo on a cold checkout.
+            e = dict(os.environ, FOREMAN_HOME=home, PYTHONDONTWRITEBYTECODE="1")
             e.update({k: v.format(home=home) for k, v in (env or {}).items()})
             r = subprocess.run(cmd, input=raw, env=e, capture_output=True, cwd=cwd or self.repo,
                                timeout=30 * busy_factor())
             runs.append((r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"),
                          *self.tree(home)))
         (pcode, pout, perr, ptree, pfast, pload), (rcode, rout, rerr, rtree, rfast, rload) = runs
+        if expected_code is not None:
+            self.assertEqual(pcode, expected_code, (pout, perr))
         self.assertFalse(pfast, "the Python hook never marks a line fast")
         self.assertEqual((pcode, pout, perr), (rcode, rout, rerr), raw[:300])
         self.assertEqual(ptree, rtree, raw[:300])
@@ -286,6 +678,87 @@ class Base(SampoTestCase):
             with self.subTest(name):
                 self.assertEqual(self.pair(**payload, env=env[0] if env else None), native,
                                  f"{name}: sampo-fast should {'decide' if native else 'defer'}")
+
+
+class ScoutStreak(Base):
+    """T-6309. Two small lead reads stay native. Python writes the sole note. Later reads stay native."""
+
+    def setUp(self):
+        super().setUp()
+        self.project()
+        small = Path(self.repo) / "parser.py"
+        small.write_text("ok")
+        self.lead = {"tool_name": "Read", "tool_input": {"file_path": str(small)}}
+
+    def assert_call(self, payload, *, native, note=False):
+        raw = _pair_input(self.home, self.repo, payload, None)
+        result = subprocess.run([self.bin, "--hook", HOOK, "PreToolUse"], env=dict(os.environ, FOREMAN_HOME=self.home),
+                                cwd=self.repo, input=raw, capture_output=True, timeout=30 * busy_factor())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count(b"sampo:scout"), int(note))
+        latest = (Path(self.home) / "state/events.jsonl").read_bytes().splitlines()[-1]
+        self.assertEqual(bool(json.loads(latest).get("fast")), native)
+
+    def test_native_python_and_mixed_sequences_agree(self):
+        grep = {"tool_name": "Grep", "tool_input": {"pattern": "parser"}}
+        for mixed in (False, True):
+            with self.subTest(mixed=mixed):
+                for i in range(4):
+                    payload = grep if mixed and i == 1 else self.lead
+                    self.assert_call(dict(payload, session_id=f"lead-{int(mixed)}"), note=i == 2,
+                                     native=i != 2 and payload == self.lead)
+
+    def test_a_native_row_waits_for_the_events_lock_then_lands_as_one_line(self):  # T-13968: core.append_line's flock
+        events = Path(self.home) / "state/events.jsonl"
+        events.touch()
+        raw = _pair_input(self.home, self.repo, self.lead, None)
+        holder = open(events, "a+b")
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        proc = subprocess.Popen([self.bin, "--hook", HOOK, "PreToolUse"],
+                                env=dict(os.environ, FOREMAN_HOME=self.home), cwd=self.repo,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            proc.stdin.write(raw)
+            proc.stdin.close()
+            time.sleep(1.0)
+            self.assertEqual(events.stat().st_size, 0, "no row lands while another process holds the lock")
+        finally:
+            fcntl.flock(holder, fcntl.LOCK_UN)
+            holder.close()
+        out, err = proc.communicate(timeout=30 * busy_factor())
+        self.assertEqual((proc.returncode, out), (0, b""), err)
+        lines = events.read_bytes().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(json.loads(lines[0]).get("fast"), "the row is sampo-fast's own, written whole after the release")
+
+    def test_a_lite_directory_avoids_repeat_python_handoffs_until_the_hint_expires(self):
+        self.project(posture="lite")
+        other = {"tool_name": "Artifact", "tool_input": {"action": "read"}}
+        for i in range(3):
+            self.assert_call(self.lead, native=i < 2)
+        self.assert_call(other, native=False)  # Python resets the streak
+        markers = list((Path(self.home) / "state/sessions").glob("sess-1.scout-off-*"))
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0].read_bytes(), b"")
+        for payload in (self.lead, self.lead, self.lead, other):
+            self.assert_call(payload, native=True)
+        self.project(posture="full")
+        os.utime(markers[0], (1, 1))
+        for i in range(3):
+            self.assert_call(self.lead, native=i < 2, note=i == 2)
+
+    def test_native_non_read_resets_an_open_streak_and_child_reads_leave_it_alone(self):
+        lead = self.lead
+        child = dict(lead, agent_id="subagent")
+        non_read = {"tool_name": "Artifact", "tool_input": {"action": "read"}}
+        for i, payload in enumerate((lead, lead, child, non_read, lead, child, lead, child, lead, lead)):
+            self.assert_call(payload, native=i not in (3, 8), note=i == 8)
+
+    def test_small_reads_keep_native_parity_for_lead_and_children(self):
+        self.assertTrue(self.pair(dict(self.lead, agent_id="child")))
+        self.assertTrue(self.pair(self.lead))
+        self.assertTrue(self.pair(dict(self.lead, agent_type="sampo:builder")))
+        self.assertTrue(self.pair(dict(self.lead, transcript_path="/tmp/subagents/agent-x.jsonl")))
 
 
 class Reads(Base):
@@ -366,6 +839,8 @@ class Reads(Base):
             ("a JSON list", {"raw": b"[1]"}, False),
             ("empty stdin", {"raw": b""}, False),
             ("SAMPO_FAST=0", read(file_path=small), False, {"SAMPO_FAST": "0"}),
+            ("metered lane", read(file_path=small), False, {"SAMPO_LANE_TOKEN_BUDGET": "1"}),
+            ("legacy metered lane", read(file_path=small), False, {"FOREMAN_LANE_TOKEN_BUDGET": "1"}),
             ("a pinned clock", read(file_path=small), False, {"FOREMAN_NOW": "2026-01-01T00:00:00Z"}),
             ("a fake host load", read(file_path=small), False, {"SAMPO_HOST": "load=1,cpus=2"}),
             ("a state path that isn't UTF-8", read(file_path=small), False, {"FOREMAN_STATE": "{home}/st\udcff"}),
@@ -382,6 +857,8 @@ class Reads(Base):
         pilot = {"FOREMAN_PILOT_HEADLESS": "1", "FOREMAN_PILOT_LANE": self.repo, "FOREMAN_PILOT_MAIN": self.repo}
         self.assertTrue(self.pair(read), "control: a small read with no marker is native")
         self.assertFalse(self.pair(read, env=pilot), "a headless pilot session's read is Python's to judge")
+        for scope in ("{{}}", ""):  # T-6535: an audit reviewer's too, a scope that names nothing included
+            self.assertFalse(self.pair(read, env={"FOREMAN_AUDIT_REVIEW": scope}), "a reviewer's read is Python's to judge")
 
     def test_proc_and_letter_case_reads_go_to_the_guard(self):
         """T-5987: /proc/<pid>/environ|mem|maps|fd/N reports length 0, so a native read let it through; and a credential
@@ -407,7 +884,7 @@ class Reads(Base):
                                  "sampo-fast decided a read the guard has to judge")
 
     def test_state_named_by_env(self):
-        read = {"tool_name": "Read", "tool_input": {"file_path": HOOK}}
+        read = {"tool_name": "Read", "tool_input": {"file_path": SHIM}}
         for var in ("FOREMAN_STATE", "SAMPO_STATE"):  # SAMPO_X is FOREMAN_X's new name (core.mirror_env)
             with self.subTest(var):  # inside the copied home, so the tree comparison sees it
                 self.assertTrue(self.pair(read, env={var: "{home}/elsewhere"}))
@@ -415,28 +892,64 @@ class Reads(Base):
         self.assertFalse(self.pair(read, env={"FOREMAN_STATE": "~/state-x", "HOME": "{home}"}),
                          "a ~ path is Python's to expand")
 
-    def test_state_fallback_marker_defers(self):
-        alt = os.path.join(self.tmp, "xdg", "foreman")
-        os.makedirs(alt, mode=0o700)
-        self.assertTrue(self.pair({"tool_name": "Read", "tool_input": {"file_path": HOOK}}), "a bare fallback dir")
-        with open(os.path.join(alt, ".foreman-state.json"), "w") as f:
-            json.dump({"default": "/elsewhere"}, f)
-        self.assertFalse(self.pair({"tool_name": "Read", "tool_input": {"file_path": HOOK}}))
+    MARKER_ELSEWHERE = json.dumps({"default": "/fh4780/state", "reason": "default state dir not writable", "at": "2026-11-16T07:26:00Z"})
 
-    def test_a_marker_in_a_sampo_named_fallback_defers_too(self):
-        """T-5060: core.state_fallbacks names sampo's folders first; the binary looks in them as well as the foreman ones."""
+    def marked(self, name, text, mode=0o600, folder=0o700):
+        """Whether the binary decides a small Read with this marker in the fallback folder `name`."""
+        alt = os.path.join(self.tmp, "xdg", name)
+        os.makedirs(alt, exist_ok=True)
+        path = os.path.join(alt, ".foreman-state.json")
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, mode)
+        os.chmod(alt, folder)
+        try:
+            return self.pair({"tool_name": "Read", "tool_input": {"file_path": SHIM}})
+        finally:
+            os.chmod(alt, 0o700)
+            os.remove(path)
+
+    def test_a_marker_of_another_home_changes_nothing(self):
+        """Two of them, left by tests, handed every call of the user's own home to Python from 16 November to 23 December
+        2026. Python follows a marker only when it names its own state folder (core.state_dir)."""
+        for name in ("sampo", "foreman"):
+            with self.subTest(name):
+                self.assertTrue(self.marked(name, self.MARKER_ELSEWHERE))
+
+    def test_a_marker_that_may_move_this_state_defers(self):
+        """T-5060: in either name's folder. Only a private one that surely names another folder is left aside."""
+        own = os.path.join(self.tmp, "run", "state")  # pair's home, for both sides
+        for name in ("sampo", "foreman"):
+            for text in (json.dumps({"default": own}), json.dumps({"default": os.path.join(self.tmp, "run", "..", "run", "state")}),
+                         "{}", "", "not json", "[]", '{"default": 5}', '{"default": ""}', '{"default": "elsewhere/state"}',
+                         '{"default": "~/state"}', self.MARKER_ELSEWHERE + "x", self.MARKER_ELSEWHERE.ljust(70000)):
+                with self.subTest(name, text=text[:60]):
+                    self.assertFalse(self.marked(name, text))
+            for mode, folder in ((0o620, 0o700), (0o602, 0o700), (0o600, 0o770), (0o600, 0o707)):
+                with self.subTest(name, mode=oct(mode), folder=oct(folder)):
+                    self.assertFalse(self.marked(name, self.MARKER_ELSEWHERE, mode, folder), "one that others can write")
         alt = os.path.join(self.tmp, "xdg", "sampo")
-        os.makedirs(alt, mode=0o700)
-        read = {"tool_name": "Read", "tool_input": {"file_path": HOOK}}
-        self.assertTrue(self.pair(read), "a bare fallback dir")
+        with open(os.path.join(self.tmp, "real.json"), "w") as f:
+            f.write(self.MARKER_ELSEWHERE)
+        os.symlink(os.path.join(self.tmp, "real.json"), os.path.join(alt, ".foreman-state.json"))
+        self.assertFalse(self.pair({"tool_name": "Read", "tool_input": {"file_path": SHIM}}), "a link")
+        os.remove(os.path.join(alt, ".foreman-state.json"))
         with open(os.path.join(alt, ".foreman-state.json"), "w") as f:
-            json.dump({"default": "/elsewhere"}, f)
-        self.assertFalse(self.pair(read))
+            f.write(self.MARKER_ELSEWHERE)
+        self.assertFalse(self.marked("foreman", json.dumps({"default": own})), "another home's first, this one's after it")
 
 
 class Agents(Base):
+    def setUp(self):  # K37 (T-14453): the native answers here are the default bars', so no test override reaches the binary
+        super().setUp()
+        for k in SPAWN_KEYS:
+            p = mock.patch.dict(os.environ, {k: ""})
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_budget_cases(self):
         far = 9e9
+        room = host_has_room()  # K37: a typed launch is native only while the host has room under the spawn bars
         # T-6217: the input-only Agent cases the corpus shares are fastbuild.AGENT_PROBE rows (test_agent_probe_native_agrees
         # runs them, the corpus reads them); the snapshot-dependent calls below reuse its first row, a typed scout with a
         # model. The malformed inputs written out here are this test's own and stay literal.
@@ -445,47 +958,150 @@ class Agents(Base):
                     ("no tool_input", {"payload": {"tool_name": "Task"}}, False)])
         self.snapshot(five_hour={"used_percentage": 40, "resets_at": far},
                       seven_day={"used_percentage": 30.5, "resets_at": far})
-        self.cases([("under the pace", agent, True), ("FOREMAN_FAULT_LANE", agent, False,
+        self.cases([("under the pace", agent, room), ("FOREMAN_FAULT_LANE", agent, False,
                                                        {"FOREMAN_FAULT_LANE": os.path.join(self.tmp, "mark")})])
         self.snapshot(five_hour={"used_percentage": 95, "resets_at": far})
-        self.cases([("5-hour window full: Python refuses", agent, False)])
+        self.cases([("a 95% 5-hour window is not read (T-3848): both answer as with none", agent, room)])
         self.snapshot(five_hour={"used_percentage": 95, "resets_at": 1})  # the window reset since
-        self.cases([("full window already reset", agent, True)])
+        self.cases([("full window already reset", agent, room)])
         self.snapshot(seven_day={"used_percentage": 92, "resets_at": far})
         self.cases([("week past the bar", agent, False)])
         self.snapshot(seven_day={"used_percentage": 50, "resets_at": True})
-        self.cases([("resets_at true is a number to Python", agent, True)])
+        self.cases([("resets_at true is a number to Python", agent, room)])
         with open(os.path.join(self.home, "state", "sessions", "snap.json"), "w") as f:
             f.write('{"rate_limits": [1]}')
-        self.cases([("rate_limits a list", agent, True)])
+        self.cases([("rate_limits a list", agent, room)])
         with open(os.path.join(self.home, "state", "sessions", "snap.json"), "w") as f:
             f.write('{"rate_limits": {"five_hour": {"used_percentage": NaN}}}')
         self.cases([("NaN: Python's JSON only", agent, False)])
 
+    def test_a_running_subagent_a_side_file_and_a_worker(self):
+        room = host_has_room()
+        far = 9e9
+        ti = dict(fastbuild.AGENT_PROBE[0][2], prompt="Rename the flag")
+        short = {"payload": {"tool_name": "Agent", "session_id": "s-1", "tool_input": ti}}
+        long = {"payload": {"tool_name": "Agent", "session_id": "s-1", "tool_input": dict(ti, prompt="x" * (spawn.PROMPT_MAX + 1))}}
+        # T-7979: a confined worker's hook rows go in its own folder, which this file doesn't write
+        worker = {"FOREMAN_WORKER_OF": "T-0001", "FOREMAN_WORKER_SESSIONS": "{home}/state/worker-sessions/w"}
+        self.cases([("no subagent started", short, room), ("a worker's own log", short, False, worker)])
+        # T-7313: the newest file is a side file, so the week past the bar in the snapshot still counts
+        self.snapshot(seven_day={"used_percentage": 92, "resets_at": far})
+        side = os.path.join(self.home, "state", "sessions", "snap.readseen-main.json")
+        with open(side, "w") as f:
+            f.write('{"rate_limits": {"seven_day": {"used_percentage": 1, "resets_at": 9000000000}}}')
+        os.utime(side, (after(60),) * 2)
+        self.cases([("a dotted stem is no snapshot", long, False)])
+        self.snapshot(seven_day={"used_percentage": 1, "resets_at": far})
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:  # T-3900: Python names the running one
+            f.write(json.dumps({"ts": c.now(), "kind": "subagent_start", "session_id": "s-1", "agent_id": "a1"}) + "\n")
+        self.cases([("a short follow-up may get the reuse note", short, False), ("a long prompt never does", long, room)])
+
     def test_recorded_snapshots(self):
-        snaps = sorted(glob.glob(os.path.join(REAL_STATE, "sessions", "*.json")), key=os.path.getmtime)[-6:]
+        snaps =sorted(glob.glob(os.path.join(REAL_STATE, "sessions", "*.json")), key=os.path.getmtime)[-6:]
         if not snaps:
             self.skipTest("no recorded statusline snapshots")
         for s in snaps:
             shutil.copy2(s, os.path.join(self.home, "state", "sessions"))
-        self.pair({"tool_name": "Agent", "tool_input": {"prompt": "x", "subagent_type": "sampo:fm-scout"}})
+        self.pair({"tool_name": "Agent", "tool_input": {"prompt": "x", "subagent_type": "sampo:scout"}})
 
     def test_agent_probe_cases_shared(self):
         """T-6217: fastbuild.corpus and this class read one table, fastbuild.AGENT_PROBE. Every probe row is a corpus row
         with the same native answer. No binary needed: this is the sharing check, the agreement check is below."""
         with tempfile.TemporaryDirectory() as root:
-            got = {name: native for name, _, native in fastbuild.corpus(root)}
+            rows = fastbuild.corpus(root)
+        got = {name: native for name, _, native in rows}
         for name, _tool, _ti, native in fastbuild.AGENT_PROBE:
             with self.subTest(name=name):
                 self.assertEqual(got.get(name), native, f"{name}: the corpus does not read AGENT_PROBE")
+        # T-7596: and no Agent or Task row of the corpus comes from anywhere else, so a second hand-written list cannot pass
+        def tool_of(stdin):
+            try:
+                call = json.loads(stdin)
+            except ValueError:
+                return None
+            return call.get("tool_name") if isinstance(call, dict) else None
+        agent_rows = {name for name, stdin, _ in rows if tool_of(stdin) in ("Agent", "Task")}
+        self.assertEqual(agent_rows, {name for name, _tool, _ti, _native in fastbuild.AGENT_PROBE},
+                         "the corpus's Agent and Task rows are exactly AGENT_PROBE's")
+
+    def test_unreadable_or_incomplete_meminfo_requires_the_python_probe_path(self):
+        name = next(n for n, _, _, native in fastbuild.AGENT_PROBE if native)
+        for data in (None, "", "MemTotal: 1024 kB", "MemAvailable:", "MemAvailable: unknown"):
+            op = mock.mock_open(read_data=data or "")
+            if data is None:
+                op.side_effect = PermissionError("not readable")
+            with self.subTest(data=data), mock.patch("builtins.open", op):
+                self.assertTrue(fastbuild._admission_defer(name, b""))
+                self.assertFalse(fastbuild._admission_defer("read a small file", b""))
+
+    def test_a_capacity_refusal_only_changes_the_expected_route_for_a_typed_launch(self):
+        name = next(n for n, _, _, native in fastbuild.AGENT_PROBE if native)
+        def reply(decision, why):
+            return json.dumps({"hookSpecificOutput": {"permissionDecision": decision, "permissionDecisionReason": why}})
+        with mock.patch("builtins.open", mock.mock_open(read_data="MemAvailable: 25000000 kB")):
+            busy = reply("deny", "memory is low (SAMPO_SPAWN_MEM_GB)")
+            self.assertTrue(fastbuild._admission_defer(name, busy))
+            self.assertFalse(fastbuild._admission_defer("read a small file", busy))
+            self.assertFalse(fastbuild._admission_defer(name, reply("deny", "some other reason")))
+            self.assertFalse(fastbuild._admission_defer(name, reply("allow", "(SAMPO_SPAWN_MEM_GB)")))
+            self.assertFalse(fastbuild._admission_defer(name, b""))
+        with mock.patch("builtins.open", side_effect=FileNotFoundError):
+            self.assertTrue(fastbuild._admission_defer(name, b""))
+            self.assertFalse(fastbuild._admission_defer("read a small file", b""))
 
     def test_agent_probe_native_agrees(self):
         """T-6217: the Python hook and sampo-fast agree on every AGENT_PROBE row (skips without the binary, as the class does)."""
-        self.cases([(name, {"payload": {"tool_name": tool, "tool_input": ti}}, native)
+        room = host_has_room()  # K37: a typed launch is native only while the host has room under the spawn bars
+        self.cases([(name, {"payload": {"tool_name": tool, "tool_input": ti}}, native and (room or tool not in ("Agent", "Task")))
                     for name, tool, ti, native in fastbuild.AGENT_PROBE])
+
+    def test_every_name_of_each_role_gets_one_answer_from_both_guards(self):
+        """T-5501: a session from before the rename launches a role by its old name, and sampo-fast must leave the launches that
+        Python may refuse (a builder's, and a fixer's or resolver's, here without a worktree) to Python under every name."""
+        roles, own = c.AGENT_KINDS, []  # the next line holds the list to the agents' own files
+        self.assertEqual({f.removeprefix("fm-") for f in os.listdir(os.path.join(PLUGIN, "agents"))}, {r + ".md" for r in roles})
+        for role in roles:
+            for name in [f"{ns}:{old}{role}" for ns in ("sampo", "foreman") for old in ("fm-", "")] + ["fm-" + role]:
+                call = {"tool_name": "Agent", "tool_input": {"prompt": "look", "description": "x", "subagent_type": name, "model": "haiku"}}
+                with self.subTest(name):
+                    room = host_has_room()
+                    native = self.pair(payload=call)  # the two answers are compared there
+                    if role in c.EDITING_AGENTS:
+                        self.assertFalse(native, "Python may refuse it")
+                    elif room and host_has_room():  # K37: a busy host's launches are all Python's
+                        own.append(name)
+                        self.assertTrue(native)
+        if not own:
+            self.skipTest("the host had no room for a launch: every one was Python's, so the names proved nothing")
 
 
 class Outward(Base):
+    def test_guard_comparison_keeps_errors_when_only_one_side_logs_a_slow_hook(self):
+        log = Path(self.home, "state", "logs", "hooks.log")
+        side = log.with_name("hooks.log.last")
+        log.parent.mkdir(exist_ok=True)
+        slow = b"PreToolUse slow hook (ms): imports 65 check 974 total 1039; load per cpu 0.3\n"
+        error = b"PreToolUse guard failed\n"
+        def observed(*lines):
+            log.write_bytes(b"".join(b"2026-12-19T00:00:00Z " + line for line in lines))
+            side.write_bytes(b"".join(b"104 " + hashlib.sha1(line).hexdigest().encode() + b"\n" for line in lines))
+            return self.tree(self.home)[0]
+        before = self.tree(self.home)[0]
+        self.assertEqual(observed(slow), before)
+        self.assertNotEqual(observed(slow.replace(b"1039", b"19")), before)
+        self.assertEqual(observed(slow, error), observed(error))
+        self.assertNotEqual(observed(slow, error), before)
+        side.unlink()
+        self.assertIn("state/logs/hooks.log", self.tree(self.home)[0])
+
+    def test_ledger_comparison_verifies_each_link(self):
+        first = json.dumps({"prev": c.ledger_hash(b""), "ts": "2026-01-01T00:00:00Z"}).encode()
+        second = json.dumps({"prev": c.ledger_hash(first), "action": "deny"}).encode()
+        rows = first + b"\n" + second + b"\n"
+        self.assertEqual(self.checked_ledger(rows).count(b"{prev}"), 2)
+        with self.assertRaises(AssertionError):
+            self.checked_ledger(rows.replace(b"00Z", b"01Z"))
+
     def test_outward_cases(self):
         send = {"payload": {"tool_name": "SendMessage", "tool_input": {"to": "lead", "message": "done"}}}
         push = {"payload": {"tool_name": "PushNotification", "tool_input": {"message": "done"}}}
@@ -494,16 +1110,34 @@ class Outward(Base):
         doc_write = {"payload": {"tool_name": "mcp__claude_ai_Claude_Docs__update", "tool_input": {}}}
         self.cases([("no project", send, True), ("push, no project", push, True)])
         self.project()
-        self.cases([("project not sensitive", send, True), ("docs update", doc_write, True)])
+        doc_export = {"payload": {"tool_name": "mcp__claude_ai_Claude_Docs__export", "tool_input": {}}}
+        said_read = {"payload": {"tool_name": "SendMessage", "tool_input": {"action": "read", "to": "lead", "message": "x"}}}
+        # T-10547: with a project here, Python reads whether its active task may send at all
+        self.cases([("project not sensitive", send, False), ("docs update", doc_write, False), ("artifact read", art_read, True),
+                    ("docs export may send", doc_export, False), ("a send with a read's action", said_read, False)])
         self.project(sensitive=True)
         self.cases([("sensitive: Python refuses", send, False), ("docs update, sensitive", doc_write, False),
                     ("artifact read, sensitive", art_read, True), ("docs read, sensitive", doc_read, True)])
         self.project(sensitive="")
         doc_other = {"payload": {"tool_name": "mcp__claude_ai_Claude_Docs__zap", "tool_input": {}}}
-        self.cases([("sensitive empty string is off", send, True), ("a docs tool it doesn't know", doc_other, False)])
+        self.cases([("sensitive empty string is off", send, False), ("a docs tool it doesn't know", doc_other, False)])
         with open(os.path.join(self.home, "state", "projects", c.slug_for(self.repo), "meta.json"), "w") as f:
             f.write("{broken")
         self.cases([("unreadable meta", send, False)])
+
+    def test_unusable_project_metadata_defers_both_native_readers(self):
+        self.project()
+        meta = Path(self.home, "state", "projects", c.slug_for(self.repo), "meta.json")
+        self.snapshot(five_hour={"used_percentage": 10, "resets_at": 9e9})
+        outward = {"tool_name": "PushNotification", "tool_input": {"message": "fixture"}}
+        agent = {"tool_name": "Agent", "tool_input": fastbuild.AGENT_PROBE[0][2]}
+        self.assertFalse(self.pair(outward), "T-10547: a send with a project here is Python's")
+        for label, data in (("array", "[]"), ("null", "null"), ("too deep", '{"extra":' + "[" * 1500 + "]" * 1500 + "}")):
+            meta.write_text(data)
+            for payload in (outward, agent):
+                with self.subTest(label=label, tool=payload["tool_name"]):
+                    self.assertFalse(self.pair(payload), "only the Python hook can report unreadable metadata")
+                    self.assertEqual(meta.read_text(), data)
 
     def test_schedulers_and_guarded_tools_defer(self):
         cases = [("cron yes", {"payload": {"tool_name": "CronCreate", "tool_input": {"prompt": "yes do it"}}}, False),
@@ -523,16 +1157,69 @@ class Outward(Base):
                 cwd = os.path.join(self.repo, k["cwd"]) if not os.path.isabs(k["cwd"]) else k["cwd"]
                 cases.append((f"{name} {k['id']}", {"payload": {"tool_name": "Bash", "tool_input": {
                     "command": k["cmd"]}, "cwd": cwd if os.path.isdir(cwd) else self.repo}}, False))
-        self.cases(cases)
+        with _guard_fixture(self.tmp):
+            self.cases(cases)
+
+
+def _watch_env(tmp):
+    """The Python hook and both sides of the parity comparison see the same empty profiling scope."""
+    return {"HOME": tmp, "XDG_CACHE_HOME": os.path.join(tmp, "watch-cache")}
+
+
+def _loaded_modules(case, payload):
+    dump = os.path.join(case.tmp, "modules.jsonl")
+    data = json.dumps(dict({"session_id": "s", "cwd": case.repo}, **payload)).encode()
+    subprocess.run([HOOK, "PreToolUse"], input=data, capture_output=True, cwd=case.repo, timeout=60, check=True,
+                   env=dict(os.environ, FOREMAN_HOME=case.home, SAMPO_HOOK_MODULES=dump, **_watch_env(case.tmp)))
+    with open(dump) as f:
+        return {p for line in f for p in json.loads(line)}
+
+
+class MirrorSource(Base):
+    """T-14477: keep the source contract and Python import check available even without a Rust toolchain."""
+    def test_rust_source_pins_cover_the_current_python_even_before_a_build(self):
+        src = (Path(NATIVE) / "crates/sampo-fast/src/main.rs").read_text()
+        block = src.split("const MIRRORS:", 1)[1].split("];", 1)[0]
+        pins = re.findall(r'(?m)^\s*\("([^"]+)", "([0-9a-f]{12})"\),', block)
+        expected = mirror_hashes()  # includes the hook entry point as well as the function list
+        self.assertEqual(len(pins), len(expected))
+        self.assertEqual(dict(pins), expected)
+
+    def test_an_operator_flame_marker_does_not_appear_in_a_fixture_read(self):
+        cache = Path(self.tmp) / "outer-cache"
+        marker = cache / "sampo/profile/always"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("0")  # presence imports the profiler, zero disables sampling
+        with mock.patch.dict(os.environ, XDG_CACHE_HOME=str(cache)):
+            loaded = _loaded_modules(self, {"tool_name": "Read", "tool_input": {"file_path": SHIM}})
+        self.assertIn("plugin/lib/sampo/hooks.py", loaded)
+        self.assertEqual(loaded - {"plugin/" + w for w in WATCHED}, set())
+        self.assertEqual(marker.read_text(), "0")
 
 
 class Passthrough(Base):
     """A deferred call reaches hooks/hook exactly as Claude Code would have run it."""
 
+    def test_the_models_python_rewrites_and_sampos_own_mcp_tools_are_pythons_to_answer(self):
+        """T-15149, T-13192: what _pre_tool_use gained since the pin was set: the word on a Sonnet or Opus call, and the check of
+        the tools of `sampo mcp`."""
+        def agent(**ti):
+            return {"payload": {"tool_name": "Agent", "session_id": "s-1", "tool_input": dict({"prompt": "look", "description": "x",
+                                                                                              "subagent_type": "sampo:scout"}, **ti)}}
+        rows = [(f"model {m}", agent(model=m), False) for m in ("sonnet", "Opus", "claude-opus-4-1", "us.anthropic.claude-SONNET-4-5", "")]
+        rows += [("no model", agent(), False)]
+        rows += [(f"{t} {ti}", {"payload": {"tool_name": f"mcp__plugin_sampo_sampo__{t}", "session_id": "s-1", "tool_input": ti}}, False)
+                 for t, ti in (("do", {"name": "x"}), ("decide", {"question": "x"}), ("connector_call", {"connector": "x"}), ("state", {}), ("data", {"name": "x"}))]
+        self.cases(rows)
+        for m in ("haiku", "claude-haiku-4-5"):  # native while the host has room: the same answer from either
+            with self.subTest(m):
+                self.pair(**agent(model=m))
+
     def plugin(self, fresh=False):
         plug = os.path.join(self.tmp, "plug")
         os.makedirs(os.path.join(plug, "hooks"))
         shutil.copy2(SHIM, os.path.join(plug, "hooks", "fast"))
+        shutil.copy2(os.path.join(PLUGIN, "hooks", "guard"), os.path.join(plug, "hooks", "guard"))
         real = os.stat(os.path.join(PLUGIN, WATCHED[0]))
         with open(os.path.join(plug, "hooks", "hook"), "w") as f:  # fresh: padded to the real hook's size
             f.write(STUB + ("#" * (real.st_size - len(STUB) - 1) + "\n" if fresh else ""))
@@ -548,15 +1235,31 @@ class Passthrough(Base):
         out = os.path.join(self.tmp, "stub.json")
         if os.path.exists(out):
             os.remove(out)
-        e = dict(os.environ, STUB_OUT=out, FOREMAN_STATE=os.path.join(self.tmp, "st"), **(env or {}))
+        e = dict(os.environ, STUB_OUT=out, FOREMAN_STATE=os.path.join(self.tmp, "st"))
+        e.update(env or {})
         r = subprocess.run(cmd, input=data, env=e, capture_output=True, timeout=30 * busy_factor(), cwd=self.repo)
         seen = None
         if os.path.exists(out):
             with open(out) as f:
                 seen = json.load(f)
-            self.assertEqual((r.returncode, r.stdout), (3, b"stub ran\n"))
+            # T-8492: hooks/fast makes any code but 0 and 2 a refusal, so the stub refuses with 2, which both roads pass on
+            self.assertEqual((r.returncode, r.stdout), (2, b"stub ran\n"))
             self.assertEqual(bytes.fromhex(seen["stdin"]), data, "the hook got the same stdin bytes")
         return r, seen, e
+
+    def test_unwritable_default_leaves_the_copy_budget_to_python(self):
+        hook = os.path.join(self.plugin(fresh=True), "hooks", "hook")
+        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": SHIM}, "session_id": "s",
+                           "cwd": self.repo}).encode()
+        cmd = [self.bin, "--hook", hook, "PreToolUse"]
+        env = dict(FOREMAN_HOME=self.home, FOREMAN_STATE="", SAMPO_STATE="", FOREMAN_STATE_FALLBACK="1")
+        self.assertIsNone(self.run_stub(cmd, data, env)[1], "a writable default stays native")
+        state = os.path.join(self.home, "state")
+        self.addCleanup(os.chmod, state, 0o700)
+        os.chmod(state, 0o500)
+        if os.access(state, os.W_OK):
+            self.skipTest("permissions do not restrict this user")
+        self.assertIsNotNone(self.run_stub(cmd, data, env)[1], "fallback decisions must reach Python")
 
     def test_defer_keeps_argv_env_and_stdin(self):
         plug = self.plugin()
@@ -577,6 +1280,34 @@ class Passthrough(Base):
         self.assertIsNotNone(seen, r.stderr)
         self.assertEqual(seen["argv"], [os.path.join(plug, "hooks", "hook"), "PreToolUse"])
 
+    def test_shim_refuses_a_call_when_the_binary_fails_any_other_way(self):
+        """T-8492: an exit other than 0, 2, 126 or 127 (a failure, a panic, a signal) refuses the call with one stderr
+        line and never reruns hooks/hook; 0 and 2 are the binary's own answer."""
+        plug = self.plugin(fresh=True)
+        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": SHIM}, "session_id": "s",
+                           "cwd": self.repo}).encode()
+        fast = [os.path.join(plug, "hooks", "fast"), "PreToolUse"]
+        path = os.path.join(plug, "native", "sampo-fast")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        for name, body, code in (("exit 1", "exit 1", 2), ("panic", "exit 101", 2), ("killed", "kill -9 $$", 2),
+                                 ("allow", "exit 0", 0), ("deny", "exit 2", 2)):
+            with self.subTest(name):
+                with open(path, "w") as f:
+                    f.write(f"#!/bin/sh\n{body}\n")
+                os.chmod(path, 0o755)
+                with open(path, "rb") as f:
+                    digest = hashlib.sha256(f.read()).hexdigest()
+                with open(path + ".sha256", "w") as f:
+                    f.write(f"{digest}  sampo-fast\n")
+                r, seen, _ = self.run_stub(fast, data)
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertIsNone(seen, "hooks/hook is not rerun after the binary ran")
+                if body == "exit 2" or body == "exit 0":
+                    self.assertEqual(r.stderr, b"")
+                else:  # the shell may add its own "Killed" line before ours
+                    expect = "sampo guard failed (exit " + ("137" if "kill" in body else body.split()[1]) + "): the call is refused"
+                    self.assertEqual(r.stderr.decode().strip().splitlines()[-1], expect)
+
     def install(self, plug, digest=None):
         """The binary as an installer leaves it: this user's, 0755, its sha256 in sampo-fast.sha256 beside it."""
         os.makedirs(os.path.join(plug, "native"), exist_ok=True)
@@ -592,7 +1323,7 @@ class Passthrough(Base):
 
     def test_shim_runs_only_a_verified_binary(self):
         plug = self.plugin(fresh=True)
-        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": HOOK}, "session_id": "s",
+        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": SHIM}, "session_id": "s",
                            "cwd": self.repo}).encode()
         fast = [os.path.join(plug, "hooks", "fast"), "PreToolUse"]
         path = self.install(plug)
@@ -615,7 +1346,7 @@ class Passthrough(Base):
     def test_shim_with_binary_decides_and_a_stale_source_defers(self):
         plug = self.plugin(fresh=True)
         self.install(plug)
-        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": HOOK}, "session_id": "s",
+        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": SHIM}, "session_id": "s",
                            "cwd": self.repo}).encode()
         fast = [os.path.join(plug, "hooks", "fast"), "PreToolUse"]
         r, seen, e = self.run_stub(fast, data)
@@ -625,7 +1356,7 @@ class Passthrough(Base):
             row = json.loads(f.read().splitlines()[-1])
         self.assertEqual({k: row[k] for k in ("kind", "event", "tool", "fast")},
                          {"kind": "hook_ms", "event": "PreToolUse", "tool": "Read", "fast": True})
-        self.assertEqual(list(row)[:6], ["ts", "kind", "event", "ms", "rev", "tool"], "Python's key order")
+        self.assertEqual(list(row)[:7], ["ts", "kind", "event", "ms", "cpu", "rev", "tool"], "Python's key order")
         for rel in WATCHED:
             with self.subTest(stale=rel):
                 path = os.path.join(plug, rel)
@@ -642,19 +1373,31 @@ class Passthrough(Base):
         loaded = set()
         for pl in ({"tool_name": "Read", "tool_input": {"file_path": SHIM}},
                    {"tool_name": "Read", "tool_input": {"file_path": big, "offset": 1, "limit": 5}},
-                   {"tool_name": "Agent", "tool_input": {"prompt": "x", "subagent_type": "sampo:fm-scout", "model": "haiku"}},
+                   {"tool_name": "Agent", "tool_input": {"prompt": "x", "subagent_type": "sampo:scout", "model": "haiku"}},
                    {"tool_name": "SendMessage", "tool_input": {"to": "a", "message": "x"}},
                    {"tool_name": "mcp__claude_ai_Claude_Docs__read", "tool_input": {}}):
-            dump = os.path.join(self.tmp, "modules.jsonl")
-            data = json.dumps(dict({"session_id": "s", "cwd": self.repo}, **pl)).encode()
-            self.assertTrue(self.pair(pl), pl)
-            subprocess.run([HOOK, "PreToolUse"], input=data, capture_output=True, cwd=self.repo, timeout=60,
-                           env=dict(os.environ, FOREMAN_HOME=self.home, SAMPO_HOOK_MODULES=dump))
-            with open(dump) as f:
-                loaded |= {p for line in f for p in json.loads(line)}
+            launch = pl["tool_name"] in ("Agent", "Task")  # K37: a typed launch is native only while the host has room
+            self.assertEqual(self.pair(pl, env=_watch_env(self.tmp)), host_has_room() if launch else True, pl)
+            loaded |= _loaded_modules(self, pl)
         self.assertTrue(loaded, "the hook dumped its modules")
         self.assertEqual(sorted(loaded - {"plugin/" + w for w in WATCHED}), [],
                          "loaded by the Python hook but not in WATCHED (build.rs, and the tuple here)")
+
+    def test_native_cpu_is_real_and_compared_as_a_duration(self):
+        raw = json.dumps({"session_id": "s1", "cwd": self.repo, "tool_name": "Read",
+                          "tool_input": {"file_path": SHIM}}).encode()
+        proc = subprocess.run([self.bin, "--hook", HOOK, "PreToolUse"], cwd=self.repo, input=raw,
+                              env=dict(os.environ, FOREMAN_HOME=self.home), capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0)
+        row = json.loads(Path(self.home, "state", "events.jsonl").read_text().splitlines()[-1])
+        self.assertTrue(row["fast"])
+        self.assertGreater(row["cpu"], 0)
+        expected = fastbuild.comparable_event(row)
+        self.assertEqual(expected, fastbuild.comparable_event(dict(row, cpu=12.0)))
+        for invalid in (False, -1, None, "0", float("inf")):
+            self.assertNotEqual(expected, fastbuild.comparable_event(dict(row, cpu=invalid)))
+        del row["cpu"]
+        self.assertNotEqual(expected, fastbuild.comparable_event(row))
 
     def test_mirrored_python_is_unchanged(self):
         got = json.loads(subprocess.run([self.bin, "--consts"], capture_output=True, text=True, timeout=30).stdout)
@@ -669,7 +1412,10 @@ class Passthrough(Base):
         got.pop("mirrors")
         self.assertEqual(got, {
             "cred_dirs": hooks._CRED_DIRS, "cred_files": hooks._CRED_FILES, "outward": sorted(hooks.OUTWARD),
-            "schedulers": sorted(hooks.SCHEDULERS), "outward_mcp": hooks.OUTWARD_MCP, "reads": sorted(hooks._READS),
+            "schedulers": sorted(hooks.SCHEDULERS), "outward_mcp": hooks.OUTWARD_MCP,
+            "read_mcp": sorted(hooks._READ_MCP), "read_actions": {t: sorted(a) for t, a in hooks._READ_ACTIONS.items()},
+            "prompt_max": spawn.PROMPT_MAX, "held_scan": budget.HELD_SCAN,
+            "mem_psi_bar": c.MEM_PSI_BAR, "spawn_mem_gb": hooks.SPAWN_MEM_GB, "spawn_load_per_cpu": hooks.SPAWN_LOAD_PER_CPU,
             "outline_lines": hooks.OUTLINE_LINES, "snap_span": budget.SNAP_SPAN, "pace_floor": budget.PACE_FLOOR,
             "untimed": "PreToolUse" in hooks.UNTIMED, "watched": list(WATCHED)})
 
@@ -686,6 +1432,7 @@ class Concurrent(Base):
         shutil.copytree(NATIVE, os.path.join(plug, "native"), ignore=shutil.ignore_patterns("target"))
         os.makedirs(os.path.join(plug, "hooks"))
         shutil.copy2(SHIM, os.path.join(plug, "hooks", "fast"))
+        shutil.copy2(os.path.join(PLUGIN, "hooks", "guard"), os.path.join(plug, "hooks", "guard"))
         with open(os.path.join(plug, "hooks", "hook"), "w") as f:
             f.write(STUB)
         os.chmod(os.path.join(plug, "hooks", "hook"), 0o755)
@@ -712,7 +1459,7 @@ class Concurrent(Base):
         with open(binary, "rb") as f, open(path + ".sha256", "w") as out:
             out.write(f"{hashlib.sha256(f.read()).hexdigest()}  sampo-fast\n")
         os.chmod(path + ".sha256", 0o644)
-        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": HOOK}, "session_id": "s",
+        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": SHIM}, "session_id": "s",
                            "cwd": self.repo}).encode()
         return self.run_stub([os.path.join(plug, "hooks", "fast"), "PreToolUse"], data)[1] is None
 
@@ -739,16 +1486,18 @@ class Concurrent(Base):
         self.assertEqual(errors, [])
         return a, b, built, cargo
 
-    def test_each_checkout_passes_passthrough_at_once(self):
-        """T-5879: Passthrough's binary claim (a binary decides a read of its own tree, and a tree whose sources
-        changed since the build defers) run for both checkouts at the same time, each against its own build."""
-        a, b, built, _ = self.pair_builds()
+    # T-5879 / T-8089: Passthrough's binary claims (a binary decides a read of its own tree, a tree whose sources
+    # changed since the build defers, a failing binary refuses the call). Each checkout runs them in turn, both at once.
+    BINARY_CLAIMS = ("test_shim_with_binary_decides_and_a_stale_source_defers", "test_shim_runs_only_a_verified_binary",
+                     "test_shim_refuses_a_call_when_the_binary_fails_any_other_way")
 
+    def pass_at_once(self, a, b, built):
+        """Passthrough's BINARY_CLAIMS for both checkouts at the same time, each against its own build."""
         class Own(Passthrough):
-            """reruns: Passthrough's claim against one checkout's tree and build (T-5879: both checkouts at once)."""
+            """reruns: one of Passthrough's claims against one checkout's tree and its own binary."""
 
-            def __init__(self, tree, binary):
-                super().__init__("test_shim_with_binary_decides_and_a_stale_source_defers")
+            def __init__(self, name, tree, binary):
+                super().__init__(name)
                 self.tree, self.built = tree, binary
 
             @property
@@ -757,22 +1506,31 @@ class Concurrent(Base):
 
             def plugin(self, fresh=False):
                 return self.tree
-        cases = [Own(a, built["a"]), Own(b, built["b"])]
-        results = [unittest.TestResult() for _ in cases]
-        threads = [threading.Thread(target=c.run, args=(r,)) for c, r in zip(cases, results)]
+        results = {}
+
+        def claims(key, tree):
+            out = []
+            for name in self.BINARY_CLAIMS:
+                r = unittest.TestResult()
+                Own(name, tree, built[key]).run(r)
+                out.append(r)
+            results[key] = out
+        threads = [threading.Thread(target=claims, args=(key, tree)) for key, tree in (("a", a), ("b", b))]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        for r in results:
-            self.assertEqual([*r.errors, *r.failures], [])
-            self.assertEqual(r.skipped, [])
+        for key in ("a", "b"):
+            for r in results[key]:
+                self.assertEqual([*r.errors, *r.failures], [], key)
+                self.assertEqual(r.skipped, [], key)
 
     def test_checkouts_each_run_a_binary_of_their_own_sources(self):
         """T-5879: two checkouts whose Python differs build at the same time into the shared cache, and each runs the
         binary stamped from its own files, also when its files are older than the other's build (the 16:06Z cull: a
         stale-source and a mirrored-constants failure no checkout had caused)."""
-        a, b, built, cargo = self.pair_builds()
+        a, b, built, cargo = self.pair_builds()  # T-8089: the one pair of builds this test (and its claims) uses
+        self.pass_at_once(a, b, built)
         self.assertNotEqual(native_key(os.path.join(a, "native")), native_key(os.path.join(b, "native")))
         self.assertTrue(self.decides(a, built["a"]), "a runs a binary stamped from a's files")
         self.assertTrue(self.decides(b, built["b"]), "b runs a binary stamped from b's files")
@@ -797,19 +1555,63 @@ class Concurrent(Base):
         self.assertEqual(sorted(os.listdir(root)), ["k-mine", "k-recent", "other"])
 
 
+class ReplayRequirements(unittest.TestCase):
+    def test_missing_native_toolchain_reports_one_unavailable_replay(self):
+        case = Recorded("test_fixed_replay_routes")
+        with mock.patch.object(sys.modules[__name__], "fast_bin", return_value=None):
+            result = unittest.TestResult()
+            case.run(result)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.failures, [])
+        self.assertEqual(len(result.skipped), 1)
+        skipped, reason = result.skipped[0]
+        self.assertIs(skipped, case)
+        self.assertIn("no cargo", reason)
+
+
 class Recorded(Base):
-    """Locally only: tool inputs from this machine's recent transcripts (read only; credential paths left out)."""
+    """Check the route on fixed calls and parity on any available local sample."""
+
+    def test_fixed_replay_routes(self):
+        # Inside a subtest SkipTest would only skip one call and leave an empty decisions list.
+        self.assertTrue(self.bin)
+        # A tool call without a model needs Python. An entire live sample can consist of calls like it.
+        path = Path(self.tmp, "fixture.jsonl")
+        small = Path(self.repo, "small.txt")
+        small.write_text("hello\n")
+        deferred = {"type": "tool_use", "name": "Agent", "input": {"prompt": "look", "description": "inspect"}}
+        native = {"type": "tool_use", "name": "Read", "input": {"file_path": str(small)}}
+        for calls, expected in [([deferred], [False]), ([native, deferred], [True, False])]:
+            with self.subTest(expected=expected):
+                path.write_text(json.dumps({"message": {"content": calls}}) + "\n")
+                self.assertEqual(self._replay([path.with_suffix(".gone"), path]), expected)
 
     def test_recorded_inputs(self):
-        files = sorted(glob.glob(os.path.join(TRANSCRIPTS, "**", "*.jsonl"), recursive=True), key=os.path.getmtime)[-40:]
+        dated = []
+        for path in glob.iglob(os.path.join(TRANSCRIPTS, "**", "*.jsonl"), recursive=True):
+            with contextlib.suppress(FileNotFoundError):  # the recorder can rotate a file during discovery
+                dated.append((os.path.getmtime(path), path))
+        files = [path for _, path in sorted(dated)[-40:]]
         if not files:
             self.skipTest("no recorded transcripts")
+        if not self._replay(files):
+            self.skipTest("no recorded inputs of those tools")
+
+    def _replay(self, files):
         names = {"Read", "Agent", "Task", "SendMessage", "Artifact", "PushNotification"}
         seen, picked = set(), []
         for path in files:
-            with open(path, "rb") as f:
-                f.seek(max(0, os.path.getsize(path) - 2_000_000))
-                lines = f.read().splitlines()[1:]
+            try:
+                f = open(path, "rb")
+            except FileNotFoundError:
+                continue  # rotated after discovery
+            with f:
+                size = os.fstat(f.fileno()).st_size
+                start = max(0, size - 2_000_000)
+                if start:
+                    f.seek(start - 1)
+                    f.readline(size - start + 1)  # skip only a partial record at the cut
+                lines = f.read(max(0, size - f.tell())).splitlines()
             for line in lines:
                 if b'"tool_use"' not in line:
                     continue
@@ -830,13 +1632,11 @@ class Recorded(Base):
                         seen.add(key)
                         cwd = e.get("cwd") if isinstance(e.get("cwd"), str) and os.path.isdir(e["cwd"]) else self.repo
                         picked.append(({"tool_name": b["name"], "tool_input": ti, "cwd": cwd}, cwd))
-        if not picked:
-            self.skipTest("no recorded inputs of those tools")
-        decided = 0
+        decisions = []
         for payload, cwd in picked:
             with self.subTest(payload["tool_name"]):
-                decided += self.pair(payload, cwd=cwd)
-        self.assertGreater(decided, 0, "sampo-fast decided none of the recorded calls")
+                decisions.append(self.pair(payload, cwd=cwd))
+        return decisions
 
 
 # T-3608: the installer. A fake cargo stands in for the compiler: it records what it was run with and leaves the file the
@@ -882,18 +1682,57 @@ DIFFERS = ('#!/usr/bin/env python3\nimport subprocess, sys\nr = subprocess.run([
            'stdin=sys.stdin, capture_output=True)\nsys.stdout.buffer.write(r.stdout + b"extra")\nsys.exit(r.returncode)\n')
 
 
+def _root_is_nobody():
+    """True inside a user namespace that maps this user and not root (the write fence an agent's shell runs in): there every
+    file of root's reads as the kernel's overflow uid, and so does any other user's."""
+    try:
+        with open("/proc/self/uid_map") as f:
+            maps = [[int(x) for x in row.split()] for row in f]
+        with open("/proc/sys/kernel/overflowuid") as f:
+            nobody = int(f.read())
+    except (OSError, ValueError):
+        return False  # no namespaces here
+    return bool(maps) and not any(start <= 0 < start + n for start, _, n in maps) and os.lstat("/").st_uid == nobody
+
+
 class Installer(Base):
     """sampo-fast's installer: built offline, probed against the Python hook, installed only when every check holds;
     every doubt leaves plugin/hooks/hook in charge."""
+    root_uid = 0  # as_root_reads_it: how root's files read inside the fence
+
+    def as_root_reads_it(self):
+        """The installer trusts nothing below a folder of an unknown owner, and it is right: inside such a namespace it
+        refuses every build. What these tests ask is not that, so there they work in a folder of the user's own cache (/tmp
+        stays refused, for it is anyone's) and the overflow uid of what root holds above it is read as root's."""
+        import tempfile
+        cache = os.path.join(fastbuild.account_home(), ".cache")
+        os.makedirs(cache, exist_ok=True)
+        own = tempfile.TemporaryDirectory(prefix="fmtest-installer-", dir=cache)
+        self.addCleanup(own.cleanup)
+        self.tmp = os.path.realpath(own.name)
+        self.root_uid = nobody = os.lstat("/").st_uid
+        is_root = fastbuild._root_owned
+        system = tuple(os.path.realpath(d) + os.sep for d in fastbuild.SYSTEM_PATH)
+        self.enterContext(mock.patch.object(fastbuild, "_mine_or_root", lambda st: st.st_uid in (os.getuid(), 0, nobody)))
+        self.enterContext(mock.patch.object(fastbuild, "_root_owned", lambda path: is_root(path) or (
+            os.path.realpath(path).startswith(system) and os.stat(path).st_uid == nobody)))
+
+    @staticmethod
+    def _probe_lib(source, dest):
+        # Installer probes start with a clean environment. Their bytecode must
+        # stay out of the source tree while other jobs verify its writer index.
+        shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__"))
 
     def setUp(self):
         super().setUp()
+        if _root_is_nobody():
+            self.as_root_reads_it()
         self.plug = os.path.join(self.tmp, "plug")
         os.makedirs(os.path.join(self.plug, "hooks"))
         os.makedirs(os.path.join(self.plug, ".claude-plugin"))
-        for rel in ("hooks/hook", "hooks/fast", ".claude-plugin/plugin.json"):
+        for rel in ("hooks/hook", "hooks/fast", "hooks/guard", ".claude-plugin/plugin.json"):
             shutil.copy2(os.path.join(PLUGIN, rel), os.path.join(self.plug, rel))  # the stamps the binary was built with
-        os.symlink(os.path.join(PLUGIN, "lib"), os.path.join(self.plug, "lib"))
+        self._probe_lib(os.path.join(PLUGIN, "lib"), os.path.join(self.plug, "lib"))
         self.native = os.path.join(self.plug, "native")
         shutil.copytree(NATIVE, self.native, ignore=lambda d, names: [  # what a checkout has: no build output here
             n for n in names if d == NATIVE and (n in ("target", "sampo-fast", "sampo-fast.sha256", "sampo-fast.src")
@@ -1037,8 +1876,8 @@ class Installer(Base):
         self.assertEqual(got[fastbuild.SUM][1] & 0o022, 0)
         self.assertEqual(self.leftovers(), [])
         self.assertEqual(fastbuild.status(self.plug, self.cargo)[0], "ok")
-        # hooks/fast, the guard, runs it: a read it can prove silent is decided natively and logged fast
-        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": os.path.join(self.plug, "hooks", "hook")},
+        # hooks/fast, the guard, runs it: a read it can prove silent is decided natively and logged fast (a short file: over 300 lines Python decides)
+        data = json.dumps({"tool_name": "Read", "tool_input": {"file_path": os.path.join(self.plug, "hooks", "fast")},
                            "session_id": "s", "cwd": self.repo}).encode()
         r = subprocess.run([os.path.join(self.plug, "hooks", "fast"), "PreToolUse"], input=data, capture_output=True,
                            cwd=self.repo, timeout=60 * busy_factor(), env=dict(os.environ, FOREMAN_HOME=self.home))
@@ -1106,7 +1945,7 @@ class Installer(Base):
         cc = fastbuild.find_system_cc()
         self.assertTrue(cc and not cc.startswith(self.fhome), cc)
         self.assertEqual(env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"], cc)
-        self.assertEqual(os.stat(cc).st_uid, 0, "root's")
+        self.assertEqual(os.stat(cc).st_uid, self.root_uid, "root's")
         self.assertEqual(env["RUSTC"], os.path.join(self.bindir, "rustc"), "the checked rustc, not a search")
         parts = env["PATH"].split(os.pathsep)
         self.assertEqual((parts[-1], parts[:-1]), (self.bindir, list(fastbuild.SYSTEM_PATH)), "~/.cargo/bin is last")
@@ -1258,6 +2097,30 @@ class Installer(Base):
         self.assertFalse(ok)
         self.assertRegex(line, r"differs from the Python hook on the probe '[^']+': stdout at \d+: b'.*' vs b'.*extra'")
 
+    def test_hook_phase_timings_can_vary_without_hiding_other_differences(self):
+        probe = os.path.join(self.tmp, "timing")
+        os.makedirs(probe)
+        row = dict(ts="then", kind="hook_ms", event="PreToolUse", ms=2, rev="v", tool="Read", load=0.1)
+
+        def tree(**fields):
+            with open(os.path.join(probe, "events.jsonl"), "w") as f:
+                f.write(json.dumps({**row, **fields}) + "\n")
+            return fastbuild._tree(probe)
+
+        base, native = tree(fast=True)
+        self.assertTrue(native)
+        for ms in (0, 1.2, 8):
+            self.assertEqual(tree(phases={"imports": ms, "after": 1}), (base, False))
+            self.assertEqual(tree(phases={"note.test-first": ms, "after": 2}), (base, False))
+        for fields in (dict(tool="Other"), dict(rev="changed"), dict(decided="other"),
+                       dict(phases={"after": False}), dict(phases={"imports": "missing"}),
+                       dict(phases={"unexpected": 1}), dict(phases={"imports": -1}),
+                       dict(phases={"after": float("inf")}), dict(phases=[])):
+            with self.subTest(fields=fields):
+                self.assertNotEqual(tree(**fields)[0], base)
+        for fields in (dict(kind="other"), dict(event="Stop")):
+            self.assertNotEqual(tree(**fields), tree(**fields, phases={"after": 1}))
+
     def test_a_refusal_on_state_alone_names_the_file(self):
         """T-5064 review: exit, stdout and stderr equal and only the state different named nothing; the refusal now names
         a file on one side only, and the first differing row of a shared one."""
@@ -1389,13 +2252,51 @@ class Installer(Base):
             path = os.path.join(folder, ".foreman-state.json")
             with open(path, "w") as f:
                 f.write("{}")
-            self.assertEqual(fastbuild.marker_in_effect(home, env), path, "any content counts: the binary lstats it")
+            own = os.path.join(home, ".claude", "foreman", "state")
+            self.assertEqual(fastbuild.marker_in_effect(home, env, own), path, "one that names no home may be this one's")
+            for named, counts in (("/fh4780/state", False), (own, True), (os.path.join(home, "x", "..", ".claude/foreman/state"), True)):
+                with open(path, "w") as f:
+                    json.dump({"default": named}, f)
+                os.chmod(folder, 0o700)
+                os.chmod(path, 0o600)
+                self.assertEqual(fastbuild.marker_in_effect(home, env, own), path if counts else "", named)
+                self.assertEqual(fastbuild.marker_in_effect(home, env), path, "with no home to compare, any marker counts")
             os.remove(path)
         default = os.path.join(home, ".local", "state", "foreman")
         os.makedirs(default)
         with open(os.path.join(default, ".foreman-state.json"), "w") as f:
             f.write("{}")
         self.assertEqual(fastbuild.marker_in_effect(home, {}), os.path.join(default, ".foreman-state.json"))
+
+    def test_probe_imports_leave_the_shared_guard_index_unchanged(self):
+        # The installer clears PYTHONPYCACHEPREFIX. A probe importing through a
+        # lib symlink used to change the tree under a sibling's index build.
+        import fmguard
+        self.assertFalse(os.path.samefile(os.path.join(self.plug, "lib"), os.path.join(PLUGIN, "lib")))
+        # Another worker may legitimately import from PLUGIN mid-assertion.
+        # Give this pair a private, cold source and the same installer copy step.
+        with _guard_fixture(self.tmp):
+            shared = Path(HOOK).parents[1] / "lib"
+            root = str(shared / "sampo")
+            lib = Path(self.tmp, "probe-lib")
+            self._probe_lib(shared, lib)
+
+            def stamp():
+                return fmguard._index_stamp(root, fmguard._index_files(root))
+
+            def probe(folder):
+                subprocess.run([sys.executable, "-S", "-c", "import sampo.core"], cwd=folder,
+                               env=fastbuild._probe_env(self.home, self.tmp), check=True)
+
+            before = stamp()
+            probe(lib)
+            self.assertEqual(before, stamp())
+            self.assertFalse(os.path.samefile(lib, shared))
+            # Negative control. Importing through the original link really changes the index.
+            link = Path(self.tmp, "linked-lib")
+            link.symlink_to(shared, target_is_directory=True)
+            probe(link)
+            self.assertNotEqual(before, stamp())
 
     def test_the_probe_runs_in_a_home_of_its_own(self):
         seen = []
@@ -1510,7 +2411,7 @@ class Installer(Base):
         idx = "index.crates.io-1949cf8c6b5b557f"
         name, version = self.crates[0]
         crate = os.path.join(self.fhome, ".cargo", "registry", "cache", idx, f"{name}-{version}.crate")
-        for what, do, why in (("tampered", lambda: open(crate, "wb").write(b"backdoored"), "sum differs"),
+        for what, do, why in (("tampered", lambda: Path(crate).write_bytes(b"backdoored"), "sum differs"),
                               ("missing", lambda: os.remove(crate), "not in ~/.cargo/registry/cache"),
                               ("a link", lambda: (os.remove(crate), os.symlink("/etc/hostname", crate)), "plain file of yours")):
             with self.subTest(what):
@@ -1572,8 +2473,12 @@ class Installer(Base):
         tree_state = REAL_TREE_STATE
         head, why = tree_state(plug)
         self.assertEqual((len(head), why), (40, ""))
-        for what, do in (("modified", lambda: open(os.path.join(plug, "native", "Cargo.toml"), "a").write("# x\n")),
-                         ("untracked", lambda: open(os.path.join(plug, "native", "crates", "new.rs"), "w").write("x")),
+        def modify_manifest():
+            with open(os.path.join(plug, "native", "Cargo.toml"), "a") as manifest:
+                manifest.write("# x\n")
+
+        for what, do in (("modified", modify_manifest),
+                         ("untracked", lambda: Path(plug, "native", "crates", "new.rs").write_text("x")),
                          ("staged", lambda: git("add", "-A"))):
             with self.subTest(what):
                 do()
@@ -1587,9 +2492,31 @@ class Installer(Base):
         self.assertEqual(head, "")
         self.assertTrue(why)
 
+    def one_probe_a_binary(self):
+        """T-10737: the probe runs a binary against the Python hook call by call (about 10 s). Its answer for the same
+        bytes beside the same library is the same, so a test that installs one binary again and again asks it once. A
+        binary or a mirrored source that differs is probed. The list holds every call: (probed, the answer)."""
+        real, known, calls = fastbuild.probe, {}, []
+
+        def probe(binary, plugin=None):
+            with open(binary, "rb") as f:
+                key = hashlib.sha256(f.read()).hexdigest(), json.dumps(fastbuild.stamps(plugin), sort_keys=True, default=str)
+            fresh = key not in known
+            if fresh:
+                known[key] = real(binary, plugin)
+            calls.append((fresh, known[key]))
+            return known[key]
+        patch = mock.patch.object(fastbuild, "probe", probe)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return calls
+
     def test_status_names_each_way_an_install_goes_stale(self):
         self.fake(binary=self.bin)
-        self.assertTrue(self.build()[0])
+        calls = self.one_probe_a_binary()
+        ok, why = self.build()
+        self.assertTrue(ok, why)
+        self.assertTrue(calls and calls[0][0], "the first install is probed for real")
         snap = os.path.join(self.tmp, "snap")
         shutil.copytree(self.plug, snap, symlinks=True)  # copy2 inside: every mtime kept
         path = os.path.join(self.native, fastbuild.BIN)
@@ -1661,6 +2588,18 @@ class Installer(Base):
 class MirrorsRunBody(Base):
     """T-6891: MIRRORS in sampo-fast's main.rs lists hooks._run_body (the PreToolUse body sampo-fast answers for) and
     hooks._run at their current hashes; a change to either without main.rs being re-checked fails here."""
+
+    def test_lock_wait_aliases_keep_silent_and_deferred_reads_equivalent(self):
+        """T-14791. The wait belongs inside Python dispatch. Both routes keep their decisions and audit output."""
+        small = Path(self.repo) / "small.py"
+        big = Path(self.repo) / "big.py"
+        small.write_text("ok")
+        big.write_text("def fn(): return 42\n" * 450)
+        for env in ({"SAMPO_LOCK_WAIT": "17", "FOREMAN_LOCK_WAIT": "19"}, {"FOREMAN_LOCK_WAIT": "14"}):
+            for path, native in ((small, True), (big, False)):
+                with self.subTest(env=env, file=path.name):
+                    payload = {"tool_name": "Read", "tool_input": {"file_path": str(path)}}
+                    self.assertEqual(self.pair(payload, env=env, expected_code=0), native)
 
     def test_run_body_and_run_are_listed_at_their_current_hashes(self):
         got = json.loads(subprocess.run([self.bin, "--consts"], capture_output=True, text=True, timeout=30).stdout)

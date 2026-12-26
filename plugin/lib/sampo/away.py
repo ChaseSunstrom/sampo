@@ -86,8 +86,42 @@ def line(p, s=None):
     n = {k: sum(1 for kk, _ in rows if kk == k) for k in ("closed", "blocked", "asked", "reverted")}
     parts = [f"{v} {k}" for k, v in n.items() if v]
     ids = list(dict.fromkeys(r.split(":")[0].split(" ")[0] for _, r in rows if r.startswith("T-")))[-6:]  # newest last
-    return (f"Away: {s[1] / 3600:.0f} h since you last spoke: {', '.join(parts)} ({' '.join(ids)}; fm away)"
+    return (f"Away: {s[1] / 3600:.0f} h since you last spoke: {', '.join(parts)} ({' '.join(ids)}; sampo away)"
             if parts else "")
+
+
+def away_now(p, now=None):
+    """T-3355: True when the user's last prompt is GAP or more behind now and that silence runs to now (since() finds it
+    through the widened reads, so a long run of agent rows past the last prompt does not hide it)."""
+    now = now or time.time()
+    s = since(p, now)
+    return bool(s) and abs(c.parse_ts(s[0]).timestamp() + s[1] - now) < 2 and not _prompted_elsewhere(p, now)
+
+
+def _prompted_elsewhere(p, now):
+    """T-3355 (review): the user typed a prompt in another project within GAP: they are here, though not in this one. A
+    prompt a program sent (its record says headless) is nobody's presence. Only ledgers written within GAP are read."""
+    for q, _ in c.all_projects():
+        path = os.path.join(q.dir, "ledger.jsonl")
+        try:
+            if q.dir == p.dir or now - os.path.getmtime(path) >= GAP:
+                continue
+        except OSError:
+            continue
+        for e in c._tail_rows(path, 4000, keep=('"prompt"',)):
+            if isinstance(e, dict) and e.get("event") == "prompt" and not (e.get("data") or {}).get("headless") \
+                    and (t := c.parse_ts(e.get("ts"))) and now - t.timestamp() < GAP:
+                return True
+    return False
+
+
+def unattended_now(p):
+    """T-3909: an autonomy-full session whose user has walked away has nobody to answer a prompt, so its asks are queued or
+    refused. False while the user is here, and when the autonomy or away check errors: the prompt stays."""
+    try:
+        return c.effective_autonomy(p) == "full" and away_now(p)
+    except Exception:  # noqa: BLE001  an error is never a reason to refuse a prompt
+        return False
 
 
 def cmd_away(args):

@@ -4,6 +4,7 @@ import collections
 import http.server
 import json
 import os
+from unittest import mock
 import tempfile
 import threading
 import time
@@ -67,10 +68,63 @@ class Server:
 
 class ExamChildNoCore(ForemanTestCase):
     def test_the_exam_runs_its_children_with_no_core_dump_limit(self):  # T-3503
-        probe = "python3 -c 'import resource,sys; sys.exit(resource.getrlimit(resource.RLIMIT_CORE)[0] != 0)'"
+        probe = "python3 -c 'import resource,sys; sys.exit(resource.getrlimit(resource.RLIMIT_CORE) != (0, 0))'"
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(louhi._run({"commands": {"exec": probe}}, d, "x"), (True, ""))
             self.assertTrue(louhi._sh(probe, d))
+
+    def test_only_an_inherited_hard_and_soft_zero_can_skip_the_child_callback(self):
+        import resource
+        for limits in ((0, 0), (0, 1), (0, resource.RLIM_INFINITY), (1, 1)):
+            with self.subTest(limits=limits), mock.patch.object(resource, "getrlimit", return_value=limits), \
+                    mock.patch.object(louhi.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                cmds = {"build": "cc @F@", "exec": "./a.out"}
+                self.assertEqual(louhi._run({"commands": cmds}, self.tmp, "x.c"), (True, ""))
+                self.assertTrue(louhi._sh("true", self.tmp))
+                self.assertEqual(len(run.call_args_list), 3)
+                for call in run.call_args_list:
+                    self.assertIs(call.kwargs.get("preexec_fn"), None if limits == (0, 0) else louhi._nocore)
+
+    def test_an_unreadable_parent_limit_keeps_the_child_callback(self):
+        with mock.patch("resource.getrlimit", side_effect=OSError("no reading")):
+            self.assertIs(louhi._core_limit_callback(), louhi._nocore)
+
+
+def _closed_examples(p, count, *, shadow=True):
+    """Set up the two label streams the exam reads. Batch creation avoids a full board refresh for every row."""
+    from sampo import cli, capclass
+    truth = {}
+    for i in range(count):
+        template, typ, tier = TASKS[i % 2]
+        tid, raw = f"T-{i+1:04d}", template % i
+        rule = capclass.TYPE_RULE
+        b = c.Brief.new(tid, cli._title(raw), rule, c.guess_tier(rule, raw), raw=raw, status="captured")
+        if shadow:
+            cli._shadow_intake(p, raw, b)
+        b.meta.update(type=typ, tier=tier, status="done", asked="verbatim")
+        c.save_brief(p, b)
+        truth[tid] = (typ, tier)
+    return truth
+
+
+class BenchExamples(ForemanTestCase):
+    def test_seeded_examples_match_the_cli_for_every_benchmark_input(self):
+        self.fm("init")
+        p = c.find_project(self.repo)
+        for i in range(8):
+            template, typ, tier = TASKS[i % 2]
+            tid = json.loads(self.fm("capture", template % i, "--json").stdout)["id"]
+            b = c.find_brief(p, tid)
+            b.meta.update(type=typ, tier=tier, status="done")
+            c.save_brief(p, b)
+        expected = louhi._bench_data(p, 10)
+        self.assertTrue(expected["seen"]["intake-type"])
+        with tempfile.TemporaryDirectory(dir=self.tmp) as state:
+            fresh = c.Project(p.slug, p.root, state)
+            os.makedirs(os.path.join(state, "tasks"))
+            _closed_examples(fresh, 8)
+            self.assertEqual(louhi._bench_data(fresh, 10), expected)
 
 
 class LouhiModels(ForemanTestCase):
@@ -78,17 +132,34 @@ class LouhiModels(ForemanTestCase):
         super().setUp()
         self.fm("init")
         self.p = c.find_project(self.repo)
-        self.truth = {}
-        for i in range(12):
-            title, typ, tier = TASKS[i % 2]
-            tid = json.loads(self.fm("capture", title % i, "--json").stdout)["id"]
-            b = c.find_brief(self.p, tid)
-            b.meta.update(type=typ, tier=tier, status="done")
-            c.save_brief(self.p, b)
-            self.truth[tid] = (typ, tier)
+        self.truth = _closed_examples(self.p, 12)
         self.held = sorted(t for t in self.truth if louhi.holdout(t))
         self.srv = Server("FIX")
         self.addCleanup(self.srv.close)
+
+    def test_intake_excludes_type_and_size_tags_from_the_question_and_retrieval_examples(self):
+        for tid in self.truth:
+            b = c.find_brief(self.p, tid)
+            b.set_section("Raw request", "> PERF S: Speed up startup\n> Keep the progress line")
+            c.save_brief(self.p, b)
+        data = louhi._bench_data(self.p, 100)
+        for use in louhi.BENCH_USES:
+            self.assertEqual({row[1] for row in data[use][0]}, {"Speed up startup Keep the progress line"})
+        self.assertEqual({row[0] for row in data["train-raw"]}, {"Speed up startup Keep the progress line"})
+        for text, body in (("BUG!: retry", "retry"), ("REFACTOR: move", "move"), ("FIX:", ""),
+                           ("FIX: FEATURE: nested", "nested"), ("FIX the parser: today", "FIX the parser: today")):
+            b.set_section("Raw request", "> " + text)
+            self.assertEqual(louhi._raw(b), body)
+
+    def test_decision_and_retrieval_inputs_share_one_read_per_finished_task(self):
+        with mock.patch.object(louhi, "_raw", wraps=louhi._raw) as reads:
+            data = louhi._bench_data(self.p, 2, {"intake-type": self.held[-1:]})
+        self.assertEqual(reads.call_count, len(self.truth))
+        self.assertEqual(data["intake-type"][0][0][0], self.held[-1])
+        self.assertEqual(data["ids"]["intake-type"], self.held)
+        self.assertEqual(data["ids"]["intake-tier"], self.held)
+        self.assertEqual(len(data["train-raw"]), len(self.truth) - len(self.held))
+        self.assertEqual([r[0] for r in data["intake-tier"][0]], self.held[:2])
 
     def run_bench(self, **kw):
         return louhi.bench_models(self.p, decision=[self.srv.profile("kev", "systemone")],
@@ -287,7 +358,19 @@ class LouhiModels(ForemanTestCase):
         self.assertEqual({r["backend"] for r in self.rows() if r["arm"] == "skipped"}, {"far", "far-emb", "far-gen"})
         self.assertNotIn("skipped", res)  # a bench that ran is no skipped run: its last good rows are replaced
 
-    def test_the_night_bench_reads_models_json_and_skips_its_remote_profile(self):  # T-5376
+    def test_the_night_bench_reads_models_json_and_skips_its_remote_profile(self):
+        far = dict(self._remote_cast()[1], key_env="FM_UNUSED_PROFILE_KEY")
+        del far["name"]
+        with open(os.path.join(self.home, "models.json"), "w", encoding="utf-8") as f:
+            json.dump({"profiles": {"far": far}}, f)
+        self.fm("exam", "models", "run", "--night", env={"FOREMAN_NO_LOCAL_MODELS": "1"}, timeout=60)
+        rows = [r for r in self.rows() if r["backend"] == "far"]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(row["arm"], "skipped")
+            self.assertIn("loopback or own", row["why"])
+
+    def test_the_night_bench_skips_a_configured_remote_profile_before_asking(self):  # T-5376
         from unittest import mock
         far = self._remote_cast()[1]
         asked = self._spy()
@@ -388,6 +471,53 @@ class PostRecordsTheGpuWait(ForemanTestCase):  # T-2886: _post is where a chat c
 
 
 class GenGrowLeavesOutTheGpuWait(ForemanTestCase):  # T-7357: a generation row's moons_per_min takes the seconds without the GPU-turn wait
+    def test_one_profile_generates_the_whole_sample_with_no_paid_side_worker(self):
+        import shutil
+        from sampo import louhi_scratch, moonscale
+        self.fm("init")
+        prof = {"name": "fixture", "slots": 1, "kind": "ollama", "base_url": "http://127.0.0.1:11434"}  # T-14154: a local one
+        text = json.dumps([{"title": f"case {i}"} for i in range(8)])
+        with mock.patch.object(models, "resolve", return_value=prof), \
+                mock.patch.object(moonscale, "_usable", return_value=prof), \
+                mock.patch.object(models, "complete", return_value={"text": text}) as local, \
+                mock.patch.object(moonscale.budget, "check"), \
+                mock.patch.object(moonscale.ideas, "run_child", return_value=text) as paid:
+            result = louhi_scratch._gen_grow(c.find_project(self.repo), prof, 16)
+            self.addCleanup(shutil.rmtree, result["scratch"].dir)
+        self.assertEqual((local.call_count, paid.call_count, result["fallback"], result["added"]),
+                         (2, 0, 0, 16))
+
+    def test_incomplete_or_wrong_profile_is_an_error_before_judging_and_releases_scratch(self):
+        from sampo import moonscale
+        self.fm("init")
+        p = c.find_project(self.repo)
+        prof = {"name": "fixture", "base_url": "http://localhost", "model": "fixture"}
+        for outcome in ({"added": 0, "kept": 0, "stopped": "local", "models": {}},
+                        {"added": 16, "kept": 5, "stopped": "target", "models": {"stray": 2}},
+                        {"added": 16, "kept": 5, "stopped": "target", "models": {}},
+                        OSError("offline")):
+            with self.subTest(outcome=outcome):
+                funnel = mock.Mock(return_value={"kill": {"in": 0, "kept": 0}, "tier": {"in": 0, "kept": 0}})
+                with mock.patch.dict(os.environ, {"MOONS_LOCAL": "original"}), \
+                        mock.patch.object(moonscale, "grow", side_effect=[outcome]) as grow:
+                    rows = louhi.bench_generation(p, [prof], k=16, funnel_fn=funnel,
+                                                  smith_fn=lambda pr: {"seeds": 1, "closed": 1})
+                    self.assertEqual(os.environ["MOONS_LOCAL"], "original")
+                self.assertFalse(os.path.exists(grow.call_args.args[0].dir))
+                self.assertEqual([r["errors"] for r in rows], [1, 0])
+                self.assertNotIn("moons_per_min", rows[0])
+                funnel.assert_not_called()
+
+    def test_failed_scratch_setup_removes_only_the_new_benchmark_store(self):
+        from sampo import louhi_scratch
+        self.fm("init")
+        p = c.find_project(self.repo)
+        with mock.patch.object(louhi_scratch.shutil, "copy", side_effect=OSError("offline")) as copy:
+            with self.assertRaises(OSError):
+                louhi_scratch._scratch(p)
+        self.assertFalse(os.path.exists(copy.call_args.args[1]))
+        self.assertTrue(os.path.isdir(p.dir))
+
     def test_gen_grow_seconds_leave_out_the_gpu_turn_wait(self):
         from unittest import mock
         from sampo import louhi_scratch, moonscale
@@ -395,7 +525,7 @@ class GenGrowLeavesOutTheGpuWait(ForemanTestCase):  # T-7357: a generation row's
 
         def slow_grow(*a, **k):
             time.sleep(0.3)
-            return {"added": 2, "kept": 1, "models": {}}
+            return {"added": 2, "kept": 1, "models": {"gpu+nothink": 1}}
         with mock.patch.object(models, "gpu_waited", side_effect=lambda: next(waits)), \
                 mock.patch.object(louhi_scratch, "_scratch", return_value="/nonexistent/scratch"), \
                 mock.patch.object(moonscale, "grow", side_effect=slow_grow):
@@ -409,6 +539,23 @@ class LouhiLoo(ForemanTestCase):
         super().setUp()
         self.fm("init")
         self.p = c.find_project(self.repo)
+
+    def test_project_holdout_removes_answer_tags_for_train_and_test_without_mutating_rows(self):
+        rows, truth = _pool()
+        tagged = [dict(row, text=row["type"] + ": " + row["text"]) for row in rows]
+        train_seen, test_seen = set(), set()
+
+        def chooser(train, use):
+            train_seen.update(r["text"] for r in train)
+            def choose(text):
+                test_seen.add(text)
+                return ("FIX", 0.95)
+            return choose
+
+        self.loo(tagged, local=chooser)
+        self.assertSetEqual(train_seen, set(truth))
+        self.assertSetEqual(test_seen, set(truth))
+        self.assertTrue(tagged[0]["text"].startswith("FIX: "))
 
     def loo(self, rows, **cons):
         return louhi.loo_models(self.p, rows=rows, contestants=cons)
@@ -492,7 +639,7 @@ class LouhiLoo(ForemanTestCase):
         a = res["adopt"]["intake-type"]
         self.assertFalse(a["adopt"], a)
         self.assertLessEqual(a["delta_lb"], 0)
-        self.assertEqual(louhi.adopt_models(self.p, res)["intake-type"][0], "shadow")
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "shadow")
         self.assertFalse(models.live(self.p, "intake-type"))
 
     def test_a_contestant_ahead_on_every_project_is_adopted_with_the_run_cited_and_abstains_fall_back_to_the_path(self):
@@ -500,9 +647,9 @@ class LouhiLoo(ForemanTestCase):
         res = self.loo(rows, good=_model(truth))
         a = res["adopt"]["intake-type"]
         self.assertTrue(a["adopt"] and a["delta_lb"] > 0 and a["projects"] == 3, a)
-        self.assertEqual(louhi.adopt_models(self.p, res)["intake-type"][0], "live")
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "live")
         self.assertTrue(models.live(self.p, "intake-type"))  # the row cites the bench run: m...
-        self.assertIn(res["run"], open(os.path.join(self.p.dir, "decisions.md")).read())
+        self.assertIn(res["run"], read_text(os.path.join(self.p.dir, "decisions.md")))
         path = lambda: "RESEARCH"  # noqa: E731
         self.assertEqual(models.resolve_use("intake-type", "x", lambda t: ("FIX", 0.9), path, 0.5), ("FIX", "model"))
         self.assertEqual(models.resolve_use("intake-type", "x", lambda t: ("FIX", 0.4), path, 0.5), ("RESEARCH", "path"))
@@ -522,8 +669,8 @@ class LouhiLoo(ForemanTestCase):
         rows, truth = _pool()  # every row has a path
         res = self.loo(rows, good=_model(truth))
         self.assertEqual({r["baseline"] for r in res["rows"]}, {"path"})
-        louhi.adopt_models(self.p, res)
-        self.assertIn("beat today's path", open(os.path.join(self.p.dir, "decisions.md")).read())
+        louhi.adopt_models(self.p, res["run"])
+        self.assertIn("beat today's path", read_text(os.path.join(self.p.dir, "decisions.md")))
         nop = [{k: v for k, v in r.items() if k != "path"} for r in rows]
         res = louhi.loo_models(self.p, rows=nop, contestants={"good": _model(truth)})
         self.assertEqual({r["baseline"] for r in res["rows"]}, {"majority"})
@@ -543,7 +690,7 @@ class LouhiLoo(ForemanTestCase):
 
     def test_a_live_use_whose_live_agreement_falls_under_the_floor_goes_back_to_shadow_once(self):
         rows, truth = _pool()
-        louhi.adopt_models(self.p, self.loo(rows, good=_model(truth)))
+        louhi.adopt_models(self.p, self.loo(rows, good=_model(truth))["run"])
         self.assertTrue(models.live(self.p, "intake-type"))
         self.assertEqual(models.demote(self.p), [])  # no booked answers: nothing to judge
         # the floor is the path's accuracy on the booked rows (12/20), not on every shadow row (n=40, 36 hits)
@@ -568,7 +715,7 @@ class LouhiLoo(ForemanTestCase):
 
 
 def _row(run, backend, use="intake-type", gen=None, acc=0.6, n=48, err=0, ok=None, **kw):
-    r = {"run": run, "at": "2026-11-04T00:00:00Z", "arm": "decision", "use": use, "backend": backend, "accuracy": acc,
+    r = {"run": run, "at": "2026-11-04T00:00:00Z", "intake": "untagged-v1", "arm": "decision", "use": use, "backend": backend, "accuracy": acc,
          "brier": 0.2, "p50_ms": 10, "p95_ms": 20, "n": n, "errors": err, "held": n, **kw}
     if gen is not None:
         r["gen"] = gen
@@ -590,35 +737,95 @@ class AdoptReadsOwnRows(ForemanTestCase):  # T-6494: adopt_models reads the run'
         self.fm("init")
         self.p = c.find_project(self.repo)
 
-    def test_adopt_reads_its_rows_not_a_caller_result_that_says_adopt(self):
+    def test_adopt_takes_only_the_run_id_so_a_caller_result_cannot_authorise_a_model(self):  # T-7132
         rows, truth = _pool(lose_on="c")  # the bench rows say: not adopted (the model loses on c)
         res = louhi.loo_models(self.p, rows=rows, contestants={"mixed": _model(truth, lose_on="c")})
         self.assertFalse(res["adopt"]["intake-type"]["adopt"])
-        forged = {**res, "adopt": {"intake-type": {**res["adopt"]["intake-type"], "adopt": True, "delta_lb": 0.9}}}
-        self.assertEqual(louhi.adopt_models(self.p, forged)["intake-type"][0], "shadow")
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "shadow")
+        self.assertFalse(models.live(self.p, "intake-type"))
+        with self.assertRaises(ValueError):  # a result dict that says adopt is refused, not read
+            louhi.adopt_models(self.p, {**res, "adopt": {"intake-type": {**res["adopt"]["intake-type"], "adopt": True}}})
+        self.assertFalse(models.live(self.p, "intake-type"))
+
+    def test_legacy_holdout_winner_requires_a_fresh_run_with_untagged_inputs(self):
+        rows, truth = _pool()
+        result = louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})
+        self.assertTrue(result["adopt"]["intake-type"]["adopt"])
+        with open(os.path.join(self.p.dir, louhi.BENCH), "w") as f:
+            for row in result["rows"]:
+                row.pop("intake", None)
+                f.write(json.dumps(row) + "\n")
+        self.assertEqual(louhi.adopt_models(self.p, result["run"])["intake-type"][0], "shadow")
         self.assertFalse(models.live(self.p, "intake-type"))
 
     def test_adopt_reads_its_rows_not_a_caller_result_that_says_shadow(self):
         rows, truth = _pool()  # the bench rows say: adopted
         res = louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})
         self.assertTrue(res["adopt"]["intake-type"]["adopt"])
-        forged = {**res, "adopt": {"intake-type": {**res["adopt"]["intake-type"], "adopt": False}}}
-        self.assertEqual(louhi.adopt_models(self.p, forged)["intake-type"][0], "live")
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "live")
         self.assertTrue(models.live(self.p, "intake-type"))
+
+    def test_a_recorded_winner_gets_the_next_intake_instead_of_the_first_available_model(self):
+        from sampo import capclass
+        rows, truth = _pool()
+        res = louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "live")
+        pool = [{"name": name, "local": True, "profile": {"kind": "systemone", "name": name}}
+                for name in ("other", "good")]
+        with mock.patch.object(models, "systemone", return_value={"choice": "FIX", "probability": 1.0}) as ask:
+            outcome = capclass.classify(self.p, "Fix an importer", tier="S", backends=pool, rows=[])
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(ask.call_args.args[0]["name"], "good")
+        self.assertEqual(outcome["type"]["backend"], "good")
+
+    def test_a_new_winner_replaces_the_old_route_and_replays_cannot_rewind_it(self):
+        rows, truth = _pool()
+        def run(name, threshold):
+            return louhi.loo_models(self.p, rows=rows, contestants={name: _model(truth, conf=0.99)},
+                                    thresholds=[threshold])["run"]
+
+        use = "intake-type"
+        first, second, third = run("alpha", 0.8), run("beta", 0.8), run("beta", 0.95)
+        for key, name, bar in [(first, "alpha", 0.8), (second, "beta", 0.8), (third, "beta", 0.95)]:
+            self.assertEqual(louhi.adopt_models(self.p, key)[use][0], "live")
+            self.assertIn(f"exam {key}: {name} at confidence >= {bar}", models.live_decision(self.p, use))
+        skipped, latest = run("intermediate", 0.9), run("beta", 0.95)
+        louhi.adopt_models(self.p, latest)
+        with mock.patch.object(models, "_set_state") as write:
+            for key in (first, third, skipped, latest):
+                louhi.adopt_models(self.p, key)
+        write.assert_not_called()
+
+    def test_a_superseded_approval_cannot_undo_a_demotion(self):
+        rows, truth = _pool()
+        first = louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})["run"]
+        louhi.adopt_models(self.p, first)
+        models._set_state(self.p, "shadow", "intake-type", "accuracy fell")
+        self.assertEqual(louhi.adopt_models(self.p, first)["intake-type"][0], "shadow")
+        self.assertFalse(models.live(self.p, "intake-type"))
+
+    def test_a_second_adopt_with_the_same_run_writes_nothing(self):  # T-7132
+        rows, truth = _pool()
+        run = louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})["run"]
+        self.assertEqual(louhi.adopt_models(self.p, run)["intake-type"][0], "live")
+        with mock.patch.object(models, "_set_state") as set_state:
+            again = louhi.adopt_models(self.p, run)
+        self.assertEqual(again["intake-type"][0], "live")
+        set_state.assert_not_called()
 
     def test_a_corrupt_bench_line_does_not_stop_the_demotion(self):
         rows, truth = _pool()
-        louhi.adopt_models(self.p, louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)}))
+        louhi.adopt_models(self.p, louhi.loo_models(self.p, rows=rows, contestants={"good": _model(truth)})["run"])
         self.assertTrue(models.live(self.p, "intake-type"))
         bad_rows, _ = _pool(lose_on="c")
         res = louhi.loo_models(self.p, rows=bad_rows, contestants={"mixed": _model(truth, lose_on="c")})
         with open(os.path.join(self.p.dir, louhi.BENCH), "a") as f:
             f.write('{"arm": "lo\n')  # a torn line in the bench: the rows around it still count
-        self.assertEqual(louhi.adopt_models(self.p, res)["intake-type"][0], "shadow")
+        self.assertEqual(louhi.adopt_models(self.p, res["run"])["intake-type"][0], "shadow")
         self.assertFalse(models.live(self.p, "intake-type"))
 
     def test_a_run_with_no_rows_in_the_bench_adopts_nothing_and_does_not_raise(self):  # T-6853: exam --adopt still demotes
-        self.assertEqual(louhi.adopt_models(self.p, {"run": "m20261125-171500123", "adopt": {}}), {})
+        self.assertEqual(louhi.adopt_models(self.p, "m20261125-171500123"), {})
 
 
 class BenchMigrates(ForemanTestCase):  # T-3064: the bench moved to the state dir; an old copy is carried over, once
@@ -714,6 +921,19 @@ class ModelBenchVisible(ForemanTestCase):  # T-3093: the Models section, the per
         self.assertIsNone(by["kev"]["stale_since"])
         self.assertEqual(louhi.models_view([])["uses"], {})
 
+    def test_two_served_models_on_one_backend_are_two_tallies_and_an_unstamped_row_is_unknown(self):  # T-14159
+        rows = [_row("r1", "kev", gen=4, acc=0.9, model="qwen-a"), _row("r1", "kev", gen=4, acc=0.2, model="qwen-b"),
+                _row("r1", "kev", gen=4, acc=0.5), _row("r1", "majority", gen=4, acc=0.5),
+                _row("r1", "orchestrator", gen=4, acc=0.6)]
+        v = louhi.models_view(rows)["uses"]["intake-type"]
+        by = {(b["model"], b["accuracy"]) for b in v["backends"] if b["backend"] == "kev"}
+        self.assertEqual(by, {("qwen-a", 0.9), ("qwen-b", 0.2), ("unknown", 0.5)}, v["backends"])
+        self.assertEqual(v["path"]["accuracy"], 0.6, "the baselines still come from the run")
+        later = [_row("r2", "kev", gen=5, acc=None, n=0, err=48, model="qwen-b")]  # qwen-b's failed run stales only qwen-b
+        stale = {b["model"]: b["stale_since"] for b in louhi.models_view(rows + later)["uses"]["intake-type"]["backends"]
+                 if b["backend"] == "kev"}
+        self.assertEqual(stale, {"qwen-a": None, "qwen-b": "gen 5", "unknown": None})
+
     def test_a_backend_goes_live_only_on_200_frozen_rows_beating_both_baselines_by_5_points(self):
         ids = self.IDS[:200]
         rows = self.runs()
@@ -736,6 +956,18 @@ class ModelBenchVisible(ForemanTestCase):  # T-3093: the Models section, the per
         wide = {t: [0, 0.8] for t in self.IDS[200:]}  # rows closed since are rolling only
         r = dict(rows[2], ok={**rows[2]["ok"], **wide})
         self.assertEqual(louhi.promote_verdict(r, base, ids), v)
+
+    def test_unmarked_or_mixed_intake_promotions_keep_history_but_cannot_choose_a_route(self):
+        for missing in (0, 1, 2):
+            rows = self.runs()
+            rows[missing].pop("intake", None)
+            self.write(rows, frozen={"intake-type": self.IDS[:200]})
+            view = louhi.models_view(rows, {"intake-type": self.IDS[:200]}, self.p)
+            best = view["uses"]["intake-type"]["backends"][0]
+            self.assertEqual(best["accuracy"], 0.75)
+            self.assertFalse(best["verdict"]["judgeable"])
+            self.assertEqual(louhi.apply_promotion(self.p)["intake-type"][0], "shadow")
+            self.assertFalse(models.live(self.p, "intake-type"))
 
     def test_the_rule_writes_a_decision_row_citing_the_run_and_demotes_on_a_later_fall(self):
         from sampo import models
@@ -789,7 +1021,7 @@ class ModelBenchVisible(ForemanTestCase):  # T-3093: the Models section, the per
             done.set()
             t.join()
         self.assertNotIn("skipped", res)
-        rows = [json.loads(x) for x in open(os.path.join(self.p.dir, louhi.BENCH))]
+        rows = [json.loads(x) for x in read_text(os.path.join(self.p.dir, louhi.BENCH)).splitlines()]
         self.assertTrue(rows and all(r["arm"] != "skipped" for r in rows), "the round ran beside the grow")
 
     def test_a_busy_exam_lock_is_a_skipped_row_and_the_generation_stays_due(self):
@@ -800,7 +1032,7 @@ class ModelBenchVisible(ForemanTestCase):  # T-3093: the Models section, the per
         with louhi._exam_lock(self.p):  # another bench run holds it (flock is per open file, so this thread is refused too)
             res = louhi.bench_night(self.p, decision=[], embedders=[])
         self.assertIn("another bench run", res["skipped"])
-        rows = [json.loads(x) for x in open(os.path.join(self.p.dir, louhi.BENCH))]
+        rows = [json.loads(x) for x in read_text(os.path.join(self.p.dir, louhi.BENCH)).splitlines()]
         self.assertEqual([(r["arm"], r["gen"]) for r in rows], [("skipped", 4)])
         self.assertTrue(louhi.bench_due(self.p), "a skip leaves the generation due")
         self.assertEqual(louhi.models_view(rows)["uses"], {})
@@ -844,7 +1076,7 @@ class ModelBenchVisible(ForemanTestCase):  # T-3093: the Models section, the per
         self.assertEqual(kev["gen"], 4)
         self.assertEqual(len(kev["ok"]), kev["n"])
         self.assertTrue(all(len(v) == 2 for v in kev["ok"].values()))
-        fz = json.load(open(os.path.join(self.p.root, louhi.FROZEN)))
+        fz = json.loads(read_text(os.path.join(self.p.root, louhi.FROZEN)))
         self.assertEqual(fz["gen"], 4)
         self.assertEqual(sorted(fz["ids"]["intake-type"]), sorted(kev["ok"]))
         maj = next(r for r in res["rows"] if r["backend"] == "majority" and r["use"] == "intake-type")
@@ -854,7 +1086,7 @@ class ModelBenchVisible(ForemanTestCase):  # T-3093: the Models section, the per
         self.assertTrue(louhi.bench_due(self.p))
         self.fm("capture", "a new held out thing 99")
         louhi.bench_night(self.p, decision=[], embedders=[])
-        self.assertEqual(json.load(open(os.path.join(self.p.root, louhi.FROZEN))), fz, "pinned once, never rewritten")
+        self.assertEqual(json.loads(read_text(os.path.join(self.p.root, louhi.FROZEN))), fz, "pinned once, never rewritten")
 
     def test_a_backend_that_keeps_failing_is_cut_and_the_rest_count_as_errors(self):
         from unittest import mock
@@ -880,15 +1112,10 @@ class BenchAudit(ForemanTestCase):
         super().setUp()
         self.fm("init")
         self.p = c.find_project(self.repo)
-        for i in range(36):
-            title, typ, tier = TASKS[i % 2]
-            tid = json.loads(self.fm("capture", title % i, "--json").stdout)["id"]
-            b = c.find_brief(self.p, tid)
-            b.meta.update(type=typ, tier=tier, status="done")
-            c.save_brief(self.p, b)
+        _closed_examples(self.p, 36, shadow=False)
         self.held = sorted(b.id for b in c.load_briefs(self.p) if louhi.holdout(b.id))
         self.assertGreaterEqual(len(self.held), 7)
-        with open(os.path.join(self.p.dir, models.SHADOW), "w"):  # capture shadowed every task: each test says which ones the path saw
+        with open(os.path.join(self.p.dir, models.SHADOW), "w"):  # each test says which ones the path saw
             pass
         self.srv = Server("FIX")
         self.addCleanup(self.srv.close)
@@ -1003,6 +1230,12 @@ class BenchAudit(ForemanTestCase):
             self.assertEqual(r["cut"], [r["backend"]])
         by = {b["backend"]: b for b in louhi.models_view(rows)["uses"]["intake-type"]["backends"]}
         self.assertIsNone(by["kev"]["stale_since"], "a skipped Jeff does not make kev stale")
+
+    def test_a_generation_whose_only_backends_trained_here_is_not_due_every_night(self):  # T-5531
+        self.gen_dir()
+        louhi.bench_models(self.p, decision=[self.jeff()], embedders=[])
+        self.assertFalse([r for r in self.bench_rows() if r["arm"] == "decision" and r["backend"] not in louhi.BASELINES])
+        self.assertFalse(louhi.bench_due(self.p), "nothing is left to ask this generation")
 
     def test_jeff_is_scored_on_the_project_its_adapter_held_out(self):
         from sampo import lake
@@ -1129,6 +1362,33 @@ class BenchAudit(ForemanTestCase):
             louhi.bench_night(self.p, decision=list(reversed(profs)), embedders=[])
         self.assertEqual(asked[0], "kev", "the cut backend goes first, whatever the sort says")
         self.assertFalse(louhi.bench_due(self.p), "every backend has its row this generation")
+
+    def test_a_backend_cut_twice_in_a_generation_is_skipped_with_its_reason_and_the_rest_still_run(self):  # T-13903
+        from unittest import mock
+        self.gen_dir()
+        real = louhi._bench_decide
+        asked = []
+
+        def decide(prof, *a, **k):
+            asked.append(prof["name"])
+            if prof["name"] == "kev":
+                raise louhi.BenchCut("deadline")
+            return real(prof, *a, **k)
+        self.srv.busy_ok = False
+        profs = [self.srv.profile("kev", "systemone"), self.srv.profile("zfast", "systemone")]
+        with mock.patch.object(louhi, "_bench_decide", side_effect=decide):
+            louhi.bench_night(self.p, decision=profs, embedders=[])
+            louhi.bench_night(self.p, decision=profs, embedders=[])
+            asked.clear()
+            louhi.bench_night(self.p, decision=profs, embedders=[])
+            asked.clear()
+            louhi.bench_night(self.p, decision=profs, embedders=[])  # after the run that wrote kev's skipped row (T-13903 review)
+        self.assertNotIn("kev", asked, "a backend cut twice is not begun a third time, nor after its skipped row")
+        self.assertIn("zfast", asked, "the other backends still run")
+        skip = [r for r in self.bench_rows() if r["arm"] == "skipped" and r["backend"] == "kev"]
+        self.assertTrue(skip, "each run that skips kev records the skip with its reason")  # one per run that skipped it
+        self.assertIn("two runs", skip[-1]["why"])
+        self.assertFalse(louhi.bench_due(self.p), "kev has its skipped row and zfast its run: the generation is done")
 
     def test_the_night_deadline_is_under_the_nights_own_job_timeout(self):
         from sampo import night

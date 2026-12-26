@@ -132,7 +132,12 @@ class Layers(Fixture):
     def test_a_table_entry_loosens_what_the_autonomy_default_asked(self):
         big = self.task("L")
         self.assertEqual(self.mode("plan", big), "ask")
-        self.project(plan="auto")
+        self.project(plan="auto")  # review of S-A6: an entry no words of the user's set frees no large plan
+        got = hitl.policy_for(self.p, "plan", big)
+        self.assertEqual((got["mode"], got["layer"]), ("ask", "default"))
+        self.assertTrue(any("without the user's own words" in w for w in got["why"]))
+        self.project(plan={"mode": "auto", "granted": "a-mac:plan"})
+        c.update_meta(self.p, gate_grants=["a-mac:plan:project"])
         got = hitl.policy_for(self.p, "plan", big)
         self.assertEqual((got["mode"], got["layer"]), ("auto", "project"))
 

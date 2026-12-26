@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Embed rules/sampo.md into every eval case's prompt.md as `append_system_prompt`.
 
-Eval runs use a temporary HOME, so the ~/.claude/rules/foreman.md symlink that `fm install-user` creates isn't
+Eval runs use a temporary HOME, so the ~/.claude/rules/sampo.md symlink that `fm install-user` creates isn't
 there; carrying the rules in each case makes the referee judge Foreman as installed. test_docs checks they match.
 """
 import os
@@ -28,6 +28,10 @@ def stale(plugin=PLUGIN):
         if not m or "\n".join(l[2:] for l in m.group(1).rstrip("\n").split("\n")).strip() != rules:
             out.append(case)
     return out
+
+
+def offline_probe():
+    stale()  # only reads, never rewrites a prompt
 
 
 def main():

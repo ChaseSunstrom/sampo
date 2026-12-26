@@ -6,7 +6,7 @@ import os
 import unittest
 
 from test_code import CLOSE, M_PLAN, PLAN, CodeCase, Resume, call, plan
-from helpers import read_text
+from helpers import read_json, read_text
 
 CARGO = '[package]\nname = "calc"\nversion = "0.1.0"\n\n[dependencies]\n'
 EDITS = (call("edit", file="calc.py", old="a - b", new="a + b"),
@@ -53,8 +53,15 @@ class Adversary(CodeCase):
 
     def test_manifest_closes_with_a_bounded_diff(self):
         big = "".join(f'dep{i} = "1.{i}"\n' for i in range(2000))
-        f = self.serve("anthropic", plan(), EDITS[0], call("write", file="Cargo.toml", content=CARGO + big), EDITS[2],
+        # The worker sees the large write before the separate, bounded audit request.
+        done = {**EDITS[2], "in": 11500}
+        f = self.serve("anthropic", plan(), EDITS[0], call("write", file="Cargo.toml", content=CARGO + big), done,
                        lens())
+        path = os.path.join(self.home, "models.json")
+        conf = read_json(path)
+        conf["profiles"]["fake"]["context"] = 32768  # the write itself is over the 8,192 assumed otherwise (T-13104)
+        with open(path, "w") as fh:
+            json.dump(conf, fh)
         self.code("fix add", "--model", "fake")
         self.assertEqual(self.task()["status"], "done")
         self.assertLess(len(f.said(4)), 12000)
@@ -76,7 +83,10 @@ class Adversary(CodeCase):
         self.assertNotIn("adversary lens", r.stdout)  # nobody to ask: finish refuses with its own reason as before
 
     def test_once_a_tier_m_run_gives_its_lens_in_the_close_notes_and_is_not_asked_twice(self):
-        f = self.closes(CLOSE, p=M_PLAN)
+        version = """grep -Fx 'version = "0.1.1"' Cargo.toml"""
+        self.fm("check", "affected", "python3 {tests} && " + version, cwd=self.main)  # config is refused in a worktree
+        release = {"text": "calc.add adds in release 0.1.1", "verify": "python3 test_calc.py && " + version}
+        f = self.closes(CLOSE, p=dict(M_PLAN, criteria=[release]))
         self.assertEqual(len(f.seen), 5)  # plan, two edits, done, the close notes: no second adversary question
         self.assertIn("negative numbers add too", read_text(self.task()["path"]))
 

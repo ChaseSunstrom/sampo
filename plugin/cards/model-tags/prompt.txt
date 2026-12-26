@@ -1,0 +1,12 @@
+Below is a model's own card, the page its makers publish: $path.
+
+Read it and answer three things from what it says, never from what you know of the model:
+purposes: the jobs it says the model is built or good for, from tools (calls functions), structured (keeps to a JSON
+schema), agent (works through steps on its own), 3d-scenes, text (writes prose for people), reasoning (thinks through a
+problem step by step), code (writes programs), embeddings, vision and long-context.
+body: the sampling it asks for, only the numbers it states: temperature, top_p, top_k, min_p, repeat_penalty (a
+repetition penalty is repeat_penalty). Leave out any it doesn't state; {} if it states none.
+avoid: the jobs from the same list it says the model is weak at or not meant for; [] if it names none. A job is never in
+both purposes and avoid.
+
+Answer as {"purposes": [...], "body": {...}, "avoid": [...]}.

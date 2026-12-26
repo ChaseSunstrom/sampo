@@ -22,6 +22,7 @@ class Envelope(CodeCase):
             f.write(HOSTILE + SAFE)
         subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "readme"], check=True)
+        self.land()
         # T-4425: the change verdict, then the survey reads the README (its tool result is the envelope) and ends
         f = self.serve("openai", wants(True), call("read", path="README.md"), call("done", summary="README read"),
                        plan(), call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="adds"))

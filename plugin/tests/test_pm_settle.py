@@ -55,8 +55,9 @@ class PmSettle(ForemanTestCase):
         return slanes.pm_records(self.p)[sha]
 
     def conflicted(self, later):
-        """bad.txt lands red (class m.B), then an edit on top makes its revert conflict; pm_run leaves the record there."""
+        """bad.txt lands red (class m.B) and its record is in conflict (its tree could not be rebuilt); then an edit on top."""
         sha = self.land("bad.txt", "a\n")
+        slanes.pm_set(self.p, sha, state="conflict", classes=["m.B"])
         with open(os.path.join(self.repo, "bad.txt"), "w") as f:
             f.write(later)
         self.git("commit", "-qam", "edit on top")
@@ -69,8 +70,8 @@ class PmSettle(ForemanTestCase):
         sha = self.land("bad.txt", "a\n")
         slanes.pm_run(self.p, self.repo)
         r = self.rec(sha)
-        self.assertEqual((r["state"], r["classes"]), ("reverted", ["m.B"]), "only B is the merge's: A was red before it")
-        self.assertFalse(os.path.exists(os.path.join(self.repo, "bad.txt")), "reverted")
+        self.assertEqual((r["state"], r["classes"]), ("kept", ["m.B"]), "only B is the merge's: A was red before it")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "bad.txt")), "the merge stays on trunk")
         self.assertEqual(c.ledger_events(self.p, ["postmerge_inherited"])[0]["data"]["classes"], ["m.A"])
         self.assertIn("m.A", c.find_brief(self.p, self.tid).section("Log"))
         captured = [b for b in c.load_briefs(self.p) if b.id != self.tid and "m.A" in b.section("Raw request")]
@@ -109,6 +110,66 @@ class PmSettle(ForemanTestCase):
         slanes.pm_run(self.p, self.repo)
         self.assertEqual((self.rec(sha)["state"], self.rec(sha)["flaky"]), ("green", ["m.A", "m.B"]))
 
+    def test_conflict_check_cannot_settle_a_changed_record_or_a_moving_head(self):
+        sha = self.land("a.txt")
+        for change in ("classes", "HEAD"):
+            with self.subTest(change=change):
+                slanes.pm_set(self.p, sha, state="conflict", classes=["m.A"])
+
+                def changed(*args, **kwargs):
+                    if change == "classes":
+                        slanes.pm_set(self.p, sha, classes=["m.B"])
+                    else:
+                        self.git("commit", "--allow-empty", "-qm", "concurrent change")
+                    return 0, ""
+
+                with unittest.mock.patch.object(slanes, "_pm_cmd_at", side_effect=changed) as check, c.git_seen():
+                    self.assertFalse(slanes._pm_settle(self.p, self.repo, sha))
+                    self.assertEqual(check.call_count, 1)
+                row = self.rec(sha)
+                self.assertEqual(row["state"], "conflict")
+                self.assertEqual(row["classes"], ["m.B" if change == "classes" else "m.A"])
+                self.assertNotIn("settle_head", row)
+                self.assertNotIn("settled:", c.find_brief(self.p, self.tid).section("Log"))
+
+    def test_single_conflict_retry_never_loads_the_entire_backlog(self):
+        sha = self.land("a.txt")
+        slanes.pm_set(self.p, sha, state="conflict", classes=["m.A"])
+        with unittest.mock.patch.object(slanes, "_pm_cmd_at", return_value=(0, "")), \
+                unittest.mock.patch.object(slanes, "pm_records", side_effect=AssertionError("full scan")):
+            self.assertTrue(slanes._pm_settle(self.p, self.repo, sha))
+
+    def test_quarantine_records_the_first_parent_culprit_and_the_exact_classes(self):
+        good = self.land("good.txt")
+        culprit = self.land("break.txt")
+        later = self.land("later.txt")
+        seen = self.land("report.txt")
+        slanes.pm_set(self.p, good, state="green")
+        for merge in (culprit, later):
+            slanes.pm_set(self.p, merge, state="settled")
+        at = int(c.clock().timestamp())
+        slanes.pm_set(self.p, seen, state="conflict", red_at=c.iso(at), classes=["test_guard.Check"])
+        check = ("test -f break.txt || exit 0; echo 'FAIL: test_it (test_guard.Check.test_it)'; "
+                 "echo 'AssertionError: earlier break'; exit 1")
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_RERUN": check, "FOREMAN_NOW": c.iso(at + 601)}):
+            slanes.pm_run(self.p, self.repo)
+        r = self.rec(seen)
+        self.assertEqual(r["state"], "inherited", r)
+        self.assertEqual(r["classes"], ["test_guard.Check"])
+        self.assertEqual(r.get("culprit"), culprit)
+        self.assertLess(c.parse_ts(r["quarantined_at"]).timestamp() - at, 900)
+        self.assertEqual(self.git("rev-parse", "HEAD"), seen)
+        self.assertEqual(slanes.trunk_red_owner(self.p, r["classes"]), r["fix"])
+
+    def test_quarantine_never_settles_on_a_different_class_rerunning_green(self):
+        sha = self.land("change.txt")
+        slanes.pm_set(self.p, sha, state="conflict", classes=["test_guard.Check"])
+        cmd = ("if test '{classes}' = test_guard.Check; then echo 'FAIL: test_it (test_other.Check.test_it)'; "
+               "exit 1; fi")
+        with unittest.mock.patch.dict(os.environ, {"FM_POSTMERGE_RERUN": cmd}):
+            self.assertFalse(slanes._pm_settle(self.p, self.repo, sha))
+        self.assertEqual(self.rec(sha)["state"], "conflict")
+
     def test_conflict_settles_when_the_blamed_classes_pass_on_head(self):
         sha = self.conflicted("fixed forward\n")  # B no longer fails here: the later edit fixed it
         r = self.rec(sha)
@@ -123,6 +184,35 @@ class PmSettle(ForemanTestCase):
         with self.assertRaises(c.PolicyError):
             slanes.pm_wait(self.p, self.repo)
 
+    def red_check_conflict(self, check, registered=True):
+        """A conflict whose red check is `check` (behind_red), with the suite green on HEAD; `registered` adds it to the checks."""
+        sha = self.conflicted("fixed forward\n")
+        if registered:
+            self.fm("check", "add", check)
+        slanes.pm_set(self.p, sha, state="conflict", behind_red=check, settle_head="")  # the settle reads it again
+        return sha
+
+    def test_a_conflict_whose_red_check_still_fails_on_head_stays_though_the_suite_is_green(self):  # T-14699
+        sha = self.red_check_conflict("grep -qx never-written bad.txt")
+        self.assertFalse(slanes._pm_settle(self.p, self.repo, sha), "the suite is green, the check is red: no settle")
+        r = self.rec(sha)
+        self.assertEqual(r["state"], "conflict", r)
+        self.assertTrue(r.get("settle_red"), "the red check is named on the record")
+        self.assertIn("settle_tail", r)
+        self.assertEqual(r.get("settle_head"), self.git("rev-parse", "HEAD"), "stamped: no rerun for this head")
+
+    def test_a_conflict_whose_red_check_passes_on_head_settles(self):  # T-14699: both green
+        sha = self.red_check_conflict("grep -qx 'fixed forward' bad.txt")
+        self.assertTrue(slanes._pm_settle(self.p, self.repo, sha))
+        self.assertEqual(self.rec(sha)["state"], "settled")
+
+    def test_an_unregistered_red_check_never_runs_and_the_conflict_stays(self):  # T-14699: only a registered check runs
+        marker = os.path.join(self.repo, "ran.marker")
+        sha = self.red_check_conflict(f"touch {marker}", registered=False)
+        self.assertFalse(slanes._pm_settle(self.p, self.repo, sha))
+        self.assertFalse(os.path.exists(marker), "an unregistered command is never run")
+        self.assertEqual(self.rec(sha)["state"], "conflict")
+
     def test_conflict_is_retried_once_head_moves_and_not_before(self):
         sha = self.conflicted("a\nlater edit\n")
         with unittest.mock.patch.object(c, "run_command", return_value=(0, "")) as run:
@@ -131,7 +221,7 @@ class PmSettle(ForemanTestCase):
         with open(os.path.join(self.repo, "bad.txt"), "w") as f:
             f.write("repaired\n")
         self.git("commit", "-qam", "repair")
-        slanes.pm_run(self.p, self.repo)
+        self.fm("lane", "verify")  # the command the refusal gives after a forward fix
         self.assertEqual(self.rec(sha)["state"], "settled")
 
     def test_conflict_settle_leaves_main_untouched(self):
@@ -145,7 +235,10 @@ class PmSettle(ForemanTestCase):
         slanes.pm_set(self.p, sha, red_at=OLD)
         line = slanes.pm_stuck_line(self.p)
         self.assertIn(sha[:9], line)
-        self.assertIn(f"sampo lane verify --reset {sha[:9]}", line)
+        self.assertIn("[MERGE-CONFLICT]", line)
+        self.assertIn("forward fix on trunk", line)
+        self.assertIn("sampo lane verify", line)
+        self.assertNotIn("--reset", line)
         self.assertIn("m.B", line)
         self.assertIn(self.tid, line)
         self.assertIn(sha[:9], slanes.recovery_line(self.p, c.load_briefs(self.p), False), "it reaches sampo next")
@@ -156,7 +249,7 @@ class PmSettle(ForemanTestCase):
         line = slanes.pm_stuck_line(self.p)
         self.assertIn("red", line)
         self.assertNotIn("--reset", line, "a red record is still on trunk: --reset would call it reverted")
-        self.assertIn("sampo lane verify", line, "it retries the revert")
+        self.assertIn("sampo lane verify", line, "it files the fix")
         slanes.pm_set(self.p, sha, state="settled")
         self.assertEqual(slanes.pm_stuck_line(self.p), "")
 
@@ -173,6 +266,10 @@ class PmSettle(ForemanTestCase):
         self.assertEqual(spawn.call_count, 0, "checked at this HEAD: nothing new to learn")
         self.assertNotIn("reverted automatically", str(got.exception))
         self.assertIn("settles itself", str(got.exception))
+        self.assertIn("[MERGE-CONFLICT]", str(got.exception))
+        self.assertIn("forward fix on trunk", str(got.exception))
+        self.assertIn("sampo lane verify", str(got.exception))
+        self.assertNotIn("--reset", str(got.exception))
         slanes.pm_set(self.p, sha, settle_head="0" * 40)  # trunk moved since
         with unittest.mock.patch.object(slanes, "pm_spawn") as spawn:
             with self.assertRaises(c.PolicyError):
@@ -194,6 +291,8 @@ class PmSettle(ForemanTestCase):
                 sha = self.land(f"bad{len(ran)}.txt", "a\n")
                 slanes.pm_run(self.p, self.repo)
                 self.assertEqual(self.rec(sha)["classes"], ["m.A", "m.B"], "B did not finish alone: it is not green alone")
+                self.git("rm", "-q", f"bad{len(ran)}.txt")  # fixed forward, so the next merge's parent is green
+                self.git("commit", "-qm", "fixed")
 
     def test_inherited_per_class_a_module_level_error_alone_blames_every_red_class_of_the_module(self):
         os.environ["FM_POSTMERGE_CMD"] = "echo 'FAIL: t (m.A.t)'; echo 'FAIL: t (m.B.t)'; echo 'FAIL: t (n.C.t)'; exit 1"
@@ -207,7 +306,75 @@ class PmSettle(ForemanTestCase):
         sha = self.conflicted("a\nlater edit\n")
         slanes.pm_set(self.p, sha, red_at=OLD)
         out = self.fm("next").stdout
-        self.assertIn(f"sampo lane verify --reset {sha[:9]}", out)
+        self.assertIn("[MERGE-CONFLICT]", out)
+        self.assertIn("forward fix on trunk", out)
+        self.assertIn("sampo lane verify", out)
+        self.assertNotIn("--reset", out)
+
+
+class MergeAdvice(unittest.TestCase):
+    def test_reset_without_any_merge_records_does_not_create_the_directory(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        with TemporaryDirectory() as d:
+            p = SimpleNamespace(dir=d)
+            self.assertEqual(slanes.pm_reset(p, "a" * 9), [])
+            self.assertFalse(os.path.exists(slanes._pm_dir(p)))
+
+    def test_only_unexcused_states_supply_a_remedy_and_only_once(self):
+        # A class field can look exactly like another refusal. It must not select a command.
+        held = [(n * 40, {"task": "T-1", "state": state, "classes": ["(abcdef123, conflict"]})
+                for n, state in (("a", "red"), ("b", "red"), ("c", "conflict"))]
+        with unittest.mock.patch.object(slanes, "_pm_held", return_value=held), \
+                unittest.mock.patch.object(slanes, "pm_spawn"), \
+                unittest.mock.patch.object(slanes, "_pm_lanes_excused", return_value={"c" * 40}), \
+                self.assertRaises(c.PolicyError) as error:
+            slanes._pm_check(None, None)
+        msg = str(error.exception)
+        self.assertEqual(msg.count("[MERGE-RED]"), 1)
+        self.assertEqual(msg.count("sampo lane verify"), 1)
+        self.assertNotIn("[MERGE-CONFLICT]", msg)
+        self.assertNotIn("--reset", msg)
+        self.assertNotIn("git revert", msg)
+
+
+class ResetRecord(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.a, self.b = "a" * 40, "a" * 9 + "b" * 31
+        with unittest.mock.patch.object(slanes, "pm_cmd", return_value="true"):
+            for sha, state in ((self.a, "red"), (self.b, "conflict")):
+                slanes.pm_record(self.p, sha, "T-1", self.repo, spawn=False)
+                slanes.pm_set(self.p, sha, state=state)
+
+    def test_an_empty_reset_cannot_fall_through_to_a_verify(self):
+        before = slanes.pm_records(self.p)
+        result = self.fm("lane", "verify", "--reset", "", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unique prefix", result.stderr + result.stdout)
+        self.assertEqual(slanes.pm_records(self.p), before)
+
+    def test_an_ambiguous_prefix_changes_neither_record(self):
+        before = slanes.pm_records(self.p)
+        result = self.fm("lane", "verify", "--reset", self.a[:9], check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ambiguous", result.stderr + result.stdout)
+        self.assertEqual(slanes.pm_records(self.p), before)
+
+    def test_a_short_prefix_cannot_switch_to_the_other_record_after_one_settles(self):
+        slanes.pm_set(self.p, self.a, state="settled")
+        with self.assertRaisesRegex(c.PolicyError, "ambiguous"):
+            slanes.pm_reset(self.p, self.a[:9])
+        self.assertEqual(slanes._pm_rec(self.p, self.b)["state"], "conflict")
+
+    def test_a_unique_prefix_reads_one_record_and_clears_only_that_one(self):
+        with unittest.mock.patch.object(slanes, "pm_records", side_effect=AssertionError("read every record")):
+            self.assertEqual(slanes.pm_reset(self.p, self.b[:10]), [self.b])
+            self.assertEqual(slanes.pm_reset(self.p, self.b), [])
+        self.assertEqual(slanes._pm_rec(self.p, self.b)["state"], "reverted")
+        self.assertEqual(slanes._pm_rec(self.p, self.a)["state"], "red")
 
 
 class StuckLineCap(ForemanTestCase):
@@ -233,6 +400,47 @@ class StuckLineCap(ForemanTestCase):
         if kv:
             slanes.pm_set(self.p, sha, **kv)
         return sha
+
+    def test_stuck_prompt_reads_one_snapshot_then_only_named_records_until_an_age_crossing(self):
+        t = 1700000000
+        first_sha, second_sha = "a" * 40, "b" * 40
+        for sha, at in ((first_sha, t - 1801), (second_sha, t - 1799)):
+            slanes.pm_record(self.p, sha, "T-1", self.repo, spawn=False)
+            slanes.pm_set(self.p, sha, at=c.iso(at))
+        with unittest.mock.patch.object(slanes, "pm_records", wraps=slanes.pm_records) as scan, \
+                unittest.mock.patch.object(time, "time", return_value=t) as clock:
+            before = slanes.pm_stuck_line(self.p)
+            self.assertIn(first_sha[:9], before)
+            self.assertNotIn(second_sha[:9], before)
+            self.assertEqual(scan.call_count, 1)
+            clock.return_value = t + 1  # exactly the threshold, not older
+            self.assertEqual(slanes.pm_stuck_line(self.p), before)
+            self.assertEqual(scan.call_count, 1)
+            clock.return_value = t + 2
+            self.assertIn(second_sha[:9], slanes.pm_stuck_line(self.p))
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(slanes.pm_stuck_line(self.p, minutes=60), "")
+            clock.return_value = t - 10
+            self.assertEqual(slanes.pm_stuck_line(self.p), "")
+        slanes.pm_set(self.p, first_sha, state="green")
+        self.assertNotIn(first_sha[:9], slanes.pm_stuck_line(self.p))
+
+    def test_stuck_prompt_does_not_use_a_damaged_index_or_a_foreign_filename(self):
+        sha = "b" * 40
+        slanes.pm_record(self.p, sha, "T-1", self.repo, spawn=False)
+        slanes.pm_set(self.p, sha, state="conflict", red_at=OLD, classes=["test_green"])
+        line = slanes.pm_stuck_line(self.p)
+        self.assertIn("test_green", line)
+        idx = os.path.join(self.p.dir, "postmerge.idx")
+        with open(idx) as f:
+            valid = f.read()
+        for data in ("[]", "{", valid.replace(sha, "../outside")):
+            c.write_atomic(idx, data)
+            with unittest.mock.patch.object(slanes, "_pm_rec", wraps=slanes._pm_rec) as read:
+                self.assertEqual(slanes.pm_stuck_line(self.p), line)
+                self.assertTrue(all(call.args[1] == sha for call in read.call_args_list))
+        slanes.pm_set(self.p, sha, state="green")
+        self.assertEqual(slanes.pm_stuck_line(self.p), "")
 
     def test_50_pending_records_name_the_3_oldest_and_the_count(self):
         shas = [self.rec(i) for i in range(50)]  # oldest landing first
@@ -263,7 +471,7 @@ class StuckLineCap(ForemanTestCase):
             self.assertIn(f"{self.tids[i]} ({shas[i][:9]}", line)
         self.assertNotIn(shas[3][:9], line)
         self.assertIn("9 more", line)
-        self.assertEqual(line.count("it retries the revert"), 3, line)  # the red verb, capped
+        self.assertEqual(line.count("it files the fix"), 3, line)  # the red verb, capped
 
     def test_conflict_and_red_records_are_capped_together(self):
         # the red and conflict records are one list (oldest first): 1 conflict + 4 reds name 3, count 2
@@ -273,8 +481,10 @@ class StuckLineCap(ForemanTestCase):
         self.assertIn(f"({reds[0][:9]}", line)
         self.assertIn(f"({reds[1][:9]}", line)
         self.assertNotIn(reds[2][:9], line)
-        self.assertIn("sampo lane verify --reset", line)  # the conflict is the oldest held: still offered
-        self.assertEqual(line.count("it retries the revert"), 2, line)
+        self.assertEqual(line.count("[MERGE-CONFLICT]"), 1, line)
+        self.assertEqual(line.count("[MERGE-RED]"), 2, line)
+        self.assertNotIn("--reset", line)
+        self.assertEqual(line.count("it files the fix"), 2, line)
         self.assertIn("2 more", line)
 
 

@@ -42,8 +42,9 @@ class Base(SampoTestCase):
         os.makedirs(os.path.join(self.p.dir, "tasks"))
         self.bench = os.path.join(self.tmp, "bench.jsonl")
         self.seqs = []  # the routines `sampo repeats --sequences` finds: none unless a test sets some (no transcript walk)
+        self.shapes = []  # T-14518: the Bash habits it finds, likewise
         seq = mock.patch.object(repeats, "sequences", lambda p, days=repeats.SEQ_DAYS: {
-            "sequences": self.seqs, "days": days, "truncated": False})
+            "sequences": self.seqs, "shapes": self.shapes, "days": days, "truncated": False})
         seq.start()
         self.addCleanup(seq.stop)
 
@@ -70,7 +71,7 @@ class Base(SampoTestCase):
 
     def failures(self, n, cls="loop", run="r1"):
         self.rows(self.bench, [{"run": run, "scenario": f"s{i}", "kind": "bug", "model": "m", "arm": arm,
-                                "passed": False, "failure_class": cls, "error": prompt("fix")}
+                                "passed": False, "failure_class": cls, "split": "train", "trail": [prompt("fix")]}
                                for i in range(n) for arm in ("off", "on")]
                   + [{"run": run, "scenario": "ok", "kind": "bug", "model": "m", "arm": "on", "passed": True,
                       "failure_class": None}])
@@ -104,6 +105,149 @@ class Base(SampoTestCase):
 
     def by(self, source):
         return [r for r in self.filed() if r["source"] == source]
+
+
+class TeachBack(Base):
+    """T-5638: only a landed, explicit close can hand a chore to the writer queue."""
+
+    def setUp(self):
+        super().setUp()
+        self.close_record()
+
+    def close_record(self, status="done", verified="ok", pending=False, result="exit 0", verify="fixture", **meta):
+        b = c.Brief.new("T-1234", "a private task title", "FIX", "S", raw=prompt("fix"), status=status)
+        b.meta.update(verified=verified, **meta)
+        b.add_ac("the requested change works", verify)
+        if result:
+            b.add_evidence("fixture", result, ac=1, ran=True, world="fixture")
+            if c.passing_result(result):
+                b.check_ac(1)
+        if pending:
+            b.append_mark(c.CLOSE_PENDING)
+        c.write_atomic(os.path.join(self.p.dir, "tasks", b.id + ".md"), b.render())
+
+    def finish(self, chore, *flags, rc=0):
+        from sampo import cli
+        args = cli._build_parser(only="task").parse_args(
+            ["task", "finish", "T-1234", "--lesson", "not part of this request", "--card", chore,
+             "--changelog", "nor is this", "--json", *flags])
+        with mock.patch.object(cli, "_task_finish", return_value=rc), mock.patch.object(cli, "_queue_left_out"), \
+                mock.patch.object(cli, "_log_steps"):
+            self.assertEqual(cli.task_finish(self.p, args), rc)
+        self.assertEqual((args.lesson, args.changelog), ("not part of this request", "nor is this"))
+
+    def test_teach_back_finish_once_and_grow_finds_the_pending_chore(self):
+        from sampo import cardauthor
+        c.write_meta(self.p, {})
+        with mock.patch.object(cardauthor, "author", side_effect=AssertionError("no writer at close")):
+            self.finish("rename a symbol across files")
+            self.finish("a second close must not enqueue more work")
+        rows = cardmine._requests(callcards.requests_path())
+        self.assertEqual([(r["source"], r["title"], r["why"]) for r in rows],
+                         [("teach_back", "rename a symbol across files", "T-1234")])
+        self.assertNotIn("not part", json.dumps(rows))
+        self.assertNotIn(self.repo, json.dumps(rows))
+        self.assertNotIn(SECRET, json.dumps(rows))
+        self.assertNotIn("private task title", json.dumps(rows))
+        with mock.patch.object(cardauthor, "author", return_value={
+                "verdict": "covered", "card": None, "tries": 0, "reason": "fixture"}) as writer:
+            cardauthor.grow(self.p, root=self.repo, mine=False, ideas=0, workers=1)
+        writer.assert_called_once()
+        self.assertEqual(writer.call_args.args[1]["text"], rows[0]["title"])
+
+    def test_teach_back_skips_dry_failed_and_sensitive_closes(self):
+        c.write_meta(self.p, {})
+        self.finish("rename a symbol", "--dry")
+        self.finish("rename a symbol", rc=1)
+        c.write_meta(self.p, {"sensitive": True})
+        with mock.patch("sys.stderr"):
+            self.finish("rename a symbol")
+        self.assertFalse(os.path.exists(callcards.requests_path()))
+
+    def test_teach_back_unwritable_requests_warns_after_a_successful_close(self):
+        c.write_meta(self.p, {})
+        with mock.patch.object(cardmine, "teach_back", side_effect=OSError("busy")), mock.patch("sys.stderr") as err:
+            self.finish("rename a symbol")
+        self.assertIn("card request", str(err.write.call_args_list))
+
+    def test_teach_back_zero_exit_is_not_a_settled_proven_close(self):
+        c.write_meta(self.p, {})
+        with mock.patch("sys.stderr"):
+            for record in ({"status": "verifying"}, {"verified": "weak"}, {"unproven": ["test"]}, {"verify": "other"},
+                           {"pending": True}, {"result": ""}, {"result": "✗ exit 1"}, {"changes_asked": True}):
+                with self.subTest(record=record):
+                    self.close_record(**record)
+                    self.finish("sort records")
+                    self.assertFalse(os.path.exists(callcards.requests_path()))
+            self.close_record(lane="retained")
+            with mock.patch("sampo.lanes.landing_wait", return_value="waiting for landing"):
+                self.finish("sort records")
+            self.assertFalse(os.path.exists(callcards.requests_path()))
+            self.close_record()
+            with mock.patch("sampo.ledger.pending_line", return_value="linked tests pending"):
+                self.finish("sort records")
+            self.assertFalse(os.path.exists(callcards.requests_path()))
+            with mock.patch("sampo.ledger.pending_line", side_effect=OSError("unavailable")):
+                self.finish("sort records")
+            self.assertFalse(os.path.exists(callcards.requests_path()))
+
+    def test_teach_back_retry_after_linked_checks_without_reclosing(self):
+        from sampo import cli
+        import io
+        c.write_meta(self.p, {})
+        with mock.patch.object(cli, "_task_finish", side_effect=AssertionError("retried close")):
+            for reason, filed in (("deferred", False), ("", True), ("", False)):
+                args = cli._build_parser(only="task").parse_args(
+                    ["task", "finish", "T-1234", "--card", "sort records", "--json"])
+                with mock.patch("sampo.ledger.pending_line", return_value=reason), \
+                        mock.patch("sys.stdout", io.StringIO()) as output:
+                    self.assertEqual(cli.task_finish(self.p, args), 0)
+                row = json.loads(output.getvalue())
+                self.assertEqual(row["card_filed"], filed)
+                if reason:
+                    self.assertIn("retry sampo task finish", row["reason"])
+        self.assertEqual(len(cardmine._requests(callcards.requests_path())), 1)
+
+    def test_teach_back_private_terms_hidden_and_unreadable_terms_fail_closed(self):
+        c.write_meta(self.p, {})
+        terms = os.path.join(c.state_dir(), c.PRIVATE_TERMS)
+        c.write_atomic(terms, "{")
+        with mock.patch("sys.stderr"):
+            self.finish("sort privateword records")
+        self.assertFalse(os.path.exists(callcards.requests_path()))
+        c.write_atomic(terms, '["privateword"]')
+        self.finish("sort privateword records")
+        row, = cardmine._requests(callcards.requests_path())
+        self.assertIn("sort", row["title"])
+        self.assertNotIn("privateword", json.dumps(row))
+
+    def test_teach_back_limits_the_flag_and_excludes_paths_and_multiline_text(self):
+        for text in ("   ", "read src/only.py", "rename a symbol\nprivate body"):
+            self.assertFalse(cardmine.teach_back("T-1", text))
+        self.assertTrue(cardmine.teach_back("T-1", "change " + SECRET + " a " * 400))
+        row, = cardmine._requests(callcards.requests_path())
+        self.assertNotIn(SECRET, row["title"])
+        self.assertLessEqual(len(row["title"]), 300)
+
+    def test_teach_back_concurrent_closes_deduplicate_per_project_and_task(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            added = list(pool.map(lambda tid: cardmine.teach_back(tid, "sort rows", project="first"),
+                                  ["T-12", "t-12"]))
+        self.assertEqual(sorted(added), [False, True])
+        self.assertTrue(cardmine.teach_back("T-12", "sort rows", project="second"))
+        self.assertEqual(len(cardmine._requests(callcards.requests_path())), 2)
+
+    def test_teach_back_torn_or_rotated_mining_window_does_not_lose_dedup(self):
+        path = callcards.requests_path()
+        self.assertTrue(cardmine.teach_back("T-1", "count fields"))
+        self.rows(path, [{"text": "unrelated"}])
+        with open(path, "ab") as f:
+            f.write(b'{"at":')
+        with mock.patch.object(cardmine, "MAX_ROWS", 1):
+            self.assertFalse(cardmine.teach_back("T-1", "same close"))
+            self.assertTrue(cardmine.teach_back("T-2", "list fields"))
+        self.assertEqual([r["why"] for r in cardmine._requests(path) if r.get("source")], ["T-1", "T-2"])
 
 
 class Sources(Base):
@@ -141,7 +285,7 @@ class Sources(Base):
         self.assertEqual(self.by("bench_fail"), [], "the cards answered it")
 
     def test_a_class_or_kind_outside_louhis_lists_is_unknown(self):
-        self.rows(self.bench, [{"run": "r1", "scenario": f"s{i}", "kind": "ledger-billing", "model": "m", "arm": "on",
+        self.rows(self.bench, [{"run": "r1", "scenario": f"s{i}", "split": "train", "kind": "ledger-billing", "model": "m", "arm": "on",
                                 "passed": False, "failure_class": "hunter2_fooBarQuux"} for i in range(2)])
         self.mine()
         got = self.by("bench_fail")
@@ -155,9 +299,34 @@ class Sources(Base):
     def test_bench_misses_filed_by_the_bench_itself_count_with_its_rows_once(self):
         self.failures(1)
         self.rows(callcards.requests_path(), [{"at": "x", "text": prompt("fix"), "top": [], "scenario": "s0",
-                                               "run": "r1", "model": "m", "arm": "off", "failure_class": "loop"}])
+                                               "run": "r1", "model": "m", "arm": "on", "split": "train", "failure_class": "loop"}])
         self.mine()
         self.assertEqual([(r["source"], r["count"]) for r in self.filed()], [("bench_fail", 1)])
+
+    def test_only_graded_training_misses_reach_mining_and_authoring_including_legacy_files(self):
+        from sampo import cardauthor, louhi
+        train, other, held = louhi.draw(31, ["bug"], ["python"], 3)
+        self.assertEqual([s["split"] for s in (train, other, held)], ["train", "train", "holdout"])
+        legacy = dict(run="s31-001", model="m", kind="bug", arm="on", failure_class="loop")
+        rows = [dict(legacy, scenario=train["id"], text="learn this"),
+                dict(legacy, run="s4-018", scenario="s4-018-m04", text="minted train"),
+                dict(legacy, scenario=held["id"], text="held"),
+                dict(legacy, scenario=held["id"], split="train", text="conflicting"),
+                dict(legacy, scenario=other["id"], split="invalid", text="ambiguous"),
+                dict(legacy, scenario="unknown", text="missing"),
+                dict(legacy, scenario="reserved", split="holdout", text="withheld"),
+                dict(legacy, scenario="infra", split="train", text="ungraded", error=prompt("fix"))]
+        self.rows(self.bench, [dict(r, passed=False) for r in rows])
+        self.rows(callcards.requests_path(), rows + [{"text": "ordinary pick miss"}])
+        self.assertCountEqual([r["text"] for r in cardauthor.requests()], ["learn this", "minted train", "ordinary pick miss"])
+        self.mine()
+        self.assertEqual([r["count"] for r in self.by("bench_fail")], [2])
+        self.assertEqual([r["count"] for r in cardmine._bench_fails([], rows)], [2])
+
+    def test_a_holdout_with_no_id_is_not_an_ordinary_pick_miss(self):
+        self.rows(callcards.requests_path(), [{"split": "holdout", "text": prompt("fix")} for _ in range(5)])
+        self.mine()
+        self.assertEqual(self.by("pick_miss"), [])
 
     def test_repeated_closed_fixes_become_a_request(self):
         self.fixes(4)
@@ -438,7 +607,7 @@ class Repeats(Base):
         self.assertEqual((r["added"], r["covered"]), ([], 1), "a card that ranks for it covers it")
 
     def test_a_routine_keeps_command_names_and_drops_other_words(self):
-        self.routines((("sampo task evidence", "grep fooBarQuux hunter2 " + SECRET, "Agent sampo:fm-builder"), 4, 2),
+        self.routines((("sampo task evidence", "grep fooBarQuux hunter2 " + SECRET, "Agent sampo:builder"), 4, 2),
                       (("Read", f"curl https://jane@example.test/{SECRET}", "Edit"), 4, 2))
         self.mine()
         with open(callcards.requests_path()) as f:
@@ -602,6 +771,40 @@ A fixture stack card for the tests.
         self.map_names("fixture-stack")
         self.mine()
         self.assertEqual(self.by("stack_rule"), [], "two cards with one name are ambiguous: none is read")
+
+
+class HabitShapes(Base):  # T-14518: the Bash habits sessions run by hand, from the transcripts, as card requests
+    def shape(self, shape, count=4, sessions=2, weeks=None):
+        self.shapes.append({"shape": shape, "count": count, "sessions": sessions,
+                            "weeks": weeks or {"2026-W50": count}, "example": "sampo task show T-0001"})
+
+    def test_a_bash_habit_run_in_two_sessions_becomes_a_transcript_request_with_its_weeks(self):
+        self.shape("sampo task show …")
+        r = self.mine()
+        got = self.by("transcript")
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual((got[0]["title"], got[0]["count"], got[0]["examples"][0]["tools"]),
+                         ("habit: sampo task show …", 4, ["Bash"]))
+        self.assertEqual(r["transcript_by_week"], {"2026-W50": 1})
+
+    def test_a_habit_below_three_calls_or_in_one_session_files_nothing(self):
+        self.shape("sampo task show …", count=2, sessions=2)
+        self.shape("sampo lane list …", count=5, sessions=1)
+        self.assertEqual(self.by("transcript"), [])
+
+    def test_a_habit_title_keeps_command_words_and_drops_paths_and_secrets(self):
+        self.shape("cat /home/alice/secret-plan.md …", count=3)
+        self.mine()
+        text = json.dumps(self.filed())
+        self.assertEqual(self.by("transcript")[0]["title"], "habit: cat …")
+        self.assertNotIn("secret", text)
+        self.assertNotIn("home", text)
+
+    def test_a_second_run_adds_no_habit_again(self):
+        self.shape("sampo task show …")
+        self.mine()
+        self.mine()
+        self.assertEqual(len(self.by("transcript")), 1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """T-1059: a self-change (fm rule add, fm evolve) is a pre-registered trial: the metric it should move and by when.
 The digest grades a due trial on ledger event rates in equal windows before and after; one that didn't move the
 metric is proposed for revert (never reverted unattended). T-2351: a task a trigger filed is a trial on that trigger's own
-key (register_fix at fm task done), graded held, didn't hold (one FIX) or unmeasured on the key's sightings."""
+key (register_fix at fm task done), graded held, didn't hold (one FIX) or unmeasured on the key's sightings. A part that
+shipped with a bar of its own (data/shipped-trials.json) is a trial too: enough good rows of its ledger event, or it goes."""
 import datetime
 import hashlib
 import json
@@ -9,18 +10,30 @@ import math
 import os
 
 from sampo import core as c
+from sampo import shape
 
 
 def _path(p):
     return os.path.join(p.dir, "trials.json")
 
 
-def load(p):
+def load(p, strict=False):
+    """strict: a writer's read. A missing file is empty; an unreadable or corrupt one raises, so a rewrite never drops
+    the rows it could not read (T-10440)."""
     try:
         with open(_path(p), encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+            rows = json.load(f)
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return []
+    if not isinstance(rows, list):  # T-10440: valid JSON that is no list ({}, null) is as unreadable as torn JSON
+        if strict:
+            raise ValueError("trials file is not a list")
+        return []
+    return rows
 
 
 def add(p, what, moves, by):
@@ -30,14 +43,33 @@ def add(p, what, moves, by):
         raise cli.UsageError("--by must be at least 1 day")
     rec = {"what": c.fit(what, 80), "moves": moves, "by": int(by), "at": c.now()}
     with c.lock(p.dir, timeout=2):
-        c.write_atomic(_path(p), json.dumps(load(p) + [rec]))
+        c.write_atomic(_path(p), json.dumps(load(p, strict=True) + [rec]))
+    return rec
+
+
+MINED_BY = 30  # days a mined trial is graded over
+MINED_METRIC = "card_requests"  # the ledger kind cardmine logs for each card request it files (card_request)
+
+
+def add_mined(p, req):
+    """T-10440: a card request cardmine filed is a pre-registered trial, tagged mined (unverified): the request's key
+    names it, so a key already in trials.json files nothing (a rerun, a second pass). None when it was already filed."""
+    key = req["key"]
+    with c.lock(p.dir, timeout=2):
+        rows = load(p, strict=True)  # T-10440: an unreadable trials file raises; it is never rewritten without its rows
+        if any(isinstance(t, dict) and t.get("kind") == "mined" and t.get("key") == key for t in rows):
+            return None
+        title = shape.plain(req["title"])  # a request title is printed in the digest: no control characters
+        rec = {"what": c.fit(f"mined (unverified): {title}", 80), "moves": MINED_METRIC, "by": MINED_BY,
+               "at": c.now(), "kind": "mined", "key": key, "source": req["source"]}
+        c.write_atomic(_path(p), json.dumps(rows + [rec]))
     return rec
 
 
 # T-2351: triggers no failure signal fired for: a person or this session wrote them (user, discovered, self), Foreman's
 # own trial verdict (trial: else a FIX would trial itself), or a listing that repeats each poll whether or not anything
 # recurred (github issues still open, specs, sibling projects' sweeps)
-NO_TRIAL = {"user", "discovered", "self", "trial", "cross-project", "github", "spec"}
+NO_TRIAL = {"user", "discovered", "self", "trial", "cross-project", "github", "spec", "concern", "ci-red"}  # T-14578: a concern's FIX repeats its own key each time the concern is said again (no self-fix trial). T-5573: the sweep knows only job names, so a later red in the same jobs is not the same failure: its trial read as didn't hold
 FIX_DUE = 14  # days after the fix lands that its key must stay gone
 LIVE = 30  # days before the fix's first focus whose sightings show the key was live
 
@@ -73,6 +105,10 @@ def _seen(p, key, since, until):
 def _grade_fix(p, t, now, act=False):
     """held (the key was live before and gone since), didn't hold (seen again: one FIX, filed once), or unmeasured
     (seen only when it was filed: its absence proves nothing, so never held)."""
+    # T-14657: an older trial can still be pending when its trigger becomes exempt.
+    # A new saying of a concern is neither proof of failure nor a reason to file a FIX.
+    if t.get("trigger") in NO_TRIAL:
+        return "unmeasured", "unmeasured: this trigger is exempt from self-fix trials"
     fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
     at, focus = _t(t["at"]), _t(t["focus"])
     due = at + datetime.timedelta(days=int(t["by"]))
@@ -83,11 +119,18 @@ def _grade_fix(p, t, now, act=False):
     if after and act:  # the digest files it; fm trial and fm triggers only read
         from sampo import eco
         tid = t["task"]
-        eco.capture_once(p, f"Self-fix {tid} didn't hold: its trigger {t['trigger']} fired again\n"
-                              f"(the key was seen {before} times in the {LIVE} days before the fix and {after} times in "
-                              f"the {t['by']} days after it landed; to revert locally: git log --grep {tid} names its "
-                              f"commit, git revert it; or fix the cause again)", "FIX", "trial",
-                           key=f"Self-fix {tid} didn't hold")
+        # T-14179: one open FIX per trigger key, not one per fix that failed on it (T-4607, T-4687 and T-4778 shared one)
+        held = f"didn't hold: {t['key']}"
+        b, new = eco.capture_once(p, f"Self-fix {tid} didn't hold: its trigger {t['trigger']} fired again\n"
+                                  f"(the key was seen {before} times in the {LIVE} days before the fix and {after} times in "
+                                  f"the {t['by']} days after it landed; to revert locally: git log --grep {tid} names its "
+                                  f"commit, git revert it; or fix the cause again)", "FIX", "trial",
+                                  key=held, open_only=True)
+        if b is not None and not new and b.meta.get("capture_key") == key_hash("capture:" + held):  # not an unrelated join
+            with c.lock(p.dir):
+                b = c.find_brief(p, b.id)
+                b.append_log(f"Self-fix {tid} didn't hold either: the same key, seen {after} times after it landed")
+                c.save_brief(p, b)
     if after:
         return "didn't hold", f"didn't hold: its key was seen {before} times before the fix, {after} since"
     if before <= 1:
@@ -98,7 +141,8 @@ def _grade_fix(p, t, now, act=False):
 def held_fixes(p):
     """{trigger: held self-fixes}, from the verdicts the digest stored (no regrading here), counted only once fm outcomes
     also shows the task survived (no revert, re-fix or user correction within its window): a signal Sampo didn't author."""
-    held = [t for t in load(p) if isinstance(t, dict) and t.get("kind") == "self-fix" and t.get("verdict") == "held"]
+    held = [t for t in load(p) if isinstance(t, dict) and t.get("kind") == "self-fix"
+            and t.get("verdict") == "held" and isinstance(t.get("trigger"), str) and t["trigger"] not in NO_TRIAL]
     if not held:
         return {}
     from sampo import outcomes
@@ -146,10 +190,95 @@ def grade(p, t, now=None, act=False):
     return "revert", f"no movement: propose revert ({rates})"
 
 
+SHIPPED = os.path.join(c.PLUGIN_ROOT, "data", "shipped-trials.json")
+
+
+def shipped(p):
+    """The parts of Sampo that shipped with a bar written beforehand: [{id, what, by, event, good, need, of, undo}]. The first
+    `of` rows of ledger event `event` since its start (_starts) count, and at least `need` of them must hold a true `good`; a row
+    without that field was written by older code and counts as nothing. Optional: `only` {field: value} picks the event's rows,
+    `everywhere` reads each project's ledger, and good "task done" asks the event's task once it is closed. Only in Sampo's own
+    project; a missing or damaged table gives none."""
+    if not os.path.isfile(os.path.join(p.root, "plugin", "lib", "sampo", "trials.py")):
+        return []
+    try:
+        with open(SHIPPED, encoding="utf-8") as f:
+            rows = json.load(f)
+        return [r for r in rows if isinstance(r, dict)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _lane_copy():
+    """Whether this code runs from a linked worktree, so it is not the merged version."""
+    return bool(c.main_worktree(os.path.dirname(c.PLUGIN_ROOT)))
+
+
+def _starts(p, act=False):
+    """{id: when its rows start to count}. The first digest (act) of a merged version writes it, so what older code did never counts."""
+    path = os.path.join(p.dir, "shipped-trials.start.json")
+
+    def read():
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in got.items() if isinstance(v, str)} if isinstance(got, dict) else {}
+    got = read()
+    if act and any(t["id"] not in got for t in shipped(p)) and not _lane_copy():
+        with c.lock(p.dir, timeout=2):
+            got = {**{t["id"]: c.now() for t in shipped(p)}, **read()}
+            c.write_atomic(path, json.dumps(got))
+    return got
+
+
+def _shipped_rows(p, t, start):
+    """[whether good] for the rows that count, oldest first."""
+    out, only = [], t.get("only") or {}
+    for q in [x for x, _ in c.all_projects()] if t.get("everywhere") else [p]:
+        for e in c.ledger_events(q, (t["event"],), since=start):
+            data = e.get("data") or {}
+            if any(data.get(k) != v for k, v in only.items()):
+                continue
+            good = data.get(t["good"])
+            if t["good"] == "task done":
+                b = c.find_brief(q, e.get("task"))
+                if not b or b.status not in c.CLOSED:
+                    continue
+                good = b.status == "done"
+            elif t["good"] not in data:
+                continue
+            out.append((str(e.get("ts") or ""), bool(good)))
+    return [good for _, good in sorted(out, key=lambda x: x[0])][:t["of"]]
+
+
+def grade_shipped(p, t, now=None, act=False):
+    """(verdict, detail): pending, kept, take out (act: one FIX that says how) or unmeasured (its days are over, too few rows)."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    start = _starts(p, act).get(t["id"])
+    if not start:
+        return "pending", "pending: it counts from the first digest of the merged version"
+    left = math.ceil((_t(start) + datetime.timedelta(days=t["by"]) - now).total_seconds() / 86400)
+    rows = _shipped_rows(p, t, start)
+    good = sum(rows)
+    seen = f"{good} of {len(rows)} good, bar {t['need']} of {t['of']}"
+    if len(rows) < t["of"]:
+        return ("pending", f"pending, {left} days left ({seen})") if left > 0 else \
+            ("unmeasured", f"unmeasured: only {len(rows)} of {t['of']} rows in {t['by']} days ({seen})")
+    if good >= t["need"]:
+        return "kept", f"kept ({seen})"
+    if act:
+        from sampo import eco
+        eco.capture_once(p, f"Take out: {t['what']}\n(it missed the bar set before it shipped: {seen}; {t['undo']})", "FIX", "trial",
+                         key=f"shipped trial: {t['what']}")
+    return "take out", f"take out ({seen}): {t['undo']}"
+
+
 def cmd_trial(args):
     from sampo import cli
     p = cli.resolve(args)
-    cli.out(args, load(p), "\n".join(lines(p)) or "No trials: fm rule add X --moves corrections --by 30")
+    cli.out(args, load(p) + shipped(p), "\n".join(lines(p)) or "No trials: fm rule add X --moves corrections --by 30")
 
 
 def lines(p, act=False):
@@ -169,6 +298,11 @@ def lines(p, act=False):
             if act and t.get("kind") == "self-fix" and v in ("held", "didn't hold", "unmeasured"):
                 settled[t["task"]] = (v, detail)
         except Exception:  # a malformed record, a lock or a ledger error must never crash the digest
+            pass
+    for t in shipped(p):
+        try:
+            rows.append(f"- {t['what']}: {grade_shipped(p, t, act=act)[1]}")
+        except Exception:  # as above
             pass
     if settled:
         try:

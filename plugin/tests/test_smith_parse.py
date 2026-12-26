@@ -89,6 +89,17 @@ class ParseDone(CodeCase):
         with open(os.path.join(self.repo, "helper.py")) as fh:
             self.assertEqual(fh.read(), "x = (1,)\n")
 
+    def test_a_third_done_with_broken_syntax_stops_the_run_and_restores_the_file(self):
+        self.serve("openai", plan(PLAN), call("write", file="helper.py", content="x = (\n"), FIX,
+                   DONE, DONE, DONE, DONE)
+        r = self.code("fix add", "--model", "fake", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("3 attempts to finish with unparseable files", r.stderr)
+        self.assertEqual(journal_text(self).count('"parse_refused"'), 3)
+        self.assertNotEqual(self.task()["status"], "done")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "helper.py")))
+
+
     def test_done_stays_refused_while_the_file_does_not_parse_and_the_task_is_not_closed(self):
         # the fixing edit never comes: each done is refused (the script then runs dry, which stops the run)
         self.serve("openai", plan(PLAN), call("write", file="helper.py", content="x = (\n"), FIX, DONE, DONE)

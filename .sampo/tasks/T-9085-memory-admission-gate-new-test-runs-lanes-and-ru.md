@@ -54,7 +54,6 @@ parked_tip: f179b37829141c8ef8d7f42798a3a4d04d596231
 parked_for: T-10138
 dead_ask_said: e9cb0f3532907ec0357f009c26f2457b886d59f8
 builder: 2026-12-03T05:11:31Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-97
 lane_started: 2026-12-03T06:46:03Z
 ---
@@ -203,7 +202,6 @@ CHANGELOG and docs/map/ops-1.md kept: they describe a user-visible wait and refu
 - [captured T-9689] FEATURE: T-9085 follow-up: measure waiting_rss RSS and memory stall under a full runner (step 3 before/after); the class runs with the gate off (f-f30053f9 folded)
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6681 [FIX M, active, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod te…
 - T-6667 [PERFORMANCE M, blocked, 8 steps] Batch: T-3593 phase 2: full suite only on a sc…; A one-test run (run.py -k X) waits up t…; Each lane merge inside a tra…
 - T-7060 [FEATURE M, active, 4 steps] Sentinel: the lead knows of a pipeline breakage within seconds, at no token cost while healthy — lesson: Test fixtures must name the …
 - decision 2026-11-30: CHANGELOG: the nested-start CPU-slot claim removed

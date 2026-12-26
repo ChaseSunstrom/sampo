@@ -27,5 +27,4 @@ updated: 2026-11-19T14:21:49Z
 ## Log
 - 2026-11-19T14:20:26Z created
 - 2026-11-19T14:20:58Z set depends_on=['T-2981']
-- 2026-11-19T14:21:49Z dropped: duplicate of T-4861 (breaker trips and the once-only PrivateTermsUnreadable log); its third part, capture_duplicate, is T-4861 criterion 3
 ## Follow-ups captured

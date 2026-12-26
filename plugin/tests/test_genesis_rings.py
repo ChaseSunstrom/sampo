@@ -55,7 +55,7 @@ const bad = "<img src=x onerror=alert(1)>";
   out.empty = await page(Object.assign({}, base, {levels: []}));
   out.notlist = await page(Object.assign({}, base, {levels: "level 2 " + bad}));
   out.junk = await page(Object.assign({}, base, {levels: [null, 7, "x", [], lv(2, {round: "NaN", spend: "lots", cap: {}})]}));
-  out.long = await page(Object.assign({}, base, {levels: Array.from({length: 40}, (_, i) => lv(i + 2))}));
+  out.long = await page(Object.assign({}, base, {levels: [lv(0), lv(99), lv(1), lv(1)].concat(Array.from({length: 40}, (_, i) => lv(i + 2)))}));
   console.log(JSON.stringify(out));
 })();
 """
@@ -104,8 +104,11 @@ class GenesisRings(unittest.TestCase):
         self.assertNotIn("[object", rings[0])
 
     def test_a_long_list_is_bounded(self):
-        self.assertLessEqual(len(self.out["long"]["rings"]), 8)
-        self.assertGreaterEqual(len(self.out["long"]["rings"]), 1)
+        # The display bound matches the maximum supported depth, with no duplicate or out-of-range rings.
+        rings = self.out["long"]["rings"]
+        self.assertEqual(len(rings), 16)
+        for i, ring in enumerate(rings, 1):
+            self.assertIn(f"level {i} |", ring)
 
     def test_the_styles_cover_both_themes_and_the_phone_without_a_physical_origin(self):
         with open(os.path.join(GDIR, "genesis.css"), encoding="utf-8") as f:

@@ -28,7 +28,7 @@ if rid and r.returncode and not os.environ.get("NO_RECORD"):
     failed = [{{"class": m.group(2), "test": m.group(1), "first": exc.group(1) if exc else "", "text": ""}}
               for m in re.finditer(r"(?m)^(?:FAIL|ERROR): (\\w+) \\(([\\w.]+)\\.\\1\\)$", r.stderr)]
     with open(os.path.join(REC, rid + ".json"), "w") as f:
-        json.dump({{"ok": False, "failed": failed}}, f)
+        json.dump({{"run_id": rid, "ok": False, "failed": failed}}, f)
 sys.exit(r.returncode)
 '''
 RED = ("import unittest\n\n\nclass {0}(unittest.TestCase):\n    def test_it(self):\n"

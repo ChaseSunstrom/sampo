@@ -210,7 +210,6 @@ Reading 1: do T-4451, T-4793, T-4794, T-4795, T-4969, T-5347, T-5348, T-5391 as 
 ## Approach (options → choice → why)
 1. use what exists: the json.loads calls already sit inside the try in _run. Route malformed payloads through one tested loader that returns {} and logs one line. Fails if: pre-tool-use needs to deny on malformed input for safety, and {} would allow. 2. do less: change only the json.loads in the pre-tool-use paths. Likely outcome: the session-start and post-tool-use crashes stay. 3. remove the raw parse from each hook and parse once in hooks.py. Fails if: callers depend on the raw string. Choice 1 (65%): one loader for all hooks, and on pre-tool-use fail closed on malformed input and say so, rather than allowing silently.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-4451: Spar:9d47c3f50b3e PreToolUse: json.decoder.JSONDecodeError: Unterminated string starting…

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,14 @@ def _err(msg):
     raise cli.UsageError(msg)
 
 
+def _suite_priority(env):
+    """T-11038: the SAMPO_SLOT_PRIORITY value a ship's own suite runs with: "ship" (first for freed slots, yielding them to a
+    live land: tests/run.py) when the inherited value is unset, empty or 1 (the old "1" was the same first place, and no
+    yield); an explicit 0 opts out and any other value is kept, as before."""
+    inherited = env.get(c.SLOT_PRIORITY)
+    return c.SHIP_SLOT_PRIORITY if inherited in (None, "", "1") else inherited
+
+
 def _git(root, *a, ok=False):
     r = c._git(root, *a, timeout=300, proc=True)
     if r.returncode and not ok:
@@ -64,7 +73,11 @@ def _dump(path, data):
     c.write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-DESIGN_PJ = "plugins/foreman-design/.claude-plugin/plugin.json"  # T-1652: links to plugin/skills, so foreman's version
+def _design_pj(root):
+    """The design plugin's manifest, repo-relative (T-1652: it links to plugin/skills, so it carries Sampo's version). T-5294:
+    its folder is plugins/sampo-design, and the old name a link to it: git adds no file through a link, so the real one."""
+    new, old = ("plugins/%s-design/.claude-plugin/plugin.json" % n for n in ("sampo", "foreman"))
+    return new if os.path.isfile(os.path.join(root, new)) else old
 
 
 def _setver(path, v):
@@ -103,16 +116,23 @@ def _named_grant(p, tid, land=False):
 
 
 def _spend(p, tid, by):
+    """Spend the task's publish grant. Returns the end a hold had set on it (publish_expires, else None), which a caller
+    that gives the grant back must give back with it (T-12411)."""
     if tid == c.STANDING_SHIP:  # T-5938: a standing ship is never spent (sampo ship auto off ends it)
-        return
+        return None
     with c.lock(p.dir):
         b = c.find_brief(p, tid)
         if "publish" not in c.consent_allow(b):  # another release spent it since _grant looked (T-5378: or none is read here)
             _err("the publish grant was already spent; nothing was pushed")
         b.meta["allow"] = [x for x in b.meta.get("allow") or [] if x != "publish"]
+        until = b.meta.pop("publish_expires", None)  # T-12411: a spent grant leaves no hold behind
+        b.meta.pop("publish_spent_until", None)
+        if until is not None:  # but its end is kept for the train, which gives the grant back from another process
+            b.meta["publish_spent_until"] = until
         b.append_log(f"publish grant used by {by}")
         c.save_brief(p, b)
         c.log_event(p, "grant_spent", task=tid, data={"allow": "publish", "by": by})
+    return until
 
 
 def _gate(root, verb):
@@ -168,7 +188,7 @@ def _bump(ctx):
     pj = os.path.join(root, "plugin", ".claude-plugin", "plugin.json")
     mk = os.path.join(root, ".claude-plugin", "marketplace.json")
     uj = os.path.join(root, _mod_rel(root), ".claude-plugin", "plugin.json")
-    dj = os.path.join(root, DESIGN_PJ)
+    dj = os.path.join(root, _design_pj(root))
     data = _json(mk)  # everything read before anything is written
     if ui and not os.path.isfile(uj):
         _err("no mods/sampo-ui to give --ui to")
@@ -227,8 +247,8 @@ def _commit(ctx):
                  "plugin/defaults.json"]  # T-1549: the defaults this release ships, for the next one to compare
         if ctx["ui"]:
             files.append(os.path.join(_mod_rel(root), ".claude-plugin", "plugin.json"))
-        if os.path.isfile(os.path.join(root, DESIGN_PJ)):
-            files.append(DESIGN_PJ)
+        if os.path.isfile(os.path.join(root, _design_pj(root))):
+            files.append(_design_pj(root))
         b = c.active_brief_fast(ctx["p"], ctx["p"].lane)
         if os.path.isfile(os.path.join(root, "plugin", "defaults.json")):
             _git(root, "add", "--", "plugin/defaults.json")  # the first snapshot is a new file: commit -- needs it known
@@ -445,11 +465,11 @@ def _range_timing(p, wt, chain, info):
     import types
     from sampo import selfgate
     base, tip, files = chain
-    if not selfgate.timing_due(p, wt, base, files)[0]:
-        info["timing"] = "range-skipped"
-        return ""
     info["timing"] = "range-held"
-    try:
+    try:  # T-14004: the skip check is inside too, so a check that raises holds the range like a timing that can't run
+        if not selfgate.timing_due(p, wt, base, files)[0]:
+            info["timing"] = "range-skipped"
+            return ""
         _git(wt, "checkout", "-q", "--detach", base)
         got = {}
         rows = selfgate.gate(p, types.SimpleNamespace(id="push-hold-timing", meta={}), wt, tip, files, PUSH_CACHE,
@@ -530,7 +550,7 @@ def _judge(p, b, root, todo, info=None):
                 else:
                     for s, _, _ in todo:
                         if s in passes and not rows_of.get(s):  # recorded only now, and revocable when the range passed on the standing yes
-                            selfgate._log_pass(p, b, s, via or passes[s])
+                            selfgate._log_pass(p, b, s, "".join(k for k in (":yes", ":standing") if k in (via, passes[s])))
         finally:
             for wt in made:
                 _git(root, "worktree", "remove", "--force", wt, ok=True)
@@ -540,6 +560,114 @@ def _judge(p, b, root, todo, info=None):
         if rows:
             out.append((s, rows))
     return out
+
+
+RED_WAIVED = {}  # {merge sha: the reason} a person gave this process at their terminal (waive_red); no other process reads it
+
+
+def red_merges(p, root, commits):
+    """[(merge sha, its record, or None when that can't be read)] of the merges red on trunk (RED_HOLDS) that `commits` carry:
+    the merge itself, or a commit it brought in. What can't be read is held: a record file that does not parse, or a red merge
+    git can't list. It asks no test command, so a suite that omits the red class, or none at all, changes nothing."""
+    from sampo import lanes
+    folder = lanes._pm_dir(p)
+    if not os.path.isdir(folder):
+        return []
+    want, recs = set(commits), lanes.pm_records(p)
+    names = {n[:-5] for n in os.listdir(folder) if n.endswith(".json") and c.full_sha(n[:-5])}
+    red, out = lanes.pm_release_held(recs), []
+    for sha in sorted(names | set(recs), key=lambda s: (recs.get(s) or {}).get("n", 0)):
+        r = recs.get(sha)
+        if r is not None and sha not in red:
+            continue
+        brought = c._git(root, "rev-list", sha, f"^{sha}^1", timeout=60, proc=True)
+        if brought.returncode or want & {sha, *brought.stdout.split()}:
+            out.append((sha, r))
+    return out
+
+
+def red_hold(p, root, commits, by):
+    """The one hold on publishing a red trunk, asked by every path that pushes: fm ship (its own picks, --head, named commits),
+    fm release here and in any other repo. A red merge stays on trunk and is fixed forward (lanes._pm_keep), so what is released
+    must wait for the fix. It holds no land. An error holds too. Only a person passes it, by name and with a reason (waive_red)."""
+    try:
+        held = [(s, r) for s, r in red_merges(p, root, commits) if s not in RED_WAIVED]
+    except Exception as e:  # noqa: BLE001: a hold that can't be read holds
+        _err(f"the record of red merges can't be read ({type(e).__name__}: {c.fit(c.plain(str(e)), 120)}): held rather than "
+             f"passed; nothing was pushed: sampo lane verify, then {by} again")
+    if held:
+        rows = [f"{(r or {}).get('task') or '?'} at {s[:9]} ({(r or {}).get('state') or 'unreadable record'}"
+                + (f": {c.joinmore([c.fit(c.plain(str(k)), 60) for k in r['classes']], 3)}" if r and r.get("classes") else "")
+                + (f", behind the red merge {str(r['culprit'])[:9]}" if r and r.get("state") == "inherited" else "")
+                + (f", fix {r['fix']}" if r and r.get("fix") else "") + ")" for s, r in held]
+        _err(f"what {by} would publish is red on trunk: {c.joinmore(rows, 4, '; ')}; nothing was pushed. It goes out once the fix "
+             f"is on trunk and the record settled (sampo lane verify). A person can pass it at their own terminal: --red-ok REASON")
+
+
+def waive_red(p, root, commits, reason, by):
+    """--red-ok REASON: a person, at their own terminal, publishes the red merges among `commits` anyway. The reason, the merges
+    and their fixes go on the ledger; it covers this one command."""
+    from sampo import hitl
+    if not str(reason).strip():
+        _err("--red-ok needs a reason: --red-ok \"why this red may go out\"")
+    if why := hitl.agent_session(p) or ("" if sys.stdin and sys.stdin.isatty() else "no person at a terminal"):
+        _err(f"--red-ok is a person's, in their own terminal ({why}); nothing was pushed")
+    held = red_merges(p, root, commits)
+    if any(r is None for _, r in held):
+        _err("a record of a red merge can't be read, so there is nothing to waive by name: sampo lane verify, then again")
+    if held:
+        c.log_event(p, "release_red_waived", data={"by": by, "why": c.fit(c.redact(str(reason)), 300),
+                                                   "merges": [{"sha": s, "task": r.get("task"), "state": r["state"], "fix": r.get("fix"),
+                                                               **({"culprit": r.get("culprit")} if r["state"] == "inherited" else {}),
+                                                               "classes": (r.get("classes") or [])[:10]} for s, r in held]})
+        RED_WAIVED.update({s: str(reason) for s, _ in held})
+
+
+RELEASE_TAGS = "v[0-9]*"  # the names a release tags itself by
+
+
+def _released(root, sha, remote):
+    """The release tags in sha's history that `remote` has too, on the same object: a tag that is only here released nothing, and
+    anyone can make one. A remote that doesn't answer in 5 s confirms none."""
+    here = set(_git(root, "tag", "--merged", sha, "--list", RELEASE_TAGS).split())
+    if not here or not remote or remote.startswith("-"):
+        return set()
+    try:
+        r = c._git(root, "ls-remote", "--tags", remote, timeout=5, proc=True)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    there = dict(reversed(ln.split("\t", 1)) for ln in r.stdout.splitlines() if "\t" in ln) if not r.returncode else {}
+    return {t for t in here if there.get(f"refs/tags/{t}") == _git(root, "rev-parse", f"refs/tags/{t}").strip()}
+
+
+def published(root, sha="", *, picks=(), remote="", branch="", have="", tag=""):
+    """The commits a push puts before others: the one answer red_hold and waive_red are asked with, from every path.
+    picks: what a ship cherry-picks, each merge with all it brought in (its -m 1 pick carries that change).
+    branch: what `sha` has and that branch of `remote` has not, as last fetched here (`have`: its commit, when the caller
+    just fetched it). What another branch of the remote holds counts: a red merge is not out because a side branch shows it.
+    tag: what came since the release tags before this one that `remote` has (_released), all of sha's history with none,
+    whatever any branch holds."""
+    out = []
+    for s in picks:
+        out += _git(root, "rev-list", s, *([f"^{s}^1"] if _git(root, "rev-parse", "-q", "--verify", f"{s}^1", ok=True).strip() else [])).split()
+    if branch and not have and re.fullmatch(r"[\w.-]+", remote or ""):
+        have = _git(root, "rev-parse", "-q", "--verify", f"refs/remotes/{remote}/{branch}", ok=True).strip()
+    if branch or have:
+        out += _git(root, "rev-list", sha, *(["--not", have] if have else [])).split()
+    if tag:
+        before = _released(root, sha, remote) - {tag}
+        out += _git(root, "rev-list", sha, *(["--not", *(f"refs/tags/{t}" for t in before)] if before else [])).split()
+    return list(dict.fromkeys(out))
+
+
+def red_push(p, root, sha, **what):
+    """What the guard asks before an agent's own `git push` of the default branch or a tag: "" when nothing red goes out with
+    `sha`, else the red merges in words. An answer that can't be found counts as red (red_hold)."""
+    try:
+        red_hold(p, root, published(root, sha, **what), "git push")
+    except Exception as e:  # noqa: BLE001: UsageError is the hold itself, anything else a question git could not answer
+        return c.fit(c.plain(str(e)).split("; nothing was pushed")[0], 400)
+    return ""
 
 
 def _push_hold(p, b, root, commits, by):
@@ -553,7 +681,8 @@ def _push_hold(p, b, root, commits, by):
     standing yes while it stands) under today's gate is recorded signed and not judged by a later hold: the hold's push_hold_judged
     event says how many it judged and skipped, its seconds and how it timed them. T-6048: several direct commits are judged
     without the hook bench and their range is timed once (_judge); a slower hook in any of them still holds it. The base half of the judge is cached in its own file (a
-    different parent per commit would miss the train's)."""
+    different parent per commit would miss the train's). First of all red_hold: no push carries a merge that is red on trunk."""
+    red_hold(p, root, published(root, picks=commits), by)
     from sampo import selfgate
     todo, held = [], []
     direct = _direct(p, root, commits)
@@ -615,6 +744,7 @@ def _push(ctx):
             say_no_list("release")  # T-4785
             _refuse_private(wt, _git(wt, "rev-list", f"{main}..{landed}").split(), landed)  # T-3529: as fm ship does
             _push_hold(p, b, root, _release_commits(root, main, sha), "fm release --push")  # T-4805: a direct commit is judged
+            red_hold(p, root, published(root, sha, remote=remote, have=main, tag=f"v{v}"), "fm release --push")  # each commit, not the first parents alone
             _push_main(p, b.id, landed, remote, "fm release --push")
         finally:
             _git(root, "worktree", "remove", "--force", wt, ok=True)
@@ -632,7 +762,10 @@ def _land_over_picks(wt, sha, v):
     release), in the worktree wt (at main); otherwise refuse, naming the file."""
     main = _git(wt, "rev-parse", "HEAD").strip()
     ignored = _ci_ignored(wt, main)
-    diff = [x for x in _git(wt, "diff", "--name-only", main, sha).splitlines() if x]
+    diff_r = c._git(wt, "diff", "--name-only", "-z", main, sha, timeout=300, proc=True)
+    diff = c.git_paths(diff_r.stdout) if diff_r.returncode == 0 else None
+    if diff is None:  # the files a release ships decide its gate: refuse rather than ship none
+        raise c.PolicyError("git could not list the files this release changes. Retry.")
     data = [x for x in diff if any(g.match(x) for g in ignored)]
     for f in (x for x in diff if x not in data):
         blob = c._git(wt, "rev-parse", "-q", "--verify", f"{main}:{f}", timeout=30, proc=True).stdout.strip()
@@ -718,7 +851,10 @@ def _private_hits(root, picks, tip, paths=None):
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("\n".join(needles) + "\n")
-        r = c._git(root, "grep", "-l", "-z", "-I", "-i", "-F", "-f", pats, tip, "--", *spec, timeout=300, proc=True)
+        # Lane holds already run concurrently. A pool per Git process can exhaust the task
+        # limit even on a one-file lane. Keep Git's default for a standalone whole-tree scan.
+        workers = ("--threads=1",) if paths is not None else ()
+        r = c._git(root, "grep", *workers, "-l", "-z", "-I", "-i", "-F", "-f", pats, tip, "--", *spec, timeout=300, proc=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if r.returncode not in (0, 1):
@@ -775,14 +911,66 @@ def _push_landed(p, remote, sha):
     return at is None or at == sha
 
 
+def _scan_hold(p):
+    """Read once before a ship fetches anything and again just before publication."""
+    from sampo import secscan
+    try:
+        report = secscan.gate(p.dir)
+    except secscan.ScanError as exc:
+        _err(f"cannot verify the findings ledger ({exc}). Nothing was pushed")
+    if report["blocking"]:
+        _err(secscan.gate_text(report))
+
+
+def _hold_paused(p):
+    """T-11038: the pause read again right before a push: one turned on while a ship was testing still holds it, and a
+    release --push is held the same. Asked before the grant is spent."""
+    if c.ship_pause(p):
+        _err("sampo ship is paused (sampo ship pause off resumes them): nothing was pushed")
+
+
+def _ship_stage_hold(p, tid, by, sha=None, remote=None):
+    """T-10554: the ship stage's answer holds the push here, the one place both ship and release push through. Under the
+    default (auto) nothing is held; set to ask, a person must answer yes at a terminal, and an agent session never does
+    (hitl.stage_hold). The standing ship is the project's answer (no task). sha: the commit about to be pushed: a yes given by the
+    ask's id covers what it changes on the remote's main, as the remote itself says now. Returns that main's sha, which the push
+    then checks, or None when the stage asks nothing or the remote can't tell."""
+    from sampo import hitl
+    ids = [None if tid == c.STANDING_SHIP else tid]
+    base = _main_at(p, remote) if sha and remote and hitl.asks(p, "ship", ids, by) else None
+    held = hitl.stage_hold(p, "ship", ids, by, f"sampo {by}", pushed=sha, base=base)
+    if held:
+        _err(held + "; nothing was pushed")
+    return base
+
+
+def _ship_yes_back(p, tid, by):
+    """The yes that let this push go on stands again: nothing was pushed."""
+    from sampo import hitl
+    hitl.give_back(p, "ship", [None if tid == c.STANDING_SHIP else tid], by)
+
+
 def _push_main(p, tid, sha, remote, by):
     """Push sha to remote's main from the repo (a relative remote URL resolves there). The grant is spent first, so one
     yes is one push even for two racing callers, and given back if git push fails (T-1943).
     T-4805 exempt: the primitive; its two callers, ship and _push, hold first (_push_hold), and a test scans for that."""
-    _spend(p, tid, by)
+    _scan_hold(p)
+    _hold_paused(p)
+    base = _ship_stage_hold(p, tid, by, sha, remote)
+    # the yes was about the remote's main at base: a main that moved since refuses the push. Only for a commit that holds base, so
+    # the lease never forces anything: a push that is no fast-forward is refused as it always was
+    held_at = [f"--force-with-lease=refs/heads/main:{base}"] if base and c._git(
+        p.root, "merge-base", "--is-ancestor", base, sha, timeout=60, proc=True).returncode == 0 else []
     try:
-        _git(p.root, "push", "-q", remote, f"{sha}:refs/heads/main")
+        until = _spend(p, tid, by)
+    except BaseException:
+        _ship_yes_back(p, tid, by)
+        raise
+    try:
+        _git(p.root, "push", "-q", *held_at, remote, f"{sha}:refs/heads/main")
     except BaseException as e:  # T-5938 review: an interrupt (Ctrl-C) between the spend and the push ends here too
+        if base is not None and not ((not isinstance(e, Exception) or "timed out after" in str(e)) and _push_landed(p, remote, sha)):
+            _ship_yes_back(p, tid, by)
         need = scope_line(str(e)) if isinstance(e, Exception) else None  # T-4521: the user's line, on every path
         if tid == c.STANDING_SHIP:  # T-5938: nothing was spent
             if need:
@@ -792,10 +980,18 @@ def _push_main(p, tid, sha, remote, by):
         # land), can come after the push: one yes, one push. A push git itself refused landed nothing: given back
         if (not isinstance(e, Exception) or "timed out after" in str(e)) and _push_landed(p, remote, sha):
             raise
+        from sampo import grants
         with c.lock(p.dir):
             b = c.find_brief(p, tid)
-            b.meta["allow"] = [*(b.meta.get("allow") or []), "publish"]
-            b.append_log(f"publish grant given back: {by}'s push failed")
+            b.meta.pop("publish_spent_until", None)
+            has = "publish" in (b.meta.get("allow") or [])  # a new yes given meanwhile stands on its own terms
+            no = not has and grants.said_no(p, b.id, "publish")
+            if not has and not no:
+                b.meta["allow"] = [*(b.meta.get("allow") or []), "publish"]
+                if until is not None:  # T-12411: a held grant still lapses when it would have
+                    b.meta["publish_expires"] = until
+            b.append_log(f"publish grant not given back: {by}'s push failed, and the user said no since" if no else
+                         f"publish grant given back: {by}'s push failed")
             c.save_brief(p, b)
         if need:  # T-4521: a refusal for a missing token scope is the user's line, not a bare git error
             _refused(p, tid, sha, need, e)
@@ -857,9 +1053,12 @@ def _glob_re(g):
 def _ci_ignored(root, rev):
     """T-2572: the paths-ignore globs in rev's .github/workflows: files CI never tests, so main moving only in them
     can't change what a retest would show. A repo without any gives [] (every other move refuses)."""
-    names = c._git(root, "ls-tree", "--name-only", rev, ".github/workflows/", timeout=30, proc=True)
+    names = c._git(root, "ls-tree", "--name-only", "-z", rev, ".github/workflows/", timeout=30, proc=True)
+    listed = c.git_paths(names.stdout) if names.returncode == 0 else None
+    if listed is None:  # which workflows ignore paths decides the gate: refuse rather than read none
+        raise c.PolicyError("git could not list the CI workflows: their paths-ignore rules can't be read. Retry.")
     out = []
-    for name in names.stdout.split() if names.returncode == 0 else []:
+    for name in listed:
         if name.endswith((".yml", ".yaml")):
             text = c._git(root, "show", f"{rev}:{name}", timeout=30, proc=True).stdout or ""
             for m in re.finditer(r"(?m)^([ \t]*)paths-ignore:[^\n]*\n((?:\1[ \t]+-[^\n]*\n?)+)", text):
@@ -885,7 +1084,7 @@ def _suite(cmd):
     return shlex.join(out)
 
 
-RED_HOLDS = ("red", "conflict", "semantic")  # T-6097: a verify record in these states holds its merge and the commits after it
+RED_HOLDS = ("red", "conflict", "kept", "semantic")  # T-6097: a verify record in these states holds its merge and the commits after it
 RECORD_WAIT_S = 5400  # T-6097: the longest the ship waits for a verify running on the very tree it is about to test
 LINE_MAX = 2000  # T-6097: first-parent commits the picker reads: a head that ran 576 ahead of main is one call, not a loop
 
@@ -893,17 +1092,90 @@ LINE_MAX = 2000  # T-6097: first-parent commits the picker reads: a head that ra
 def _fresh(at):
     from sampo import cli
     d = c.age_days(str(at))
-    return d is not None and d < cli.CACHE_DAYS
+    return d is not None and 0 <= d < cli.CACHE_DAYS
 
 
 def _proves(r):
     """T-6097: a verify record that shows the whole suite green on its tree (as cli._pm_green_rec reads one): green, no
     revert after it, not a partial run (the affected classes), not narrowed to red classes alone, no class excused as unrelated."""
     return (r.get("state") == "green" and not (r.get("after_reverts") or r.get("partial") or r.get("narrowed")
-                                               or r.get("unrelated")) and _fresh(r.get("at")))
+                                               or r.get("unrelated") or r.get("flaky") or r.get("behind_flaky")) and _fresh(r.get("at")))
 
 
 UNCACHED_ANCHOR_S = 24 * 3600
+
+
+def _gate_coverage(p, said, recs):
+    """One bounded lookup per release decision. No change to a proof's time or scope on reuse."""
+    from sampo import cli, lanes
+    configured = c.read_meta(p).get("checks", [])
+    if not isinstance(configured, list) or any(not isinstance(s, str) or not s.strip() for s in configured):
+        return lambda row, tree: False
+    required = {lanes.pm_suite_key(cmd) for cmd in configured}
+    suite = lanes.pm_suite_key(said)
+    newest = None
+    verified = {}
+
+    def train_pass(tree, ran_suite):
+        nonlocal newest
+        if newest is None:
+            newest = {}
+            for event in c.gate_history(p):
+                data = event.get("data")
+                if not isinstance(data, dict):
+                    break
+                key = data.get("tree")
+                if isinstance(key, str):
+                    newest.setdefault(key, event)
+        # The exact tree field on a check_run is its first 12 hex digits. Never substitute a code-tree match.
+        key = tree[:12]
+        event = newest.get(key)
+        if not event or not event["data"].get("train") or not _fresh(event.get("ts")):
+            return False
+        results = event["data"].get("results")
+        if cli._row_flaw(event, configured, ()):
+            return False
+        # Only the suite can be partial here. Its verified whole run is the other half of this proof.
+        return all(r.get("affected") is None or lanes.pm_suite_key(r["cmd"]) == ran_suite for r in results)
+
+    def front_covers(row, tree, missing):
+        # Only a full pass can complete a live front receipt. A green merge alone has no suite identity.
+        from sampo import livegate
+        sha = c.full_sha(row.get("sha"))
+        if not sha or row.get("complete") is not True or row.get("tree") != tree:
+            return False
+        record = recs.get(sha) or {}
+        front = record.get("front")
+        if (not isinstance(front, dict) or not _proves(record) or front.get("sha") != sha
+                or front.get("tree") != tree or front.get("env") != c.env_id() or not _fresh(front.get("at"))):
+            return False
+        passed = front.get("passed")
+        return (isinstance(passed, list) and all(isinstance(x, str) for x in passed)
+                and {livegate.front_key(cmd) for cmd in missing} <= set(passed))
+
+    def covers(row, tree):
+        if not c.full_sha(tree):
+            return False
+        # The caller already matched the requested suite, including legacy job-count variants.
+        cmd = row.get("cmd", suite)
+        if not isinstance(cmd, str) or not cmd.strip():
+            return False
+        ran_suite = lanes.pm_suite_key(cmd)
+        checks = row.get("checks", [ran_suite])
+        if not isinstance(checks, list) or any(not isinstance(x, str) or not x.strip() for x in checks):
+            return False
+        ran = {lanes.pm_suite_key(x) for x in checks}
+        if ran_suite not in ran:
+            return False
+        if required <= ran or front_covers(row, tree, required - ran):
+            return True
+        if ran != {ran_suite}:
+            return False
+        key = tree, ran_suite
+        if key not in verified:
+            verified[key] = train_pass(*key)
+        return verified[key]
+    return covers
 
 
 def _proof_trees(p, root, said, recs, trees=None):
@@ -912,11 +1184,28 @@ def _proof_trees(p, root, said, recs, trees=None):
     each read at the tree of `covered_by or sha` (a merge a later full run covered). `trees` = {sha: tree} already known."""
     from sampo import lanes
     out = {}
-    rows = [x for x in lanes.pm_full_passes(p) if _suite(x.get("cmd")) == _suite(said) and x.get("env") == c.env_id()]
+    records = lanes.pm_full_passes(p)
+    covers = _gate_coverage(p, said, recs)
+    if os.path.isfile(os.path.join(p.dir, "run.require-proof")):
+        # A green merge record alone has no suite identity, and older receipts may describe resumed subsets.
+        fresh = [x for x in records if x.get("cmd") == lanes.pm_suite_key(said) and _fresh(x.get("at"))
+                 and covers(x, x.get("tree"))]
+        passes = lanes.pm_strict_passes(p, root, fresh) or {}
+        return {tree: f"the verified full suite on {sha[:9]}" for sha, tree in passes.items()
+                if lanes.pm_standing_pass(root, sha, passes)}
+    # Ordinary projects retain legacy full rows without a complete flag.
+    # A broken receipt cannot support either a direct pass or a cached one.
+    requested, env = _suite(said), c.env_id()
+    rows = [x for x in records if x.get("env") == env and x.get("complete", True) is True
+            and isinstance(x.get("cached", False), bool) and lanes._whole_pass(x, allow_cached=True)
+            and _suite(x.get("cmd")) == requested and c.full_sha(x.get("sha")) and c.full_sha(x.get("tree"))]
+    known = dict(trees or {})
+    known.update(c.commit_trees(root, (x["sha"] for x in rows if x["sha"] not in known)))
+    rows = [x for x in rows if known.get(x["sha"]) == x["tree"] and covers(x, x["tree"])]
     # T-6565: a cached sweep's pass counts only beside an uncached one under a day old (that one may itself be past
     # CACHE_DAYS): the cache can't see a class's blind reads, and the daily uncached run is what bounds that
     ages = [c.age_days(str(x.get("at"))) for x in rows if not x.get("cached")]
-    anchored = any(d is not None and d * 86400 < UNCACHED_ANCHOR_S for d in ages)
+    anchored = any(d is not None and 0 <= d * 86400 < UNCACHED_ANCHOR_S for d in ages)
     for x in rows:
         if not _fresh(x.get("at")) or (x.get("cached") and not anchored):
             continue
@@ -928,8 +1217,8 @@ def _proof_trees(p, root, said, recs, trees=None):
             if not _proves(r) or not (r.get("uncached") or anchored):  # T-6565: a cached sweep's record, as its pass
                 continue
             of = str(r.get("covered_by") or sha)
-            tree = (trees or {}).get(of) or _git(root, "rev-parse", "--verify", "-q", f"{of}^{{tree}}", ok=True).strip()
-            if tree:
+            tree = known.get(of) or _git(root, "rev-parse", "--verify", "-q", f"{of}^{{tree}}", ok=True).strip()
+            if tree and covers(r, tree):
                 out.setdefault(tree, f"the post-merge verify's full run (record on {sha[:9]}, green, {r.get('at')})")
     return out
 
@@ -941,8 +1230,6 @@ def _verified(p, root, said, base, last, at="HEAD", pin=""):
     oldest red record, that record's merge) when a red record holds a merge: it and every commit after it stay off the
     ship (the commit below is "" when the red merge is the oldest one unshipped). `pin` is the stored cut run's target
     when it is still on the line below the red. The default fm check runs lint gates too: never the suite."""
-    if not said:
-        return None, None, None, ""
     from sampo import lanes
     line = _git(root, "log", "--first-parent", "-n", str(LINE_MAX), "--format=%H %T", at, f"^{base}",
                 *([f"^{last}"] if last else []), ok=True).split()
@@ -951,6 +1238,8 @@ def _verified(p, root, said, base, last, at="HEAD", pin=""):
     red = [i for i, s in enumerate(shas) if (recs.get(s) or {}).get("state") in RED_HOLDS]
     top = max(red) + 1 if red else 0
     held = (shas[top] if top < len(shas) else "", shas[max(red)]) if red else None
+    if not said:  # no suite to match a proof with: a red merge holds all the same
+        return None, None, held, ""
     proof = _proof_trees(p, root, said, recs, dict(zip(shas, trees)))
     for sha, tree in zip(shas[top:], trees[top:]):
         if tree in proof and (not last or c._git(root, "merge-base", "--is-ancestor", last, sha, timeout=60,
@@ -1021,7 +1310,11 @@ def _gated_pass(p, root, wt, base, said, target="HEAD", full=None):
     if _git(wt, "diff", "--name-only", base, "HEAD", "--", ".github").strip():
         return None, []
     ignored = _ci_ignored(wt, "HEAD")
-    rest = [f for f in _git(root, "diff", "--name-only", "--no-renames", head, pushed).splitlines()
+    rest_r = c._git(root, "diff", "--name-only", "-z", "--no-renames", head, pushed, timeout=300, proc=True)
+    listed = c.git_paths(rest_r.stdout) if rest_r.returncode == 0 else None
+    if listed is None:  # the files left after the mirror and ignore rules decide whether the full run is due: no full run
+        return None, []
+    rest = [f for f in listed
             if not ((f.startswith(c.MIRROR_DIRS) and f.endswith(".md")) or any(g.match(f) for g in ignored))]
     if any(f.startswith(".github/") or (f.startswith("plugin/") and f.endswith(".py")) for f in rest):
         return None, []
@@ -1029,6 +1322,145 @@ def _gated_pass(p, root, wt, base, said, target="HEAD", full=None):
         return full, rest
     hit = cli._cached_pass(p, checks, head[:12], (), c.code_tree(root, head))
     return (f"the gates' pass ({hit})" if hit else None), rest
+
+
+def _recorded_red(p):
+    """T-6196: {class: task id} of the failing classes the open baseline tasks recorded red (the baseline capture's
+    ledger line, oldest first): a class a task first recorded is its own. A pytest id names no unittest class: left out.
+    T-6831 review: trunk's inherited red classes (T-6573) are listed with or without an open baseline task (the ask: while
+    trunk is known red)."""
+    from sampo import lanes
+    out = {}
+    for cls in lanes._pm_known_red(p):
+        out.setdefault(cls, "trunk")
+    open_ = {b.id for b in c.load_briefs(p) if b.meta.get("baseline") and b.status not in c.CLOSED}
+    for e in (c.ledger_events(p, kinds=["baseline_red"]) if open_ else []):
+        if e.get("task") not in open_:
+            continue
+        for n in (e.get("data") or {}).get("failing") or []:
+            cls = _class_id(n)
+            if cls and "::" not in str(n):
+                out.setdefault(cls, e["task"])
+    return out
+
+
+def _class_id(n):
+    """T-6831: the class a failing name names, `mod.Class` or `mod.Class.test_method`: a package prefix
+    (`plugin.tests.test_x.C.test_y`) is not part of it, so that name gives `test_x.C`. "" when it names no class."""
+    m = re.match(r"[A-Za-z_][\w.]*", str(n).strip())
+    parts = m.group(0).rstrip(".").split(".") if m else []
+    if len(parts) >= 3 and parts[-1].startswith("test"):
+        parts = parts[:-1]  # the method
+    return ".".join(parts[-2:]) if len(parts) >= 2 else ""
+
+
+RED_FIRST_S = 900  # T-6196: the recorded red classes alone, on a quiet machine (the suite's own bound is 7200 s)
+
+
+class _RedCut(Exception):
+    """T-6831: the land's SIGTERM ended the recorded run (its watch raised): a refusal, not the ship's death."""
+
+
+_NO_MATCH_LINE = re.compile(r"run\.py: no test matches ([^\n;]+)(?:; did you mean [^\n]*)?")
+
+
+def _runner_no_match(out):
+    """T-12459: the names of run.py's own "no test matches" line when it is the whole output (its early exit prints
+    only that line), else None. A test that prints the same words inside a run that ran says nothing of the runner."""
+    lines = [x.strip() for x in str(out or "").splitlines() if x.strip()]
+    m = _NO_MATCH_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+    return m.group(1) if m else None
+
+
+def _baseline_red_first(p, wt, env):
+    """T-6831: _red_first_runs with a SIGTERM (the land's cap) ending its run as the run's own deadline does: a refusal
+    (nothing pushed), never the ship killed mid-run and never the suite after it (T-6097's rule for _run_test)."""
+    ended, armed, old = [], False, None
+    try:
+        old = signal.signal(signal.SIGTERM, lambda signum, frame: ended.append(signum))
+        armed = True
+    except ValueError:  # not the main thread: the default stands
+        pass
+    try:
+        res = _red_first_runs(p, wt, env, ended)
+    except _RedCut:
+        print("red first: the land ended the recorded run (SIGTERM); refused, the suite does not run", flush=True)
+        return 143, "the recorded classes were stopped by SIGTERM (the land's cap): nothing was pushed"
+    finally:
+        if armed:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
+    if res is None and ended:  # T-6831: a cap that landed after the last watch tick still refuses; the suite never runs
+        print("red first: the land ended the recorded run (SIGTERM) after its last check; refused, the suite does not run",
+              flush=True)
+        return 143, "the recorded classes were stopped by SIGTERM (the land's cap): nothing was pushed"
+    return res
+
+
+_GREEN = (None, frozenset())  # T-8203: (tree, classes) that ran green on it in this ship: the newest tree only
+
+
+def _record_green(wt, classes):
+    """T-8203: these classes ran green on wt's tree, so a red-first run on that same tree does not run them again. Keyed on
+    the tree (worktree_tree), so a changed tree never reuses a record."""
+    global _GREEN
+    tree = c.worktree_tree(wt)
+    if tree:
+        _GREEN = (tree, (_GREEN[1] if _GREEN[0] == tree else frozenset()) | frozenset(classes))
+
+
+def _green_here(wt):
+    """T-8203: the classes that ran green on wt's current tree in this ship (none for another tree)."""
+    tree = c.worktree_tree(wt)
+    return set(_GREEN[1]) if tree and _GREEN[0] == tree else set()
+
+
+def _red_first_runs(p, wt, env, ended):
+    """T-6196: the classes an open baseline task recorded red run first, alone (minutes, not the suite): (exit code, output)
+    when any of them still fails (a ship refuses at once, the suite does not run), else None (the run goes on as before).
+    None too when no open baseline names a class or the tree has no tests/run.py (a repo that is not Sampo's).
+    T-8203: a class already green on this tree (the rerun before it) is not run twice."""
+    recorded = _recorded_red(p)
+    run_py = os.path.join(wt, "plugin", "tests", "run.py")
+    names = sorted(k for k in recorded if re.fullmatch(r"[\w.]+", k))
+    if names and (done := _green_here(wt)):
+        names = [k for k in names if k not in done]
+        if not names:
+            print("red first: its classes are green on this tree already; the suite runs", flush=True)
+            return None
+    if not names or not os.path.isfile(run_py):
+        return None
+    import shlex
+    print(f"red first: {len(names)} class(es) an open baseline task recorded red: {c.joinmore(names, 5)}", flush=True)
+    def watch():  # run_command calls it every second meanwhile: a SIGTERM that arrived ends the run (T-6831)
+        if ended:
+            raise _RedCut()
+    while True:
+        code, out = c.run_command(wt, f"{shlex.quote(sys.executable)} plugin/tests/run.py {' '.join(names)}", _red_first_timeout(),
+                                  env=env, niced=True, origin="ship", watch=watch, watch_every=1.0)
+        if not code:
+            print("red first: all green; the suite runs", flush=True)
+            _record_green(wt, names)  # T-8203: the next red-first pass on this tree skips them
+            return None
+        no_match = _runner_no_match(out)  # T-6831: a recorded class renamed or deleted matches no test, and
+        if no_match is not None:  # run.py stops before any class runs: drop the names it names and run the rest, so a
+            # still-red one refuses (T-12459: only run.py's own line, never a test's output)
+            named = set(re.split(r"[\s,;]+", no_match.strip()))  # run.py names a class as typed
+            gone = {n for n in names if n in named or n.replace(".", "::", 1) in named}
+            if not gone:
+                print("red first: a recorded class matches no test; the suite runs", flush=True)
+                return None
+            names = [n for n in names if n not in gone]
+            print(f"red first: {c.joinmore(sorted(gone), 3)} match no test (dropped); the rest run first", flush=True)
+            if not names:
+                print("red first: no recorded class is left to run; the suite runs", flush=True)
+                return None
+            continue
+        # T-6573: a known red stands until a run says otherwise: still red, or timed out (no verdict, T-6831: a loaded host,
+        # or run.py ending itself under FM_RUN_DEADLINE), the ship refuses at once and the suite never runs
+        timed = code == 124 and ("timed out after" in str(out) or "stopped at its deadline" in str(out))
+        why = "timed out (no verdict)" if timed else f"still red ({c.joinmore(names, 5)}; exit {code})"
+        print(f"red first: {why}: refused at once, the suite does not run", flush=True)
+        return code, out
 
 
 def _run_test(p, wt, base, env, test, log, run_id=None):
@@ -1075,12 +1507,23 @@ RED_RERUN_S = 900  # the red classes alone, on a quiet machine
 LOAD_WAIT_S = 60  # c.wait_for_load never waits over this (T-3144)
 
 
+def _phase_timeout(base, phase, most=None):
+    """T-5985: a run's bound inside a ship phase: `base` scaled by the host's load (T-4197), at most `most` when given, and
+    never past what the land allows `phase` (it kills the ship at that bound) less the load wait before it and a margin:
+    a heavy load must end the run itself, with its own line, before the land ends the whole ship. 1 s at the least."""
+    scaled = c.load_scaled(base)
+    return max(1.0, min(scaled if most is None else min(scaled, most), ship_caps()[phase] - LOAD_WAIT_S - 30))
+
+
 def _rerun_timeout():
-    """T-5985: the rerun alone's run timeout: RED_RERUN_S scaled by the host's load (T-4197), but never past what the land
-    allows the "rerun" phase (it kills the ship at that bound) less the load wait before it and a margin: a heavy load
-    must end the rerun itself, with its own line, before the land ends the whole ship."""
-    room = ship_caps()["rerun"] - LOAD_WAIT_S - 30
-    return max(1.0, min(c.load_scaled(RED_RERUN_S), room))
+    """T-5985: the rerun alone's run timeout (RED_RERUN_S) inside the "rerun" phase."""
+    return _phase_timeout(RED_RERUN_S, "rerun")
+
+
+def _red_first_timeout():
+    """T-6831: the recorded red classes' run bound: a loaded host gets a longer run than RED_FIRST_S, not a refusal at a
+    fixed 900 s, but never past RED_FIRST_S * 3 (minutes, not the suite's hours, whatever the load) nor the suite phase."""
+    return _phase_timeout(RED_FIRST_S, "suite", most=RED_FIRST_S * 3)
 
 
 def _rerun_red(wt, out, code, env, said=None):
@@ -1132,6 +1575,8 @@ def _red_first(p, wt, test, env):
         if not classes:
             return None
         known = train._known_red(wt, set(classes))
+        if known is None:  # T-6707 review: run.py is missing or can't answer: no class is known, so the suite runs (no TypeError)
+            return None
         moved = [k for k in classes if k not in known]
         carried = "".join(f"\n  failed class: {k}" for k in classes)
         if not moved:
@@ -1155,6 +1600,7 @@ def _red_first(p, wt, test, env):
         return None
     if not code:
         print(f"all {len(classes)} red class{'es' if len(classes) > 1 else ''} green alone: the suite runs", flush=True)
+        _record_green(wt, classes)  # T-8203: the baseline's red-first pass on this tree does not run them again
         _failfast_log(p, classes, moved, True, "green", t0)
         return None
     still = [k for k in lanes.pm_classes(out, code) if not k.startswith("suite exit")] or classes
@@ -1221,14 +1667,37 @@ def _resume_cmd(p, root, wt, keep, tested, said):
         return []
 
 
-def _record_pass(p, root, target, tested, said, test):
+def _remaining_checks(p, b, wt, tested, said, env):
+    """An explicit ship suite only proves that command. Run other configured gates on the same scratch tree."""
+    from sampo import cli, lanes
+    checks = c.read_meta(p).get("checks", [])
+    if not isinstance(checks, list) or any(not isinstance(x, str) or not x.strip() for x in checks):
+        _err("invalid project checks, nothing was pushed")
+    passed = []
+    for cmd in dict.fromkeys(checks):
+        if lanes.pm_suite_key(cmd) == lanes.pm_suite_key(said):
+            continue
+        if (_git(wt, "rev-parse", "HEAD^{tree}").strip() != tested
+                or lanes._pm_reset(wt, "HEAD").returncode):
+            _err("could not restore the tested ship tree, nothing was pushed")
+        cli.guard_stored(p, b, cmd, root=wt)
+        code, out = c.run_command(wt, cmd, c.load_scaled(3600), env=env, niced=True, origin="ship")
+        if code or lanes._pm_incomplete(code, out):
+            _err(f"configured check failed ({c.cmd_for_log(cmd, 160)}), nothing was pushed")
+        passed.append(cmd)
+    if checks != c.read_meta(p).get("checks", []):
+        _err("the configured checks changed during verification, nothing was pushed")
+    return passed
+
+
+def _record_pass(p, root, target, tested, said, test, checks=()):
     """T-6097: the ship's own green whole-suite run on `target`'s tree is a full pass, as the verify's own is: the next ship
     reads it. Never raises."""
     from sampo import lanes
     try:
         import shlex
         if _suite_is_verify(p, root, said) and tested and _git(root, "rev-parse", f"{target}^{{tree}}", ok=True).strip() == tested:
-            lanes.pm_full_pass(p, root, target, shlex.join(test))
+            lanes.pm_full_pass(p, root, target, shlex.join(test), checks=checks)
     except Exception as e:  # a convenience
         print(f"full pass not recorded: {c.fit(c.plain(str(e)), 120)}", flush=True)
 
@@ -1239,6 +1708,149 @@ def _red_names(out):
     if listed:
         return sorted(set(listed))
     return sorted({t.rpartition(".")[0] or t for t in c.failing_tests(out)})  # unittest's mod.Class.test, else the name
+
+
+RED_CARRY_MAX = 60  # T-10416: at most this many named tests in the train's existing extra run
+_RED_SELECTOR = re.compile(r"test_\w+(?:\.[A-Za-z_]\w*)?", re.ASCII)
+
+
+def _red_selectors(names):
+    """Only bounded module[.Class] selectors can reach the runner or a captured verify command."""
+    kept = {}
+    for name in names:
+        if isinstance(name, str) and len(name) <= 200 and _RED_SELECTOR.fullmatch(name):
+            kept[name] = None
+            if len(kept) == RED_CARRY_MAX:
+                break
+    return list(kept)
+
+
+def _red_rows(meta):
+    # Ship tests its picks, smoke tests a clean export. A pass of one proves nothing about the other.
+    rows = meta.get("ship_red")
+    return rows if isinstance(rows, dict) else {}
+
+
+def red_carried(p):
+    """T-14192: seven days of signal, independent of any verdict, task status or shipping grant."""
+    try:
+        rows = _red_rows(c.read_meta(p))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+    names = []
+    for source in ("ship", "smoke"):
+        row = rows.get(source)
+        if isinstance(row, dict) and isinstance(row.get("classes"), list):
+            age = c.age_days(row.get("at"))
+            if age is not None and 0 <= age < 7:
+                names.extend(_red_selectors(row["classes"]))
+    return _red_selectors(names)
+
+
+def _keep_red(p, names, tree, source, *, captured=False):
+    """Keep only observed failures. Reuse the train's single urgent trunk-red owner outside the lock."""
+    names = _red_selectors(names)
+    if not tree or not names:
+        return
+    try:
+        from sampo import lanes
+        with c.lock(p.dir):
+            meta = c.read_meta(p)
+            row = {"classes": names, "tree": tree, "at": c.now()}
+            meta["ship_red"] = {**_red_rows(meta), source: row}
+            c.write_meta(p, meta)
+        if not captured:  # cli._baseline already filed or found an urgent FIX for a named test failure
+            lanes.trunk_red_capture(p, f"The {source} run failed on tree {tree[:9]}. The next train includes these tests "
+                                    "in its live extras. Check the clean tree and its fixtures.", names, tree)
+    except Exception as e:  # evidence and capture cannot change a refusal
+        print(f"could not record all {source} failures ({type(e).__name__})", flush=True)
+
+
+def _clear_red(p, source, tree, before):
+    """A pass on another tree may retire only the record it saw before testing."""
+    if not isinstance(before, dict) or not before.get("tree") or not tree or tree == before["tree"]:
+        return
+    with c.lock(p.dir):
+        meta = c.read_meta(p)
+        rows = _red_rows(meta)
+        if rows.get(source) == before:
+            del rows[source]
+            c.write_meta(p, meta)
+
+
+def _ship_green(p, tree, said, before):
+    with contextlib.suppress(Exception):  # the push already succeeded
+        if before and _suite_is_verify(p, p.root, said):
+            _clear_red(p, "ship", tree, before)
+
+
+def clean_export_due(p, meta):
+    """T-10416: on for Sampo itself unless clean_export_enabled is set to anything but true: five classes, two workers, once
+    a night, and a red it finds rides the next train instead of refusing a ship. Only completed probes consume the window."""
+    from sampo import replay
+    if (meta.get("clean_export_enabled", True) is not True or meta.get("sensitive")
+            or os.path.realpath(p.root) != os.path.realpath(replay.repo_root())):
+        return False
+    last = meta.get("clean_export")
+    if isinstance(last, dict) and last.get("state") == "incomplete":
+        return True  # a live probe still holds its own lock, a killed one left no verdict
+    age = c.age_days(last.get("at")) if isinstance(last, dict) else None
+    return age is None or age < 0 or age * 24 >= 20  # T-14004: a stamp in the future is due, not never (age < 0)
+
+
+def clean_export_smoke(p):
+    """Probe the clean tree and isolated home. This subset grants no check or shipping credit."""
+    import tarfile
+    if not clean_export_due(p, c.read_meta(p)):
+        return "skipped", "clean export disabled or already checked"
+    # Admission through publication must be exclusive, without holding the project lock during tests.
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(c.lock(os.path.join(p.dir, "clean-export"), timeout=0))
+        except c.LockTimeout:
+            return "skipped", "clean export already in progress"
+        meta = c.read_meta(p)
+        if not clean_export_due(p, meta):
+            return "skipped", "clean export disabled or already checked"
+        c.refuse_if_paused(p)
+        tree = c.full_sha(c._git(p.root, "rev-parse", "HEAD^{tree}", fresh=True).strip())
+        # If archive creation or extraction fails, the last green result is no longer current.
+        c.update_meta(p, clean_export={"tree": tree, "at": c.now(), "code": None, "state": "incomplete", "classes": []})
+        if not tree:
+            return "incomplete", "no tree to export"
+        with tempfile.TemporaryDirectory(prefix="sampo-clean-export-") as tmp:
+            archive, root, home, state, profile, scratch = (os.path.join(tmp, n) for n in
+                                                          ("tree.tar", "repo", "home", "state", "profile", "tmp"))
+            for folder in (root, home, state, profile, scratch):
+                os.mkdir(folder, 0o700)
+            # Archive the immutable tree we will report, even if HEAD moves while we wait.
+            if c._git(p.root, "archive", "--format=tar", "-o", archive, tree, timeout=120, proc=True).returncode:
+                return "incomplete", "git archive failed"
+            with tarfile.open(archive) as tf:
+                tf.extractall(root, filter="data")
+            os.remove(archive)
+            env = dict(PATH=os.defpath, HOME=home, FOREMAN_HOME=home, FOREMAN_STATE=state, CLAUDE_CONFIG_DIR=profile,
+                       TMPDIR=scratch, XDG_RUNTIME_DIR=home, FOREMAN_WORKERS="0", FOREMAN_NO_NET="1", SAMPO_NO_JOIN="1",
+                       FOREMAN_NO_LOCAL_MODELS="1", FOREMAN_NO_BACKGROUND="1", SAMPO_NO_TEST_CACHE="1", FOREMAN_AUTO_RANK="off")
+            cmd = ("python3 plugin/tests/run.py -j 2 test_suite_hygiene::CleanExport test_bench_hooks::HotPathImports "
+                   "test_child_launch::LaunchSites test_big_tiers::TiersUnchanged test_card_kinds::Kinds")
+            c.refuse_if_paused(p)
+            code, output = c.run_command(root, cmd, 900, env=env, niced=True, low=True, origin="probe")
+        names = _red_selectors(_red_names(output)) if code == 1 else []
+        outcome = "incomplete"
+        if re.search(r"(?m)^Ran [1-9]\d* tests?\b", output) and not _NOT_RUN.search(output):
+            if code == 0:
+                outcome = "green"
+            elif names:
+                outcome = "red"
+        c.update_meta(p, clean_export={"tree": tree, "at": c.now(), "code": code, "state": outcome, "classes": names})
+        if outcome == "red":
+            _keep_red(p, names, tree, "smoke")
+            return outcome, "red in a clean export: " + c.joinmore(names, 5)
+        if outcome == "incomplete":
+            return outcome, f"incomplete clean export (exit {code})"
+        _clear_red(p, "smoke", tree, _red_rows(meta).get("smoke"))
+        return outcome, f"clean export passed at {tree[:9]}"
 
 
 def _keep_output(p, tail, cmd):
@@ -1266,50 +1878,35 @@ def _baseline_note(p, got):
     return ""
 
 
+def _owner_note(p, names):
+    """T-8894: 'trunk red owned by T-N' when an open trunk-red task owns every red class the refusal names (the lowest
+    number), else 'owned by T-N (k of n red classes)' for the one owning most of them; '' for none. It reads briefs only
+    (no subprocess, no test run), and a failed read leaves the refusal as it was."""
+    try:
+        from sampo import lanes
+        if not names:
+            return ""
+        if owner := lanes.trunk_red_owner(p, names):
+            return f"trunk red owned by {owner}"
+        if rows := lanes.trunk_red_owners(p, names):
+            return f"trunk red owned by {rows[0][0]} ({rows[0][1]} of {len(set(names))} red classes)"
+    except Exception:  # noqa: BLE001: the refusal is the verdict; the owner is only a pointer
+        pass
+    return ""
+
+
 SHOW_TESTS, EXC_WIDTH = 3, 100  # T-5046: the failing tests a refusal names with their exception, and an exception's width
 
 
 def _red_tests(wt, tail, cmd, run_id):
-    """T-5046: [(class, test, its exception line)] a red full run failed, so a refusal names them without a second run: the
-    record the run's own tests/run.py left under `run_id` (it survives a cut or piped output), else the FAIL:/ERROR:
-    blocks of the output's tail (unittest's `FAIL: t (mod.Class.t)` and the traceback's last exception line). A class
-    the record says failed whole has no test. Sorted, so the first ones match the classes a refusal lists first."""
-    rec = None
-    if run_id:
-        try:
-            rec = c.run_record(wt, cmd, run_id)
-        except Exception:  # noqa: BLE001 — a record that can't be read leaves the output's own blocks
-            rec = None
-    entries = rec.get("failed") if isinstance(rec, dict) and not rec.get("ok") else None
-    found = [(str(f["class"]), str(f.get("test") or ""), str(f.get("first") or ""))
-             for f in entries or [] if isinstance(f, dict) and f.get("class")]
-    first = {}
-    for k, t, e in found or _block_failures(tail):
-        first.setdefault((k, t), e)  # a subTest fails once per value under one test: the test counts once, with its first exception
-    return sorted((k, t, e) for (k, t), e in first.items())
+    """T-5046: [(class, test, its exception line)] a red full run failed, so a refusal names them without a second run.
+    T-5092: read through core.first_failures, the one reader the train's probe notes use too: the record the run's own
+    tests/run.py left under `run_id` (it survives a cut or piped output), else the FAIL:/ERROR: blocks of the output's
+    tail. A class the record says failed whole has no test. Sorted, so the first ones match the classes a refusal lists first."""
+    return c.first_failures(wt, cmd, run_id, tail)
 
 
-_FAIL_HEAD = re.compile(r"(?m)^(?:FAIL|ERROR): \S+ \(([A-Za-z_]\w*(?:\.\w+)+)\)[^\n]*$")  # a subTest adds ` (i=1)`
-_EXC_LINE = re.compile(r"(?:[\w.]+\.)?\w*(?:Error|Exception|Failure|Interrupt|Exit)\b")
-
-
-def _block_failures(tail):
-    """T-5046: [(mod.Class, test, exception line)] from unittest's FAIL:/ERROR: blocks in `tail`: a block runs to the next
-    header, a ===== rule or the summary; its exception is the last unindented line that reads as one, else its last line."""
-    heads = list(_FAIL_HEAD.finditer(tail or ""))
-    out = []
-    for i, m in enumerate(heads):
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(tail)
-        lines = []
-        for ln in tail[m.end():end].splitlines():
-            if ln.startswith("====") or ln.startswith("Ran "):
-                break
-            if ln.strip() and not set(ln.strip()) <= set("-"):  # unittest's ---- rule under the header is no content
-                lines.append(ln.rstrip())
-        exc = next((x for x in reversed(lines) if not x[:1].isspace() and _EXC_LINE.match(x)), lines[-1] if lines else "")
-        cls, _, test = m.group(1).rpartition(".")
-        out.append((cls, test, exc.strip()))
-    return out[:200]
+_block_failures = c.block_failures  # T-5092: moved to core with the reader; the old name stays for its callers
 
 
 def _tests_clause(tests, room=None):
@@ -1330,17 +1927,28 @@ def _tests_clause(tests, room=None):
     return text
 
 
-def _full_refusal(p, tail, failed, said, got, cmd, wt=None, run_id=None):
+def _full_refusal(p, tail, failed, said, got, cmd, wt=None, run_id=None, *, tested=None):
     """T-4739: the one line a refused full run says: the failed classes (five, then a count), what the rerun alone did, the
     baseline task and the file holding the run's output. Never the whole output. T-5046: and the first three failing tests
     with their exception, from the first run's record (`run_id`, read in `wt`) or its output, so no rerun is needed."""
     tests = _red_tests(wt, tail, cmd, run_id)
     names = _red_names(tail) or sorted({k for k, _, _ in tests})  # a cut or piped output names none: the record does
+    if tested:
+        _keep_red(p, names, tested, "ship", captured=bool(got))
     what = (f"failing {c.joinmore(names, 5)}" if names else f"no failing class named (exit {failed})")
     path = _keep_output(p, tail, cmd)
-    fixed = [what + (f" ({'; '.join(said)})" if said else ""), _baseline_note(p, got), f"full output: {path}" if path else ""]
     from sampo import train
     head, end = "the test failed in the scratch tree: ", "; nothing was pushed"
+    cut = not names and not _TEST_RED.search(tail or "") and failed in (-15, -9, 143, 137, 124)
+    if cut and (notrun := _NOT_RUN.findall(tail or "")):
+        # T-9174: the run was ended with classes never started: it ran out of time, nothing failed
+        head, what = "the suite ran out of time in the scratch tree: ", f"not run: {c.joinmore(notrun, 5)}"
+    elif cut:
+        # Only the parent that enforced the phase deadline knows if a signal was a timeout.
+        cause = f" after {signal.Signals(-failed).name}" if failed < 0 else ""
+        head = f"the suite was incomplete{cause} in the scratch tree: "
+    fixed = [what + (f" ({'; '.join(said)})" if said else ""), _baseline_note(p, got), _owner_note(p, names),
+             f"full output: {path}" if path else ""]
     room = train.REFUSAL_ROOM - len(head) - len(end) - len("; ".join(x for x in fixed if x)) - 2  # the width train keeps of a refusal
     clause = _tests_clause(tests, room)
     parts = [fixed[0], clause, *fixed[1:]]
@@ -1491,6 +2099,14 @@ def _cut_totals(out, times):
     return hung, line
 
 
+def _sandboxed(cmd):
+    """T-14120: the ship's own run of tests/run.py goes under the job sandbox (run.py runs plain where it is not
+    available). Only the command that runs changes: the proof keys keep the plain command, so pm_cmd's comparisons hold."""
+    if "plugin/tests/run.py" in cmd and "--sandbox" not in cmd.split():
+        return f"{cmd} --sandbox"
+    return cmd
+
+
 def _affected_first(p, wt, base, env, only=None):
     """T-2323: fm check's affected-test selection over the range (main..the cherry-picked tip) in the scratch tree, run
     before the full suite; red stops the ship naming the failing classes. No linked test or no affected command: goes on.
@@ -1523,8 +2139,10 @@ def _affected_first(p, wt, base, env, only=None):
     if venv:
         print(cli._venv_note(venv), flush=True)
     from sampo import breaker  # T-7047: the ship stage's deadline cuts its affected run (the sooner of the two limits)
+    ran_cmd, run_id = cmd, c.new_run_id(cmd)  # T-5096: the id its tests/run.py record carries, so a refusal names the failing tests
     with breaker.stage(p, "ship") as d:
-        code, out = c.run_command(wt, cmd, min(limit, d.remaining()), niced=True, env=run_env, origin="ship")  # T-4197
+        code, out = c.run_command(wt, _sandboxed(cmd), min(limit, d.remaining()), niced=True, origin="ship",  # T-4197
+                                  env=dict(run_env, **{c.RUN_ID_ENV: run_id}) if run_id else run_env)
         if d.expired():
             d.stop("the affected run ran past its deadline")
     truly = []  # the killed classes far over their recorded time
@@ -1542,8 +2160,10 @@ def _affected_first(p, wt, base, env, only=None):
         print(f"{SLOTS_CUT} ({len(names)} classes not run): running them once more", flush=True)
         from sampo import lanes
         c.wait_for_load("sampo ship", out=sys.stdout)
-        code, out = c.run_command(wt, lanes.pm_rerun_cmd(wt, names) or cmd, 900, niced=True, env=run_env,
-                                    origin="ship")
+        ran_cmd = lanes.pm_rerun_cmd(wt, names) or cmd
+        run_id = c.new_run_id(ran_cmd)  # T-5096: the retry is its own run: its record, not the cut one's
+        code, out = c.run_command(wt, _sandboxed(ran_cmd), 900, niced=True, origin="ship",  # T-12609 review: the job sandbox, as the first run
+                                  env=dict(run_env, **{c.RUN_ID_ENV: run_id}) if run_id else run_env)
         if again := _cut_only(code, out):
             print(out[-4000:], flush=True)
             _err(f"the affected tests {SLOTS_CUT} ({len(again)} classes not run), again after one retry; no test failed; "
@@ -1554,7 +2174,10 @@ def _affected_first(p, wt, base, env, only=None):
         if (hung := truly or _hung(out)) and not bad:  # T-4718: killed while running at the deadline: not a failed test, not a wait
             _err(f"the affected tests did not finish in the scratch tree: {', '.join(hung)} still running at the run's "
                  "deadline, far over its recorded time (hung or too slow, not waiting for slots); nothing was pushed")
-        _err("the affected tests failed in the scratch tree" + (f": {', '.join(bad)}" if bad else "") + "; nothing was pushed")
+        # T-5096: and the first failing tests with their exception lines, from this stage's own record (else the output)
+        clause = _tests_clause(_red_tests(wt, out, ran_cmd, run_id), 300)
+        _err("the affected tests failed in the scratch tree" + (f": {', '.join(bad)}" if bad else "")
+             + (f"; {clause}" if clause else "") + "; nothing was pushed")
     if only and code and (_killed(out) or _NOT_RUN.findall(out or "")):
         # a failed class beside killed or not-run ones that passed alone: only the failed class is known green, so a
         # files-only run reuses no pass (the range run's full check still follows): the suite runs
@@ -1576,7 +2199,10 @@ def _tower_files(root, last, base):
     site/genesis and the stats file): the tower publishes them to main behind every branch, so main's copy is the one
     to keep. Everything else reaches main only through a ship, so a move there is someone else's and still stops it."""
     from sampo import rune
-    moved = _git(root, "diff", "--name-only", last, base).splitlines()
+    moved_r = c._git(root, "diff", "--name-only", "-z", last, base, timeout=300, proc=True)
+    moved = c.git_paths(moved_r.stdout) if moved_r.returncode == 0 else None
+    if moved is None:  # which data files moved decides what re-runs: refuse rather than re-run none
+        raise c.PolicyError("git could not list the files that moved since the last release. Retry.")
     return {f for f in moved if f.startswith("site/genesis/") or _data_file(f)}
 
 
@@ -1594,7 +2220,10 @@ def _pick(root, wt, sha, tower):
     aborted; the result's returncode says which."""
     merge = len(_git(root, "rev-list", "--parents", "-n1", sha).split()) > 2
     r = c._git(wt, "cherry-pick", *(["-m", "1"] if merge else []), sha, timeout=300, proc=True)
-    bad = set(_git(wt, "diff", "--name-only", "--diff-filter=U", ok=True).split()) if r.returncode else set()
+    unmerged_r = c._git(wt, "diff", "--name-only", "-z", "--diff-filter=U", timeout=300, proc=True) if r.returncode else None
+    unmerged = c.git_paths(unmerged_r.stdout) if unmerged_r is not None and unmerged_r.returncode == 0 else None
+    # unreadable: nothing is auto-resolved, the pick stops as a conflict
+    bad = set(unmerged) if unmerged is not None else set()
     if bad and bad <= tower:
         _git(wt, "checkout", "--ours", "--", *bad)
         _git(wt, "add", "--", *bad)
@@ -1617,7 +2246,7 @@ def _ship_cap():
 # user and could signal the ship or edit the project's state outright; the channel only keeps a suite's own output and
 # a nested `fm ship` from forging a phase by accident or by a hostile test name.
 PHASE_ENV = "FOREMAN_SHIP_PHASE_FILE"
-PHASES = ("prepare", "wait", "hold", "gates", "suite", "rerun", "finish")
+PHASES = ("prepare", "wait", "bench", "hold", "gates", "suite", "rerun", "finish")  # T-10780: `bench`: queued for the hook bench's turn
 WAIT_SLACK = 120  # the wait ends itself at its cap (_ship_gate); the land's backstop on it comes this much later
 GATES_WAIT = 600  # c.wait_while's bound on a running fm check or ambient run: the ship's own, then it goes ahead beside it
 
@@ -1631,59 +2260,111 @@ def _env_secs(name, default):
     return v if v > 0 else float(default)
 
 
+def _hand_merged(root, merge, p1, p2):
+    """T-14854: a two-parent merge whose tree differs from the automatic merge of its parents, so a change was made by hand
+    while resolving it (a conflict, which merge-tree exits 1 on, is a difference too). Any other failure, such as a git too old
+    for merge-tree, says no: nothing is counted that the old rule did not count."""
+    r = c._git(root, "merge-tree", "--write-tree", "--no-messages", p1, p2, timeout=300, proc=True)
+    if r.returncode == 1:
+        return True
+    return r.returncode == 0 and r.stdout.split()[:1] != [_git(root, "rev-parse", f"{merge}^{{tree}}").strip()]
+
+
 def _unshipped(root, base, at, last):
     """T-6948: every commit origin's main (base) lacks, oldest first: a non-merge commit whose patch base doesn't have (git cherry,
     by patch: a rebased copy is not lacking), and a merge whose second-parent side holds such a commit (a merge has no patch;
     the lane's content decides it, so a lane already on base by copy, shipped by the marker, is not lacking). The ship's picks
     are first-parent steps, so they name only the merges: a lane's commits sit on the merge's second parent and were never
-    counted."""
+    counted. T-14854: and a two-parent merge that carries a hand edit, whatever its second parent holds."""
     lim = [f"^{last}"] if last else []
     lacking = {ln[2:].strip() for ln in _git(root, "cherry", base, at, *([last] if last else [])).splitlines() if ln.startswith("+ ")}
     for ln in _git(root, "rev-list", "--merges", "--parents", f"{base}..{at}", *lim).splitlines():
         merge, *parents = ln.split()
         if set(_git(root, "rev-list", *parents[1:], f"^{base}", *lim).split()) & lacking:
             lacking.add(merge)
-    return [x for x in _git(root, "rev-list", "--reverse", f"{base}..{at}", *lim).split() if x in lacking]
+        elif len(parents) == 2 and _hand_merged(root, merge, *parents):
+            lacking.add(merge)
+    return [x for x in _git(root, "rev-list", "--topo-order", "--reverse", f"{base}..{at}", *lim).split() if x in lacking]
 
 
-def ship_caps(limit=None):
+def ship_caps(limit=None, *, ceiling=False):
     """T-5985: seconds each phase of a ship may take, each on its own clock that starts when the phase does: `prepare`
     (fetch, picks, the scratch tree), `rerun` (a red run's classes alone) and `finish` (the baseline, the footprint's hook
     bench, the push) FOREMAN_SHIP_STEP_TIMEOUT_S (1800); `wait` for an earlier ship (the cap, FOREMAN_SHIP_TIMEOUT_S, and a slack: the wait ends itself first);
-    `hold` the self-change gate's hook bench FOREMAN_SHIP_HOLD_TIMEOUT_S (3600); `gates` the wait for a running check (600
-    and a slack); `suite` the ship's own test run, the cap (7200): the time it waited for CPU slots is in it, the time it
-    waited for another ship or the self-gate is not. `limit` overrides the suite's (a caller that read the cap already)."""
-    suite = _ship_cap() if limit is None else limit
+    `hold` the self-change gate's hook bench FOREMAN_SHIP_HOLD_TIMEOUT_S (3600); T-10780: `bench` the queue for that bench's
+    turn (the lock's own hour and a slack): the hold's clock starts again when the turn comes, so a long queue is not spent
+    from the hold; `gates` the wait for a running check (600
+    and a slack). T-8543: the suite includes slot waits, so its default grows with load from 7200 s to at most
+    twice that. Explicit limits stay fixed. Claim ages and other processes waiting for a ship use the ceiling
+    because the host's load may drop after the suite starts."""
+    base = _ship_cap() if limit is None else limit
+    suite = base
+    if limit is None and not os.environ.get("FOREMAN_SHIP_TIMEOUT_S"):
+        suite = 2 * base if ceiling else min(2 * base, c.load_scaled(base))
     step = _env_secs("FOREMAN_SHIP_STEP_TIMEOUT_S", 1800)
-    return {"prepare": step, "wait": suite + WAIT_SLACK, "hold": _env_secs("FOREMAN_SHIP_HOLD_TIMEOUT_S", 3600),
+    hold = _env_secs("FOREMAN_SHIP_HOLD_TIMEOUT_S", 3600)
+    return {"prepare": step, "wait": base + WAIT_SLACK, "bench": hold + WAIT_SLACK, "hold": hold,
             "gates": GATES_WAIT + WAIT_SLACK, "suite": suite, "rerun": step, "finish": step}
 
 
 def ship_span():
     """T-5985: the longest a ship that holds its claim may run: every phase after the wait (the claim is taken once the
     wait is over). A claim older than this (and five minutes) is stale: the ship ended itself at each phase's bound."""
-    return sum(v for k, v in ship_caps().items() if k != "wait")
+    return sum(v for k, v in ship_caps(ceiling=True).items() if k != "wait")
 
 
 def ship_life():
     """T-5985: the longest a land's detached ship lives in all: its wait for an earlier ship and every phase after it.
     What a verify that yields to a ship waits at most: the suite's cap alone ended it while the ship still waited."""
-    return sum(ship_caps().values())
+    return sum(ship_caps(ceiling=True).values())
 
 
 def _phase(args, name):
     """T-5985: say which phase this ship entered, to the file the land's ship run named (PHASE_ENV): the land starts that
     phase's own clock. No file (a hand ship) or one that can't be written says nothing: a phase is a report, never a
-    condition. Not stdout: a suite's own output could say the same words, a file the suite never sees can't be forged."""
+    condition. Not stdout: a suite's own output could say the same words, a file the suite never sees can't be forged.
+    T-7665: the phase also goes on the ship's claim (_claim_phase) when the ship names its project."""
     path = getattr(args, "_phase_file", None)
-    if not path or name not in PHASES:
+    if name not in PHASES:
         return
-    with contextlib.suppress(OSError):
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))  # never a link to another file
-        try:
-            os.write(fd, (name + "\n").encode())
-        finally:
-            os.close(fd)
+    if path:
+        with contextlib.suppress(OSError):
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))  # never a link to another file
+            try:
+                os.write(fd, (name + "\n").encode())
+            finally:
+                os.close(fd)
+    proj = getattr(args, "_project", None)  # T-7665: a ship's claim names its phase too: a verify yields only in suite or rerun
+    if proj is not None:
+        _claim_phase(proj, name)
+        if job := getattr(args, "_ship_job", None):
+            from sampo import jobsreg
+            with contextlib.suppress(OSError):
+                jobsreg.progress(proj, job, _ship_name(args), name)
+
+
+def _claim_phase(p, name):
+    """T-7665: the ship holding the claim names its phase on it (meta ship_claim: phase), so a verify waiting on the claim
+    yields only while it is in its suite or rerun. Only the holder writes it. A phase that can't be recorded (the project
+    lock held past 5 s, a write that fails) says nothing: the claim keeps its last phase."""
+    with contextlib.suppress(Exception), c.lock(p.dir, timeout=5):
+        meta = c.read_meta(p)
+        g = meta.get("ship_claim")
+        if isinstance(g, dict) and g.get("pid") == os.getpid() and g.get("phase") != name:
+            meta["ship_claim"] = {**g, "phase": name}
+            c.write_meta(p, meta)
+
+
+@contextlib.contextmanager
+def _bench_phases(args):
+    """T-10780: while a ship judges direct commits, the self-gate's bench queue names the ship's phase: `bench` when another
+    holds the bench lock or is ahead in its queue, `hold` (a fresh clock) when its turn comes. Restored on the way out."""
+    from sampo import selfgate
+    selfgate.BENCH_PHASE = lambda name: _phase(args, name)
+    try:
+        yield
+    finally:
+        selfgate.BENCH_PHASE = None
 
 
 def _claim_alive(g):
@@ -1701,7 +2382,7 @@ def _claim_alive(g):
     return c.same_process(pid, g.get("ticks") or 0)  # a marker without start ticks: the pid answering
 
 
-def _ship_claim(p, at, picks, task):
+def _ship_claim(p, at, picks, task, test=""):
     """T-4645: under the project lock, either this ship's claim is recorded (meta ship_claim: pid, start ticks, time,
     the head it tests, the commits it ships) and None comes back, or the claim of another live ship does. The claim is
     not ship_testing: that key is the test phase only, and `fm check` waits on it."""
@@ -1713,24 +2394,25 @@ def _ship_claim(p, at, picks, task):
             return held
         if held and held.get("pid") != os.getpid():  # T-5938: a ship that died holding its claim leaves a line, then this goes ahead
             train._ship_log(p, train._gone_line(held.get("pid"), held.get("task"), held.get("started"), "gone"))
-        meta["ship_claim"] = _claim_record(at, picks, task)
+        meta["ship_claim"] = _claim_record(at, picks, task, test)
         c.write_meta(p, meta)
     return None
 
 
-def _claim_record(at, picks, task):
+def _claim_record(at, picks, task, test=""):
     return {"pid": os.getpid(), "ticks": c.proc_ticks(os.getpid()), "started": round(time.time(), 1),
-            "at": c.now(), "head": at, "picks": list(picks), "task": task}
+            "at": c.now(), "head": at, "picks": list(picks), "task": task, "phase": "",  # phase: _claim_phase
+            "test": test}  # T-14147: the test command the claim's ship runs; a ship another command would run waits
 
 
-def _ship_takeover(p, from_pid, at, picks, task):
+def _ship_takeover(p, from_pid, at, picks, task, test=""):
     """T-5985: the claim passes to this ship, atomically (under the project lock, and only while `from_pid` still holds it):
     the one claim decides which ship tests. True when this ship holds it now."""
     with c.lock(p.dir):
         meta = c.read_meta(p)
         if (meta.get("ship_claim") or {}).get("pid") != from_pid:
             return False
-        meta["ship_claim"] = _claim_record(at, picks, task)
+        meta["ship_claim"] = _claim_record(at, picks, task, test)
         c.write_meta(p, meta)
     return True
 
@@ -1816,17 +2498,17 @@ class _Claimed:
             pass
 
 
-def _ship_gate(p, at, picks, task, args):
+def _ship_gate(p, at, picks, task, args, test=""):
     """T-4645: a ship that starts while another ship of this project runs tests nothing yet. "go": no other ship is
     alive and this one's claim is taken. "covered": the running ship's picks include every one of ours (a line says so,
     nothing runs). "waited": the other ship ended (the caller reads the moved origin main and plans again). The wait is
     bounded by what a ship may run (FOREMAN_SHIP_TIMEOUT_S); past it the ship is refused, its grant untouched."""
-    held = _ship_claim(p, at, picks, task)
+    held = _ship_claim(p, at, picks, task, test)
     if held is None:
         return "go"
     mine, theirs = set(picks), set(held.get("picks") or [])
     who = f"the running ship (pid {held['pid']}, {held.get('task') or 'a ship'}, testing {str(held.get('head'))[:9]})"
-    if mine <= theirs:
+    if mine <= theirs and held.get("test") == test:  # T-14147: the same picks under another test command still wait
         print(f"nothing to ship here: {who} already carries every commit this one would ship "
               f"({', '.join(x[:8] for x in picks)}); no tests run. If it is refused, run fm ship again", flush=True)
         return "covered"
@@ -1844,6 +2526,7 @@ def _ship_gate(p, at, picks, task, args):
           "htime": htime, "since": round(time.time(), 1), "ppids": c.proc_ancestors(os.getpid())}
     with contextlib.suppress(Exception):  # a registry that can't be written only loses the cycle check, never the wait
         _wait_set(p, me)
+    note = c.proc_note("waits")  # T-15144
     try:
         while True:
             meta = c.read_meta(p)
@@ -1862,7 +2545,7 @@ def _ship_gate(p, at, picks, task, args):
                     _err(f"superseded by {other['pid']}" + (f" ({other.get('task')})" if other.get("task") else "")
                          + f": {who} and that ship wait on each other; this ship's head {at[:9]} is the older, so it ends "
                          "and the other goes ahead; nothing was pushed: run fm ship again after it")
-                if _ship_takeover(p, g["pid"], at, picks, task):
+                if _ship_takeover(p, g["pid"], at, picks, task, test):
                     print(f"fm ship: {who} waits on a ship that waits on this one: this head is the newer, so it tests "
                           f"now and the other goes after it (pid {other['pid']})", flush=True)
                     return "go"
@@ -1870,6 +2553,7 @@ def _ship_gate(p, at, picks, task, args):
                 _err(f"{who} is still running after {_ship_cap():g}s; nothing was pushed: run fm ship again after it")
             time.sleep(1)
     finally:
+        c.drop_note(note)
         with contextlib.suppress(Exception):
             _wait_set(p, None)
 
@@ -1898,6 +2582,7 @@ def ship(p, args):
         if args.test or args.remote:
             _err("a standing ship takes no --test or --remote: the land's ship tests with the project's own check and pushes "
                  "to origin; nothing was pushed")
+    _scan_hold(p)
     # T-4239: the head this ship reads is fixed once (SAMPO_SHIP_AT: the head a land's detached ship was started on, else
     # HEAD now): a land goes on merging while its ship runs, and every pick, ancestry and tree below reads this sha, so the
     # ship tests and pushes the snapshot at it (a cherry-picked scratch tree), never a newer head
@@ -1905,10 +2590,13 @@ def ship(p, args):
     # review: read once, then gone from the env: the ship's own test run (os.environ minus GIT_*) runs suites that run
     # `fm ship` in scratch repos, where this sha isn't a commit
     os.environ.pop("FOREMAN_SHIP_AT", None)
+    if pin:
+        c.load_code()  # T-4300: the land goes on: a module first imported after a later train would be of another commit than this one
     # T-5985: the land's phase file, read once and gone from the env for the same reason: a suite that runs `fm ship` in a
     # scratch repo must not write the land's phases. The replan below (the same args) keeps it.
     from_land = os.environ.pop(PHASE_ENV, None)
     args._phase_file = getattr(args, "_phase_file", None) or from_land
+    args._project = p  # T-7665: _phase names this ship's phase on its claim
     _phase(args, "prepare")
     at = _git(root, "rev-parse", "--verify", "-q", "--end-of-options", f"{pin or 'HEAD'}^{{commit}}", ok=True).strip()
     if not at:
@@ -1923,7 +2611,11 @@ def ship(p, args):
     if last and not (c._git(root, "merge-base", "--is-ancestor", last, at, timeout=60, proc=True).returncode == 0):
         last = ""  # rebased or another branch: git cherry alone
     def _files(a, b):
-        return set(_git(root, "diff", "--name-only", a, b).splitlines())
+        r = c._git(root, "diff", "--name-only", "-z", a, b, timeout=300, proc=True)
+        listed = c.git_paths(r.stdout) if r.returncode == 0 else None
+        if listed is None:  # which commits to pick depends on these: refuse rather than replay the wrong ones
+            raise c.PolicyError("git could not list the files a ship compares. Retry.")
+        return set(listed)
     tower = _tower_files(root, last, base) if last else set()  # T-2955: main's copy of these is the one to keep
     def _picks(upto):
         if last and not ((_files(last, base) - tower) & _files(last, upto)):
@@ -1933,10 +2625,17 @@ def ship(p, args):
             got = _git(root, "rev-list", "--first-parent", "--reverse", f"{last}..{upto}").split()
             if got:
                 return got
-        return [ln[2:] for ln in _git(root, "cherry", base, upto, *([last] if last else [])).splitlines() if ln.startswith("+ ")]
+        # git cherry lists by commit date: a lane's own commit dated after a merge can come last, and its tree lacks the
+        # other lanes' files. The picks are cherry's set (the + marks) in topological order: a parent before its child
+        lacking = {ln[2:].strip() for ln in _git(root, "cherry", base, upto, *([last] if last else [])).splitlines()
+                   if ln.startswith("+ ")}
+        order = _git(root, "rev-list", "--topo-order", "--reverse", "--no-merges", f"{base}..{upto}",
+                     *([f"^{last}"] if last else [])).split()
+        return [x for x in order if x in lacking]
     said = args.test or _git(root, "config", "--local", "--get", "foreman.shiptest", ok=True).strip()
     target, full = at, None
-    keep = c.read_meta(p).get("ship_resume")  # T-6097: what a cut ship left (a dict: its target, tree and unrun classes)
+    ship_meta = c.read_meta(p)
+    keep = ship_meta.get("ship_resume")  # T-6097: what a cut ship left (a dict: its target, tree and unrun classes)
     keep = keep if isinstance(keep, dict) else {}
     if not picks and not args.check and not getattr(args, "head", False):
         # T-3666, T-6097: the newest commit the verify's records show green in the whole suite, so the ship needn't run it
@@ -1983,9 +2682,15 @@ def ship(p, args):
         if not missing:
             print(f"{remote} main has the changes of {', '.join(x[:8] for x in picks)}")
         return 1 if missing else 0
+    out = published(root, picks=picks)
+    if getattr(args, "red_ok", None) is not None:
+        waive_red(p, root, out, args.red_ok, "fm ship")
+    red_hold(p, root, out, "fm ship")  # before the suite's hour; asked again before the push
     b = (_named_grant(p, args.task, land=land) if getattr(args, "task", None)
          else _grant(p) or _err(_NEED_GRANT.replace("--push", "fm ship", 1) + "; nothing was pushed"))
     test = shlex.split(said) if said else [*FM, "check"]
+    if not test:  # T-7212: a blank --test split to [], and nice ran with no command: exit 0, a green suite that never ran
+        _err("--test names no command; nothing was pushed")
     if said:  # T-4240 review: a saved test (git config) never passed the hook, so it is judged here, as --test is.
         # Judged as the words ship runs (shlex.join quotes a ` #`, `;` or `$` into one inert word), not as the raw
         # text: the guard's shell reading cuts at a ` #` that shlex.split keeps as an argument.
@@ -1998,9 +2703,21 @@ def ship(p, args):
         print(f"shipping {target[:9]}, the newest commit the post-merge verify passed in full ({full}); " + (
             f"{k} newer commit{'s' if k > 1 else ''} on the branch wait{'' if k > 1 else 's'} for the next verified one"
             if k else "it is HEAD"), flush=True)
-    files = sorted({f for s in picks for f in _git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", s).splitlines() if f})
+    files_by_pick = []
+    for pick_sha in picks:
+        pick_r = c._git(root, "diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "-m", pick_sha, timeout=300, proc=True)
+        pick_files = c.git_paths(pick_r.stdout) if pick_r.returncode == 0 else None
+        if pick_files is None:  # the ship gate reads these files: refuse rather than gate on none
+            raise c.PolicyError(f"git could not list the files of {pick_sha[:12]}. Retry.")
+        files_by_pick += pick_files
+    if not args.commits:
+        for ln in _git(root, "rev-list", "--merges", "--parents", f"{base}..{target}", *([f"^{last}"] if last else [])).splitlines():
+            merge, *parents = ln.split()
+            if merge not in picks and len(parents) == 2 and _hand_merged(root, merge, *parents):
+                files_by_pick += c.git_paths(_git(root, "diff-tree", "--no-commit-id", "--name-only", "-z", "-r", "-c", merge))
+    files = sorted(set(files_by_pick))
     n = f"{len(picks)} commit{'s' if len(picks) > 1 else ''}"
-    gate = _ship_gate(p, at, picks, getattr(b, "id", None) or getattr(args, "task", None), args)
+    gate = _ship_gate(p, at, picks, getattr(b, "id", None) or getattr(args, "task", None), args, shlex.join(test))
     if gate == "covered":
         return 0
     if gate == "waited":  # the other ship ended: plan again from the moved main (it may carry these commits by now)
@@ -2019,8 +2736,11 @@ def ship(p, args):
                     hint = "" if args.commits else " (main may hold it under another patch: name the commits to ship)"
                     _err(f"{s[:8]} didn't cherry-pick onto {remote} main{hint}: {c.fit(c.plain(r.stderr.strip()), 200)}; nothing was pushed")
             mine = [f for f in files if f not in tower]  # T-2955: the tower's files are main's, not the branch's
-            if mine and c._git(wt, "diff", "--quiet", "HEAD", picks[-1], "--", *mine, timeout=300, proc=True).returncode:
-                _err(f"the shipped files differ from {picks[-1][:8]}'s: a commit is missing or extra, or main changed "
+            # the tree picked on main must equal the commit this ship ships (target: at, or the verified candidate); a named
+            # list is compared with its last pick, as named. A pick that is a side branch's commit lacks other lanes' files.
+            ref = picks[-1] if args.commits else target
+            if mine and c._git(wt, "diff", "--quiet", "HEAD", ref, "--", *mine, timeout=300, proc=True).returncode:
+                _err(f"the shipped files differ from {ref[:8]}'s: a commit is missing or extra, or main changed "
                      "these files since the branch left it (rebase onto main); nothing was pushed")
             head = _git(wt, "rev-parse", "HEAD").strip()
             say_no_list("ship")  # T-4785: an unset list is said, not passed in silence (an unreadable one refuses just below)
@@ -2039,7 +2759,8 @@ def ship(p, args):
                 hits = _private_hits(root, sent, head)  # the one commit main gets: its message, its lines, its tree
             _refuse_private(root, sent, head, hits)
             _phase(args, "hold")  # T-5985: the self-gate's hook bench has its own bound, outside the suite's
-            _push_hold(p, b, root, picks, "fm ship")  # T-4805: a commit made straight on the trunk is judged like a lane's
+            with _bench_phases(args):  # T-10780: its wait for the bench's turn is its own phase; the hold's clock runs from the turn
+                _push_hold(p, b, root, picks, "fm ship")  # T-4805: a commit made straight on the trunk is judged like a lane's
             from sampo import ambient
             _phase(args, "gates")
             c.wait_while(lambda: c.gates_live(p) or ambient.running(p),  # T-1978: never two suites at once
@@ -2057,9 +2778,10 @@ def ship(p, args):
                                            "root": os.path.realpath(wt)})
             t0 = time.monotonic()
             env.setdefault("PYTHONUNBUFFERED", "1")
-            env[c.SLOT_PRIORITY] = env.get(c.SLOT_PRIORITY) or "1"  # T-3614: its runs take freed CPU slots first
+            env[c.SLOT_PRIORITY] = _suite_priority(env)  # T-3614, T-11038: freed slots first, but yielding to a live land
             log = os.path.join(tmp, "test.log")  # T-2255: a file, not a pipe: a background process holding it can't hang the ship
             failed, tail, hit, rest, only = 0, "", None, [], []
+            red_first = False  # T-6196: a refusal by the recorded red classes alone: no rerun, no resume kept
             run_id = c.new_run_id(shlex.join(test))  # T-5046: the id its tests/run.py record carries, for the refusal
             try:  # a full fm check here waits for this run; the ship's own fm check (in wt) doesn't
                 try:
@@ -2083,7 +2805,12 @@ def ship(p, args):
                     if only:
                         print(f"resuming the cut run on this tree: only the {len(keep['not_run'])} class"
                               f"{'es' if len(keep['not_run']) > 1 else ''} it did not run ({c.joinmore(keep['not_run'], 4)})", flush=True)
-                    failed, tail = _run_test(p, wt, base, env, only or test, log, run_id)
+                    first = _baseline_red_first(p, wt, env)  # T-6196: the red classes first, alone; a resumed ship too (T-6831)
+                    if first is not None:
+                        failed, tail = first
+                        red_first = True
+                    else:
+                        failed, tail = _run_test(p, wt, base, env, only or test, log, run_id)
             finally:
                 if (c.read_meta(p).get("ship_testing") or {}).get("pid") == os.getpid():
                     c.update_meta(p, ship_testing=None)
@@ -2094,12 +2821,13 @@ def ship(p, args):
             if failed:
                 _phase(args, "rerun")  # T-5985: a load wait and the red classes alone: their own bound, not the suite's
             ran = failed  # T-6012: what the full suite itself said; a flake's green rerun is no full green
-            if not hit:  # T-6097: a cut run's unrun classes are kept before anything else can end the ship
+            if not hit and not red_first:  # T-6097: a cut run's unrun classes are kept before anything else can end the ship
                 _keep_resume(p, root, wt, target, tested, said, failed, tail)
-            if failed and _rerun_red(wt, tail, failed, env, rerun) is not None:
+            if failed and not red_first and _rerun_red(wt, tail, failed, env, rerun) is not None:
                 failed = 0  # T-3435: green alone is a flake; the baseline capture and the verdict get the rerun's
-            if not hit and not ran:  # T-6097: the ship's own green run of the whole suite is a record for the next ship
-                _record_pass(p, root, target, tested, said, test)
+            extra = _remaining_checks(p, b, wt, tested, said, env) if said and not hit and not failed else []
+            if not hit and not ran and not only and not red_first:  # a resume never ran the whole suite in this pass
+                _record_pass(p, root, target, tested, said, test, checks=extra)
             covered = _settle_verify(p, root, target, tested, test, hit or only, ran, tail)  # T-6012: the suite is not run twice
             if covered:
                 print(f"the post-merge verify's {len(covered)} pending merge{'s' if len(covered) > 1 else ''} in {target[:9]}'s "
@@ -2114,14 +2842,15 @@ def ship(p, args):
             if failed:
                 for ln in got:  # T-4739: the capture's lines are in the log too, not only in the refusal
                     print(ln)
-                _err(_full_refusal(p, tail, failed, rerun, got, shlex.join(test), wt, run_id))
+                _err(_full_refusal(p, tail, failed, rerun, got, shlex.join(test), wt, run_id, tested=tested))
             for ln in got:
                 print(ln)
             rules = c.rules_path(os.path.join(wt, "plugin"))
             try:  # T-2281: Foreman's own footprint, the lean ratchet's baseline; before the push, so a failed push keeps it
                 from sampo import doctor
                 if os.path.isfile(rules):  # any other project's tree holds no Foreman plugin
-                    doctor.record_footprint(p, rules, os.path.join(wt, "plugin"))
+                    for ln in doctor.record_footprint(p, rules, os.path.join(wt, "plugin"), sha=_git(wt, "rev-parse", "HEAD").strip(), repo=wt):  # T-2535: named from the commit that grew it
+                        print(f"footprint grew, held: {ln}", flush=True)
             except Exception as e:  # the ship stands; the record is a convenience
                 print(f"footprint record failed: {e}")
             tip = _git(wt, "rev-parse", "HEAD").strip()
@@ -2150,6 +2879,7 @@ def ship(p, args):
                             _err(f"{remote} main moved while testing and re-picking onto it conflicted; nothing was pushed")
                     print(f"{remote} main moved while testing, only in files these commits don't touch: re-picked onto it")
                     tip = _git(wt, "rev-parse", "HEAD").strip()
+                red_hold(p, root, published(root, picks=picks), "fm ship")  # the suite took its time: a merge may have turned red meanwhile
                 try:
                     _push_main(p, b.id, tip, remote, "fm ship")
                     break
@@ -2157,11 +2887,13 @@ def ship(p, args):
                     if attempt == 2 or not _MOVED.search(str(e)):
                         raise
                     print(f"{remote} main moved before the push landed: fetching it again", flush=True)
+            if not hit and not ran and not only and not red_first:
+                _ship_green(p, tested, said, _red_rows(ship_meta).get("ship"))
             if keep:  # T-6097: the pushed tree is whole: what a cut run left is spent
                 with contextlib.suppress(Exception):
                     c.update_meta(p, ship_resume=None)
-            if c._git(root, "update-ref", SHIPPED, picks[-1], timeout=60, proc=True).returncode:  # T-1951: main has them
-                print(f"warning: couldn't move {SHIPPED} to {picks[-1][:8]}; the next plain fm ship may offer these again")
+            if c._git(root, "update-ref", SHIPPED, ref, timeout=60, proc=True).returncode:  # T-1951: main has them
+                print(f"warning: couldn't move {SHIPPED} to {ref[:8]}; the next plain fm ship may offer these again")
             if c._git(root, "update-ref", SHIPPED_TIP, tip, timeout=60, proc=True).returncode:  # T-2527: --last-ship
                 print(f"warning: couldn't move {SHIPPED_TIP} to {tip[:8]}; fm ci-watch --last-ship would watch an older ship")
         finally:
@@ -2184,21 +2916,135 @@ def ship(p, args):
     return code
 
 
+# T-5661: a background job always re-enters the ordinary command with the same flags.
+SHIP_BG = "sampo ship --bg"
+
+
+def _ship_name(args):
+    return SHIP_BG + (" --check" if getattr(args, "check", False) else "")
+
+
+def _ship_bg_argv(args):
+    out = []
+    for key in ("remote", "test", "chance", "task"):
+        if (arg := getattr(args, key, None)) is not None:
+            out.append(f"--{key}={arg}")
+    out += ["--" + key for key in ("watch", "head", "check") if getattr(args, key, False)]
+    return out + (["--", *args.commits] if args.commits else [])
+
+
+def _ship_bg(p, args):
+    """Register the actual PID before handing the child its job ID. EOF cancels an unregistered start."""
+    from sampo import cli, jobsreg
+    if os.environ.get("FOREMAN_NO_BACKGROUND"):
+        _err("background starts are off here, run sampo ship in the foreground")
+    fm = os.path.join(c.PLUGIN_ROOT, "bin", "fm")
+    argv = _ship_bg_argv(args)
+    job = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=p.dir, prefix="ship-bg-", suffix=".log", delete=False) as out:
+            log = out.name
+            proc = subprocess.Popen([sys.executable, fm, "ship", *argv], cwd=p.root, stdin=subprocess.PIPE,
+                                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                    env={**os.environ, "FM_SHIP_REGISTER": "1"})
+        with proc.stdin:
+            c.reap_later(proc)
+            job = jobsreg.add(p, _ship_name(args), "Background ship requested by operator", pid=proc.pid,
+                              ticks=c.proc_ticks(proc.pid), log=log)
+            proc.stdin.write((job["id"] + "\n").encode())
+    except (ValueError, OSError) as e:
+        if job:
+            jobsreg.end(p, job["id"], "launch failed")
+        _err(f"background ship could not start: {e}")
+    return cli.out(args, {"ship": "started", "job": job["id"], "pid": proc.pid, "log": log},
+                   f"ship started in the background (job {job['id']}, pid {proc.pid}, log {log}). Run sampo ship --status.")
+
+
+def _ship_bg_status(p, args):
+    from sampo import cli, jobsreg
+    import statistics
+    rows = [r for r in jobsreg.rows(p) if r["source"] == "manual" and r["name"] in (SHIP_BG, SHIP_BG + " --check")]
+    if not rows:
+        return cli.out(args, {"ship": None}, "No background ship (sampo ship --bg starts one).")
+    r = max(rows, key=lambda entry: entry["start"])
+    prior = [e["end"] - e["start"] for e in rows if e is not r and e["name"] == r["name"]
+             and e["end"] and e["result"] == "exit 0" and e["end"] >= e["start"]]
+    typical = round(statistics.median(prior)) if prior else None
+    elapsed = max(0, int((r["end"] or time.time()) - r["start"]))
+    usual = "unknown" if typical is None else f"{typical}s"
+    phase = r.get("phase") or "starting"
+    line = (f"{r['name']} {r['id']} {r['state']} {phase}, elapsed {elapsed}s (typical {usual}), "
+            f"{r['result'] or 'no result'}, log {r['log']}")
+    if r["name"].endswith(" --check") and r["end"]:  # its answer is the last line it said
+        line += "".join(f"; {x}" for x in jobsreg._tail(p, r["log"], 1))
+    return cli.out(args, {"ship": r, "elapsed": elapsed, "typical": typical}, c.plain(line))
+
+
 def cmd_ship(args):
+    if os.environ.pop("FM_SHIP_REGISTER", "") != "1":
+        return _cmd_ship(args)
+    from sampo import cli, jobsreg
+    job = sys.stdin.readline(32).strip()
+    p = cli.resolve(args)
+    if (args.bg or args.status or not jobsreg.progress(p, job, _ship_name(args), "start")):
+        _err("background ship was not registered, nothing was pushed")
+    args._ship_job = job
+    result = "exit 1"
+    try:
+        code = _cmd_ship(args) or 0
+        # T-15054: --check answers 1 when main lacks commits (ship's own `return 1 if missing`; an error raises instead): the
+        # check worked, so its job did not fail. A caller in the foreground still reads the 1
+        result = "exit 0" if code == 1 and getattr(args, "check", False) else f"exit {code}"
+        return code
+    except SystemExit as e:
+        result = f"exit {e.code if isinstance(e.code, int) else 1}"
+        raise
+    finally:
+        jobsreg.end(p, job, result)
+
+
+def _cmd_ship(args):
     from sampo import cli
     commits = list(args.commits or [])
     # T-5938: `auto` is the subcommand only as exactly `auto on|off|status`; a branch named auto still ships
     auto = len(commits) == 2 and commits[0] == "auto" and commits[1] in ("on", "off", "status")
-    if getattr(args, "why", None) and commits != ["auto", "on"]:
-        _err("--why is for `sampo ship auto on` alone (the user's own words that turn the standing ship on); nothing was pushed")
+    # T-11038: `pause` is the subcommand only as exactly `pause on|off|status` (a branch named pause still ships)
+    pause = len(commits) == 2 and commits[0] == "pause" and commits[1] in ("on", "off", "status")
+    background = getattr(args, "bg", False)
+    status = getattr(args, "status", False)
+    if (background or status) and (auto or pause):
+        _err("background flags cannot change automatic shipping or pause settings")
+    if status:
+        if background or commits or _ship_bg_argv(args) or getattr(args, "why", None):
+            _err("use --status alone to read the newest background ship")
+        return _ship_bg_status(cli.resolve(args), args)
+    if getattr(args, "why", None) and commits not in (["auto", "on"], ["pause", "on"]):
+        _err("--why is for `sampo ship auto on` and `sampo ship pause on` alone (the user's own words); nothing was pushed")
     if auto:
         return cli.cmd_ship_auto(args)
+    if pause:
+        return cli.cmd_ship_pause(args)
     # T-6929: a lane or the lane pilot's headless claude never publishes trunk (a Haiku builder ran it from its worktree):
     # the same refusal as `ship auto on`. --check pushes nothing, so it stays open.
-    if c.caller_is_lane() and not getattr(args, "check", False):
+    if (c.caller_is_lane() or c.caller_is_builder(drive=False)) and not getattr(args, "check", False):  # T-13991: a cd is no way out
         _err("sampo ship from a lane or the headless pilot is refused: a lane never pushes trunk (its work reaches main by "
              "the land train); the main session runs sampo ship")
-    return ship(cli.resolve(args), args)
+    p = cli.resolve(args)
+    # T-11038: while `sampo ship pause on` holds, no ship pushes (the land's own ship runs this command too); --check does not push
+    paused = c.ship_pause(p)
+    if paused and not getattr(args, "check", False):
+        _err("sampo ship is paused (sampo ship pause off resumes): " + str(paused.get("why") or "")[:200] + "; nothing was pushed")
+    if background:
+        _scan_hold(p)
+        return _ship_bg(p, args)
+    try:
+        return ship(p, args)
+    finally:
+        if not getattr(args, "check", False):  # T-6132: a verify this ship ended (or held off) starts now, not at the next train
+            with contextlib.suppress(Exception):  # the ship's own result stands
+                from sampo import train
+                if not train.landing(p):  # a land starts its own, once its last ship is through (T-4718)
+                    train.start_verify(p, c.main_worktree(p.root) or p.root, [False])
 
 
 def _round(ctx):
@@ -2248,6 +3094,15 @@ def _manifest(root):
     return found[0]
 
 
+def _release_red(p, root, args, remote, v, branch, sha=None):
+    """A release's first question, before any step of it: is what it would tag or push red on trunk (red_hold)? With --red-ok
+    REASON a person's waiver is taken first."""
+    commits = published(root, sha or "HEAD", remote=remote, branch=branch, tag=f"v{v}")
+    if getattr(args, "red_ok", None) is not None:
+        waive_red(p, root, commits, args.red_ok, "fm release")
+    red_hold(p, root, commits, "fm release")
+
+
 def run_any(p, args, root, state, state_path):
     """T-2390: fm release VERSION outside Sampo's repo, a checkpoint after each of ANY_STEPS (state/release.json, as
     Sampo's own). A red or unproven fm prove --release stops before the commit; --push without this repo's active
@@ -2276,6 +3131,7 @@ def run_any(p, args, root, state, state_path):
     remote = state.get("remote") or "origin"
     if remote.startswith("-"):
         _err(f"--remote {remote!r} reads as a git option; name a remote or a URL")
+    _release_red(p, root, args, remote, v, _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip(), state.get("sha"))
 
     def tree():
         if _git(root, "status", "--porcelain").strip():
@@ -2313,7 +3169,7 @@ def run_any(p, args, root, state, state_path):
 
     def tag():
         if not _git(root, "tag", "-l", f"v{v}").strip():
-            _git(root, "tag", "-a", f"v{v}", "-m", f"Release {v}", state.get("sha") or "HEAD")
+            _git(root, "tag", "-a", f"v{v}", "-m", c.redact_local(f"Release {v}"), state.get("sha") or "HEAD")  # T-7615: routed
 
     def push():
         b = _grant(p)
@@ -2323,6 +3179,8 @@ def run_any(p, args, root, state, state_path):
             c.log_event(p, "release_push_waiting", data={"version": v, "remote": remote})
             return False
         branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        red_hold(p, root, published(root, state.get("sha") or "HEAD", remote=remote, branch=branch, tag=f"v{v}"), f"fm release {v} --push")
+        _hold_paused(p)  # T-11038: a paused project's release --push spends no grant and pushes nothing
         _spend(p, b.id, f"fm release {v}")
         _git(root, "push", remote, f"{state.get('sha') or 'HEAD'}:refs/heads/{branch}")
         _git(root, "push", remote, f"refs/tags/v{v}")
@@ -2352,21 +3210,40 @@ def run(p, args):
     if getattr(args, "canary_status", False):
         return _canary_status(p) or 0
     state_path = os.path.join(p.dir, "release.json")
+    # T-8215: only a missing file means no release. A read failure is not permission
+    # to discard a checkpoint, even when corrupt JSON could be abandoned explicitly.
     try:
-        state = _json(state_path) if os.path.isfile(state_path) else None
-        if state is not None and not (isinstance(state, dict) and isinstance(state.get("version"), str)):
-            raise ValueError
-    except ValueError:
-        if not args.abandon:
-            _err(f"{state_path} is unreadable: fm release --abandon forgets it")
-        state = {"version": "(unreadable)"}
+        checkpoint = os.lstat(state_path)
+    except FileNotFoundError:
+        state = None
+    except OSError as exc:
+        _err(f"cannot inspect {state_path}: {exc}")
+    else:
+        if not stat.S_ISREG(checkpoint.st_mode):
+            _err(f"{state_path} is not a regular release checkpoint")
+        try:
+            state = _json(state_path)
+            if not (isinstance(state, dict) and isinstance(state.get("version"), str)):
+                raise ValueError
+        except (ValueError, RecursionError):
+            if not args.abandon:
+                _err(f"{state_path} is unreadable: fm release --abandon forgets it")
+            state = {"version": "(unreadable)"}
+        except OSError as exc:
+            _err(f"cannot read {state_path}: {exc}")
     if state:
         state.setdefault("skipped", [])
     if args.abandon:
         if state and args.dry_run:
             print(f"would abandon the release of {state['version']} (--dry-run: nothing changed)")
         elif state:
-            os.remove(state_path)
+            try:
+                current = os.lstat(state_path)
+                if not os.path.samestat(checkpoint, current) or current.st_ctime_ns != checkpoint.st_ctime_ns:
+                    _err(f"{state_path} changed during abandon. Inspect the current checkpoint.")
+                os.remove(state_path)
+            except OSError as exc:
+                _err(f"cannot abandon {state_path}: {exc}")
         if not args.dry_run:
             print(f"abandoned the release of {state['version']}" if state else "no release in progress")
         return 0
@@ -2424,6 +3301,7 @@ def run(p, args):
     state["remote"] = state.get("remote") or "origin"
     if state["remote"].startswith("-"):
         _err(f"--remote {state['remote']!r} reads as a git option; name a remote or a URL")
+    _release_red(p, root, args, state["remote"], v, "main", state.get("sha"))
     if getattr(args, "stale_ok", None) is not None and not state["push"]:
         _err("--stale-ok waives the safety gate of --push; without --push there is nothing to waive")
     if state["push"]:

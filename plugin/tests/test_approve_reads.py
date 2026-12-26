@@ -2,6 +2,7 @@
 Code's default permission mode): off by default, turned on only by the user, and anything not plainly a read still
 gets Claude Code's dialog."""
 import json
+import subprocess
 
 from helpers import ForemanTestCase
 
@@ -31,6 +32,11 @@ class ApproveReads(ForemanTestCase):
     def setUp(self):
         super().setUp()
         self.fm("init")
+        for n in (1, 2):  # T-8141: a diff is judged by the files it prints, so HEAD~1 must be there to be listed
+            with open(self.repo + "/a.py", "w") as f:
+                f.write(f"x = {n}\n")
+            for args in (["add", "a.py"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", f"a {n}"]):
+                subprocess.run(["git", "-C", self.repo, *args], check=True, capture_output=True)
 
     def ask(self, cmd):
         p = self.hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "s1",

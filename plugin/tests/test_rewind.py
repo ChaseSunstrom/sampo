@@ -93,6 +93,23 @@ class Rewind(ForemanTestCase):
             self.assertEqual(c.reconcile_rewind(p, briefs=briefs), (tid, [2]))
         self.assertIn("2. [ ] two", self.fm("task", "show", tid).stdout)
 
+    def test_a_proof_recorded_after_the_early_read_of_the_files_keeps_its_step(self):  # T-3617
+        from sampo import core as c
+        self.write("other.py")
+        tid = self.two_steps_done()
+        p = c.find_project(self.repo)
+        os.remove(os.path.join(self.repo, "b.py"))
+        early = c.rewind_tree(p)  # what the prompt hook reads before it waits for the lock: the files after step 1
+        self.write("b.py", "print('again')\n")
+        self.fm("task", "evidence", tid, "--step", "2", "--run", "true")  # another session's proof lands meanwhile
+        self.assertIsNone(c.reconcile_rewind(p, tree=early), "the older tree is no rewind")
+        self.assertIn("2. [x] two", self.fm("task", "show", tid).stdout)
+        os.remove(os.path.join(self.repo, "b.py"))
+        rewound = c.rewind_tree(p)
+        from unittest import mock
+        with mock.patch.object(c, "worktree_tree", return_value=None):  # git too slow for the second look
+            self.assertEqual(c.reconcile_rewind(p, tree=rewound), (tid, [2]), "a real rewind still reopens it")
+
 
 if __name__ == "__main__":
     unittest.main()

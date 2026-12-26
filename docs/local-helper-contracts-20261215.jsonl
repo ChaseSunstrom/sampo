@@ -1,0 +1,43 @@
+{"preview": {"cases": ["target", "proof", "streak", "workers"], "digest": "50e3a6df8ec3af083ab58e4fdbfa5ef9d9d946d573cb285a80e31ea53c8bb3f9", "keep": "strict superset of public passes", "max_calls": 9, "model": "qwen3.5:4b", "output_limit": 512, "port": 11434, "primary": "all six hidden checks", "retries": 1, "token_stop": 18000, "weights": "d8b0f5e9760c"}}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "seconds": 2.226, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true}
+{"call": 2, "case": "target", "output": 91, "prompt": 199, "seconds": 0.57, "stage": "draft", "stop": "stop", "tokens": 487, "usage_complete": true}
+{"after": 6, "before": 6, "case": "target", "kept": false, "passed": 5}
+{"call": 3, "case": "proof", "output": 113, "prompt": 175, "seconds": 0.698, "stage": "draft", "stop": "stop", "tokens": 775, "usage_complete": true}
+{"complete": false, "reason": "public probes failed: rejected"}
+{"preview": {"cases": ["target", "proof", "streak", "workers"], "digest": "e7ba207366d44e3c85d79bec1fd7f24224976893aaf4e535663918fa10415f46", "keep": "strict superset of public passes", "max_calls": 9, "model": "qwen3.5:9b", "output_limit": 512, "port": 11434, "primary": "all six hidden checks", "retries": 1, "token_stop": 18000, "weights": "56671c2ab938"}}
+{"call": 1, "case": "control", "output": 53, "prompt": 142, "seconds": 2.9, "stage": "control", "stop": "stop", "tokens": 195, "usage_complete": true}
+{"case": "control", "passed": true}
+{"call": 2, "case": "target", "output": 123, "prompt": 199, "seconds": 1.115, "stage": "draft", "stop": "stop", "tokens": 517, "usage_complete": true}
+{"call": 3, "case": "target", "output": 215, "prompt": 286, "seconds": 1.902, "stage": "retry", "stop": "stop", "tokens": 1018, "usage_complete": true}
+{"after": 4, "before": 4, "candidate": 3, "case": "target", "kept": false, "passed": 3, "revised": 3}
+{"call": 4, "case": "proof", "output": 60, "prompt": 175, "seconds": 0.573, "stage": "draft", "stop": "stop", "tokens": 1253, "usage_complete": true}
+{"call": 5, "case": "proof", "output": 65, "prompt": 212, "seconds": 0.622, "stage": "retry", "stop": "stop", "tokens": 1530, "usage_complete": true}
+{"after": 2, "before": 2, "candidate": 2, "case": "proof", "kept": false, "passed": 2, "revised": 2}
+{"call": 6, "case": "streak", "output": 95, "prompt": 177, "seconds": 0.861, "stage": "draft", "stop": "stop", "tokens": 1802, "usage_complete": true}
+{"call": 7, "case": "streak", "output": 512, "prompt": 252, "seconds": 4.424, "stage": "retry", "stop": "length", "tokens": 2566, "usage_complete": true}
+{"complete": false, "reason": "truncated response or context limit"}
+{"preview": {"cases": ["target", "proof", "streak", "workers"], "digest": "ceb3235f1828975adad820163e5f6019c42a4482ef9fffa2e841dbbc5bbb1526", "keep": "one submission", "max_calls": 5, "mode": "contract", "model": "qwen3.5:4b", "output_limit": 512, "port": 11434, "primary": "all six hidden checks", "retries": 0, "token_stop": 18000, "weights": "d8b0f5e9760c"}}
+{"call": 1, "case": "control", "output": 55, "prompt": 142, "seconds": 2.508, "stage": "control", "stop": "stop", "tokens": 197, "usage_complete": true}
+{"case": "control", "passed": true}
+{"call": 2, "case": "target", "output": 124, "prompt": 254, "seconds": 0.777, "stage": "draft", "stop": "stop", "tokens": 575, "usage_complete": true}
+{"after": 6, "before": 6, "case": "target", "kept": false, "passed": 5}
+{"call": 3, "case": "proof", "output": 110, "prompt": 234, "seconds": 0.697, "stage": "draft", "stop": "stop", "tokens": 919, "usage_complete": true}
+{"after": 4, "before": 4, "case": "proof", "kept": false, "passed": 4}
+{"call": 4, "case": "streak", "output": 99, "prompt": 242, "seconds": 0.637, "stage": "draft", "stop": "stop", "tokens": 1260, "usage_complete": true}
+{"after": 5, "before": 5, "case": "streak", "kept": false, "passed": 4}
+{"call": 5, "case": "workers", "output": 139, "prompt": 281, "seconds": 0.852, "stage": "draft", "stop": "stop", "tokens": 1680, "usage_complete": true}
+{"after": 6, "before": 6, "case": "workers", "kept": false, "passed": 5}
+{"complete": true, "tokens": 1680}
+{"preview": {"cases": ["target", "proof", "streak", "workers"], "digest": "52cef1dc181bbfb0a3288d6888b2134eadcc7648ea919d38f924aecaf3b8f0e6", "keep": "one submission", "max_calls": 5, "mode": "contract", "model": "qwen3.5:9b", "output_limit": 512, "port": 11434, "primary": "all six hidden checks", "retries": 0, "token_stop": 18000, "weights": "56671c2ab938"}}
+{"call": 1, "case": "control", "output": 53, "prompt": 142, "seconds": 3.295, "stage": "control", "stop": "stop", "tokens": 195, "usage_complete": true}
+{"case": "control", "passed": true}
+{"call": 2, "case": "target", "output": 135, "prompt": 254, "seconds": 1.218, "stage": "draft", "stop": "stop", "tokens": 584, "usage_complete": true}
+{"after": 6, "before": 6, "case": "target", "kept": false, "passed": 5}
+{"call": 3, "case": "proof", "output": 136, "prompt": 234, "seconds": 1.235, "stage": "draft", "stop": "stop", "tokens": 954, "usage_complete": true}
+{"after": 3, "before": 3, "case": "proof", "kept": false, "passed": 1}
+{"call": 4, "case": "streak", "output": 107, "prompt": 242, "seconds": 0.987, "stage": "draft", "stop": "stop", "tokens": 1303, "usage_complete": true}
+{"after": 5, "before": 5, "case": "streak", "kept": false, "passed": 4}
+{"call": 5, "case": "workers", "output": 112, "prompt": 281, "seconds": 1.048, "stage": "draft", "stop": "stop", "tokens": 1696, "usage_complete": true}
+{"after": 6, "before": 6, "case": "workers", "kept": false, "passed": 5}
+{"complete": true, "tokens": 1696}

@@ -327,7 +327,7 @@ Ideas: 397 distinct (the bullets under Round, Deepened and Cross-bred; the talli
 - Carry an `Idea:` trailer from catalogue id to commit and answer "why does this exist"
 - Pre-flight a Mission's brief set for contradictions with standing steers
 - Report the share of generated work the user could not have predicted from gen-0 — near T-2505 (done): Find what nobody thought of: each generation writes a seale…
-- Keep a per-Mission spend envelope visible against the $200 cap
+- Keep a per-Mission spend envelope visible against the $N cap
 - Add a lowest-regret default when a decision window times out
 - Wild: Reply to the final report in advance
 - Wild: Hold a monthly "deleted by me" party

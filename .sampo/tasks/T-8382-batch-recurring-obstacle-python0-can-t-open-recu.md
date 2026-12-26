@@ -28,7 +28,6 @@ run_kept: ~/.claude/foreman.lanes/T-8382
 parked_tip: ff86b92f2ec24de58a1ff09efec5b993cf3b9f8d
 parked_for: T-9549
 builder: 2026-12-03T06:30:53Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Batch: Recurring obstacle: python0: can't open…; Recurring obstacle: fatal: unable to re…; Recurring obstacle: syntaxer…
 ## Raw request
@@ -56,7 +55,6 @@ Reading 1: do T-7055, T-7088, T-7097, T-7480, T-7571, T-7677, T-7870, T-8033 as 
 ## Approach (options → choice → why)
 1. Write one failing reproduction per recurring obstacle first, then remove each cause: fails if a cause is a missing file or module that other tasks depend on. 2. use what exists: run the named test modules through the existing run.py and reproduce each error text exactly: fails if an error text no longer appears on this base. 3. do less: fix only the obstacles whose error text reproduces and record the rest as not reproducible: likely outcome: the shell-level errors such as cat and arithmetic may not be code defects. Choice 1 (50%): the eight obstacles are mostly shell and path errors with unclear owners, so reproducing each exact error first decides which ones are real defects.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/cli.py, plugin/tests/test_evidence_quality.py; past FIXes T-6441, T-6677, T-6689, T-6706, T-6745.
 ## Execution prompt
 ## Steps
 1. [x] T-7055: Recurring obstacle: python0: can't open file 'run.py': [errno 0] no such file or…

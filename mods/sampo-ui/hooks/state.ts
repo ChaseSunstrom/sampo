@@ -1,3 +1,4 @@
+import { ROW } from './row-faces'
 import type { RenderInput } from 'claude-code'
 
 // T-0130: what the hooks, the rows and the pane share: constants, two timing maps and the settings. Atoms stay
@@ -35,7 +36,7 @@ export const took = new Map<string, number>() // tool_use_id → how long it ran
 
 /** userConfig and the session's folder, set by register (rows read them). */
 export const cfg = { freshAt: 40, freshTokens: 200000, mascot: 'sampo', root: '', motion: 'full' as 'full' | 'reduced' | 'off',
-  chat: 'tree' as 'tree' | 'full', palette: 'default' as 'default' | 'forge' | 'cb' | 'riso' }
+  chat: 'tree' as 'tree' | 'full', palette: 'default' as 'default' | 'light' | 'forge' | 'cb' | 'riso' }
 /** T-1040: in the tree chat a finished call shows this much: a passing command's output only when it is this short,
  * this many changed lines of a diff */
 export const TINY_OUT = 2
@@ -57,5 +58,7 @@ export type Said = { text: string; at: number; live: boolean }
 export const said = new Map<string, Said[]>()
 export const TREE_MS = 2 * 60 * 1000 // the band's full tree stays this long after the last call
 export const laneOf = (icon: string): Lane =>
-  icon === '✎' ? 'edit' : icon === '❯' ? 'run' : icon === '◆' ? 'agent' : icon === '✦' ? 'skill' : icon === '◍' || icon === '⬡' ? 'web' : 'read'
+  icon === ROW.tools.Edit.icon || icon === ROW.tools.Write.icon ? 'edit' : icon === ROW.tools.Bash.icon ? 'run' :
+  icon === ROW.tools.Agent.icon ? 'agent' : icon === ROW.tools.Skill.icon ? 'skill' :
+  [ROW.tools.WebFetch.icon, ROW.tools.WebSearch.icon, ROW.tools.MCP.icon].some(i => i === icon) ? 'web' : 'read'
 export const TIMELINE_MS = 30 * 60 * 1000 // the lanes' window

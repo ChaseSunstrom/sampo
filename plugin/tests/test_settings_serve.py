@@ -153,6 +153,21 @@ class Serve(ForemanTestCase):
         c.close()
         self.assertFalse(os.path.exists(self.toml))
 
+    def test_an_empty_transfer_encoding_header_is_refused_with_411(self):  # T-14342: get() saw only the first header
+        self.login()
+        for te in (["", "chunked"], [""]):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            c.putrequest("POST", "/set", skip_host=True)
+            for k, v in {"Host": f"127.0.0.1:{self.port}", "Cookie": self.cookie, "Content-Length": "2",
+                         "Origin": f"http://127.0.0.1:{self.port}"}.items():
+                c.putheader(k, v)
+            for v in te:
+                c.putheader("Transfer-Encoding", v)
+            c.endheaders(b"ab")
+            self.assertEqual(c.getresponse().status, 411, te)
+            c.close()
+        self.assertFalse(os.path.exists(self.toml))
+
     def test_a_slow_client_does_not_hold_the_server(self):
         self.login()
         slow = socket.create_connection(("127.0.0.1", self.port))

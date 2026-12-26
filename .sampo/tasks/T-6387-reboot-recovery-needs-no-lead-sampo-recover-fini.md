@@ -125,7 +125,6 @@ MASTER.md: the fmrecover bullet now says sampo recover finishes the lanes itself
 - 2026-11-25T12:35:46Z predicted from its closes: 40 min, 1 attempt(s)
 - 2026-11-25T12:35:56Z focused
 - 2026-11-25T12:45:38Z lane pilot: changes needed: adversary, edge after 1 fix round (the fix session moved the lane branch (it has no git)); marked changes_asked, not accepted: sampo next names the relay
-- 2026-11-25T12:50:23Z security review (automated, 2 HIGH): the headless relaunch lacks fix_argv's confinement -> T-6393; no headless relaunch runs until it lands.
 - 2026-11-25T12:53:03Z follow-ups settled: f-46e8a247 x
 - 2026-11-25T14:35:02Z lane pilot: reviewed at 566a504b1a2b, changes needed: waiting for the builder's next commit
 - 2026-11-25T20:45:51Z lane pilot: reviewed at 1207a5690ed7, changes needed: waiting for the builder's next commit

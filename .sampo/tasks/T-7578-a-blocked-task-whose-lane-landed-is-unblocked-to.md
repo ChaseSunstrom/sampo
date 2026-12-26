@@ -14,8 +14,6 @@ batched_in: T-8402
 ---
 # A blocked task whose lane landed is unblocked to planned (the blocked review's retry):…
 ## Raw request
-> a blocked task whose lane landed is unblocked to planned (the blocked review's retry): it should go to the close retry, never back to a fresh build; T-7369 guards the pool, not the unblock
-> (a follow-up captured on T-7369)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

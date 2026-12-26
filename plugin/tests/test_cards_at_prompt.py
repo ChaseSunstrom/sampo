@@ -1,12 +1,94 @@
 """T-0977: a request that names a library or topic a stack card covers gets those cards named at prompt time (read
 on demand), once per session per card, from a cached name index; doctor counts card use."""
+import json
 import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
 
 from test_hooks import HookCase
 
 from sampo import core as c
 from sampo import doctor as d
 from sampo import lib
+
+
+class CardNameIndex(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = str(Path(tmp.name, "cards"))
+        self.area = Path(self.root, "stack")
+        self.area.mkdir(parents=True)
+        self.cache = Path(tmp.name, "names.json")
+        for patch in (mock.patch.object(lib, "CARDS", self.root), mock.patch.object(lib, "_CARDS", {}),
+                      mock.patch.object(lib, "_names_path", return_value=str(self.cache))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write(self, stem, header):
+        path = self.area / (stem + ".md")
+        path.write_text("---\n" + header + "\n---\nname: ignored-body\n", encoding="utf-8")
+        return path
+
+    def test_cold_matching_skips_body_parsing_and_warm_matching_skips_card_reads(self):
+        self.write("other", "name: react-hook-form")
+        with mock.patch.object(lib, "parse", side_effect=AssertionError("full parse")):
+            self.assertEqual(lib.cards_named("React Hook Form"), ["react-hook-form"])
+        read = open
+        def cache_only(path, *args, **kw):
+            self.assertEqual(Path(path), self.cache)
+            return read(path, *args, **kw)
+        with mock.patch.object(lib, "open", side_effect=cache_only, create=True):
+            self.assertEqual(lib.cards_named("react-hook-form"), ["react-hook-form"])
+
+    def test_nested_same_size_edit_restored_mtime_and_same_count_replacement_refresh_both_caches(self):
+        path = self.write("alias", "name: redis")
+        self.assertEqual(lib.cards(self.root)[0]["name"], "redis")
+        self.assertEqual(lib.cards_named("kafka or redis"), ["redis"])
+        old = path.stat()
+        self.write("alias", "name: kafka")
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.assertEqual(lib.cards(self.root)[0]["name"], "kafka")
+        self.assertEqual(lib.cards_named("kafka or redis"), ["kafka"])
+        path.unlink()
+        self.write("renamed", "name: postgres")
+        self.assertEqual(lib.cards_named("postgres redis kafka"), ["postgres"])
+
+    def test_nonstandard_headers_use_parser_rules_not_filename_guesses(self):
+        self.write("misleading", "name: redis\n  name : postgres")
+        self.write("different", "title: X\nname: kafka")
+        self.write("giant", "name: before\ntitle: " + "a" * 2500 + "\nname: after")
+        self.write("plain", "name: make")
+        self.write("missing", "title: no name")
+        self.write("bad", "name: [oops]")
+        (self.area / "fake.md").write_text("name: fake\n", encoding="utf-8")
+        self.cache.write_text(json.dumps({"stamp": 7, "names": {"stale": "stale"}}))
+        self.assertEqual(lib.cards_named("stale redis make before fake postgres kafka after", 10),
+                         ["postgres", "kafka", "after"])
+
+    def test_a_partial_read_is_not_cached_as_a_complete_catalog(self):
+        self.write("redis", "name: redis")
+        with mock.patch.object(lib, "_card_name", side_effect=OSError("busy")):
+            self.assertEqual(lib.cards_named("redis"), [])
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(lib.cards_named("redis"), ["redis"])
+
+    def test_rule_changes_and_damaged_entries_are_not_cache_hits(self):
+        self.write("redis", "name: redis")
+        self.assertEqual(lib.cards_named("redis"), ["redis"])
+        got = json.loads(self.cache.read_text())
+        got["names"]["redis"] = []
+        self.cache.write_text(json.dumps(got))
+        self.assertEqual(lib.cards_named("redis"), ["redis"])
+        with mock.patch.object(lib, "_COMMON", lib._COMMON | {"redis"}):
+            self.assertEqual(lib.cards_named("redis"), [])
+
+    def test_an_unwritable_cache_does_not_stop_prompt_matching(self):
+        self.write("redis", "name: redis")
+        with mock.patch.object(lib.c, "write_atomic", side_effect=OSError("read only")):
+            self.assertEqual(lib.cards_named("redis"), ["redis"])
 
 
 class CardsAtPrompt(HookCase):
@@ -29,6 +111,15 @@ class CardsAtPrompt(HookCase):
         for text in ("make it work again please", "go ahead", "fix the login timeout",
                      "<task-notification><result>react postgres</result></task-notification>"):
             self.assertNotIn("stack cards", self.ask(text).lower(), text)
+
+    def test_prompt_phrases_and_order_agree_with_the_full_library_parser(self):
+        expected = {}
+        for card in lib.cards():
+            name = card["name"]
+            if len(name) > 2 and name not in lib._COMMON:
+                expected[name] = name
+                expected[name.replace("-", " ")] = name
+        self.assertEqual(list(lib._name_index().items()), list(expected.items()))
 
     def test_matching_reads_a_cached_index(self):
         self.assertEqual(lib.cards_named("tune the kafka consumer and the redis cache"), ["kafka", "redis"])

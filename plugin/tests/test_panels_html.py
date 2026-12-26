@@ -1,6 +1,6 @@
-"""T-3734: sampo panels render SPEC --html: one self-contained page of the panels, animated (packets run their flows,
-clusters drift, the globe turns) at 30 fps or less, still under prefers-reduced-motion, live numbers from an optional
-feed."""
+"""T-3734, T-5155: sampo panels render SPEC --html: one self-contained page of the panels, animated by the kit's own SMIL
+(packets run their flows, clusters drift, the globe turns), the script marching only the dashes at 30 fps or less, still under
+prefers-reduced-motion, live numbers from an optional feed."""
 import base64
 import hashlib
 import http.server
@@ -90,17 +90,17 @@ class Page(unittest.TestCase):
         self.assertRegex(before, r"document\.hidden", "the check comes before the request")
         self.assertIn("setTimeout(poll", before, "a skipped poll is tried again later")
 
-    def test_what_moves_is_marked_in_the_svg(self):
+    def test_what_moves_moves_by_the_kit_smil_and_no_mark_is_left_for_a_script(self):
+        """T-5155: no kind draws a data-p, data-drift, data-globe or data-mer mark and the script holds no mover for them;
+        the packets, clouds and meridians carry their own SMIL, and the dashes still march."""
         text = page()
-        packets = re.findall(r'<rect data-p="([^"]+)" data-t="([^"]+)"', text)
-        self.assertGreaterEqual(len(packets), 2 * 8, "funnel, filetree, gate and arch carry packets")
-        for p, t in packets:
-            self.assertEqual(len(p.split()), 8, p)
-            self.assertTrue(0 <= float(t) <= 1, t)
-        sample = kit.KINDS["cluster"]["sample"]
-        self.assertEqual(text.count("data-drift="), 2 * len(sample["clusters"]))
-        self.assertEqual(text.count("data-globe="), 2)
-        self.assertEqual(text.count("data-mer="), 2 * 5)
+        for mark in ("data-p=", "data-drift=", "data-globe=", "data-mer="):
+            self.assertNotIn(mark, text)
+        js = script(text)
+        for gone in ("data-p", "dataset.drift", "data-drift", "data-globe", "data-mer", "dataset.globe", "bez(", "globe("):
+            self.assertNotIn(gone, js, f"the script still moves {gone}")
+        self.assertIn("<animateMotion", text, "packets ride by SMIL")
+        self.assertIn("<animateTransform", text, "clouds drift by SMIL")
         self.assertIn("stroke-dasharray", text, "dashes march")
 
     def test_the_static_svgs_still_pass_the_kits_checks(self):
@@ -209,10 +209,10 @@ class _Feed(http.server.BaseHTTPRequestHandler):
 
 PROBE = """(() => {
   const d = document.documentElement, scene = matchMedia('(prefers-color-scheme: light)').matches ? '.light' : '.dark';
-  const e = document.querySelector(scene + ' [data-p]'), g = document.querySelector(scene + ' [data-drift]');
+  const v = document.querySelector(scene + ' svg'), m = document.querySelector(scene + ' animateMotion').parentNode;
   const f = [...document.querySelectorAll('figure')];
   return { frames: +(d.dataset.frames || 0), now: performance.now(), motion: d.dataset.motion,
-           x: e.getAttribute('x'), drift: g.getAttribute('transform'),
+           clock: v.getCurrentTime(), paused: v.animationsPaused(),
            live: f.slice(0, 3).map(x => x.querySelector('[data-live]').textContent),
            stat: f[0].querySelector(scene + ' [data-stat]').textContent,
            status: document.querySelector('[data-status]').textContent,
@@ -239,20 +239,25 @@ class Browser(unittest.TestCase):
         except (EOFError, BrokenPipeError, FileNotFoundError, PermissionError) as e:
             self.skipTest(f"{browser} didn't take DevTools over a pipe: {e!r}")
 
-    def test_packets_move_and_clusters_drift_at_30_fps_or_less(self):
+    def test_the_kit_smil_runs_and_the_script_holds_30_fps_or_less(self):
         for scheme in ("dark", "light"):
-            a, b = self.look([("prefers-color-scheme", scheme)])
+            for _ in range(3):  # a browser that starts late answers both looks at once: one frame in 18 ms reads as 55 a second
+                a, b = self.look([("prefers-color-scheme", scheme)])
+                if b["now"] - a["now"] >= 1000:
+                    break
+            self.assertGreaterEqual(b["now"] - a["now"], 1000, f"{scheme}: no second to count the frames of")
             self.assertEqual(b["motion"], "moving", scheme)
             self.assertGreater(b["frames"], a["frames"], scheme)
-            self.assertNotEqual(a["x"], b["x"], f"{scheme}: the packet stood still")
-            self.assertNotEqual(a["drift"], b["drift"], f"{scheme}: the cluster stood still")
+            self.assertGreater(b["clock"], a["clock"], f"{scheme}: the SMIL clock stood still")
+            self.assertFalse(b["paused"], scheme)
             fps = (b["frames"] - a["frames"]) / ((b["now"] - a["now"]) / 1000)
             self.assertLessEqual(fps, 31, f"{scheme}: {fps:.1f} fps")
 
     def test_nothing_moves_under_reduced_motion(self):
         a, b = self.look([("prefers-reduced-motion", "reduce")])
         self.assertEqual((a["frames"], b["frames"]), (0, 0))
-        self.assertEqual(a["x"], b["x"])
+        self.assertEqual((a["clock"], b["clock"]), (0, 0))
+        self.assertTrue(b["paused"])
         self.assertEqual(b["motion"], "still")
 
     SMIL = """(() => { const v = [...document.querySelectorAll('svg')];

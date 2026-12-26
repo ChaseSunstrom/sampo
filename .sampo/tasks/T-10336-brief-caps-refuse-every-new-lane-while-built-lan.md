@@ -24,7 +24,6 @@ ptier_why: claimed M; 150 changed lines; no linked test for plugin/lib/sampo/lan
 accepted_tip: 7bbd69bec4411d67a3946ca8760ffd02b55abf62
 accepted_at: 1796339461.0
 builder: 2026-12-03T22:29:16Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_10ea20be-d35-3
 lane_started: 2026-12-03T22:29:48Z
 lane_stop: merged 2026-12-04T00:31:33Z
@@ -33,7 +32,7 @@ lane_stop: merged 2026-12-04T00:31:33Z
 ## Raw request
 > Brief caps refuse every new lane while built lanes wait to land: make UNMERGED_MAX and the land backlog bar tunable and count only lanes the land can train now
 ## Interpretation
-Reading 1 (chosen): builder_brief (plugin/lib/sampo/lanes.py ~8270-8330) refuses every non-urgent brief while 16+ finished lanes wait (land_backlog_cap) and every brief while 20+ wait (UNMERGED_MAX, no --why bypass). 'Waiting' counts every lane whose builder returned, including lanes held for review, parked on conflicts already excluded, and lanes the land cannot train yet, so on 2026-12-03 every brief of a night pass was refused (26 waiting, bar 16, cap 20) while builder slots sat idle; session mining found 98% of idle slot-hours blocked by gates, not capacity. Make both caps tunable by env (SAMPO_UNMERGED_MAX, SAMPO_LAND_BACKLOG, current defaults kept) and count only lanes the land can train now (accepted, not parked, not held). Reading 2 (ruled out): remove the caps; they exist so starting never outruns finishing (T-4938, T-3135), and a tunable cap keeps that protection.
+Reading 1 (chosen): builder_brief (plugin/lib/sampo/lanes.py ~8270-8330) refuses every non-urgent brief while 16+ finished lanes wait (land_backlog_cap) and every brief while 20+ wait (UNMERGED_MAX, no --why bypass). 'Waiting' counts every lane whose builder returned, including lanes held for review, parked on conflicts already excluded, and lanes the land cannot train yet, so on 2026-12-03 every brief of a night pass was refused (26 waiting, bar 16, cap N) while builder slots sat idle; session mining found 98% of idle slot-hours blocked by gates, not capacity. Make both caps tunable by env (SAMPO_UNMERGED_MAX, SAMPO_LAND_BACKLOG, current defaults kept) and count only lanes the land can train now (accepted, not parked, not held). Reading 2 (ruled out): remove the caps; they exist so starting never outruns finishing (T-4938, T-3135), and a tunable cap keeps that protection.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] SAMPO_UNMERGED_MAX and SAMPO_LAND_BACKLOG override the caps, and lanes parked or held for review do not count toward them — verify with `python3 plugin/tests/run.py test_lanes -k BriefBacklogCaps`

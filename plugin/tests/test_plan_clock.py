@@ -261,6 +261,7 @@ class Stub:
         self.repairs = {"seen": {}, "asked": set(), "doubt": {}}
         self.fails, self.phases, self.events, self.cost = fails, [], [], {}
         self.fix_cost, self.on_phase = 0, {}
+        self.codes, self.verify_streak, self.repeat_held = {1: 1}, None, False
         self.watch_steps = []  # T-4301: no step runs under a _Watch
         self.args = types.SimpleNamespace(lane=False)  # T-5884: _drive picks _finish or _finish_lane by it
 
@@ -349,12 +350,42 @@ class Rounds(Drive):
 
     def test_with_clock_to_spare_the_rounds_run_out_as_before(self):
         run = self.stub(deadline=900)
+        # Distinct failures still get all three rounds.
+        run.verify = lambda label: [(1, "check", str(len(run.phases)))] if label == "verify" else []
         with self.assertRaises(smith.Blocked) as cm:
             smith._drive(run, LOCAL)
         self.assertIn("still fails after 3 fix rounds", str(cm.exception))
         run = self.stub()  # no time limit at all
         with self.assertRaises(smith.Blocked):
             smith._drive(run, LOCAL)
+
+
+    def test_an_alias_for_the_same_model_cannot_reset_the_stall_limit(self):
+        run = self.stub()
+        run.escalate = dict(LOCAL, name="also-local", base_url=LOCAL["base_url"] + "/")
+        with self.assertRaisesRegex(smith.Blocked, "three identical"):
+            smith._drive(run, LOCAL)
+        self.assertEqual([n for n, _ in run.phases if n.startswith("fix:")], ["fix:1", "fix:2"])
+
+    def test_a_resumed_run_with_two_fixes_checks_again_before_any_more_work(self):
+        run = self.stub()
+        run.baseline = "boom"
+        run.done.update(["step:1", "fix:1", "fix:2"])
+        for i in range(2):
+            smith._verify_streak(run, [(1, "check", "boom")], i, 0)
+        with mock.patch.object(run, "verify", wraps=run.verify) as check:
+            with self.assertRaisesRegex(smith.Blocked, "three identical"):
+                smith._drive(run, LOCAL)
+        check.assert_called_once_with("verify")
+        self.assertFalse([n for n, _ in run.phases if n.startswith("fix:")])
+
+    def test_a_distinct_model_also_stops_after_three_identical_results(self):
+        run = self.stub()
+        run.escalate = dict(LOCAL, name="strong", model="larger")
+        with self.assertRaisesRegex(smith.Blocked, "after 5 fix rounds"):
+            smith._drive(run, LOCAL)
+        self.assertEqual([n for n, _ in run.phases if n.startswith("fix:")],
+                         ["fix:1", "fix:2", "fix:4", "fix:5", "fix:6"])
 
 
 class Creates(Drive):

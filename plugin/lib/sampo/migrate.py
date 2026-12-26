@@ -418,10 +418,11 @@ def _pg_dirs():
                   key=lambda d: [int(t) if t.isdigit() else 0 for t in re.split(r"(\d+)", d)], reverse=True)
 
 
-def _pg_bins(env, root):
+def _pg_bins(env, root, *, dirs=None):
     """({tool: path}, '') when a throwaway Postgres can run here, else ({}, why not): on PATH, else the newest under PG_DIRS."""
     from sampo import infra
-    dirs = _pg_dirs()
+    if dirs is None:
+        dirs = _pg_dirs()
 
     def find(n):
         for d in dirs:

@@ -3,7 +3,8 @@ UPPER_CASE ints >= 2 used as caps (compared with < > <= >=, passed to min/max, o
 of >= 3 strings (ast for .py, one regex per line for other languages); raised(root) reads `git log -p -U0` over 180 days
 and counts, per (file, name), how often a constant's value went up. Never called from a hook (the git log is the cost,
 so both results are cached in the project state: census per file by size+mtime, raised by HEAD sha and extended with
-`git log <cached>..HEAD`; a cold first run on a big repo takes several seconds, a warm one well under 3).
+`git log <cached>..HEAD`; a cold first run costs about 5 ms of CPU a
+commit, read STEP commits at a time; a warm one takes well under 3 s).
 A plain display slice like xs[:5] is not a cap: only a named constant is. A failing git raises HeadroomError.
 
 T-3328: orphans(p, set) are the project's own work (task titles, steers, missed predictions, failure signatures, open
@@ -34,6 +35,7 @@ USE = re.compile(r"(?<![=-])[<>]=?|\bmin\(|\bmax\(|\[[^\]]*:|:[^\]]*\]|\.slice\(
 TOP = re.compile(r"^[A-Z][A-Z0-9_]*(?::[^=\n]+)? = (?:[2-9]|\d\d|[(\[])", re.M)
 GREP = r"^[[:space:]]*([#a-z]+[[:space:]]+)*[A-Z][A-Z0-9_]+[[:space:]]*(:[^=]+)?=?[[:space:]]*[0-9]"
 LIMIT = 64 * 1024 * 1024
+STEP = 1000  # commits one `git log -p` reads: its time limit is for a piece, never for the whole of a history that grows
 GLOBS = [":(glob)**/*" + e for e in (".py", ".js", ".ts", ".go", ".rs", ".java", ".c", ".h")]
 
 
@@ -42,8 +44,13 @@ class HeadroomError(RuntimeError):
 
 
 def _git(root, *args, timeout=120):
-    p = subprocess.Popen(["git", "-C", root, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    timer = threading.Timer(timeout, p.kill)
+    got = core.lane_call(root, list(args), timeout=timeout)  # T-14016: the lane's driver hardening (HARDEN_GIT) and no GIT_*
+    if got is None:
+        raise HeadroomError(f"git {args[0]}: the git drivers could not be listed")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    p = subprocess.Popen(["git", "-C", root, *got], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    late = threading.Event()
+    timer = threading.Timer(timeout, lambda: (late.set(), p.kill()))
     timer.start()
     try:
         out = p.stdout.read(LIMIT + 1)
@@ -55,6 +62,8 @@ def _git(root, *args, timeout=120):
     if len(out) > LIMIT:
         p.kill()
         raise HeadroomError(f"git {args[0]} printed over {LIMIT} bytes")
+    if p.returncode != 0 and late.is_set():
+        raise HeadroomError(f"git {args[0]} was stopped after its {timeout} seconds")
     if p.returncode != 0:
         raise HeadroomError(f"git {args[0]} failed (exit {p.returncode})")
     return out.decode("utf-8", "replace")
@@ -65,7 +74,10 @@ def _code(f):
 
 
 def _files(root):
-    return [f for f in _git(root, "ls-files").split("\n") if _code(f)]
+    names = core.git_paths(_git(root, "ls-files", "-z"))  # -z: a quoted name would be skipped as a missing file
+    if names is None:  # display census: an unreadable listing fails like any git failure, never a short census
+        raise HeadroomError("git ls-files could not be read (a name with a newline, or undecodable bytes)")
+    return [f for f in names if _code(f)]
 
 
 def _num(s):
@@ -145,7 +157,7 @@ def _read(path):
 def _write(state_path, data):  # T-5033: only _save and ask call it, with the state folder's cache and asked paths
     try:
         os.makedirs(os.path.dirname(state_path), exist_ok=True)
-        with open(state_path + ".tmp", "w", encoding="utf-8") as fh:
+        with open(state_path + ".tmp", "w", encoding="utf-8", opener=core.nofollow) as fh:
             json.dump(data, fh)
         os.replace(state_path + ".tmp", state_path)
     except OSError:
@@ -224,10 +236,11 @@ def raised(root, entries=None, days=180):
         rng = [f"{last}..{head}"] if last and _git_rc(root, "merge-base", "--is-ancestor", last, head) == 0 else []
         if not rng:
             ev = []
-        log = _git(root, "log", "-p", "-U0", f"-G{GREP}", "--pretty=format:@@commit %H %ct", "--no-color",
-                   "--no-renames", "--diff-filter=M", "--no-merges", *([] if rng else [f"--since={days}.days"]),
-                   *rng, "--", *GLOBS)
-        ev = ev + [e for e in _events(log) if _code(e[1])]
+        new = _git(root, "rev-list", "--no-merges", *(rng or [f"--since={days}.days", head]), "--").split()
+        for at in range(0, len(new), STEP):
+            log = _git(root, "log", "--no-walk", "-p", "-U0", f"-G{GREP}", "--pretty=format:@@commit %H %ct", "--no-color",
+                       "--no-renames", "--diff-filter=M", *new[at:at + STEP], "--", *GLOBS)
+            ev = ev + [e for e in _events(log) if _code(e[1])]
         _save(root, {**cache, "head": head, "events": ev})
     cutoff = time.time() - days * 86400
     keep = {(e["file"], e["name"]) for e in entries} if entries is not None else None
@@ -243,7 +256,7 @@ def _git_rc(root, *args, timeout=120):
     GIT_* variables are dropped, as core._git does: a hook's GIT_DIR would otherwise pick the repository."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        return subprocess.run(["git", "-C", root, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        return subprocess.run(core.git_argv(root, *args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=timeout, env=env).returncode
     except subprocess.TimeoutExpired:
         return 124

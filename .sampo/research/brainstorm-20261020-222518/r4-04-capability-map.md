@@ -14,7 +14,7 @@
 
 - **Cap spend globally across projects and runners** — FEATURE — value 4 — effort M — risk med — category: cost
   Why: the pack plans per-run caps and weekly per-project reports. The app now runs many projects and runners unattended, and nothing stops the sum.
-  Done when: with a daily cap of $1 and a fake runner billing $0.40 per call, the third queued run across two projects refuses to start and the home screen shows "cap reached, resets 00:00".
+  Done when: with a daily cap of $N and a fake runner billing $N per call, the third queued run across two projects refuses to start and the home screen shows "cap reached, resets 00:00".
 
 - **Hand off a half-done task between runners with a packet** — FEATURE — value 4 — effort M — risk med — category: runners
   Why: fallback on classified failure and pausing at usage limits are planned. Neither says what the next runner knows. The packet would be the plan, the checks, the diff so far, and the red output.

@@ -1,0 +1,11 @@
+[
+  {"name": "writes a runbook with a dry run before the steps, under the default out",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/disk-free.md", "path": "/var", "threshold_pct": 85}, "expect": "applied"},
+  {"name": "known-bad input: a threshold over 99 is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/disk-free.md", "threshold_pct": 120}, "expect": "bad_input"},
+  {"name": "known-bad input: an existing runbook is never overwritten",
+   "files": {"docs/runbooks/disk-free.md": "# old\n"},
+   "inputs": {"out": "docs/runbooks/disk-free.md"}, "expect": "bad_input"}
+]

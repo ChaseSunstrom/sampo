@@ -1,7 +1,68 @@
 # The Board
 
-The live page's default view (`sampo watch --web`, T-3659; fourteen since T-3731, fifteen since T-5029): fifteen panels, each a small live instrument for one Sampo
-mechanism, on one dark grid. `#view=net` keeps the older network view; the forge stays a setting.
+The Board is one snapshot of Sampo's state, drawn as panels. You see it in the Claude Code pane (`/fm`), in
+`sampo smith tui` and with `sampo panels live`. In a browser the [Factory](factory.md) shows the same work;
+`sampo watch --web` prints its address. The Board's own web page is retired. Its code is still in `plugin/web/live`,
+and the parts below that speak of a page, a tab or settings describe that code.
+
+The panels are drawn with the [panel kit](panels.md).
+
+## Modern panel index
+
+These keys identify the images in `board.kit`. A dash or an empty explanation means the reading was
+unavailable. The layout can hide panels. Changing themes reuses the same input.
+
+| Key | Panel | Kit kind | Snapshot fields |
+|---|---|---|---|
+| lanes | Lanes | cluster | `board.lanes` |
+| train | Train | funnel | `board.train`, `board.trains` |
+| cpu | CPU | load | `board.cpu` |
+| loop | Loop | brief | `board.loop`, `board.loops` |
+| library | Library | globe | `board.library` |
+| models | Models | arch | `models` |
+| sampo | Sampo | terminal | `board.commands` |
+| state | State | filetree | `board.state` |
+| tests | Tests | tiles | `board.tests` |
+| bigs | Bigs | lanes | `board.bigs`, `board.bigs_more` |
+| asks | Asks | river | `board.asks` |
+| sessions | Agents | arch | `board.sessions` |
+| ship | Ship and CI | lanes | `board.ship`, `board.ships` |
+| usage | Usage | tanks | `board.usage` |
+| guard | Guard | gate | `board.guard` |
+| gpu | GPU | tanks | `gpu`, `models` |
+| bench | Benchmarks | tanks | `stats.bench` |
+| closed | Closed today | river | `closed_today`, `stats.closed_today` |
+| moons | Moons funnel | funnel | `stats.moons` |
+| jobs | Jobs | conveyor | `jobs`, `board.recent_jobs`, `board.recent_more`, `at`, `projects`, `project` |
+| network | Network | arch | `flows`, `focus`, `jobs` |
+| projects | Projects | cluster | `machine.projects` |
+| events | Events | river | `events` |
+| totals | Live totals | terminal | `stats.cards`, `stats.spend`, `models`, `lanes`, `jobs`, `queue` |
+| queue | Queue | terminal | `queue` |
+
+**Jobs** shows five belts, running jobs first. The first line gives progress and elapsed versus typical
+seconds when known. The second gives the project, reason and latest available log line. Recently ended
+jobs carry their result. In All, only visible projects' registered running jobs appear. The project
+registry provides name, reason and start time. Machine processes and recent results stay out of All.
+
+**Bigs** shows up to twelve trees, open ones first. Each lane gives the current wave and the completed
+fraction. Marks represent up to forty children in snapshot order. Hollow marks indicate open work.
+The count after a plus sign gives the number of additional children.
+
+**GPU** shows utilization and the share of memory occupied by models. **Benchmarks** pairs accuracy
+and coverage when results exist. **Closed today** runs from oldest to newest among the latest eight
+closures, with UTC times. **Moons funnel** lists kept, rejected and waiting counts in that order.
+The result box shows candidates, or the hourly pace and kept count against the target when available.
+
+## How each view draws
+
+- **All** (every project at once): one kit picture per panel, requested for all projects together. A sensitive project shows by name only and receives no kit payload. Hiding a project chip drops the kit pictures, and the panels draw on canvas instead.
+- **Network**: one full-width kit picture of the network topology, with its calls listed as text beneath it. With a chip hidden in All, it draws on the canvas network painter instead.
+- **Forge look** (in settings): the forge scene on the `#scene` canvas and the network on the canvas painter, with no kit pictures. The panels below carry the same figures as text.
+
+## Detailed canvas panels
+
+The fifteen canvas panels below are available on the legacy surface.
 
 | # | Panel | What it draws | Where the facts come from |
 |---|---|---|---|
@@ -18,7 +79,7 @@ mechanism, on one dark grid. `#view=net` keeps the older network view; the forge
 | 11 | ASKS | the week's asks as a river, a channel per stage (asked → landed, blocked apart), open ones trailing to now; two columns wide on a desktop | `board.asks`: the last 7 days' tasks (≤ 60), each with its stage and age |
 | 12 | SESSIONS | every live session orbiting the machine, a ring gauge of its context each, its task and model as a label | `board.sessions` (≤ 24; a sensitive project's are a count, never a name) |
 | 13 | SHIP & CI | the last push's commit feeding a lane per CI job, its steps as a bar; All mode: one row per project's push | `board.ship` (git; `gh` read again after 30 s while running, 5 min once done); All: `ships` |
-| 14 | USAGE | the 5-hour and weekly tanks with their projection, spend per hour today, the week's curve | `board.usage`: `budget` windows and samples, `live.spend_today` |
+| 14 | USAGE | the weekly tank with its projection, spend per hour today, the week's curve | `board.usage`: `budget` windows and samples, `live.spend_today` |
 | 15 | GUARD | the last hour at the Ward gate: allowed and refused per minute, refusals by rule, the newest ones | `board.guard`: the events log's last 6000 lines (`tool`, `tool_fail`, `guard_block`) |
 
 The snapshot's `board` carries `bigs` (T-5027, drawn by BIG TASKS since T-5029): the big-task tree of `sampo big status --all`
@@ -27,6 +88,9 @@ rest). It reads `bigview.tree_rows` over the cached briefs and is kept 5 s. `big
 Until the server sends `bigs` the panel says the tree isn't read yet; with no big task it says so calmly.
 
 ## The kit
+
+The [panel kit guide](panels.md) describes the Board snapshot used by `sampo panels live`, the SVG and terminal renderers,
+and the checks for drawings and motion. The detailed canvases use the components below.
 
 Three files under `plugin/web/live/`, no libraries, shared by every panel (and meant for the site demos and SVG card
 skills to reuse):

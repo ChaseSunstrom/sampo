@@ -90,12 +90,28 @@ def target(word, root, any_url):
                      + ("" if any_url else " (--any-url: any http(s) page)") + f", not {word}")
 
 
+PROOF_ORIGIN = "FOREMAN_PROOF_ORIGIN"  # T-11582: set by a proof's run to the project's own smoke origin, the one web origin it reaches (the FOREMAN_ name: mirror_env moves a SAMPO_ one at import)
+
+
+def _origin(url):
+    """(scheme, host, port) of an http(s) URL with its default port filled in, or None (T-11582)."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        scheme = u.scheme.lower()
+        if scheme not in ("http", "https") or not u.hostname:
+            return None
+        return scheme, u.hostname.lower(), u.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
 def allowed(url, root, any_url):
     try:
         target(url, root, any_url)
-        return True
     except ValueError:
         return False
+    proof = os.environ.get(PROOF_ORIGIN)  # T-11582: in a proof, another port of localhost is no page of this journey
+    return not proof or urllib.parse.urlsplit(url).scheme.lower() == "file" or _origin(url) == _origin(proof)
 
 
 def parse(text, root, any_url=False):
@@ -251,7 +267,7 @@ def cmd_flow(args):
         sys.exit(2)
     with shot.killable():
         try:
-            b = shot.Browser(path, shot.SIZE)
+            b = shot.shared(path, shot.SIZE)
         except (OSError, RuntimeError, EOFError, ValueError) as e:
             why = f"the browser ({shot.safe(path)}) did not start: {shot.safe(e)}"
             cli.out(args, {"ok": False, "browser": path, "skipped": why}, f"fm flow: not run, not a pass: {why}")

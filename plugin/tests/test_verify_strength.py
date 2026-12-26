@@ -131,6 +131,7 @@ class VerifyStrength(ForemanTestCase):
 
     def test_done_reports_a_verification_grade_and_records_files(self):
         self.new("FEATURE")
+        self.write("a.py", "x = 1\n")  # T-10828: the edit is real (T-9675 drops a touch the change never made)
         with open(os.path.join(self.p.dir, "ledger.jsonl"), "a") as f:
             f.write(json.dumps({"ts": c.now(), "task": "T-0001", "event": "touched",
                                 "data": {"file": os.path.join(self.repo, "a.py"), "tool": "Edit"}}) + "\n")
@@ -254,12 +255,23 @@ class Repeat(ForemanTestCase):
         self.assertIn("median", p.stdout)
 
     def test_a_failing_run_among_the_repeats_fails_it_with_its_count(self):
-        self.write("third.sh", 'n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; [ "$n" -ne 3 ]\n')
+        # The repetition counter is fixture state. Keep it outside the tree the runs certify.
+        import shlex
+        counter = os.path.join(self.tmp, "iterations")
+        self.write("third.sh", f'counter={shlex.quote(counter)}\n'
+                   'n=$(cat "$counter" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$counter"; [ "$n" -ne 3 ]\n')
         p = self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "sh third.sh", "--repeat", "5", check=False)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("` → ✗ exit 1 · ×5 runs, 1 failed: median ", self.evidence()[-1])
-        with open(os.path.join(self.repo, "n")) as f:
+        with open(counter) as f:
             self.assertEqual(f.read().strip(), "5", "every run ran after the failure: the count is out of 5")
+
+    def test_repeats_writing_a_new_source_remain_inconclusive(self):
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "echo changed >> source.py", "--repeat", "3")
+        self.assertEqual(self.evidence(), [])
+        recorded = c.find_brief(self.p, "T-0001").section("Verification evidence")
+        self.assertIn("files changed during the run", recorded)
+        self.assertIn("[inconclusive]", recorded)
 
     def test_repeat_is_capped_and_bounded_in_time(self):
         for n in ("0", "51"):

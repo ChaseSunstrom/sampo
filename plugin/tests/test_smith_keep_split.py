@@ -82,7 +82,8 @@ class Lines(CodeCase):
         self.assertEqual(feed(["loading ... done", "ok"]), {})
 
     def test_pytest_lines_still_read(self):
-        self.assertEqual(feed(["PASSED t.py::a", "FAILED t.py::b - assert 1"]), {"t.py::a": "PASSED", "t.py::b": "FAILED"})
+        self.assertEqual(feed(["PASSED t.py::printed", "=== short test summary info ===", "PASSED t.py::a", "FAILED t.py::b - assert 1"]),
+                         {"t.py::a": "PASSED", "t.py::b": "FAILED"}, "a line a test prints before the summary is no result")
 
     def test_the_feed_returns_false_so_it_is_an_on_line_that_shows_nothing(self):
         self.assertIs(smith._PerTest().feed("test_a (m.C.test_a) ... ok"), False)

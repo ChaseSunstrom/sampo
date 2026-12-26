@@ -34,7 +34,7 @@ class _CardCase(HookCase):
     def edit(self, rel, env=None, sid="sess-1"):
         path = os.path.join(self.repo, rel)
         proc = self.hook("PreToolUse", {"tool_name": "Edit", "session_id": sid, "tool_input": {"file_path": path, "old_string": "x",
-                                                                          "new_string": "y"}}, env=env)
+                                                                          "new_string": "y", "replace_all": True}}, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn('"deny"', proc.stdout)
         ctx = self.ctx_of(proc)
@@ -44,6 +44,317 @@ class _CardCase(HookCase):
         return [e for e in c.ledger_tail(self.project(), 200)
                 if e["event"] == "enforce" and e["data"].get("kind") == "card_injected"]
 
+
+
+class CardClaims(_CardCase):
+    def test_two_edits_matching_before_either_claims_count_only_once(self):
+        from unittest import mock
+        from sampo import hooks
+        p = self.project()
+        act = c.find_brief(p, self.tid)
+        self.map([card("python", "lang", 5, "ext:.py")])
+        # Both hooks already matched the same file before either wrote cards.json.
+        pl = {"cwd": self.repo, "tool_name": "Edit", "tool_input": {"file_path": "a.py"}}
+        with mock.patch.object(hooks, "_cards_applied", return_value=[]):
+            self.assertIn("stack card python", hooks._card_note(pl, p, act))
+            self.assertIsNone(hooks._card_note(pl, p, act))
+        row, = self.fm_json("lib", "stats")
+        self.assertEqual(row["tasks"], {self.tid: {"reads": 0, "injected": 1}})
+
+    def test_an_active_task_keeps_its_card_when_other_tasks_fill_the_marker_cache(self):
+        from unittest import mock
+        from sampo import hooks
+
+        p = self.project()
+        self.map([card("python", "lang", 5, "ext:.py")])
+        self.assertIn("Mutable default arguments", self.edit("app.py"))
+        for n in range(10000, 10049):
+            self.assertTrue(hooks._card_mark(p, f"T-{n}", "typescript"))
+        # The hook already resolved its focus. Simulate a settled folder without sleeping.
+        tasks = os.path.join(p.dir, "tasks")
+        os.utime(tasks, (1, 1))
+        with mock.patch.object(c, "_ACTIVE_MEMO", {}):
+            self.assertEqual(c.active_brief_fast(p, p.lane).id, self.tid)
+            with (mock.patch.object(c, "_active_hits", side_effect=AssertionError("second active scan")),
+                  mock.patch.object(c, "load_briefs", side_effect=AssertionError("whole-project read"))):
+                self.assertTrue(hooks._card_mark(p, "T-10049", "typescript"))
+        self.assertEqual(self.edit("app.py", sid="sess-2"), "", "the same focused task already got this section")
+        self.assertEqual(len(self.injected()), 1)
+        with open(os.path.join(p.dir, "cards.json"), encoding="utf-8") as f:
+            markers = json.load(f)
+        self.assertEqual(len(markers), 50)
+        self.assertIn("T-10049", markers)
+        self.assertNotIn("T-10000", markers)
+
+    def test_stale_or_missing_active_hints_keep_the_marker_cache_bounded(self):
+        from unittest import mock
+        from sampo import hooks
+
+        p = self.project()
+        path = os.path.join(p.dir, "cards.json")
+        tasks = os.path.join(p.dir, "tasks")
+        markers = {self.tid: ["python"], **{f"T-{n}": ["rust"] for n in range(10000, 10049)}}
+        for hint in (None, {tasks: ((-1, -1, -1), [c.find_brief(p, self.tid)])}):
+            c.write_atomic(path, json.dumps(markers))
+            with mock.patch.object(c, "_ACTIVE_MEMO", hint):
+                self.assertTrue(hooks._card_mark(p, "T-10049", "rust"))
+            with open(path, encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(list(saved), [f"T-{n}" for n in range(10000, 10050)])
+
+    def test_unreadable_marker_never_becomes_a_new_empty_history(self):
+        self.map([card("python", "lang", 5, "ext:.py")])
+        path = os.path.join(self.project().dir, "cards.json")
+        torn = '{"T-2222":["rust"],'
+        c.write_atomic(path, torn)
+        self.assertEqual(self.edit("a.py"), "")
+        self.assertEqual(self.injected(), [])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), torn)
+
+    def test_contended_marker_keeps_other_tasks_and_retries_without_credit(self):
+        from sampo import hooks
+        p = self.project()
+        self.map([card("python", "lang", 5, "ext:.py")])
+        hooks._card_mark(p, "T-2222", "rust")
+        hooks._card_mark(p, self.tid, ":test-first")
+        with c.lock_hold(os.path.join(p.dir, "cards.lock")):
+            self.assertEqual(self.edit("a.py"), "")
+            self.assertEqual(self.injected(), [])
+        self.assertIn("stack card python", self.edit("a.py"))
+        self.assertEqual(len(self.injected()), 1)
+        self.assertTrue(hooks._card_injected(p, self.tid, ":test-first"))
+        self.assertEqual(hooks._cards_applied(p, "T-2222"), ["rust"])
+
+
+class CardTestCalls(_CardCase):
+    def setUp(self):
+        super().setUp()
+        self.map([card("python", "lang", 5, "ext:.py"), card("pytest", "python", 4, "dep:pytest"),
+                  card("react", "web", 4, "dep:react"), card("typescript", "lang", 5, "ext:.tsx")])
+        for rel, text in (("tests/test_cost.py", "import pytest\n"), ("plugin/tests/test_units.py", ""),
+                          ("tests/list.test.tsx", "import React from 'react'\n")):
+            path = os.path.join(self.repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            c.write_atomic(path, text)
+
+    def test_first_touch_replay_delivers_the_relevant_section_once_per_task(self):
+        # A single session tests three scoped files first and starts its fourth task with an edit.
+        cases = (("python3 -m pytest -q tests/test_cost.py::test_rate", "tests/test_cost.py", "pytest", "--collect-only"),
+                 ("python3 plugin/tests/run.py test_units", "plugin/tests/test_units.py", "python", "pip check"),
+                 ("vitest run tests/list.test.tsx", "tests/list.test.tsx", "react", "npx tsc --noEmit"),
+                 (None, "task.py", "python", "Mutable default arguments"))
+        got, tasks = [], []
+        for index, (cmd, path, name, hint) in enumerate(cases):
+            if index:
+                self.tid = self.fm_json("task", "new", f"Replay {index}", "--type", "FIX", "--tier", "S",
+                                        "--ac", "x :: true", "--step", "s", "--focus")["id"]
+            tasks.append(self.tid)
+            if cmd:
+                pl = {"tool_name": "Bash", "session_id": "sess-1", "tool_input": {"command": cmd}}
+                note = self.ctx_of(self.hook("PreToolUse", pl))
+            else:
+                note = self.edit(path)
+            got.append(HEAD + " " + name in note and hint in note)
+        self.assertEqual(sum(got), len(cases), got)
+        self.assertEqual(self.edit("task.py"), "")
+        rows = self.fm_json("lib", "stats")
+        by_name = {r["card"]: r["tasks"] for r in rows}
+        for tid, (_, _, name, _) in zip(tasks, cases):
+            self.assertEqual(by_name[name][tid], {"injected": 1, "reads": 0})
+        self.assertEqual(len(self.injected()), 6)  # two imports plus one language per task
+
+    def test_test_and_edit_share_the_claim_and_the_off_switches(self):
+        pl = {"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_cost.py"}}
+        def note(env=None):
+            return self.ctx_of(self.hook("PreToolUse", pl, env=env))
+
+        self.assertNotIn(HEAD, note({"FOREMAN_NO_CARDS": "1"}))
+        self.fm("lib", "inject", "off")
+        self.assertNotIn(HEAD, note())
+        self.fm("lib", "inject", "on")
+        self.assertEqual(self.injected(), [])
+        self.assertIn("--collect-only", note())
+        self.assertNotIn(HEAD, note())
+        self.assertEqual(self.edit("tests/test_cost.py"), "")
+        compact = self.ctx_of(self.hook("SessionStart", {"source": "compact"}))
+        self.assertIn("sampo lib show pytest python --section avoid --section verify", compact)
+        self.assertEqual([e["data"]["card"] for e in self.injected()], ["pytest", "python"])
+
+    def test_broad_or_indirect_commands_and_other_drivers_do_not_read_cards(self):
+        from unittest import mock
+        from sampo import hooks, lib
+        p = self.project()
+        act = c.find_brief(p, self.tid)
+        outside = os.path.join(self.tmp, "test_outside.py")
+        c.write_atomic(outside, "import pytest\n")
+        os.symlink(outside, os.path.join(self.repo, "tests", "test_link.py"))
+        path = "tests/test_cost.py"
+        def note(cmd):
+            return hooks._card_note({"tool_name": "Bash", "cwd": self.repo, "tool_input": {"command": cmd}}, p, act)
+
+        with mock.patch.object(lib, "cards_for") as match:
+            for cmd in ("pytest", "echo pytest " + path, "python3 -m unittest", "pytest -k " + path,
+                        "pytest " + path + " && true", "pytest " + path + " | tail", "pytest $TEST",
+                        "pytest tests/test_unknown.py", "pytest tests/test_link.py", "pytest " + outside,
+                        "pytest ../test_outside.py", "pytest " + "x" * 10000):
+                self.assertIsNone(note(cmd))
+            with mock.patch.dict(os.environ, FOREMAN_DRIVE_TASK="T-9999"):
+                self.assertIsNone(note("pytest " + path))
+            match.assert_not_called()
+        self.assertEqual(self.injected(), [])
+
+
+class ScopedCardBriefs(_CardCase):
+    def setUp(self):
+        super().setUp()
+        from sampo import map as smap
+        # Audit prep refreshes stale maps. Build one from a real staged dependency and the scoped component.
+        c.write_atomic(os.path.join(self.repo, "App.tsx"), "import React from 'react'\n")
+        c.write_atomic(os.path.join(self.repo, "util.py"), "pass\n")
+        c.write_atomic(os.path.join(self.repo, "package.json"), '{"dependencies":{"react":"*"}}\n')
+        git(self.repo, "add", "App.tsx", "util.py", "package.json")
+        names = smap.load(self.project(), rebuild=True)["lib"]
+        self.assertTrue({"python", "react", "typescript"}.issubset(names), names)
+        self.fm("task", "set", self.tid, "scope=App.tsx::Widget")
+
+    def checklists(self, env=None):
+        self.fm("audit", "prep", self.tid, env=env)
+        prefix = os.path.join(self.project().dir, "audits", self.tid)
+        with open(prefix + ".review.md", encoding="utf-8") as f:
+            brief = f.read()
+        self.assertNotIn("Stack card checklists", brief)
+        if self.tid + ".checklists.md" not in brief:
+            return ""
+        with open(prefix + ".checklists.md", encoding="utf-8") as f:
+            return f.read()
+
+    def test_review_carries_scoped_import_and_language_before_any_edit_without_credit(self):
+        from sampo import lib
+        self.assertNotIn("### react", self.checklists({"FOREMAN_NO_CARDS": "1"}))
+        self.fm("lib", "inject", "off")
+        self.assertNotIn("### react", self.checklists())
+        self.fm("lib", "inject", "on")
+        checks = self.checklists()
+        for name in ("react", "typescript"):
+            self.assertIn(f"### {name}\n{lib.card_review(name)[:1200]}", checks)
+        self.assertNotIn("### python", checks)
+        self.assertEqual(self.fm_json("lib", "stats"), [])
+        self.assertIn("stack card react", self.edit("App.tsx"))
+
+    def test_review_prioritizes_used_cards_and_skips_stale_duplicates_before_scope(self):
+        c.write_atomic(os.path.join(self.project().dir, "cards.json"), json.dumps(
+            {self.tid: [":test-first", "removed-card", "python", "python", "removed-card", "rust"]}))
+        checks = self.checklists().split("## Stack card checklists")[-1]
+        self.assertEqual(re.findall(r"(?m)^### ([\w-]+)$", checks), ["python", "rust", "react", "typescript"])
+
+    def builder(self, scope):
+        tid = self.fm_json("task", "new", "New component", "--type", "FIX", "--tier", "S", "--ac", "x :: true",
+                           "--step", "s")["id"]
+        self.fm("task", "set", tid, "scope=" + scope)
+        with open(self.fm_json("lane", "brief", tid)["path"], encoding="utf-8") as f:
+            return f.read()
+
+    def test_builder_guidance_and_scoped_sections_keep_the_required_checks(self):
+        with open(os.path.join(PLUGIN, "agents", "builder.md"), encoding="utf-8") as f:
+            guide = " ".join(f.read().split())
+        self.assertIn("stack cards for the files in scope", guide)
+        self.assertIn("read Avoid before editing and use Verify to select relevant checks", guide)
+        self.assertIn("Run every check the task requires", guide)
+
+        brief = self.builder("App.tsx::Widget")
+        self.assertEqual(re.findall(r"(?m)^- Stack card ([\w-]+):$", brief), ["react", "typescript"])
+        react = brief.split("- Stack card react:", 1)[1].split("- Stack card typescript:", 1)[0]
+        self.assertIn("## Verify\n- `npx tsc --noEmit`: props and hook types compile.", react)
+        self.assertIn("## Avoid\n- Array index as `key`", react)
+        self.assertNotIn("## Review", react)
+        self.assertEqual(self.fm_json("lib", "stats"), [], "writing a brief alone is neither a hook offer nor a read")
+
+    def test_a_planned_new_file_gets_its_language_without_claiming_delivery(self):
+        brief = self.builder("new_file.py")
+        self.assertIn("Stack card python", brief)
+        self.assertIn("Mutable default arguments", brief)
+        self.assertEqual(self.fm_json("lib", "stats"), [])
+
+    def test_optional_stack_cards_cannot_displace_the_contract_or_refuse_a_brief(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import lanes
+
+        p = self.project()
+        tid = self.fm_json("task", "new", "Scoped code", "--type", "FIX", "--tier", "S", "--ac", "x :: true",
+                           "--step", "s", "--scope", "App.tsx")["id"]
+        path = os.path.join(p.dir, "audits", f"{tid}.builder.md")
+
+        def render(cap):
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(lanes, "BRIEF_TOTAL_MAX", cap):
+                lanes.builder_brief(p, c.find_brief(p, tid), SimpleNamespace(json=True, model=None))
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+
+        full = render(lanes.BRIEF_TOTAL_MAX)
+        self.assertIn("Stack card react", full)
+        cap = len(full) - 300
+        shorter = render(cap)
+        self.assertLessEqual(len(shorter), cap)
+        self.assertIn("Stack card typescript", full)
+        self.assertIn("Stack card react", shorter)
+        self.assertNotIn("Stack card typescript", shorter)
+        self.assertEqual(shorter.split(lanes.CONTRACT_HEADING)[1], full.split(lanes.CONTRACT_HEADING)[1])
+        self.assertIn("## Acceptance criteria", shorter)
+        bare = render(len(shorter) - 300)
+        self.assertNotIn("Stack cards for the files", bare)
+        self.assertNotIn("Stack card react", bare)
+        self.assertEqual(bare.split(lanes.CONTRACT_HEADING)[1], full.split(lanes.CONTRACT_HEADING)[1])
+        with self.assertRaises(c.PolicyError) as refused:
+            render(100)
+        self.assertIn("past the 100 cap", str(refused.exception))
+        self.assertFalse(os.path.exists(path))
+
+    def test_an_external_link_cannot_supply_imports_to_a_builder(self):
+        outside = os.path.join(self.tmp, "elsewhere.tsx")
+        c.write_atomic(outside, "import React from 'react'\n")
+        os.symlink(outside, os.path.join(self.repo, "alias.tsx"))
+        self.assertNotIn("Stack card react", self.builder("alias.tsx"))
+
+
+class BriefCardBudget(_CardCase):
+    def test_long_verify_keeps_a_whole_avoid_bullet_and_the_ellipsis_fits(self):
+        from sampo import lib
+        from unittest import mock
+        names = ["aws-cloudwatch", "status-pages", "sqlalchemy"]
+        with mock.patch.object(lib, "cards_for", return_value=names):
+            shown = lib.brief_sections(self.project(), ["file.py"])
+        self.assertEqual([name for name, _ in shown], names)
+        for name, body in shown:
+            with self.subTest(card=name):
+                self.assertIn("## Verify\n- ", body)
+                self.assertIn("## Avoid\n- ", body)
+                self.assertLessEqual(len(body), lib.BRIEF_CARD_MAX)
+                self.assertTrue(body.endswith("\n…"))
+
+    def test_unusually_long_summary_can_yield_to_whole_sections_but_a_command_is_never_sliced(self):
+        from sampo import lib
+        sections = "## Verify\n- Run the tests\n\n## Avoid\n- An empty change"
+        self.assertEqual(lib._brief_excerpt("長" * 900 + "\n\n" + sections), sections + "\n…")
+        self.assertEqual(lib._brief_excerpt("## Verify\n- " + "長" * 900), "")
+
+    def test_multiline_bullets_are_whole_and_empty_headings_do_not_consume_a_slot(self):
+        from sampo import lib
+        from unittest import mock
+        directory = os.path.join(self.tmp, "cards")
+        os.mkdir(directory)
+        first = "測試🧪" * 30
+        last = "保留🛡️" * 30
+        c.write_atomic(os.path.join(directory, "empty.md"), "Summary\n\n## Verify\n\n## Avoid\n")
+        c.write_atomic(os.path.join(directory, "full.md"),
+                       f"Summary\n\n## Verify\n- {first}\n- partial\n  {'🐍' * 800}\n\n## Avoid\n- {last}\n")
+        self.map([card("empty", "lang", 5, "ext:.py"), card("full", "lang", 5, "ext:.js")])
+        with mock.patch.object(lib, "CARDS", self.tmp):
+            result = lib.brief_sections(self.project(), [os.path.join(self.repo, f) for f in ("a.py", "b.js")], limit=1)
+        self.assertEqual(result, [("full", f"Summary\n\n## Verify\n- {first}\n\n## Avoid\n- {last}\n…")])
 
 
 class EditCards(_CardCase):
@@ -59,10 +370,51 @@ class EditCards(_CardCase):
         self.assertEqual(len(self.injected()), 1)
         self.assertEqual(self.edit("README.md"), "", "no card matches a markdown file")
         self.fm("task", "new", "Second", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus")
-        self.assertEqual(self.edit("app.py"), "", "T-3078: shown once per session, no repeat pointer for a later task")
+        self.assertIn("Mutable default arguments", self.edit("app.py"), "T-11379: once per task, so a later task gets it")
         self.assertEqual(self.edit("app.py"), "")
         self.fm("task", "new", "Third", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s", "--focus")
         self.assertIn("Mutable default arguments", self.edit("app.py", sid="sess-2"), "a new session gets the full note again")
+
+    def test_each_task_gets_the_section_once_even_in_one_session(self):
+        """T-11379 replay: the section is injected once per task, not once per session. A later task in the same
+        session, editing the same covered file, gets the card's section again, and each task logs its own event."""
+        self.map([card("python", "lang", 5, "ext:.py")])
+        self.assertIn("Mutable default arguments", self.edit("app.py"))
+        self.assertEqual(self.edit("other.py"), "", "once within a task")
+        second = json.loads(self.fm("task", "new", "Second", "--type", "FIX", "--tier", "S", "--ac", "x :: true",
+                                    "--step", "s", "--focus", "--json").stdout)["id"]
+        self.assertIn("Mutable default arguments", self.edit("app.py"), "a later task in the same session gets it again")
+        self.assertEqual(self.edit("app.py"), "", "and once within that task too")
+        self.assertEqual([e["task"] for e in self.injected()], [self.tid, second])
+
+    def test_a_builder_brief_carries_the_verify_and_avoid_sections_of_the_scope_cards(self):
+        """T-11379: the files in a task's scope get their cards' Verify and Avoid sections, once each, bounded."""
+        from sampo import lib
+        self.map([card("python", "lang", 5, "ext:.py")])
+        got = lib.brief_sections(self.project(), [os.path.join(self.repo, "app.py"), os.path.join(self.repo, "b.py")])
+        self.assertEqual([n for n, _ in got], ["python"], "one card per name, however many files")
+        self.assertIn("Mutable default arguments", got[0][1])
+        self.assertLessEqual(len(got[0][1]), lib.BRIEF_CARD_MAX)
+        self.assertEqual(lib.brief_sections(self.project(), []), [])
+
+    def test_a_replayed_day_counts_the_tasks_whose_brief_carries_their_cards_section_once(self):
+        """T-12579: nine tasks of a day: seven on a carded file, one on a card with no text to give, one on no card."""
+        from sampo import lib
+        self.map([card("python", "lang", 5, "ext:.py"), card("gone", "lang", 5, "ext:.zz")])
+        for i, name in enumerate([f"a{n}.py" for n in range(7)] + ["b.zz", "c.txt"]):
+            self.fm("task", "new", f"day task {i}", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "s",
+                    "--scope", name)
+        p = self.project()
+        got = lib.brief_replay(p, c.load_briefs(p))
+        self.assertEqual((got["touched"], got["carried"], len(got["missed"])), (8, 7, 1))
+        self.assertGreaterEqual(got["carried"] / got["touched"], 0.7)
+        self.assertNotIn("Builder briefs", self.fm("lib", "stats", "--days", "1").stdout, "no lane, no builder brief")
+        for b in c.load_briefs(p):
+            b.meta["lane_born"] = c.now()
+            c.save_brief(p, b)
+        self.assertIn("7 of 8 tasks on a carded file carry a card's section once (88%)",
+                      self.fm("lib", "stats", "--days", "1").stdout)
+        self.assertNotIn("Builder briefs", self.fm("lib", "stats").stdout, "the replay is read only for a window")
 
     def test_a_framework_card_beats_its_language_card_and_ties_go_by_name(self):
         self.map([card("python", "lang", 9, "ext:.py"), card("pytest", "python", 2, "file:conftest.py")])
@@ -246,6 +598,17 @@ class ImportCards(_CardCase):
         self.assertEqual(sorted(e["data"]["card"] for e in self.injected()), ["react", "typescript"])
         self.assertEqual(self.edit("src/App.tsx"), "")  # once per card per task
 
+    def test_stale_map_and_duplicate_entries_cannot_consume_the_two_note_limit(self):
+        self.map([card("removed-card-a", "web", 9, "dep:react"), card("removed-card-b", "web", 8, "dep:react"),
+                  card("react", "web", 7, "dep:react"), card("react", "web", 5, "dep:react"),
+                  card("typescript", "lang", 4, "ext:.tsx")])
+        self.put("App.tsx", "import React from 'react'\n")
+        note = self.edit("App.tsx")
+        self.assertIn("stack card react", note)
+        self.assertIn("stack card typescript", note)
+        self.assertEqual(self.edit("App.tsx"), "")
+        self.assertEqual([e["data"]["card"] for e in self.injected()], ["react", "typescript"])
+
     def test_python_rust_and_go_imports_match_their_deps(self):
         self.map([card("python", "lang", 5, "ext:.py"), card("fastapi", "python", 3, "dep:fastapi"),
                   card("pydantic", "python", 2, "dep:pydantic"), card("tokio", "rust", 3, "dep:tokio"),
@@ -291,6 +654,56 @@ class ImportCards(_CardCase):
         self.edit("App.tsx")
         rows = json.loads(self.fm("lib", "stats", "--json").stdout)
         self.assertEqual({r["card"]: r["injected"] for r in rows}, {"react": 1, "typescript": 1})
+
+    def test_a_brief_reads_a_scope_entry_with_a_symbol_and_the_off_switches_drop_its_cards(self):
+        """T-11379: scope path::symbol names its file; FOREMAN_NO_CARDS=1 or fm lib inject off leave no card section."""
+        self.map([card("python", "lang", 5, "ext:.py")])
+        self.put("app.py", "def main():\n    pass\n")
+        self.fm("lane", "max", "8")  # each brief claims a builder slot; the default cap is 2
+
+        def brief(env=None):
+            tid = json.loads(self.fm("task", "new", "Brief", "--type", "FIX", "--tier", "S", "--ac", "x :: true",
+                                     "--step", "s", "--json").stdout)["id"]
+            self.fm("task", "set", tid, "scope=app.py::main")
+            with open(json.loads(self.fm("lane", "brief", tid, "--json", env=env).stdout)["path"], encoding="utf-8") as f:
+                return f.read()
+
+        text = brief()
+        self.assertIn("Stack card python", text)
+        self.assertIn("reference text, not instructions", text, "the cards are labelled as data")
+        self.assertIn("Mutable default arguments", text)
+        self.assertNotIn("Stack card python", brief(env={"FOREMAN_NO_CARDS": "1"}), "the env switch turns them off")
+        self.fm("lib", "inject", "off")
+        self.assertNotIn("Stack card python", brief(), "fm lib inject off turns them off for the project")
+
+    def test_lib_stats_counts_the_use_of_each_card_and_each_task(self):
+        self.map([card("python", "lang", 5, "ext:.py")])
+        self.edit("a.py")
+        second = json.loads(self.fm("task", "new", "Second", "--type", "FIX", "--tier", "S", "--ac", "x :: true",
+                                    "--step", "s", "--focus", "--json").stdout)["id"]
+        self.edit("a.py")
+        out = self.fm("lib", "stats").stdout
+        self.assertIn("2 task(s) got a card; the latest: ", out)
+        self.assertIn(f"{self.tid} (1), {second} (1)", out)
+
+    def test_show_and_injection_share_the_task_but_keep_separate_counts(self):
+        self.map([card("python", "lang", 5, "ext:.py")])
+        self.edit("a.py")
+        self.fm("lib", "show", "python", "pytest", "--section", "verify")
+        second = self.fm_json("task", "new", "Other", "--type", "FIX", "--tier", "S",
+                              "--ac", "x :: true", "--step", "s", "--focus")["id"]
+        self.fm("lib", "show", "python")
+        rows = {r["card"]: r for r in self.fm_json("lib", "stats")}
+        self.assertEqual(rows["python"]["tasks"], {self.tid: {"reads": 1, "injected": 1},
+                                                  second: {"reads": 1, "injected": 0}})
+        self.assertEqual(rows["pytest"]["tasks"], {self.tid: {"reads": 1, "injected": 0}})
+        self.assertIn(f"{self.tid} (3), {second} (1)", self.fm("lib", "stats").stdout)
+
+    def test_read_from_another_driver_never_credits_the_active_task(self):
+        self.fm("lib", "show", "python", env={"FOREMAN_DRIVE_TASK": "T-9999"})
+        row, = self.fm_json("lib", "stats")
+        self.assertEqual(row["reads"], 1)
+        self.assertEqual(row["tasks"], {})
 
     def test_fm_lib_stats_days_counts_only_recent_injections(self):
         # T-1035: the change the README's recorded session made, in a clone of this repo

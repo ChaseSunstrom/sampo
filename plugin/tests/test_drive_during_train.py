@@ -9,12 +9,14 @@ import subprocess
 import sys
 import threading
 import time
+import unittest.mock
 
 from helpers import PLUGIN
 from test_hooks import HookCase, parse
 
 from sampo import core as c
 from sampo import hooks
+from sampo import lanes
 
 TIMER = os.path.join(PLUGIN, "hooks", "wait-timer")
 
@@ -59,6 +61,21 @@ class DriveDuringTrain(HookCase):
         self.assertNotIn("sampo focus", self.said(again))
         self.assertEqual(self.stop("Done for now.").get("decision"), "block", "the train over: the drive goes on")
 
+    def test_a_stop_probe_does_not_create_or_rewrite_the_idle_train_lock(self):
+        self.fm("init")
+        p = self.project()
+        path = os.path.join(p.dir, "train", ".lock")
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(hooks._train_live(p))
+        self.assertFalse(os.path.exists(path))
+        with self.train():
+            self.assertTrue(hooks._train_live(p))
+        with open(path, "rb") as f:
+            last = f.read()
+        self.assertFalse(hooks._train_live(p))
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), last)
+
     def test_a_dead_trains_leftovers_are_no_train(self):
         self.fm("init")
         small = self.task("Small fix", focus=False)
@@ -79,6 +96,7 @@ class DriveDuringTrain(HookCase):
             with open(os.path.join(folder, "closing"), "w") as f:
                 f.write(str(os.getpid()))  # a live hand close writes its pid under the train's lock
             self.assertFalse(strain.train_live(self.project()))
+            self.assertFalse(hooks._train_live(self.project()))
             os.remove(os.path.join(folder, "closing"))
         self.assertFalse(strain.train_live(self.project()), "released: no train")
 
@@ -142,3 +160,43 @@ class DriveDuringTrain(HookCase):
         text = hooks.wait_wake({"train": 0}, 1, None, hooks.job_limit("train") + 1, kinds={"train": "train"})
         self.assertIn("a train", text)
         self.assertIn(f"typical {hooks.JOB_TYPICAL_MIN['train']} min", text)
+
+    def test_next_counts_omitted_classes_separately_from_their_merges(self):
+        self.fm("init")
+        os.makedirs(os.path.join(self.project().dir, "postmerge"), exist_ok=True)  # next reads the records only when there are some
+        records = {ch: dict(n=n, sha=ch * 40, task=f"T-{n:04d}", state="inherited",
+                            classes=[f"test_{ch}.Case", "test_x.Case", "test_y.Case"])
+                   for n, ch in enumerate("abc", 1)}
+        with unittest.mock.patch.object(lanes, "pm_records", return_value=records):
+            _, _, action = c.next_for(self.project(), briefs=[], checks=False)
+        self.assertIn("test_a.Case, test_b.Case, test_c.Case, 2 left out", action)
+        self.assertIn("aaaaaaaa (T-0001), bbbbbbbb (T-0002), 1 left out", action)
+        self.assertNotIn("cccccccc", action)
+
+    def test_next_names_an_inherited_and_red_trunk_until_it_clears(self):  # T-3221
+        self.fm("init")
+        os.makedirs(os.path.join(self.project().dir, "postmerge"), exist_ok=True)  # next reads the records only when there are some
+        rec = {"sha": "a" * 40, "n": 3, "task": "T-0007", "state": "inherited", "classes": ["test_x.Case"]}
+        with unittest.mock.patch.object(lanes, "pm_records", return_value={rec["sha"]: rec}):
+            _, _, action = c.next_for(self.project(), briefs=[], checks=False)
+        self.assertIn("trunk is red on test_x.Case, inherited from the merge aaaaaaaa (T-0007)", action)
+        with unittest.mock.patch.object(lanes, "pm_records", return_value={}):
+            _, _, action = c.next_for(self.project(), briefs=[], checks=False)
+        self.assertNotIn("inherited", action, "a fixed or reverted red leaves no line")
+
+    def test_load_gate_and_drive_says_the_strain_once_and_resumes(self):  # T-3797
+        self.fm("init")
+        self.task("Small fix", focus=False)
+        strained = {"FOREMAN_HOST": "load=20,cpus=8,mem_mb=8000"}  # over 1.5 a CPU on 8 CPUs
+        calm = {"FOREMAN_HOST": "load=1,cpus=8,mem_mb=8000"}
+
+        def stop(env):
+            return self.said(parse(self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Done for now.",
+                                                     "session_id": "sess-1"}, env=env)) or {})
+
+        first = stop(strained)
+        self.assertIn("past its bar of 1.5 a CPU", first, "the strain is said with its load and bar")
+        self.assertIn("no builder lane starts", first)
+        self.assertNotIn("past its bar", stop(strained), "said once per episode")
+        self.assertNotIn("past its bar", stop(calm), "the strain ended: nothing said")
+        self.assertIn("past its bar", stop(strained), "a new episode is said again")

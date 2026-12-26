@@ -3,16 +3,18 @@ track record that follows (T-0641): per type and tier, how many closed on their 
 Everything is derived on demand from git, the briefs and the ledger, so there is nothing extra to keep in sync."""
 import bisect
 import collections
+import contextlib
 import itertools
 import json
+import math
 import os
 import re
-import statistics
-import subprocess
 import sys
 import time
 
 from sampo import core as c
+from sampo.core import subprocess
+from sampo import lensledger  # T-12185: one rule for what a finding's verdict is (a confirmation needs its command)
 
 _TID = re.compile(r"\bT-\d{4,}\b")
 SMOKE_DAYS = 7  # a failing smoke run this soon after a close points at that task (weakly: smoke covers the whole UI)
@@ -20,10 +22,12 @@ SURVIVE_DAYS = 30  # T-1060: a close survives when nothing undid it this long af
 _VERSION = re.compile(r"\b\d+\.\d+\.\d+\b")  # a release task names what it ships
 
 
-def reverts(p, n=200):
+def reverts(p, n=200, strict=False):
     """[(date, revert subject, the reverted commit's subject, {task ids named})] from git's Revert commits, newest
-    first; [] outside git. T-3692: kept in cache/reverts.json per checkout root and n while git's refs stand still
-    (core.git_stamp, as T-3580 keeps ref answers): a focus asked three times, each a git process."""
+    first; [] outside git. strict: None instead of [] when git could not answer (a failed log, no git, no .git), for a
+    reader that must tell "nothing was reverted" from "could not look". T-3692: kept in cache/reverts.json per checkout
+    root and n while git's refs stand still (core.git_stamp, as T-3580 keeps ref answers): a focus asked three times,
+    each a git process."""
     stamp, path, key, kept = c.git_stamp(p.root), os.path.join(p.dir, "cache", "reverts.json"), f"{p.root}\0{n}", {}
     if stamp:
         try:
@@ -36,10 +40,12 @@ def reverts(p, n=200):
         except (OSError, ValueError, LookupError, TypeError):  # a bad kept file is asked again
             kept = {}
     try:
-        r = subprocess.run(["git", "-C", p.root, "log", f"-n{n}", "--grep=^Revert ", "--format=%cI%x1f%s%x1f%b%x1e"],
+        r = subprocess.run(c.git_argv(p.root, "log", f"-n{n}", "--grep=^Revert ", "--format=%cI%x1f%s%x1f%b%x1e"),
                            capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None if strict else []
+    if r.returncode != 0:  # a failed log prints nothing: that is no answer, not an empty one
+        return None if strict else []
     rows = []
     for rec in r.stdout.split("\x1e"):
         parts = rec.strip().split("\x1f")
@@ -76,21 +82,65 @@ def review_rounds(events):
     return len(prepped) + sum(1 for t in asks if t not in prepped)
 
 
-def done_at(b):
-    """When the brief was last closed done (its log), else its updated stamp."""
-    hits = re.findall(r"(?m)^- (\S+) done\b", b.section("Log"))
+FACTS = "brief-facts.json"  # T-12279: {task: [inode, mtime_ns, size, done_at, [the tasks its title and request name]]}
+
+
+def brief_facts(p, briefs):
+    """T-12279: {task: (done_at, the task ids its title and raw request name)} of `briefs`. Both stand in the task's file, and
+    a report over 19,000 tasks opened every one of them each time; kept beside the state, keyed on the file as the brief
+    index is, so only a changed file is read. A kept file that can't be read or written costs reads, never the answer."""
+    path = os.path.join(p.dir, FACTS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = {}
+    old = old if isinstance(old, dict) else {}
+    out, rows, new, now = {}, {}, False, time.time()
+    for b in briefs:
+        key = None
+        if getattr(b, "path", None):
+            with contextlib.suppress(OSError):
+                st = os.stat(b.path)
+                key = [st.st_ino, st.st_mtime_ns, st.st_size]
+        row = old.get(b.id)
+        if not (key and isinstance(row, list) and len(row) == 5 and row[:3] == key and isinstance(row[3], str) and isinstance(row[4], list)):
+            row = [*(key or [0, 0, 0]), done_at(b), sorted(set(_TID.findall(" ".join([b.title, b.section("Raw request")]))))]
+        out[b.id] = (row[3], row[4])
+        # The key is taken after the brief was read, and reading thousands takes a while: a save in between would file the older
+        # text under the newer key. So a file is kept once it stood still for a minute
+        if key and now - key[1] / 1e9 > 60:
+            rows[b.id] = row
+            new = new or row is not old.get(b.id)
+    if new:
+        with contextlib.suppress(OSError):
+            c.write_atomic(path, json.dumps({**{t: r for t, r in old.items() if t not in out}, **rows}, separators=(",", ":")), durable=False)
+    return out
+
+
+def done_at(b, word="done"):
+    """When the brief was last closed done (its log), else its updated stamp, which any later save moves. T-15039: word:
+    another state the log dates ("blocked")."""
+    hits = re.findall(rf"(?m)^- (\S+) {word}\b", b.section("Log"))
     return hits[-1] if hits else str(b.meta.get("updated") or "")
 
 
-def outcomes(p):
+def outcomes(p, strict=False, *, briefs=None, followups=None):
     """{task id: {fate, by, type, tier}} for every done task: "reverted" (a Revert commit names it), "fixed later" (a
     FIX task created after it closed names it), "corrected" (a user correction logged against it after it closed),
-    else "held"."""
-    briefs = c.load_briefs(p, include_archive=True)
-    closed = {b.id: done_at(b) for b in briefs if b.status == "done" and not b.meta.get("done_in")}  # T-0852: a
+    else "held". strict: None when the revert scan could not run (see reverts), instead of reading every done task as
+    held. A caller already scanning the ledger can supply the full list of corrections and smoke rows as followups,
+    including all archived months (and smoke rows with no task id)."""
+    if briefs is None:
+        briefs = c.load_briefs(p, include_archive=True)
+    facts = brief_facts(p, briefs)
+    closed = {b.id: facts[b.id][0] for b in briefs if b.status == "done" and not b.meta.get("done_in")}  # T-0852: a
     # task folded into another has no close of its own: its host's record is the one that counts
     reverted, when = collections.defaultdict(list), collections.defaultdict(list)  # when: T-1060, each bad event's time
-    for at, subj, _, tasks in reverts(p):
+    scanned = reverts(p, strict=strict)
+    if scanned is None:
+        return None
+    for at, subj, _, tasks in scanned:
         for t in tasks:
             reverted[t].append(subj)
             when[t].append((_ts(at), "reverted"))
@@ -100,12 +150,12 @@ def outcomes(p):
         # (or a version) and are skipped. Upgrade path: overlap of the two tasks' touched files.
         if f.type != "FIX" or f.status == "dropped" or _VERSION.search(f.title):
             continue
-        named = (set(_TID.findall(" ".join([f.title, f.section("Raw request")]))) - {f.id}) & closed.keys()
+        named = (set(facts[f.id][1]) - {f.id}) & closed.keys()
         if len(named) == 1 and str(f.meta.get("created") or "") >= closed[next(iter(named))]:
             later[next(iter(named))].append(f.id)
             when[next(iter(named))].append((_ts(f.meta.get("created")), f"fixed by {f.id}"))
     corrected = collections.defaultdict(list)  # T-0602: the user corrected it after it closed
-    events = c.ledger_events(p, ("correction", "smoke"))  # T-1060 review: the archived months too
+    events = c.ledger_events(p, ("correction", "smoke")) if followups is None else followups
     for e in events:
         t = e.get("task")
         if e.get("event") == "correction" and t in closed and str(e.get("ts") or "") > closed[t]:
@@ -200,11 +250,37 @@ def _row(r):
 START_MIN, START_RATE = 5, 30  # T-2739: settled closes, and the share of them undone later, that move fm code's start
 
 
+def _delivery_harnesses(p):
+    """Keep the closing session on record. Credit a checked lane build only when its change lands intact."""
+    made, waiting = {}, {}
+    for e in c.ledger_events(p, ("task_verifying", "task_done")):
+        tid, data = e.get("task"), e.get("data")
+        if not isinstance(tid, str) or not tid:
+            continue
+        if not isinstance(data, dict):
+            data = {}
+        built = waiting.pop(tid, None)
+        harness = data.get("harness")
+        change = data.get("lane_change")
+        checked = (data.get("verified") in ("ok", "strong") and not data.get("unproven")
+                   and data.get("type") and data.get("tier")
+                   and isinstance(change, str) and re.fullmatch("[0-9a-f]{64}", change))
+        if e.get("event") == "task_verifying":
+            if (checked and data.get("close_status") == "verifying" and data.get("landing_wait")
+                    and isinstance(harness, str) and harness and harness != "unknown"):
+                waiting[tid] = data
+            continue
+        if (built and checked and data.get("close_status") == "done"
+                and all(built[k] == data[k] for k in ("lane_change", "type", "tier"))):
+            harness = built["harness"]
+        made[tid] = harness  # each build can account for at most one close
+    return made
+
+
 def harness_record(p, harness, typ, tier, outs=None):
-    """T-2739: (settled closes, those fixed later or reverted) of this type and tier that `harness` made, by the
-    harness each task_done event recorded (the last close per task); a close with none recorded belongs to no one."""
+    """T-2739: count settled deliveries and later fixes or reverts. Older events retain their closing harness."""
     outs = outcomes(p) if outs is None else outs
-    made = {e.get("task"): (e.get("data") or {}).get("harness") for e in c.ledger_events(p, ("task_done",))}
+    made = _delivery_harnesses(p)
     rows = [o for t, o in outs.items() if made.get(t) == harness and (o["type"], o["tier"]) == (typ, tier)
             and o.get("window_done")]
     return len(rows), sum(o["fate"] in ("fixed later", "reverted") for o in rows)
@@ -313,8 +389,9 @@ def panel_report(p, outs=None):
 
 GATE_WINDOW_DAYS = 14  # T-5716: sampo outcomes --gates reads this many days of gate events
 SKIP_RUNS = 5  # T-5716: runs a gate needs with no catch before it is a skip candidate (fewer say nothing)
-STEP_GATES = ("verify", "affected", "advice", "done", "commit")  # close_steps' step names: the close's own gates
-GATE_KINDS = ("close_steps", "close_affected", "finding", "audit", "panel_outcome", "plan_gate_refused", "gate_refused")
+STEP_GATES = ("verify", "affected", "proof", "advice", "done", "commit")  # close_steps' step names: the close's own gates
+GATE_KINDS = ("close_steps", "close_affected", "finding", "audit", "panel_outcome", "plan_gate_refused", "gate_refused",
+              "gate_passed")
 NO_WRITER = {"rival read": "a rival read is written to the brief, not the ledger"}  # named, never read as a zero
 
 
@@ -325,8 +402,10 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
     close that ran its command: not waived, sized out, reused or cached; a catch is a non-zero exit), finding (a run is
     a judged, lens-tagged verdict; a catch is a confirmed one), audit (a run is a clean lens, result ok; its catch is
     zero), panel_outcome (runs; a catch is an adopted item) and the refusals, plan_gate_refused and gate_refused (each
-    refusal is a run and its catch). A count no writer records is None, printed not recorded, never a zero. A gate with
-    runs, a recorded catch count of zero and at least SKIP_RUNS runs is a skip candidate; nothing is skipped."""
+    refusal is a run and its catch), and gate_passed (each gate a passing check names is a run with a known zero
+    catch). A count no writer records is None, printed not recorded, never a zero. A gate with runs, a recorded catch
+    count of zero and at least SKIP_RUNS runs is a skip candidate, unless a reported finding of its tier is still
+    unjudged; nothing is skipped."""
     since = c.iso(c.clock().timestamp() - days * 86400)  # clock(): FOREMAN_NOW pins the window like every ledger read
     briefs = {b.id: b for b in c.load_briefs(p, include_archive=True)}
     tiers = {}
@@ -346,6 +425,7 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
     def row(gate, tid):
         return acc[(gate, tier(tid))]
 
+    pending = collections.defaultdict(dict)  # T-6450: unresolved audit findings by task
     for e in c.ledger_events(p, GATE_KINDS, since=since):
         d, tid, kind = e.get("data"), e.get("task"), e.get("event")
         if not isinstance(d, dict):  # a ledger line whose data is no object is skipped, never a crash
@@ -361,24 +441,40 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
                 r["runs"] += g != "affected"  # the affected runs are close_affected's own events
                 r["closes"] += 1
                 s = steps[g]
-                if isinstance(s, (int, float)) and not isinstance(s, bool):
-                    r["seconds"] = round((r["seconds"] or 0) + s, 1)
+                if isinstance(s, (int, float)) and not isinstance(s, bool):  # T-6511: NaN, Infinity or a huge int reads as no time
+                    try:
+                        total = (r["seconds"] or 0) + float(s)
+                    except OverflowError:
+                        total = float("nan")  # an overflow keeps the seconds as they were
+                    if math.isfinite(total):
+                        r["seconds"] = round(total, 1)
                 t = d.get("tokens").get(g) if isinstance(d.get("tokens"), dict) else None  # T-5704: the same step's tokens
                 if isinstance(t, int) and not isinstance(t, bool) and t >= 0:
                     r["tokens"] = (r["tokens"] or 0) + t
                     r["token_closes"] += 1  # the total is partial when some closes of this gate carry no count
         elif kind == "close_affected":
-            if "exit" not in d or d.get("reused") or d.get("cached"):  # a waived, sized-out, reused or cached close ran nothing
+            res = d.get("residual")  # T-6491: a close the gates' pass covered in part with nothing left to run ran nothing
+            covered = isinstance(res, dict) and not res.get("ran")
+            if "exit" not in d or d.get("reused") or d.get("cached") or covered:  # a waived, sized-out, reused or cached close ran nothing
                 continue
             r = row("affected", tid)
             r["runs"] += 1
             r["catches"] = (r["catches"] or 0) + bool(d.get("exit"))
+        elif kind == "gate_passed":  # T-6448: each gate a passing check names is a run, and its catch count is a known zero
+            gates = d.get("gates") if isinstance(d.get("gates"), list) else []
+            for g in dict.fromkeys(x for x in gates if isinstance(x, str) and x):
+                r = row(g, tid)
+                r["runs"] += 1
+                r["catches"] = r["catches"] or 0
         elif kind == "finding":  # a run is a judged, lens-tagged verdict: an unjudged report or a tripwire flag is no run
-            if d.get("verdict") not in ("confirmed", "rejected") or not d.get("lens") or d.get("kind") == "tripwire":
+            v = lensledger.verdict_of(d)  # T-12185: an unreproduced confirmation is a hypothesis: judged, no catch
+            if d.get("kind") != "tripwire" and d.get("lens"):
+                _track_finding(pending[tid], e, d, v)
+            if v not in ("confirmed", "rejected", "hypothesis") or not d.get("lens") or d.get("kind") == "tripwire":
                 continue
             r = row("audit", tid)
             r["runs"] += 1
-            r["catches"] = (r["catches"] or 0) + (d.get("verdict") == "confirmed")
+            r["catches"] = (r["catches"] or 0) + (v == "confirmed")
         elif kind == "audit":  # a clean lens (ok_audit, or a recorded clean audit): one run, and a known zero catch
             if d.get("result") != "ok" or not d.get("lens"):
                 continue
@@ -395,14 +491,19 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
             r["runs"] += 1
             r["catches"] = (r["catches"] or 0) + 1
         elif kind == "gate_refused":
-            r = row(c.fit(str(d.get("gate") or "unnamed"), 60), tid)
+            r = row(c.fit(c.plain(str(d.get("gate") or "")) or "unnamed", 60), tid)
             r["runs"] += 1
             r["catches"] = (r["catches"] or 0) + 1
+    # T-6450: a reported finding nobody judged yet could be the audit's catch, so its tier's audit row is no skip candidate
+    unjudged = {tier(t) for t, findings in pending.items() if findings}
     rows = []
     for (gate, ptier), r in acc.items():
+        blocked = gate == "audit" and ptier in unjudged
         rows.append({"gate": gate, "ptier": ptier, "runs": r["runs"], "seconds": r["seconds"], "tokens": r["tokens"],
-                     "token_closes": r["token_closes"], "closes": r["closes"],
-                     "catches": r["catches"], "skip": r["catches"] == 0 and r["runs"] >= SKIP_RUNS})
+                     "token_closes": r["token_closes"], "closes": r["closes"], "catches": r["catches"],
+                     "skip": r["catches"] == 0 and r["runs"] >= SKIP_RUNS and not blocked})
+        if blocked and r["catches"] == 0 and r["runs"] >= SKIP_RUNS:
+            rows[-1]["unjudged"] = True
     for gate, why in NO_WRITER.items():
         rows.append({"gate": gate, "ptier": "-", "runs": None, "seconds": None, "tokens": None, "token_closes": 0,
                      "closes": 0, "catches": None, "skip": False, "why": why})
@@ -421,8 +522,43 @@ def gate_report(p, days=GATE_WINDOW_DAYS):
         line = f"{r['gate']} · {r['ptier']}: runs {r['runs']}, seconds {secs}, tokens {toks}, catches {catches}"
         if r["skip"]:
             line += f"; no catch in {r['runs']} runs over {days:g} days: a skip candidate (nothing is skipped)"
+        elif r.get("unjudged"):  # T-6450: say why it is not a candidate
+            line += f"; no catch in {r['runs']} runs, but a reported finding is unjudged: not a skip candidate"
         lines.append(line)
     return {"rows": rows, "lines": lines, "window_days": days, "since": since}
+
+
+PROPOSALS = "gate_skip_proposals.json"  # T-8803: the proposals book, in the project's state folder
+SAFETY_GATES = ("verify", "proof", "done", "commit", "audit", "gate", "guard")  # T-8803: a gate that stops a bad land is never offered
+
+
+def skip_proposals(p, res):
+    """T-8803: a proposal to skip each skip candidate of a full window (GATE_WINDOW_DAYS) that is not a safety gate. It is
+    written to the proposals book and nothing is skipped: a proposal stays "proposed" until the user accepts it, and no
+    skip is read from the book yet. Each gate and tier is proposed once. A gate with no recorded seconds is one check inside
+    another gate's pass (close:child, accept:head): leaving it out saves nothing and weakens a close, so it is not offered.
+    On 2026-12-23 every candidate here was of that kind. Returns the keys newly proposed."""
+    if res["window_days"] < GATE_WINDOW_DAYS:
+        return []
+    path = os.path.join(p.dir, PROPOSALS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            book = json.load(f)
+    except (OSError, ValueError):
+        book = {}
+    if not isinstance(book, dict):
+        book = {}
+    new = []
+    for r in res["rows"]:
+        key = f"{r['gate']}|{r['ptier']}"
+        if not r.get("skip") or not r.get("seconds") or r["gate"] in SAFETY_GATES or key in book:
+            continue
+        book[key] = {"gate": r["gate"], "ptier": r["ptier"], "runs": r["runs"], "catches": 0,
+                     "seconds": r["seconds"], "days": res["window_days"], "status": "proposed", "at": c.now()}
+        new.append(key)
+    if new:
+        c.write_atomic(path, json.dumps(book, indent=1, sort_keys=True))
+    return new
 
 
 def cmd_outcomes(args):
@@ -439,9 +575,13 @@ def cmd_outcomes(args):
         if days is not None and not 0 < days <= 3650:
             raise cli.UsageError("--days, with --gates, is above 0 and at most 3650")
         res = gate_report(p, days or GATE_WINDOW_DAYS)
+        res["proposed"] = skip_proposals(p, res)  # T-8803: a full window's skip candidates go to the proposals book
         head = (f"Gates over {res['window_days']:g} days (runs, seconds and catches per process tier; "
                 "a skip candidate is flagged, nothing is skipped):")
-        return cli.out(args, res, head + "\n" + "\n".join(res["lines"]))
+        text = head + "\n" + "\n".join(res["lines"])
+        if res["proposed"]:
+            text += f"\nProposed for an accepted skip (nothing is skipped yet): {', '.join(res['proposed'])}"
+        return cli.out(args, res, text)
     if getattr(args, "silent", False) or getattr(args, "census", False) or getattr(args, "backfill", False):  # T-3934
         return cmd_probes(args, p)
     if getattr(args, "predictions", False) or getattr(args, "unmute", None):  # T-2406: the prediction book
@@ -466,15 +606,29 @@ def cmd_outcomes(args):
             for k in rows))
     if getattr(args, "questions", False):  # T-2840: AskUserQuestion calls since TS; --none fails when any was asked
         since = getattr(args, "since", None) or ""
-        rows = [e.get("data") or {} for e in c.ledger_events(p, ("question_answered",), since=since)
-                if str(e.get("ts") or "") >= since]
+        kinds = ("question_answered", "question_refused", "approval_granted", "approval_declined")
+        rows, refused, prompts, blocked = [], 0, 0, set()
+        for e in c.ledger_events(p, kinds, since=since):
+            if str(e.get("ts") or "") < since:
+                continue
+            data = e["data"] if isinstance(e.get("data"), dict) else {}
+            call = data.get("call")
+            if e["event"] == "question_refused":
+                refused += 1
+                if isinstance(call, str) and call:
+                    blocked.add(call)
+            elif e["event"] == "question_answered":
+                # A failure callback for a pre-tool denial is not a user dismissal.
+                if not (data.get("failed") and isinstance(call, str) and call in blocked):
+                    rows.append(data)
+            else:
+                prompts += 1
         n = {k: sum(int(r.get(k) or 0) for r in rows) for k in ("asked", "default", "other", "typed")}
-        n.update(calls=len(rows), dismissed=sum(bool(r.get("dismissed")) for r in rows))
-        n["prompts"] = sum(str(e.get("ts") or "") >= since for e in c.ledger_events(  # T-2857: an fm ask's yes or no
-            p, ("approval_granted", "approval_declined"), since=since))
+        n.update(calls=len(rows), dismissed=sum(bool(r.get("dismissed")) for r in rows), refused=refused, prompts=prompts)
         cli.out(args, n, f"{n['calls']} AskUserQuestion call(s){' since ' + since if since else ''}: {n['asked']} "
                          f"question(s), {n['default']} took the default, {n['other']} another option, {n['typed']} "
-                         f"typed, {n['dismissed']} dismissed; {n['prompts']} permission prompt(s) answered")
+                         f"typed, {n['dismissed']} dismissed, {n['prompts']} permission prompt(s) answered, "
+                         f"{n['refused']} call(s) refused before display")
         return 1 if getattr(args, "none", False) and (n["calls"] or n["prompts"]) else 0
     outs = outcomes(p)
     if getattr(args, "readme", False):  # T-0960: the one sentence a README publishes
@@ -1217,9 +1371,15 @@ def _closes(p):
     return rows
 
 
+def _real(r):
+    """T-8993: a close row trains the outcome models only when it is real work: a bench, exam or fixture close (its
+    project's kind, logged at close) never does. A row without a kind (written before it was logged) counts as real."""
+    return (r.get("kind") or "real") == "real"
+
+
 def history(p, typ, tier):
     """Rows of the last PREDICT_N closes of this type and tier that logged their minutes, oldest first."""
-    return [r for r in _closes(p) if r.get("type") == typ and r.get("tier") == tier
+    return [r for r in _closes(p) if r.get("type") == typ and r.get("tier") == tier and _real(r)
             and isinstance(r.get("minutes"), int)][-PREDICT_N:]
 
 
@@ -1230,8 +1390,25 @@ def predict(p, typ, tier):
     if len(rows) < PREDICT_MIN:
         return None
     att = [r["attempts"] for r in rows if isinstance(r.get("attempts"), int)]
+    import statistics  # T-11060: lazy, off SessionStart's path
     return max(1, round(statistics.median(r["minutes"] for r in rows))), \
         max(1, round(statistics.median(att))) if att else 1
+
+
+def predict_fix_rounds(p, typ, tier):
+    """T-8993: the median fix rounds of the last PREDICT_N same-tier, same-type closes that logged them; None under
+    PREDICT_MIN samples."""
+    rows = [r for r in _closes(p) if r.get("type") == typ and r.get("tier") == tier and _real(r)
+            and isinstance(r.get("fix_rounds"), int)][-PREDICT_N:]
+    if len(rows) < PREDICT_MIN:
+        return None
+    import statistics  # T-11060: lazy, off SessionStart's path
+    return round(statistics.median(r["fix_rounds"] for r in rows), 1)
+
+
+def fix_rounds_of(events):
+    """T-8993: the fix rounds one task ran: its changes_asked rows (the lane pilot's asks, one per round)."""
+    return sum(1 for e in events if e.get("event") == "changes_asked")
 
 
 def run_stats(p, tid):
@@ -1264,21 +1441,80 @@ def calibration_rows(p):
     by = collections.defaultdict(list)
     for r in _closes(p):
         pm, m = r.get("predict_minutes"), r.get("minutes")
-        if isinstance(pm, int) and pm > 0 and isinstance(m, int) and r.get("tier"):
+        if isinstance(pm, int) and pm > 0 and isinstance(m, int) and r.get("tier") and _real(r):
             by[r["tier"]].append(m / pm)
+    import statistics  # T-11060: lazy, off SessionStart's path
     return {t: (statistics.median(v), len(v)) for t, v in sorted(by.items())}
+
+
+def fix_round_rows(p):
+    """T-8993: {tier: (mean absolute error in fix rounds, n)} over closes that carried both the actual and the predicted."""
+    by = collections.defaultdict(list)
+    for r in _closes(p):
+        pf, f = r.get("predict_fix_rounds"), r.get("fix_rounds")
+        if isinstance(pf, (int, float)) and isinstance(f, int) and r.get("tier") and _real(r):
+            by[r["tier"]].append(abs(f - pf))
+    return {t: (sum(v) / len(v), len(v)) for t, v in sorted(by.items())}
 
 
 def calibration_report(p):
     rows = calibration_rows(p)
-    return [f"Prediction calibration (minutes): {t}: median actual/predicted {r:.1f}x over {n} close(s)"
-            for t, (r, n) in rows.items()] or ["Prediction calibration: no close carried a prediction yet"]
+    lines = [f"Prediction calibration (minutes): {t}: median actual/predicted {r:.1f}x over {n} close(s)"
+             for t, (r, n) in rows.items()]
+    lines += [f"Fix-round prediction: {t}: mean error {e:.1f} round{'' if e == 1 else 's'} over {n} close(s)"
+              for t, (e, n) in fix_round_rows(p).items()]
+    return lines or ["Prediction calibration: no close carried a prediction yet"]
+
+
+def _track_finding(pending, event, data, verdict):
+    """Replay one task's findings in ledger order. A verdict resolves earlier reports only.
+    Duplicate reports before a verdict represent the same open finding, even when the clock is pinned."""
+    if data.get("lens") is not None or data.get("text") is not None:
+        key = (str(data.get("lens")), str(data.get("text")))
+    else:  # Tripwires have neither. A settlement references the original timestamp and flag.
+        ref = data.get("ref") if verdict == "settled" else None
+        key = ("event", str(event.get("ts") if ref is None else ref), str(data.get("flag")))
+    if verdict == "reported":
+        pending[key] = data
+    elif verdict in ("confirmed", "rejected", "settled", "hypothesis"):
+        pending.pop(key, None)
+
+
+def settle_findings(p, tid):
+    """T-6215: settle each finding still open at task close once. A settlement is no run, catch or refusal."""
+    # T-13884: the ledger lock guards each append, not the read/append decision. One lock for the project, not one
+    # per task: a taskless finding is open to every close, so two tasks' closes must not both read it as pending
+    # and both settle it (T-6215 review). The closes wait for each other during this indexed read.
+    with c.lock(os.path.join(p.dir, "settle-findings-project")):  # not "settle-findings": that name is the old per-task folder
+        pending, taskless = {}, {}
+        for e in c.ledger_events(p, ["finding"]):
+            d = e.get("data")
+            if not isinstance(d, dict):
+                continue
+            verdict = lensledger.verdict_of(d)
+            if e.get("task") == tid:
+                _track_finding(pending, e, d, verdict)
+            # T-6215: a tripwire logged with no task (no task was active) has no close of its own, so any close settles it
+            # once; a settlement row, whichever task wrote it, is what stops a second close from settling it again.
+            if (e.get("task") is None or verdict == "settled") and d.get("lens") is None and d.get("text") is None:
+                _track_finding(taskless, e, d, verdict)
+        pending.update(taskless)
+        for key, d in pending.items():
+            data = {k: d[k] for k in ("lens", "kind", "text", "flag") if k in d}
+            data["verdict"] = "settled"
+            if len(key) == 3:
+                data["ref"] = key[1]
+            c.log_event(p, "finding", task=tid, data=data)
+        return len(pending)
 
 
 def record_close(p, d):
     """Keep this close's verdict in project meta (the last PLAN_WINDOW), so reading it costs nothing per turn."""
     if isinstance(d.get("minutes"), int):  # T-2290: the history the next prediction reads; one small append
-        row = {k: d[k] for k in ("type", "tier", "minutes", "attempts", "predict_minutes", "predict_attempts") if k in d}
+        row = {k: d[k] for k in ("type", "tier", "minutes", "attempts", "predict_minutes", "predict_attempts",
+                                 "fix_rounds", "predict_fix_rounds") if k in d}  # T-8993: the fix rounds ride beside them
+        from sampo import lake  # T-8993: the close's kind (real, bench, exam, fixture) from its project's real path
+        row["kind"] = d.get("kind") or lake.kind_of(os.path.realpath(p.root))
         with c.lock(p.dir):
             rows = _closes(p)
             path = _closes_path(p)
@@ -1314,11 +1550,46 @@ def plan_lines(p):
             + ("; autonomy slows to approval for M until they recover" if misses(p) else "")] if w else []
 
 
-def _first_finish(p):
+def first_exposures(p, events, kind, flag, *, cohort=None, earliest=False):
+    """Yield (brief, flag or None, first pass) newest first. Each arm is known only from
+    events preceding that first finish. Read just the briefs a caller actually inspects."""
+    pending, first = {}, {}
+    for event in events:
+        tid, data = event.get("task"), event.get("data")
+        if not isinstance(tid, str) or tid in first or (cohort is not None and tid not in cohort):
+            continue
+        if event.get("event") == kind and (not earliest or tid not in pending):
+            pending[tid] = bool(data.get(flag)) if isinstance(data, dict) else None
+        elif event.get("event") == "finish":
+            first[tid] = not data.get("failed") if isinstance(data, dict) else None
+    if not first:
+        return
+    active, archived, idx = c._task_paths(p), None, None
+    for tid, passed in reversed(first.items()):
+        if passed is None:
+            continue
+        path = active.get(tid)
+        if not path:
+            if archived is None:
+                archived = c.archived_paths(p)
+            path = archived.get(tid)
+        if path:
+            try:
+                idx = {**c._brief_index(p, c.BRIEF_ARCHIVE), **c._brief_index(p)} if idx is None else idx  # T-12279: the head is all a caller reads of thousands of files
+                b = c._read_brief(path, idx)
+            except (OSError, ValueError):
+                continue
+            if b.id == tid:
+                yield b, pending.get(tid), passed
+
+
+def _first_finish(p, *, rows=None):
+    """T-15152: use the earliest retained outcome even after the live ledger has rolled."""
     first = {}
-    for e in c.ledger_tail(p, 50000, kinds=("finish",)):
-        if e.get("event") == "finish" and e.get("task") and e["task"] not in first:
-            first[e["task"]] = not (e.get("data") or {}).get("failed")
+    for e in c.ledger_events(p, ("finish",)) if rows is None else rows:
+        task = e.get("task")
+        if e.get("event") == "finish" and isinstance(task, str) and task and task not in first:
+            first[task] = not (e.get("data") or {}).get("failed")
     return first
 
 
@@ -1384,6 +1655,18 @@ def _builder(e):
     return "builder" in str(e.get("agent_type") or "")  # ponytail: a builder's own run is no use, whatever lane scope it had
 
 
+# Match only a direct invocation in the prefix kept by hooks._target. The long-command
+# "verb" hint alone may describe quoted prose. Never guess beyond the 120-character cut.
+_CENSUS_CALL = re.compile(
+    r"\s*(?:cd\s+[^\s;&|<>]+\s*(?:&&|;)\s*)?(?:[A-Za-z_]\w*=[\w./:~+-]*\s+)*(?:timeout\s+\d+[smh]?\s+)?"  # T-15120: a plain lead-in
+    r"(?:(?:[\w.~+/-]+/)?python(?:3(?:\.\d+)?)?\s+)?(?:[\w.~+/-]+/)?(?:sampo|fm)\s+"
+    r"(?:(?P<option>-p(?:\s+|=)?|--project(?:\s+|=))(?P<project>[\w][\w.-]*)\s+)?"
+    r"(?P<verb>[a-z][a-z0-9-]*)(?=$|[\s;&|<>])")
+
+
+CENSUS_KINDS = ("tool", "slash", "inject", "judge_canary")  # the rows used_counts and _fired read
+
+
 def used_counts(events, slug):
     """{"verb:X" | "skill:X" | "playbook:X" | "hook:KEY": [(session, ts)]} from global events, builders' runs left out."""
     out = collections.defaultdict(list)
@@ -1393,7 +1676,9 @@ def used_counts(events, slug):
         if e.get("project") != slug or _builder(e):
             continue
         at, tool, target = (e.get("session_id"), e.get("ts")), e.get("tool"), str(e.get("target") or "")
-        if e.get("kind") == "slash":
+        if e.get("kind") == "judge_canary":  # T-14778: SessionStart's detached command has no Bash row
+            out["verb:canary"].append(at)
+        elif e.get("kind") == "slash":
             for s in e.get("skills") or []:
                 out[f"skill:{s}"].append(at)
         elif e.get("kind") != "tool":
@@ -1402,8 +1687,15 @@ def used_counts(events, slug):
             out[f"skill:{target.split(':')[-1]}"].append(at)
         elif tool == "Read" and "/skills/playbooks/references/" in target and target.endswith(".md"):
             out[f"playbook:{target.split('/skills/playbooks/references/')[1][:-3]}"].append(at)
-        elif tool == "Bash" and (m := re.match(r"\s*(?:sampo|fm)\s+([a-z][a-z-]*)", target)):
-            out[f"verb:{m.group(1)}"].append(at)
+        elif tool == "Bash" and (m := _CENSUS_CALL.match(target[:120])):
+            if m.end() == 120 or (m["project"] and m["project"] != slug):
+                continue
+            verb = m["verb"]
+            if not m["option"] or m["option"][-1].isspace():  # same leading forms as cli._alias
+                from sampo import cli
+                if verb in cli.RENAMES:
+                    verb = cli.RENAMES[verb][0]
+            out[f"verb:{verb}"].append(at)
     return out
 
 
@@ -1434,6 +1726,9 @@ def _fired(p, kind, sel, since, ev, slug):
     if kind == "verb":
         words = sel.split()
         rx = re.compile(r"\s*(?:sampo|fm)\s+" + r"\s+".join(map(re.escape, words)) + r"\b")
+        if sel == "canary" and any(e.get("kind") == "judge_canary" and e.get("project") == slug
+                                   and not _builder(e) for e in mine):
+            return "fired"
         return "fired" if any(e.get("kind") == "tool" and e.get("tool") == "Bash" and e.get("project") == slug
                               and not _builder(e) and rx.match(str(e.get("target") or "")) for e in mine) else "silent"
     if kind == "metric":
@@ -1454,6 +1749,18 @@ def _fired(p, kind, sel, since, ev, slug):
     return "silent"
 
 
+_SAMPO_HEAD = re.compile(r"\s*(?:sampo|fm)\s")
+
+
+def signal_events(p, since, names=()):
+    """T-15116: the global events the signals' probes read (_fired) since an ISO time; names: the event signals' own. A
+    busy month holds 600,000 tool rows, so only one that can answer a signal is kept: a Sampo call or a skill load."""
+    return [e for e in c.global_events(since, (*CENSUS_KINDS, *names))
+            if (e.get("project") == p.slug or e.get("kind") == "inject")
+            and (e.get("kind") != "tool" or "tool" in names or e.get("tool") == "Skill"
+                 or e.get("tool") == "Bash" and _SAMPO_HEAD.match(str(e.get("target") or "")))]
+
+
 def _evaluate(p):
     declared = []  # [(id, title, signal, merged)]
     for b in c.load_briefs(p):
@@ -1468,8 +1775,8 @@ def _evaluate(p):
     due = [d for d in declared if stage(c.age_days(d[3]) or 0)]
     if due:
         oldest = min(d[3] for d in due)
-        ev = [e for e in c.global_events(oldest) if e.get("project") == p.slug or e.get("kind") == "inject"]
         names = tuple({m.group(2) for d in due if (m := SIGNAL.match(d[2])) and m.group(1) == "event"})
+        ev = signal_events(p, oldest, names)
         ev += [e for e in c.ledger_events(p, names, since=oldest)] if names else []
     for tid, title, sig, merged in declared:
         age = c.age_days(merged) or 0
@@ -1519,7 +1826,7 @@ def probes(p, fresh=False, cached=False):
     rows = _evaluate(p)
     try:
         tmp = f"{path}.{os.getpid()}"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", opener=c.nofollow) as f:
             json.dump({"t": time.time(), "rows": rows}, f)
         os.replace(tmp, path)
     except OSError:
@@ -1545,28 +1852,70 @@ def line(p):
             f"{r['signal']} is {r['status']} (checked {r['checked']}); {len(bad)} in all: sampo outcomes --silent")
 
 
+def _night_name(name):
+    """T-13975: `pre-plan T-n` is one night step (night.py queues it per L task; second.py saves the read to that brief's
+    Plan review), so its runs and its job count under the name `pre-plan`, whichever task it was queued for. T-7622: the
+    same for `model lesion M`, one step per model, counted as `model lesion`."""
+    if not isinstance(name, str):
+        return name
+    return re.sub(r"^model lesion .+$", "model lesion", re.sub(r"^pre-plan T-\w+$", "pre-plan", name))
+
+
+NIGHTS_CUT = 3  # T-15118: this many nights that stopped before their end, and most of them, make one gap
+
+
+def _night_end(idle, stops, skipped):
+    """T-15118, T-15121, T-15123 to T-15125: a night job is wired by construction (night.jobs queues it), so one that never
+    ran is not a thing to wire in or retire: each idle job gets the reason as its reach note. When most nights stop before
+    their end, that is the one gap behind all of them: one row, `night end`, returned here to be captured once."""
+    cut = [s for s in stops if s and " passed the limit " not in s]  # "passed the limit … in the last job": every job had run
+    short = f"{len(cut)} of {len(stops)} nights stopped before their end (last: {c.fit(c.plain(cut[-1]), 80)})" if cut else ""
+    for i in idle:
+        n = skipped[i["name"]]
+        i["reach"] = "the night queues it; " + (f"{n} of {len(stops)} nights skipped it" if n else short or (
+            "it was not due on a night of the window" if stops else "no night ran in the window"))
+    missed = [i["name"] for i in idle if not skipped[i["name"]]]
+    if not missed or len(cut) < NIGHTS_CUT or 2 * len(cut) <= len(stops):
+        return []
+    return [{"kind": "night", "name": "end", "exists": True, "used": len(stops) - len(cut), "effective": None,
+             "flag": "rarely reached", "cut": f"{short}, so {c.joinmore(missed, 5)} never ran"}]
+
+
 def _census_items(p, days):
     from sampo import cli
     since = c.iso(time.time() - days * 86400)
-    ev = [e for e in c.global_events(since) if e.get("project") == p.slug or e.get("kind") == "inject"]
-    used = used_counts(ev, p.slug)
+    # used_counts already handles cross-project injects and filters everything else by slug.
+    used = used_counts(c.global_events(since, CENSUS_KINDS), p.slug)
     acts = collections.defaultdict(list)
-    for e in c.ledger_events(p, ACTIONS + ("night",), since=since):
+    # T-15117: a feature the hooks work by themselves (the bus's leases) leaves ledger events, not Bash calls: `event:KIND`
+    by_event = {k[6:] for r in _feature_rows().values() for k in r.get("used") or [] if str(k).startswith("event:")}
+    stops, skipped = [], collections.Counter()  # each night's stop reason ("" for one that ran to its end), and its skips
+    for e in c.ledger_events(p, ACTIONS + ("night", *sorted(by_event)), since=since):
         if e.get("event") == "night":
-            for j in (e.get("data") or {}).get("ran") or []:
-                used[f"night:{j.get('name')}"].append((e.get("session_id"), e.get("ts")))
-        elif e.get("session_id") and (t := c.parse_ts(e.get("ts"))):
+            data = e.get("data") or {}
+            for j in data.get("ran") or []:
+                used[f"night:{_night_name(j.get('name'))}"].append((e.get("session_id"), e.get("ts")))
+            stops.append(str(data.get("stopped") or ""))
+            skipped.update({_night_name(n) for n in data.get("skipped") or [] if isinstance(n, str)})
+            continue
+        if e.get("event") in by_event:
+            used[f"event:{e['event']}"].append((e.get("session_id"), e.get("ts")))
+        if e.get("event") in ACTIONS and e.get("session_id") and (t := c.parse_ts(e.get("ts"))):
             acts[e["session_id"]].append(t.timestamp())
     root = next(a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.choices)
     ref = os.path.join(c.PLUGIN_ROOT, "skills", "playbooks", "references")
     exists = ([("verb", v) for v in sorted(root.choices)] + [("skill", s) for s in _skills()]
               + [("playbook", os.path.relpath(os.path.join(d, n), ref)[:-3]) for d, _, fs in os.walk(ref) for n in sorted(fs)
                  if n.endswith(".md")])
+    unchecked, by_night = None, {}  # by_night: a verb a night job runs, and the job
     try:
         from sampo import night
-        exists += [("night", j[0]) for j in night.jobs(p)]
-    except Exception:  # a night job list that can't be built (no local model, no budget) leaves the jobs out
-        pass
+        planned = night.jobs(p)
+        exists += [("night", n) for n in dict.fromkeys(_night_name(j[0]) for j in planned)]
+        for j in planned:
+            by_night.setdefault(j[1][0], _night_name(j[0]))
+    except Exception as e:  # T-13956: a job list that can't be built (no local model, no budget) is a row saying so, not none
+        unchecked = f"{type(e).__name__}: {str(e)[:120]}"
     exists += [("hook", k.split(":", 1)[1]) for k in sorted(used) if k.startswith("hook:")]
     line = collections.defaultdict(list)  # session -> [(time, key)] of every verb, skill and playbook use
     for key, us in used.items():
@@ -1577,14 +1926,21 @@ def _census_items(p, days):
     credit = collections.Counter()  # an action credits only the one use right before it: a busy session can't credit all
     for sid, times in acts.items():
         tl = sorted(line.get(sid, ()))
+        stamps = [x[0] for x in tl]
         for a in times:
-            if (i := bisect.bisect_right([x[0] for x in tl], a) - 1) >= 0 and a - tl[i][0] <= ADJACENT:
+            if (i := bisect.bisect_right(stamps, a) - 1) >= 0 and a - tl[i][0] <= ADJACENT:
                 credit[tl[i][1]] += 1
     items = []
     for kind, name in exists:
         uses = used.get(f"{kind}:{name}", [])
         hit = None if kind in ("hook", "night") else min(credit[f"{kind}:{name}"], len(uses))  # hooks and night: unmeasured
         items.append({"kind": kind, "name": name, "exists": True, "used": len(uses), "effective": hit})
+        if kind == "verb" and name not in REACHED and (name in by_night or name == "night" and stops):  # T-15116
+            items[-1]["reach"] = f"the night runs it (its job `{by_night[name]}`)" if name in by_night else "its timer runs it"
+    items += _night_end([i for i in items if i["kind"] == "night" and not i["used"]], stops, skipped)
+    if unchecked:  # T-13956: the night jobs this run could not list, said once; never captured (census_captures)
+        items.append({"kind": "night", "name": "jobs", "exists": False, "used": 0, "effective": None,
+                      "flag": "could not check", "unchecked": unchecked})
     return items + feature_items(p, used)
 
 
@@ -1653,9 +2009,11 @@ def _unwired_items(p):
     rows, skipped = wired.scan_full(c.PLUGIN_ROOT)
     if skipped:
         return None
-    return [{"kind": "verb" if r["kind"] == "cmd" else "function", "name": f"{r['module']}.{r['name']}", "exists": True,
+    return [{"kind": "verb" if r["kind"] in ("cmd", "verb") else "function",
+             "name": r["name"] if r["kind"] == "verb" else f"{r['module']}.{r['name']}", "exists": True,
              "used": 0, "effective": None, "flag": UNCALLED, "unwired": True, "file": r["file"], "line": r["line"],
-             "callers": r["callers"]} for r in rows]
+             "callers": r["callers"], **({"registered_verb": r["registered_verb"]} if "registered_verb" in r else {})}
+            for r in rows]
 
 
 def _save_census(p, unwired):
@@ -1681,6 +2039,8 @@ REACHED = {  # T-8342: a verb no Bash call names can still be reached. Each entr
     "outcomes": ("the doctor's outcomes check names it when a shipped feature never showed its outcome",
                  "plugin/lib/sampo/doctor.py", "sampo outcomes --silent",
                  ("plugin/lib/sampo/doctor.py", "results.append(check_outcomes(projects))")),
+    "audit": ("sampo gates names it in the list of what a close needs", "plugin/lib/sampo/cli.py", "sampo audit prep ID",
+              ("plugin/lib/sampo/cli.py", 's = add("gates", cmd_gates,')),  # T-15120
     "adopt": ("sampo next names it on a repo new to Sampo", "plugin/lib/sampo/core.py", "sampo adopt",
               ("plugin/lib/sampo/core.py", "= _next_for(p, briefs, concerns)")),
     "agents": ("sampo mcp names it as the way to wire its server for Codex or Gemini", "plugin/lib/sampo/mcp.py",
@@ -1695,17 +2055,33 @@ REACHED = {  # T-8342: a verb no Bash call names can still be reached. Each entr
            "sampo at", ("plugin/lib/sampo/cli.py", "return task_prove_vacuous(p, b, args)")),
     "autonomy": ("the intake procedure tells the lead to check the level with it", "plugin/skills/intake/references/procedure.md",
                  "`sampo autonomy`", ("plugin/skills/intake/SKILL.md", "references/procedure.md")),
+    "away": ("the session start after a 2 h gap, and the first prompt back, name it", "plugin/lib/sampo/away.py",
+             "sampo away", ("plugin/lib/sampo/hooks.py", "saway.returned(p)")),  # T-13978
+    "misses": ("sampo status prints its misses line (T-5712) and names the verb on it", "plugin/lib/sampo/selfaware.py",
+               "sampo misses", ("plugin/lib/sampo/cli.py", "line = selfaware.status_line(p)")),  # T-6901
 }
 
 
-BOOK_REACHED = {  # T-8344: a playbook the census flags `never used` is reached by a default path. A load through
-    # `sampo playbooks show` is a Bash run, not a Read, so the census can't credit it: each book names who reaches it.
-    # The build index is named by core.THINK_FOR's build hint, on a prompt about a build or compile failure; each
-    # toolchain book is linked from it (test_lanepilot_trigger checks both links).
-    "build/INDEX": "the prompt router names build/INDEX on a build or compile failure (core.THINK_FOR build)",
-    **{f"build/{b}": "build/INDEX links it, and the prompt router names the index on a build or compile failure"
-       for b in ("cpp-build", "csharp-build", "embedded-build", "game-build", "go-build", "jvm-build", "mobile-build")},
-}
+def _reached_books():
+    """T-9039: only the shipped build index and its current links excuse a never-used capture.
+    A `sampo playbooks show` is a Bash run, so the census still has no Read to count."""
+    folder = os.path.join(os.path.realpath(c.PLUGIN_ROOT), "skills", "playbooks", "references", "build")
+    index = os.path.join(folder, "INDEX.md")
+    if os.path.realpath(index) != index:
+        return {}
+    try:
+        with c.open_regular(index) as f:
+            text = f.read(65_536).decode("utf-8")
+    except (OSError, UnicodeError):
+        return {}
+    books = {"build/INDEX": "the prompt router names build/INDEX on a build or compile failure (core.THINK_FOR build)"}
+    for name in re.findall(r"(?m)^- `references/build/([a-z0-9][a-z0-9-]*)\.md`", text):
+        path = os.path.join(folder, name + ".md")
+        if not os.path.islink(path) and os.path.isfile(path):
+            books["build/" + name] = "build/INDEX links it, and the prompt router names the index on a build or compile failure"
+    return books
+
+
 SKILL_REACHED = {  # T-8345: a skill the census flags `never used` is named by a default path, as REACHED does for a verb.
     # Each entry: who names it (the reach note), the file and needle its emitter prints or loads, and the wiring: a
     # non-test source file and a needle it must contain (the call site). test_lanepilot_trigger checks all of them.
@@ -1728,32 +2104,64 @@ SKILL_REACHED = {  # T-8345: a skill the census flags `never used` is named by a
                 "/sampo:genesis", ("plugin/lib/sampo/scout.py", "rune.kick(p)")),
     "improve": ("the prompt router names the improve skill on a prompt to improve Sampo itself (core.THINK_FOR improve)",
                 "plugin/lib/sampo/core.py", "sampo:improve", ("plugin/lib/sampo/hooks.py", "c.think_request(text)")),
+    # T-14178: the six shipped skills that had no entry here
+    "initiative": ("sampo next names /sampo:initiative in a repo new to Sampo with nothing queued", "plugin/lib/sampo/core.py",
+                   "/sampo:initiative", ("plugin/lib/sampo/core.py", "= _next_for(p, briefs, concerns)")),
+    "release": ("the prompt router names the release skill on a prompt asking for a release (core.THINK_FOR release)",
+                "plugin/lib/sampo/core.py", "load: Skill sampo:release", ("plugin/lib/sampo/hooks.py", "c.think_request(text)")),
+    "resume": ("the prompt router names the resume skill when the user asks where the work stood (core.THINK_FOR resume)",
+               "plugin/lib/sampo/core.py", "load: Skill sampo:resume", ("plugin/lib/sampo/hooks.py", "c.think_request(text)")),
+    "architect": ("a prompt asking to re-architect or split a monolith names the architect skill (core.THINK_FOR architect)",
+                  "plugin/lib/sampo/core.py", "load: Skill sampo:architect", ("plugin/lib/sampo/hooks.py", "c.think_request(text)")),
+    "refactor": ("a CLEAN step is handed the refactor skill (core.skill_for at executing)", "plugin/lib/sampo/core.py",
+                 "load: Skill sampo:refactor", ("plugin/lib/sampo/hooks.py", "c.skill_for(nb, nst)")),
+    "research": ("a RESEARCH step is handed the research skill (core.skill_for at executing)", "plugin/lib/sampo/core.py",
+                 "load: Skill sampo:research", ("plugin/lib/sampo/hooks.py", "c.skill_for(nb, nst)")),
+    "brainstorm": ("the scout names /sampo:brainstorm when the queue and inbox run dry, the prompt hook on an open-ended request",
+                   "plugin/lib/sampo/scout.py", "/sampo:brainstorm",
+                   ("plugin/lib/sampo/scout.py", '("brainstorm", probe_brainstorm)')),  # T-15119
+    "hand-close": ("a land that leaves a lane for a hand close loads it (hooks._output_note)", "plugin/lib/sampo/hooks.py",
+                   "sampo:hand-close", ("plugin/lib/sampo/hooks.py", "routed = _output_note(pl, ti)")),  # T-15122
+}
+NIGHT_REACHED = {  # T-13956: a night job a default path queues, with its reach note (the census's, as REACHED's)
+    "pre-plan": "the night queues `pre-plan T-n` for the oldest queued L task with an empty Plan review (night.py), and "
+                "second.py saves its read to that brief's Plan review",
 }
 
 
-def _reached(i):
-    """A census item a default path reaches (REACHED's verb, BOOK_REACHED's book, SKILL_REACHED's skill): its `never
-    used` flag is the true count, and its capture is excused (census_captures)."""
-    return ((i["kind"] == "verb" and i["name"] in REACHED) or (i["kind"] == "playbook" and i["name"] in BOOK_REACHED)
-            or (i["kind"] == "skill" and i["name"] in SKILL_REACHED))
+def _reached(i, books):
+    """A census item a default path reaches (REACHED's verb, a linked book, SKILL_REACHED's skill, NIGHT_REACHED's job): its
+    `never used` flag is the true count, and its capture is excused (census_captures)."""
+    return ((i["kind"] == "verb" and (i["name"] in REACHED or bool(i.get("reach")))) or (i["kind"] == "playbook" and i["name"] in books)
+            or (i["kind"] == "skill" and i["name"] in SKILL_REACHED) or (i["kind"] == "night" and not i.get("cut")))
 
 
-def census(p, days=14, save=False):
+CENSUS_DAYS = 30  # T-13956: the window the architect procedure's usage census names; sampo outcomes --days changes it
+
+
+def census(p, days=CENSUS_DAYS, save=False):
     """Every verb, skill, playbook, night job and hook note at three levels over the last days: exists, used (a run or
     load outside a builder), effective (an action followed in the same session). T-10345: plus one row per named feature
     with a verdict. T-5239: plus the unwired functions and verbs; save=True (a capture run) also writes census.json with their count and the previous one."""
     items = _census_items(p, days)
+    books = _reached_books()
     for i in items:
         if i["kind"] == "feature":  # T-10345: a feature's flag is its verdict (feature_items), not a use count
+            continue
+        if i.get("unchecked") or i.get("cut"):  # T-13956: its flag is already "could not check"; T-15118: or "rarely reached"
             continue
         i["flag"] = "never used" if not i["used"] else "used, never effective" if i["effective"] == 0 else ""
         if i["kind"] == "verb" and i["name"] in REACHED:
             i["reach"] = REACHED[i["name"]][0]
-        if i["kind"] == "playbook" and i["name"] in BOOK_REACHED:  # T-8344: the reach note; the flag stays the true count
-            i["reach"] = BOOK_REACHED[i["name"]]
+        if i["kind"] == "playbook" and i["name"] in books:  # T-8344: the reach note; the flag stays the true count
+            i["reach"] = books[i["name"]]
         if i["kind"] == "skill" and i["name"] in SKILL_REACHED:  # T-8345: the same note for a skill a default path names
             i["reach"] = SKILL_REACHED[i["name"]][0]
             if not i["used"]:  # a default path names it, so no `never used` flag: the reach note says how it is reached
+                i["flag"] = ""
+        if i["kind"] == "night" and i["name"] in NIGHT_REACHED:  # T-13956: the same note for a night job a default path queues
+            i["reach"] = NIGHT_REACHED[i["name"]]
+            if not i["used"]:
                 i["flag"] = ""
     unwired = _unwired_items(p)
     if unwired is not None:
@@ -1763,12 +2171,14 @@ def census(p, days=14, save=False):
     return items
 
 
-def _capture_title(i):
+def _capture_title(i, days=CENSUS_DAYS):
     if i["kind"] == "feature":
         return f"Outcome census: feature {i['name']} is {i['flag']}: {i['action']}"
+    if i.get("cut"):  # T-15118
+        return f"Outcome census: night end is rarely reached: {i['cut']}: let the free jobs run on, or run them first"
     if i.get("unwired"):
         return f"Outcome census: {i['kind']} {i['name']} is {UNCALLED}: wire it in (who should reach it, when) or retire it"
-    t = f"Outcome census: {i['kind']} {i['name']} is {i['flag']} in 14 days: wire it in (who should reach it, when) or retire it"
+    t = f"Outcome census: {i['kind']} {i['name']} is {i['flag']} in {days:g} days: wire it in (who should reach it, when) or retire it"
     if i["kind"] == "verb" and i["name"] in CENSUS_SEEDS:
         t += f" ({CENSUS_SEEDS[i['name']]})"
     return t
@@ -1779,23 +2189,34 @@ def _census_key(title):
     return title.partition(" is ")[0]
 
 
-def census_captures(p, items, limit=10):
+def census_captures(p, items, limit=10, days=CENSUS_DAYS):
     """Titles for the flagged items, at most limit. The 2026-11-08 seed verbs first; then the other kinds take turns
     (runtime and unwired alike), so a long list of one kind never starves the rest. An item already on the board
     (archived briefs too: done or dropped) is never captured again, even when its flag has since changed."""
-    bad = [i for i in items if i["flag"] and i["kind"] != "hook"
-           and not (_reached(i) and i["flag"] == "never used")]  # T-8342, T-8344: a reached verb's or book's frequency only
+    books = _reached_books()
+    bad = [i for i in items if i["flag"] and i["kind"] != "hook" and not i.get("unchecked")
+           and not (_reached(i, books) and i["flag"] == "never used")]  # T-8342, T-8344: a reached verb's or book's frequency only
+    # Preserve both observations, but request the same missing connection only once.
+    static = {i["name"] for i in bad if i["kind"] == "verb" and i.get("unwired") and i["flag"] == UNCALLED}
+    paired = {i["name"]: i["registered_verb"] for i in bad if i.get("registered_verb") in static
+              and i["kind"] == "verb" and i.get("unwired") and i["flag"] == UNCALLED}
+    bad = [i for i in bad if not (i.get("registered_verb") and i["name"] in paired)]
     seeds = sorted((i for i in bad if i["kind"] == "verb" and i["name"] in CENSUS_SEEDS), key=lambda i: i["name"])
     groups = collections.defaultdict(list)
     for i in sorted(bad, key=lambda i: (i["kind"], i["name"])):
         if not (i["kind"] == "verb" and i["name"] in CENSUS_SEEDS):
             groups[(i["kind"], bool(i.get("unwired")))].append(i)
     taken = {_census_key(b.title) for b in c.load_briefs(p, include_archive=True) if b.title.startswith("Outcome census: ")}
+    taken.update(f"Outcome census: verb {name}" for handler, name in paired.items()
+                 if f"Outcome census: verb {handler}" in taken)
+    # Older scans called real registrations "function cli.NAME". Keep their archived decisions in force.
+    taken.update(f"Outcome census: verb {i['name']}" for i in bad if i.get("unwired") and i["kind"] == "verb"
+                 and f"Outcome census: function cli.{i['name']}" in taken)
     out = []
     for i in seeds + [x for row in itertools.zip_longest(*groups.values()) for x in row if x is not None]:
         if len(out) == limit:
             break
-        t = _capture_title(i)
+        t = _capture_title(i, days)
         if _census_key(t) not in taken:
             out.append(t)
             taken.add(_census_key(t))  # a title once chosen this run is never chosen twice
@@ -1855,20 +2276,21 @@ def cmd_probes(args, p):
                        "\n".join([f"{len(bad)} of {len(rows)} declared outcome(s) never seen at 1, 7 or 30 days:"]
                                  + [f"  {r['task']} [{r['status']}, {r['age_days']:g} d, probe {r['stage']}] "
                                     f"{c.fit(r['title'], 70)}: {r['signal']} (checked {r['checked']})" for r in bad]))
-    items = census(p, getattr(args, "days", None) or 14, save=bool(getattr(args, "capture", False)))
+    days = getattr(args, "days", None) or CENSUS_DAYS
+    items = census(p, days, save=bool(getattr(args, "capture", False)))
     flags = [i for i in items if i["flag"]]
     made = []
     if getattr(args, "capture", False):
         from sampo import cli as _cli
         with c.lock(p.dir):
-            for t in census_captures(p, items):
+            for t in census_captures(p, items, days=days):
                 f = _cli._create(p, t, "FEATURE", "S", "captured", raw=t, source="discovered")
                 c.log_event(p, "capture", task=f.id, data={"source": "discovered", "from": "outcomes --census"},
                             session=_cli.session())
                 made.append(f.id)
             c.regen_views(p)
     by = collections.Counter((i["kind"], i["flag"]) for i in flags)
-    head = [f"{len(items)} item(s), last 14 days: "
+    head = [f"{len(items)} item(s), last {days:g} days: "
             + ", ".join(f"{n} {k} {f}" for (k, f), n in sorted(by.items())) + (f"; captured {', '.join(made)}" if made else "")]
     order = ("verb", "function", "skill", "night", "playbook")  # each kind shows its first 12, ineffective before never used
     show = []
@@ -1879,7 +2301,8 @@ def cmd_probes(args, p):
         mine = sorted((i for i in flags if i["kind"] == k), key=lambda i: (
             not (k == "verb" and i["name"] in CENSUS_SEEDS), i["flag"] != "used, never effective", -i["used"], i["name"]))
         show += mine[:12]
-    shown = [f"  {i['kind']} {i['name']}: {i['flag']} ({i['file']}:{i['line']})" if i.get("unwired")  # T-5239: a static row
+    shown = [f"  {i['kind']} {i['name']}: {i['flag']} ({i.get('unchecked') or i['cut']})" if i.get("unchecked") or i.get("cut")  # T-13956: the row that says why
+             else f"  {i['kind']} {i['name']}: {i['flag']} ({i['file']}:{i['line']})" if i.get("unwired")  # T-5239: a static row
              else f"  {i['kind']} {i['name']}: {i['flag']} (used {i['used']}, effective {i['effective']})"
              + (f" — reached: {i['reach']}" if i.get("reach") else "") for i in show]  # T-8342: a named caller shows here
     return cli.out(args, {"items": items, "captured": made},

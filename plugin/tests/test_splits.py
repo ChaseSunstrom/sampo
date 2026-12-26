@@ -17,7 +17,7 @@ class Splits(ForemanTestCase):
         self.fm("init")
         tid = "T-0001"
         self.fm("task", "new", "slow one", "--type", "FIX", "--tier", "M", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a",
-                "--ac", "x :: true", "--step", "s", "--focus")
+                "--ac", "x :: true", "--step", "work in calc.py", "--focus")
         p = c.find_project(self.repo)
         rows = []
         for i in range(3):  # closed FIX/M: planning 5, executing 20, verifying 5 (two of them have that stage)

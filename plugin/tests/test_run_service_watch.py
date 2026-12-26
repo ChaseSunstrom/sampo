@@ -1,6 +1,7 @@
 """T-8313: `sampo run --service on|off|status` runs the queue as an enabled user unit and wires the pipewatch unit
 beside it, so the watch runs without a manual start. Stub systemctl/journalctl/claude/loginctl: nothing real starts."""
 import os
+from unittest import mock
 
 from helpers import read_text
 from test_serve import ServeCase
@@ -38,6 +39,7 @@ class RunServiceWatch(ServeCase):
         self.assertIn("Restart=on-failure", text)
         self.assertIn("WantedBy=default.target", text)
         self.assertIn(f"RestartPreventExitStatus={sserve.STOPPED_EXIT}", text, "a deliberate stop stays down")
+        self.assertIn("StartLimitIntervalSec=0", text, "a network outage restarts each start, never hits a start limit (T-8408)")
         self.assertIn(f"systemctl --user enable --now foreman-run-{self.slug}.service", self.called())
 
     def test_on_also_enables_the_pipewatch_unit_and_off_removes_both(self):
@@ -78,7 +80,80 @@ class RunServiceWatch(ServeCase):
         self.assertIn('Environment="FOREMAN_HOME=', text)
         self.assertIn(f"WorkingDirectory={self.repo}", text)
 
+    def test_the_supervisor_service_carries_the_path_and_state_its_runs_need(self):  # T-11389: the timer's unit has no shell's environment
+        self.fm("run", "--supervise", "on", env=self.env())
+        text = read_text(os.path.join(self.unit_dir(), "foreman-supervise.service"))
+        self.assertIn('Environment="PATH=', text)
+        inner = os.path.join(self.repo, 'bin')  # T-9443: the folder a repo puts on PATH is not the unit's
+        env = self.env()
+        self.fm("run", "--supervise", "on", env=dict(env, PATH=inner + os.pathsep + env.get("PATH", os.environ["PATH"])))
+        self.assertNotIn(inner, read_text(os.path.join(self.unit_dir(), "foreman-supervise.service")))
+        self.assertIn('Environment="FOREMAN_HOME=', text)
+
+    def test_the_supervisor_unit_takes_no_folder_agents_work_in(self):  # GR-1: it starts tools for every project, outside any lane
+        env = self.env()
+        mine = [os.path.join(self.repo, "bin"), os.path.join(self.repo + ".lanes", "T-1", "node_modules", ".bin"),
+                os.path.join(self.repo, ".venv", "bin")]
+        for folder in mine:
+            os.makedirs(folder)
+            planted = os.path.join(folder, "sampo")
+            with open(planted, "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(planted, 0o755)
+        env["PATH"] = os.pathsep.join([*mine, env["PATH"]])
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        self.fm("run", "--supervise", "on", env=env, cwd=elsewhere)
+        text = read_text(os.path.join(self.unit_dir(), "foreman-supervise.service"))
+        for folder in mine:
+            self.assertNotIn(folder, text)
+        line = next(x for x in text.splitlines() if x.startswith("ExecStart="))
+        self.assertRegex(line, r"^ExecStart=/\S+/sampo run --supervise tick$", "by its full path, never looked up again")
+
+    def test_the_run_unit_marks_its_start_so_the_start_waits_for_a_held_lock(self):  # T-7051 review
+        text = sserve._run_unit_text(c.find_project(self.repo), ["--max", "3"])
+        self.assertIn('Environment="FOREMAN_RUN_UNIT=1"', text)
+
+    def test_a_unit_start_waits_for_a_held_run_lock_instead_of_exiting_into_the_restart_limit(self):  # T-7051 review
+        import fcntl
+        import threading
+        self.fm("pause", "--now", env=self.env())  # the queue then stops at its first task start: the test stays quick
+        lock = open(os.path.join(c.find_project(self.repo).dir, "run.lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        threading.Timer(3.0, lock.close).start()  # an interactive run lets go a few seconds into the unit's start
+        p = self.fm("run", "--max", "1", check=False, env=dict(self.env(), FOREMAN_RUN_UNIT="1"))
+        self.assertEqual(p.returncode, sserve.STOPPED_EXIT, p.stderr)
+        self.assertNotIn("already working", p.stderr, "a unit exit 1 here burns its StartLimitBurst")
+
+    def test_an_interactive_start_still_refuses_a_held_run_lock(self):  # the wait is the unit's start only
+        import fcntl
+        self.fm("pause", "--now", env=self.env())
+        lock = open(os.path.join(c.find_project(self.repo).dir, "run.lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            p = self.fm("run", "--max", "1", check=False, env=self.env())
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("already working", p.stderr)
+        finally:
+            lock.close()
+
     def test_a_flag_with_a_control_character_never_reaches_the_run_unit(self):
         with self.assertRaises(c.PolicyError):
             sserve._run_unit_text(c.find_project(self.repo), ["--max", "3\nKillMode=none"])
         self.assertFalse(os.path.exists(self.run_unit()))
+
+    def test_the_unit_PATH_leaves_out_folders_inside_the_project(self):  # T-7051 review (adversary): direnv's PATH_add
+        p = c.find_project(self.repo)
+        inner = os.path.join(p.root, "bin")
+        with mock.patch.dict(os.environ, {"PATH": inner + os.pathsep + "/usr/bin"}):
+            self.assertNotIn(inner, sserve._path_env(p.root).split(":"))
+            self.assertIn("/usr/bin", sserve._path_env(p.root).split(":"))
+
+    def test_a_second_on_is_refused_with_the_unit_name_when_systemd_loaded_it_from_another_xdg_home(self):  # T-7051 review
+        other = os.path.join(self.tmp, "other-xdg")
+        self.fm("run", "--service", "on", env=self.env(XDG_CONFIG_HOME=other))
+        frag = os.path.join(other, "systemd", "user", f"foreman-run-{self.slug}.service")
+        self.stub("systemctl", f'if [ "$2" = is-active ]; then echo active; fi\nif [ "$2" = show ]; then echo {frag}; fi\n')
+        p = self.fm("run", "--service", "on", check=False, env=self.env())
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(f"foreman-run-{self.slug}.service", p.stderr)

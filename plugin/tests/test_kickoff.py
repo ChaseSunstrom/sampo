@@ -28,7 +28,7 @@ class Kickoff(ForemanTestCase):
         # T-0001: the task being planned; T-0002 shares its file and a symbol; T-0003 is elsewhere; T-0004 is dropped
         self.fm("task", "new", "plan calc", "--type", "FEATURE", "--tier", "M", "--scope", "src/calc.py",
                 "--scope", "src/fresh.py", "--step", "edit `add` in src/calc.py and class Ledger",
-                "--step", "create src/fresh.py with def brand_new", "--step", "write the notes")
+                "--step", "create src/fresh.py with def brand_new", "--step", "work in notes.md")
         self.fm("task", "new", "rival calc", "--type", "FEATURE", "--tier", "S", "--scope", "src/*.py",
                 "--step", "rework class Ledger in src/calc.py")
         self.fm("task", "new", "docs only", "--type", "FEATURE", "--tier", "S", "--scope", "docs/**",

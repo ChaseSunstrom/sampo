@@ -108,6 +108,26 @@ class LaneRecoverChanges(ForemanTestCase):
         self.assertIn("conflict markers", r.stdout + r.stderr)
         self.assertEqual(self.git("diff", "--cached", "--name-only", cwd=self.lane).strip(), "", "the index is as it was")
 
+    def test_recover_cannot_commit_a_resolved_but_unfinished_revert(self):
+        # A hand resolution removes all conflict stages before the operator continues the revert.
+        change = self.git("rev-parse", "HEAD", cwd=self.lane).strip()
+        self.put(self.lane, "app.txt", "later\n")
+        self.git("commit", "-qam", "another change", cwd=self.lane)
+        r = subprocess.run(["git", "-C", self.lane, "revert", "--no-edit", change], capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.put(self.lane, "app.txt", "manual decision\n")
+        self.git("add", "app.txt", cwd=self.lane)
+        self.assertEqual(self.git("ls-files", "-u", cwd=self.lane), "")
+        def snapshot():
+            return (self.git("rev-parse", "HEAD", "REVERT_HEAD", cwd=self.lane),
+                    self.git("ls-files", "--stage", cwd=self.lane), self.git("diff", cwd=self.lane))
+        before = snapshot()
+        self.assertIn(change, before[0])
+        result = self.fm("lane", "recover", self.tid, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("REVERT_HEAD", result.stdout + result.stderr)
+        self.assertEqual(snapshot(), before)
+
     def test_recover_dirty_lane_refuses_an_unfinished_merge(self):
         self.put(self.repo, "app.txt", "trunk's own\n")
         self.git("add", "-A")

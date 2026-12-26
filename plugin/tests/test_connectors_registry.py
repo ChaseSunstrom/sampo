@@ -9,7 +9,7 @@ from unittest import mock
 
 from helpers import ForemanTestCase
 
-from sampo.connectors import cmd as connect_cmd, fake, registry
+from sampo.connectors import cmd as connect_cmd, fake, perms, registry
 
 TOKEN = "sk-live-0123456789abcdefABCDEF"  # pragma: allowlist secret
 
@@ -72,7 +72,7 @@ class Store(ForemanTestCase):
     def test_an_unknown_action_is_refused_by_name_and_runs_nothing(self):
         conn = registry.add(self.path, "ops", "fake")
         with self.assertRaises(registry.ConnectorError) as cm:
-            conn.call("delete-everything", {}, {})
+            conn.call("delete-everything", {}, {}, path=self.path, actor="task:T-1")
         self.assertIn("delete-everything", str(cm.exception))
         self.assertEqual(fake.CALLS, [])
 
@@ -108,11 +108,23 @@ class Store(ForemanTestCase):
         [conn] = registry.list_all(self.path)
         self.assertEqual((conn.name, conn.kind, conn.actions), ("old", "retired", {}))
         with self.assertRaisesRegex(registry.ConnectorError, "retired"):
-            conn.call("read", {}, {})
+            conn.call("read", {}, {}, path=self.path, actor="task:T-1")
+
+    def test_add_lists_no_actions_of_a_dynamic_kind_so_its_server_never_starts(self):  # T-10535: the stored command
+        kind = registry.kind("fake")
+        with mock.patch.object(type(kind), "dynamic", True, create=True), \
+                mock.patch.object(type(kind), "actions_for", side_effect=AssertionError("spawned at add")) as spawn:
+            conn = registry.add(self.path, "ops", "fake", secret_refs=["FAKE_TOKEN"])
+            self.assertEqual(connect_cmd.describe(conn, spawn=False)["actions"], {})
+            self.assertEqual(spawn.call_count, 0)
+            with self.assertRaises(AssertionError):
+                connect_cmd.describe(conn)
 
     def test_call_passes_the_declared_secrets_and_only_those(self):
         conn = registry.add(self.path, "ops", "fake", config={"room": "general"}, secret_refs=["FAKE_TOKEN"])
-        out = conn.call("send", {"to": "bob", "text": "hi"}, {"FAKE_TOKEN": TOKEN, "HOME": "/root", "OTHER": "x"})
+        perms.set_rule(self.path, "ops", "allow", "*")
+        out = conn.call("send", {"to": "bob", "text": "hi"}, {"FAKE_TOKEN": TOKEN, "HOME": "/root", "OTHER": "x"},
+                        path=self.path, actor="task:T-1")
         self.assertEqual(out["ok"], True)
         [call] = fake.CALLS
         self.assertEqual((call["action"], call["args"], call["cfg"]), ("send", {"to": "bob", "text": "hi"}, {"room": "general"}))
@@ -120,15 +132,27 @@ class Store(ForemanTestCase):
 
     def test_a_missing_secret_is_a_named_refused_call(self):
         conn = registry.add(self.path, "ops", "fake", secret_refs=["FAKE_TOKEN"])
+        perms.set_rule(self.path, "ops", "allow", "*")
         with self.assertRaises(registry.ConnectorError) as cm:
-            conn.call("read", {"key": "k"}, {})
+            conn.call("read", {"key": "k"}, {}, path=self.path, actor="task:T-1")
         self.assertIn("FAKE_TOKEN", str(cm.exception))
+        self.assertEqual(fake.CALLS, [])
+
+    def test_a_call_no_rule_allows_is_refused_and_runs_nothing(self):
+        conn = registry.add(self.path, "ops", "fake")
+        perms.set_rule(self.path, "ops", "deny", "act")
+        for actor in ("task:T-1", "*"):
+            with self.subTest(actor=actor), self.assertRaises(registry.ConnectorError):
+                conn.call("read", {"key": "k"}, {}, path=self.path, actor=actor)
+        with self.assertRaisesRegex(registry.ConnectorError, "deny"):
+            conn.call("act", {"key": "k", "value": "v"}, {}, path=self.path, actor="task:T-1")
         self.assertEqual(fake.CALLS, [])
 
     def test_the_fake_reads_back_what_it_was_told_to_act_on(self):
         conn = registry.add(self.path, "ops", "fake")
-        conn.call("act", {"key": "k", "value": "v"}, {})
-        self.assertEqual(conn.call("read", {"key": "k"}, {})["value"], "v")
+        perms.set_rule(self.path, "ops", "allow", "*")
+        conn.call("act", {"key": "k", "value": "v"}, {}, path=self.path, actor="task:T-1")
+        self.assertEqual(conn.call("read", {"key": "k"}, {}, path=self.path, actor="task:T-1")["value"], "v")
         self.assertEqual([c["action"] for c in fake.CALLS], ["act", "read"])
 
 

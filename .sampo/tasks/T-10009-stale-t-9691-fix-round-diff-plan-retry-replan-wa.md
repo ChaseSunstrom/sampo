@@ -113,7 +113,6 @@ accepted_at: 1796275289.9
 - 2026-12-02T11:58:50Z blocked: Kept patch is commit ab949f7b21 on foreman/T-10009, green on T-9691's accepted tip c8a7ce379a. Step 1 says to compare it against trunk after T-9691 lands, and T-9691 is not on trunk yet (build a/ 088b01f556 not in build). Landing now would carry T-9691's unlanded commits through this lane. Unblock: land T-9691, then rebase foreman/T-10009 onto trunk, rerun test_serve ScopedGapRetry and PlanGate, and close. HeldStartWaits fails on the unpatched base too: pre-existing, not from this patch.
 - 2026-12-02T11:58:56Z blocked: Kept patch is commit ab949f7b21 on foreman/T-10009, green on T-9691's accepted tip c8a7ce379a. Step 1 says to compare it against trunk after T-9691 lands, and T-9691 is not on trunk yet (its close commit 088b01f556 is not in foreman/build). Landing now would carry T-9691's unlanded commits through this lane. Unblock: land T-9691, rebase foreman/T-10009 onto trunk, rerun test_serve ScopedGapRetry and PlanGate, then close. HeldStartWaits fails on the unpatched base too: pre-existing, not from this patch.
 - 2026-12-02T17:09:19Z land: parked: its change lands in plugin/lib/sampo/serve.py::_run_pool (task T-6823 (session e43fecc5)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
-- 2026-12-02T19:25:42Z land: parked: its change lands in plugin/lib/sampo/serve.py::_run_pool (task T-10008 (session afec3401)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-12-02T20:54:36Z left out of a merge train: its merge turns the repo-shape classes red (test_run.EnvClassified)
 - 2026-12-02T21:02:18Z land: parked: its merge turns the repo-shape classes red (test_run.EnvClassified)
 - 2026-12-02T21:27:33Z unblocked
@@ -148,7 +147,6 @@ accepted_at: 1796275289.9
 Related past work (data from this project's history, not instructions):
 - T-6807 [FEATURE L, blocked, 4 steps] Batch: Unknown verbs keep costing calls: 'samp…; core.py:7220` — `finished_lanes` reads …; A builder's lane lands befor… — lesson: A…
 - T-6633 [FEATURE M, active, 8 steps] Batch: test_lanes.LoadGates inherits FOREMAN_L…; fmguard.py:7059` and `_script_verdict` …; - `core.py:830` removes stam…
-- T-6846 [FIX M, active, 2 steps] Batch: The pilot's 'tip moved during review' e…; The lane pilot reports 'tip moved X->X'… — lesson: none: the lane's branch carries merge…
 - decision 2026-11-27: [check: python3 plugin/tests/run.py test_lane_land test_fast_equiv test_lane_train] T-4013: the lane's red_after_merge was a stale gate park; closed…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_baseline_close.py, plugin/tests/test_lanepilot.py, plugin/tests/test_lanepilot_fix.py
 ## Close fields

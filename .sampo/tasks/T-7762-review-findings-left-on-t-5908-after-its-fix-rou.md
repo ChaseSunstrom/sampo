@@ -11,7 +11,6 @@ created: 2026-11-28T22:07:29Z
 updated: 2026-11-29T23:27:55Z
 asked: derived
 deferred_from: T-5908
-batched_in: T-8421
 ---
 # Review findings left on T-5908 after its fix rounds
 ## Raw request
@@ -31,5 +30,4 @@ batched_in: T-8421
 ## Verification evidence
 ## Log
 - 2026-11-28T22:07:29Z created
-- 2026-11-29T23:27:55Z batched into T-8421
 ## Follow-ups captured

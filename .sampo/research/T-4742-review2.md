@@ -19,7 +19,7 @@
 ## Findings
 
 - **A, should-fix, a decision.** `risk.py:603` and `:725`. The half-cap means kith's 2026-11-15 shape (10 of 10 collisions) still steps down: 10 minus 3 excused leaves 7, which is at or over 6 (`:71`). The test at `test_risk_collisions.py:34-44` only covers six blocks. That conflicts with the user's "a rewritten-and-passed refusal spends no risk". I recommended the half-cap against free probing, so this tension is mine too.
-  - Options: let `excused` reach `cap - 1` (5 free at cap 6, so the 10-of-10 day reads 5 and stays full), or keep half and tell the user the real day still steps down.
+  - Options: let `excused` reach `cap - 1` (5 free at cap N so the 10-of-10 day reads 5 and stays full), or keep half and tell the user the real day still steps down.
   - Real probing is bounded either way. It spends nothing only when each block is followed by a similar allowed same-program call that does not name the target, and not past the cap.
 - **nit** — `risk.py:474` and `:518-519`. The block's hashes (`ck`, `sk`) are made from redacted text, but the pass is hashed unredacted. A re-dressed call containing a token is not seen as cosmetic. Redact the pass before hashing.
 - **nit** — `risk.py:665`. A step-down from failed closes or reverts, with no later destructive block, is never announced, because `announce` only runs on a block. The user asked for the step-down to be announced. Call it from the close and revert path too.

@@ -1,5 +1,7 @@
 # Sampo: train triage, the procedure
 
+Paths in this file are relative to the skill folder.
+
 `left out T-N: its merge turns the gates red: …` means the train dropped lane T-N and went on without it. The lane, its branch and its task are intact. Triage from the main thread, in the lane's worktree; never `--unverified`, never edit the main checkout.
 
 1. **Read why.** `sampo task show T-N --full`: its story holds `left out of a merge train: <rule>: <red classes>`. `sampo lane list` names the lane's path. A later `put back:` line means the base was red, not the lane.
@@ -10,7 +12,7 @@
    - Red once, green on three reruns: flaky. `sampo capture --source discovered` it; change nothing in the lane.
    - Two lanes collide (a shared MASTER.md line, a count in a test, one `docs/map` entry): the later lane adapts, on its own side only.
 4. **Fix in the lane, test-first**, and commit there. Run only the red classes, the lane's own modules, and the repo-shape set from its brief (`python3 plugin/tests/run.py test_docs …`).
-5. **Requeue.** Audits older than the lane's tip no longer count: `sampo lane accept T-N --audit LENS HOW RESULT` for the new tip, then `sampo lane land`.
+5. **Requeue.** Audits older than the lane's tip no longer count: review the new tip afresh, then `sampo lane accept T-N --audit LENS HOW RESULT` for it, then `sampo lane land`. An audit is a review that happened: never a pasted "ok", never a result copied from another task.
 
 ## Rules
 

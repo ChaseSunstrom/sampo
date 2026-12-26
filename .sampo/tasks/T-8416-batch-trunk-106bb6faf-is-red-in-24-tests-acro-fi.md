@@ -10,7 +10,7 @@ source: discovered
 created: 2026-11-29T23:27:50Z
 updated: 2026-12-03T15:15:47Z
 asked: derived
-batch: [T-7403, T-7474, T-7487, T-7513, T-7708, T-7802, T-7846, T-7907]
+batch: [T-7403, T-7474, T-7487, T-7513, T-7708, T-7846]
 inferred_deps: [T-6707]
 inferred_why: T-6707: named in its request
 planned_by: run-plan
@@ -55,7 +55,6 @@ parked_tip: eb3cee12174253135e481b4f1c995b04b1575c94
 parked_for: T-10134
 dead_ask_said: eb3cee12174253135e481b4f1c995b04b1575c94
 builder: 2026-12-03T05:07:32Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-94
 base_note: Calibration: this plan states Choice 60% where FIX M closes (506) held on the first finish 91% of the time: 31 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 lane_started: 2026-12-03T06:30:52Z
@@ -65,17 +64,7 @@ accepted_at: 1796310947.0
 ---
 # Batch: Trunk 106bb6faf is red in 24 tests acro…; FIX: test_lanes.DerivedChangelog: a sub…; Trunk red in test_lanes.Deri…
 ## Raw request
-> T-7403: FIX!: trunk 106bb6faf is red in 24 tests across 11 classes of the linked set (test_lane_brief.AlreadyTrue x9, test_lanes.DerivedChangelog x2, test_lanes.LaneStart lock timeout, test_lanes.Lanes lane-without-edit, test_lanes.RecoverAfterStop, test_doctor.Checks + CodeTreeDocs self docs, test_bench_hooks.HotPathImports heavy module, test_selfcheck stop skips event scan, test_suite_hygiene DeadFunctions + inherited methods, test_train.EveryPathToTrunkIsReviewed call sites + ExcuseSitesKnownRed, test_train_worktree_gone.SideTrees post-merge verify); every close linked to them is refused; bisect each to its merge and fix
-> T-7474: FIX: test_lanes.DerivedChangelog: a subject starting with 'None' is kept as a changelog line; a brief's 'none' must give no line (2 tests red at 69917eed0-era main)
-> T-7487: FIX: trunk red in test_lanes.DerivedChangelog since T-6524 merged: its review-fix commits b4a2c4a73 and a23c9c60d added two tests with no code (test_derived_changelog_refuses_a_subject_that_starts_with_none: lane_trailers derives 'None of the callers change' as a CHANGELOG line; test_a_refused_builder_report_gives_no_subject_line: train._close_record derives a subject line though the Log says the builder's close lines were refused). Fix _subject_changelog to refuse a line starting with none (as _changelog_line reads none: <why>) and _close_record to skip derivation when the Log holds the refused-close-lines note. Done when: run.py test_lanes -k DerivedChangelog passes on trunk.
-> T-7513: FIX: foreman/build is red on 8 tests (test_lanes: RecoverAfterStop, DerivedChangelog x2, BuilderChores, Lanes.test_a_lane_without_edit; test_train: EveryPathToTrunkIsReviewed.test_every_call_site_is_placed, ExcuseSitesKnownRed, test_train_worktree_gone.SideTrees); red on 609876433 too, not from T-6707
-> T-7708: FIX: test_lanes fails 6 tests on main in the lane (LaneStart lock timeout, BuilderChores multiedit, DerivedChangelog x2, Lanes unbound-task, RecoverAfterStop); base 334865a07e fails the same 6
-> T-7802: FIX: six test_lanes tests fail on HEAD with no T-6745 change (lease take lock timeout, multiedit conflict, changelog none-subject x2, lane without edit not bound, recover stamp cleared); flaky set between runs
-> T-7846: FIX: the builder brief cuts the Red tests line short and keeps a stray CURRENT marker on a step
-> T-7907: FIX: six test_lanes tests fail on HEAD with no T-6745 change (lease take lock timeout, multiedit conflict, changelog none-subject x2, lane without edit not bound, recover stamp cleared); flaky set between runs
-> (a follow-up captured on T-6745)
 ## Interpretation
-Reading 1: do T-7403, T-7474, T-7487, T-7513, T-7708, T-7802, T-7846, T-7907 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8416. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] T-7403: Trunk 106bb6faf is red in 24 tests across 11 classes of the linked set… works — verify with `python3 plugin/tests/run.py test_lanes && python3 plugin/tests/run.py test_lane_brief -k AlreadyTrue && python3 plugin/tests/run.py test_doctor -k Checks && python3 plugin/tests/run.py test_train -k EveryPathToTrunkIsReviewed && python3 plugin/tests/run.py test_train_worktree_gone -k SideTrees`
@@ -83,9 +72,7 @@ Reading 1: do T-7403, T-7474, T-7487, T-7513, T-7708, T-7802, T-7846, T-7907 as 
 - [x] T-7487: Trunk red in test_lanes.DerivedChangelog since T-6524 merged: its review-fix commits… works — verify with `python3 plugin/tests/run.py test_lanes -k DerivedChangelog`
 - [x] T-7513: foreman/build is red on 8 tests (test_lanes: RecoverAfterStop, DerivedChangelog x2,… works — verify with `python3 plugin/tests/run.py test_lanes -k RecoverAfterStop && python3 plugin/tests/run.py test_lanes -k DerivedChangelog && python3 plugin/tests/run.py test_lanes -k BuilderChores && python3 plugin/tests/run.py test_train -k EveryPathToTrunkIsReviewed && python3 plugin/tests/run.py test_train -k ExcuseSitesKnownRed && python3 plugin/tests/run.py test_train_worktree_gone -k SideTrees`
 - [x] T-7708: test_lanes fails 6 tests on main in the lane (LaneStart lock timeout, BuilderChores… works — verify with `python3 plugin/tests/run.py test_lanes -k LaneStart && python3 plugin/tests/run.py test_lanes -k BuilderChores && python3 plugin/tests/run.py test_lanes -k DerivedChangelog && python3 plugin/tests/run.py test_lanes -k Lanes && python3 plugin/tests/run.py test_lanes -k RecoverAfterStop`
-- [x] T-7802: FIX: six test_lanes tests fail on HEAD with no T-6745 change (lease take lock timeout,… works — verify with `python3 plugin/tests/run.py test_lanes -k LaneStart && python3 plugin/tests/run.py test_lanes -k BuilderChores && python3 plugin/tests/run.py test_lanes -k DerivedChangelog && python3 plugin/tests/run.py test_lanes -k Lanes && python3 plugin/tests/run.py test_lanes -k RecoverAfterStop`
 - [x] T-7846: The builder brief cuts the Red tests line short and keeps a stray CURRENT marker on a step works — verify with `python3 plugin/tests/run.py test_lanes -k BuilderBrief`
-- [x] T-7907: FIX: six test_lanes tests fail on HEAD with no T-6745 change (lease take lock timeout,… works — verify with `python3 plugin/tests/run.py test_lanes -k LaneStart && python3 plugin/tests/run.py test_lanes -k BuilderChores && python3 plugin/tests/run.py test_lanes -k DerivedChangelog && python3 plugin/tests/run.py test_lanes -k Lanes && python3 plugin/tests/run.py test_lanes -k RecoverAfterStop`
 ## Non-goals
 ## Approach (options → choice → why)
 1. use what exists: write the failing tests for all eight members first, then fix the test_lanes DerivedChangelog, RecoverAfterStop and LaneStart classes once, since they recur across members, and fix the test_train and test_train_worktree_gone classes in their own change; likely outcome: the shared fixes close most members together. 2. do less: fix only the DerivedChangelog class and leave the rest red; fails if: RecoverAfterStop, LaneStart and the train classes still refuse the closes. 3. one plan read and one commit for the batch, each step running its own -k tests; fails if: a DerivedChangelog change alters the changelog lines that other lanes write. Choice 1 (60%): the same six test_lanes classes recur across all eight members, so one pass over them is cheaper than eight separate fixes.
@@ -98,9 +85,7 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/cli.py, plugin/lib
 3. [x] T-7487: Trunk red in test_lanes.DerivedChangelog since T-6524 merged: its review-fix commits…
 4. [x] T-7513: foreman/build is red on 8 tests (test_lanes: RecoverAfterStop, DerivedChangelog x2,…
 5. [x] T-7708: test_lanes fails 6 tests on main in the lane (LaneStart lock timeout, BuilderChores…
-6. [x] T-7802: FIX: six test_lanes tests fail on HEAD with no T-6745 change (lease take lock timeout,…
 7. [x] T-7846: The builder brief cuts the Red tests line short and keeps a stray CURRENT marker on a step
-8. [x] T-7907: FIX: six test_lanes tests fail on HEAD with no T-6745 change (lease take lock timeout,…
 ## Resume here
 <!-- auto -->
 - 2026-12-02T01:46:34Z steps 8/8 done

@@ -2,7 +2,7 @@
 
 - **Probe the host's spend cap before using Foreman's own counter** — FEATURE — value 4 — effort S — risk low — category: cost
   Why: the pack shows a hand-built usage governor and watchdog; an installed Claude Code may already expose a per-run spend cap. assumption: the installed `claude -p` has a budget flag. Probe it in `fm doctor` and fall back to the counter only when it is missing, so version skew cannot silently drop the cap.
-  Done when: on the installed version, `fm doctor` names the cap path in use, and a run with a $0.01 cap stops at the host limit with a journal line saying so.
+  Done when: on the installed version, `fm doctor` names the cap path in use, and a run with a $N cap stops at the host limit with a journal line saying so.
 
 - **Batch overnight brainstorm lenses through the Message Batches API** — PERFORMANCE — value 4 — effort M — risk med — category: cost
   Why: every lens child sends the full context pack in real time, and the "cost at scale" request in the pack points at that repeated spend. assumption: batch pricing is cheaper on this account and latency of hours is acceptable for overnight rounds. Interactive runs stay synchronous.

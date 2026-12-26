@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/scrollytelling.md "Horizontal sections pinned to scroll".
+     Base state, with no script: a horizontal strip you scroll sideways, one panel per snap (overflow-x). With script and normal
+     motion the section becomes tall, a sticky stage pins to the viewport, and vertical progress through the section slides the
+     track sideways. One passive scroll listener reads one rect and writes one number (--p). Keyboard users keep the strip: Tab
+     reaches each link, and focus scrolls the pinned stage to it. Reduced motion never pins. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Horizontal sections pinned to scroll</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f1ede3, #12151a);
+    --ink: light-dark(#1b1e24, #ecebe5);
+    --muted: light-dark(#565b65, #a2a7b0);
+    --line: light-dark(#d6cebd, #2e323c);
+    --accent: light-dark(#a3391c, #ff9468);
+    --p1: light-dark(#f3e1c6, #2a2620);
+    --p2: light-dark(#d9e8e0, #1d2a27);
+    --p3: light-dark(#e9d6dc, #2a2128);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  .lead { padding: 1.25rem 1rem .5rem; max-width: 44rem; margin: 0 auto; }
+  h1 { margin: 0 0 .25rem; font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; }
+  .lead p { margin: 0; color: var(--muted); }
+  .after { padding: 2rem 1rem 3rem; max-width: 44rem; margin: 0 auto; color: var(--muted); }
+
+  /* Base: a sideways strip. Works with no script and under reduced motion. */
+  .pin { position: relative; }
+  .stage { overflow-x: auto; scroll-snap-type: x mandatory; }
+  .track { display: flex; width: max-content; }
+  .panel { flex: 0 0 100vw; min-height: 14rem; scroll-snap-align: start; padding: 1.25rem 1rem; display: grid; align-content: center; gap: .4rem; }
+  .panel:nth-child(1) { background: var(--p1); }
+  .panel:nth-child(2) { background: var(--p2); border-radius: 0 28px 28px 0; }
+  .panel:nth-child(3) { background: var(--p3); }
+  .panel h2 { margin: 0; font-size: clamp(1.5rem, 7vw, 2.6rem); line-height: 1.05; }
+  .panel p { margin: 0; max-width: 30rem; color: var(--muted); }
+  .panel a { justify-self: start; margin-top: .4rem; color: var(--accent); font-weight: 600; text-underline-offset: 3px; transition: color .2s ease-out; }
+  .panel a:hover { color: var(--ink); }
+  .panel a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .bar { display: none; }
+  .stage { position: relative; }
+
+  /* Pinned: only with script, and never under reduced motion. */
+  .pinned .pin { height: 300vh; }
+  .pinned .stage { position: sticky; top: 0; height: 100vh; overflow-x: clip; overflow-y: hidden; scroll-snap-type: none; display: grid; align-items: stretch; }
+  .pinned .track { transform: translateX(calc((100vw - 100%) * var(--p, 0))); will-change: transform; }
+  .pinned .panel { min-height: 100vh; }
+  .pinned .bar { display: block; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--accent); transform-origin: 0 50%; transform: scaleX(var(--p, 0)); }
+  @media (prefers-reduced-motion: reduce) { .panel a { transition: none; } }
+</style>
+</head>
+<body>
+<header class="lead"><h1>Horizontal sections pinned to scroll</h1><p>Scroll down. The stage holds still while the panels slide past.</p></header>
+<section class="pin" id="pin" aria-label="Three panels">
+  <div class="stage" id="stage" tabindex="-1">
+    <div class="track" id="track">
+      <article class="panel" id="t1"><h2>One: gather</h2><p>Panels sit side by side. Without script this is a strip you swipe.</p><a href="#t2" data-go="1">Next panel</a></article>
+      <article class="panel" id="t2"><h2>Two: turn</h2><p>Vertical scroll becomes horizontal travel, and the bar below tracks the way.</p><a href="#t3" data-go="2">Next panel</a></article>
+      <article class="panel" id="t3"><h2>Three: release</h2><p>At the end the stage lets go and the page goes on.</p><a href="#t1" data-go="0">Back to the first</a></article>
+    </div>
+    <div class="bar" aria-hidden="true"></div>
+  </div>
+</section>
+<p class="after">The page continues here, as normal flow.</p>
+<script>
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const pin = document.getElementById("pin"), track = document.getElementById("track");
+const panels = track.children.length;
+let on = false;
+function progress() {  // one rect read, one number written
+  const r = pin.getBoundingClientRect(), span = r.height - innerHeight;
+  pin.style.setProperty("--p", span > 0 ? Math.min(1, Math.max(0, -r.top / span)).toFixed(4) : 0);
+}
+function apply() {
+  const want = !reduce.matches;
+  if (want === on) return;
+  on = want; document.documentElement.classList.toggle("pinned", on);
+  on ? progress() : pin.style.removeProperty("--p");
+}
+addEventListener("scroll", () => { if (on) progress(); }, { passive: true });
+addEventListener("resize", () => { if (on) progress(); });
+// While pinned, panel i is a share of the page's scroll height. Links and keyboard focus both scroll the page there;
+// a clipped stage does not scroll itself, so focus alone would leave a panel off screen.
+function go(i, behavior) {
+  const top = pin.getBoundingClientRect().top + scrollY, span = pin.offsetHeight - innerHeight;
+  scrollTo({ top: top + span * (i / (panels - 1)), behavior });
+}
+track.addEventListener("click", e => {
+  const a = e.target.closest("a[data-go]"); if (!a || !on) return;
+  e.preventDefault(); go(Number(a.dataset.go), "smooth");
+});
+track.addEventListener("focusin", e => {
+  const p = e.target.closest(".panel"); if (!p || !on) return;
+  go([...track.children].indexOf(p), "auto");
+});
+reduce.addEventListener("change", apply);
+apply();
+</script>
+</body>
+</html>

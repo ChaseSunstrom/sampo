@@ -20,7 +20,7 @@ class NonGoalCarry(ForemanTestCase):
 
     def plan(self, raw=RAW, non_goals=GOAL, ac="the map shows flat tiles :: true"):
         t = json.loads(self.fm("task", "new", "Flat map", "--type", "FEATURE", "--tier", "M", "--raw", raw,
-                               "--ac", ac, "--step", "draw the tiles",
+                               "--ac", ac, "--step", "draw the tiles in map.py",
                                "--interpretation", "Reading 1: draw the map as flat tiles. Reading 2: draw it in 3D.",
                                "--approach", "1) draw flat tiles; likely outcome: the map shows tiles. 2) use what exists: "
                                              "reuse the tile view; fails if: it can't take flat tiles. 3) do less: leave "
@@ -55,6 +55,39 @@ class NonGoalCarry(ForemanTestCase):
         (n,) = self.carried(t)
         self.assertEqual(cli._carry_left_out(self.p, c.find_brief(self.p, t)), [])
         self.assertEqual([x.id for x in self.carried(t)], [n.id])
+
+    def test_verifying_is_not_a_landed_close(self):
+        t = self.plan()
+        b = c.find_brief(self.p, t)
+        b.meta["status"] = "verifying"
+        c.save_brief(self.p, b)
+        self.assertEqual(cli._queue_left_out(self.p, t, say=False), [])
+        self.assertEqual(self.carried(t), [])
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        self.assertEqual(len(cli._queue_left_out(self.p, t, say=False)), 1)
+        self.assertEqual(len(self.carried(t)), 1)
+
+    def test_reopen_between_close_and_capture_cannot_publish_a_stale_deferral(self):
+        t = self.plan()
+        old = c.find_brief(self.p, t)
+        old.meta["status"] = "done"
+        c.save_brief(self.p, old)
+        current = c.find_brief(self.p, t)
+        current.meta["status"] = "planned"
+        c.save_brief(self.p, current)
+        self.assertEqual(cli._carry_left_out(self.p, old), [])
+        self.assertEqual(self.carried(t), [])
+
+    def test_no_answered_clauses_never_lock_or_scan_the_queue(self):
+        from unittest.mock import patch
+        t = self.plan(raw="Show the map as flat tiles.", non_goals="- Nothing in the legend.")
+        b = c.find_brief(self.p, t)
+        b.meta["status"] = "done"
+        c.save_brief(self.p, b)
+        with patch.object(c, "lock", side_effect=AssertionError("took the project lock")), \
+                patch.object(c, "load_briefs", side_effect=AssertionError("scanned the queue")):
+            self.assertEqual(cli._carry_left_out(self.p, b), [])
 
     def test_users_skip_non_goal_is_not_carried(self):
         t = self.plan(raw="Show the map as flat tiles.\nSKIP: bridges and tunnels on the map",

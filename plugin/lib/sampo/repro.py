@@ -25,7 +25,7 @@ class ReproError(Exception):
 
 def _git(root, *args, check=True):
     try:
-        p = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=GIT_TIMEOUT)
+        p = subprocess.run(c.git_argv(root, *args), capture_output=True, timeout=GIT_TIMEOUT)
     except subprocess.TimeoutExpired:
         if check:  # a hung git is not "nondeterministic": exit 2, and the cleanup still runs
             raise ReproError(f"git {' '.join(args[:2])} timed out after {GIT_TIMEOUT} s")  # not a list: the git verb and its first argument

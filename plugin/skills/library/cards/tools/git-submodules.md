@@ -5,6 +5,8 @@ area: tools
 tags: [git, submodules, vendoring, monorepo, ci]
 detect: [file:.gitmodules]
 related: [git, git-lfs, git-worktrees]
+verified: 2026-12-22
+verified_version: git 2.56.1
 ---
 Git submodules: a repo pins another repo at an exact commit, so updates are explicit commits in the parent.
 

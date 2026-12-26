@@ -1,0 +1,26 @@
+{
+  "builders": 1417,
+  "definitions": {
+    "all": {
+      "mean_share": 0.1759,
+      "median_exploration": 415861,
+      "median_share": 0.1501,
+      "median_total": 3721867
+    },
+    "fresh": {
+      "mean_share": 0.2178,
+      "median_exploration": 8001,
+      "median_share": 0.1983,
+      "median_total": 44380
+    },
+    "uncached": {
+      "mean_share": 0.3407,
+      "median_exploration": 52249,
+      "median_share": 0.3219,
+      "median_total": 193998
+    }
+  },
+  "note": "all = input + cache creation + cache read + output; uncached = input + cache creation + output; fresh = input + output. Exploration = the messages before the first edit message.",
+  "with_edit": 1375,
+  "without_edit": 42
+}

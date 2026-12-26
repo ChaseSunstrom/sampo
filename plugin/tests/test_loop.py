@@ -84,6 +84,23 @@ class Loop(ForemanTestCase):
         for lens in sloop.MAIN_LENSES:
             self.assertIn(lens, brief)
 
+    def test_an_unbalanced_round_is_told_to_queue_product_work_first(self):
+        # T-5705 (the user: "I dont want you to get stuck in analysis paralysis doing micro optimizations")
+        from types import SimpleNamespace as Brief
+        from unittest import mock
+        from sampo import loop as sloop
+        self.fm("loop", "on")
+        p = c.find_project(self.repo)
+
+        def brief(*types):
+            done = [Brief(id=f"T-{i}", title="x", type=t) for i, t in enumerate(types)]
+            with mock.patch.object(sloop, "shipped", return_value=(done, [])):
+                return sloop.round_brief(p)
+        self.assertIn("50% of these are features and fixes, 50% are performance work", brief(*["PERFORMANCE", "FIX"] * 4))
+        self.assertIn("Effort is off balance", brief(*["CLEAN"] * 5, *["FEATURE"] * 4), "too little the user sees")
+        self.assertNotIn("Effort", brief(*["FEATURE", "FIX", "FIX", "PERFORMANCE"] * 3))
+        self.assertNotIn("Effort", brief(*["PERFORMANCE"] * 3), "three tasks say nothing")
+
     def test_a_round_lists_what_recent_work_left_behind_learned_from_history(self):
         # T-2073: the user had to ask for the site, skills and playbooks to catch up; no folder list, the repo's own
         # history says what usually moves with what
@@ -131,6 +148,59 @@ class Loop(ForemanTestCase):
         brief = sloop.round_brief(p)
         self.assertIn("Asks no brainstorm predicted", brief)
         self.assertIn(f"- {tid}: Add more playbooks for every stage", brief)
+
+    def test_next_names_a_finished_brainstorm_nobody_grounded_and_a_run_that_died(self):  # T-6004
+        from sampo import watch
+        p = c.find_project(self.repo)
+        d = os.path.join(p.dir, "research", "brainstorm-20260101-000000")
+        os.makedirs(d)
+        ideas = os.path.join(d, "ideas.md")
+        with open(ideas, "w", encoding="utf-8") as f:
+            f.write("# Ideas\n- Speed up the parser\n- Cache the lenses\n")
+        two_h = time.time() - 2 * 3600
+        os.utime(ideas, (two_h, two_h))
+        os.utime(d, (two_h, two_h))
+        self.assertIn("2 idea(s) not grounded", watch.brainstorm_note(p))
+        with open(os.path.join(p.dir, "research", "brainstorm-20260101-grounded.md"), "w", encoding="utf-8") as f:
+            f.write("grounded\n")  # a research note newer than the ideas grounds them
+        self.assertEqual(watch.brainstorm_note(p), "")
+        died = os.path.join(p.dir, "research", "brainstorm-20260102-000000")  # no ideas.md: the run stopped
+        os.makedirs(died)
+        with open(os.path.join(died, "status.json"), "w", encoding="utf-8") as f:
+            json.dump({"started": "2026-01-02T00:00:00Z", "lenses": ["a"], "rounds": 1}, f)
+        os.utime(died, (two_h, two_h))
+        self.assertIn("it died", watch.brainstorm_note(p))
+        self.assertIn("brainstorm-20260102-000000", self.fm("next").stdout)
+
+    def test_the_night_grounds_a_brainstorm_and_next_says_so_until_somebody_has(self):  # T-6004
+        from sampo import night, watch
+        p = c.find_project(self.repo)
+        self.fm("task", "new", "Speed up the config parser", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.assertNotIn("brainstorm ground", [n for n, *_ in night.jobs(p)])
+        d = os.path.join(p.dir, "research", "brainstorm-20260101-000000")
+        os.makedirs(d)
+        ideas = os.path.join(d, "ideas.md")
+        with open(ideas, "w", encoding="utf-8") as f:
+            f.write("# Ideas\n\n## Round 1\n- Speed up the config parser again\n- Zebra crossing choreography for umbrellas\n"
+                    "\n## New ideas per lens\n- speed: 2\n")
+        old = time.time() - 5 * 86400  # five days: the line went silent after one
+        os.utime(ideas, (old, old))
+        os.utime(d, (old, old))
+        self.assertIn("2 idea(s) not grounded 120 h", watch.brainstorm_note(p))
+        self.assertIn("brainstorm ground", [n for n, *_ in night.jobs(p)])
+        out = self.fm("night", "--only", "brainstorm ground", "--json").stdout
+        [row] = json.loads(out)["ran"]
+        self.assertEqual((row["name"], row["exit"]), ("brainstorm ground", 0), row)
+        self.assertIn("1 of 2 idea(s) match nothing", row["tail"])
+        with open(d + "-grounded.md", encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("- Speed up the config parser again: near T-0001 (open), Speed up the config parser", text)
+        self.assertIn("## Nothing like it found (1)\n- Zebra crossing choreography for umbrellas\n", text)
+        self.assertIn("no code was read", text)
+        self.assertIn("the night grounded brainstorm-20260101-000000: 1 of 2", watch.brainstorm_note(p))
+        self.assertNotIn("brainstorm ground", [n for n, *_ in night.jobs(p)], "once is enough")
+        os.utime(d + "-grounded.md", (old + 3600, old + 3600))
+        self.assertEqual(watch.brainstorm_note(p), "", "said for a day")
 
     def test_a_budget_limited_round_leaves_the_dry_streak_alone(self):
         # T-1986: with optional work dropped there is no ideas fan-out; a spent budget ended the loop as "2 dry rounds"
@@ -209,10 +279,6 @@ class Loop(ForemanTestCase):
         v = self.fm_json("ui")
         self.assertEqual(v["loop"]["on"], True)
         self.assertEqual(v["loop"]["round"], 1)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LagKept(ForemanTestCase):
@@ -341,3 +407,7 @@ class LoopReview(ForemanTestCase):
         self.fm("loop", "round")
         out = self.fm("loop", "round", env={"PATH": "/nonexistent"}).stdout
         self.assertIn("'", out.split("--seen", 1)[1].split("\n", 1)[0])  # the path with a space is quoted
+
+
+if __name__ == "__main__":
+    unittest.main()

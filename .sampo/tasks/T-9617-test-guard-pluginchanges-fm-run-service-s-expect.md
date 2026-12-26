@@ -10,13 +10,10 @@ source: followup
 created: 2026-12-01T18:13:42Z
 updated: 2026-12-03T18:06:20Z
 asked: derived
-inferred_deps: [T-5379]
-inferred_why: T-5379: named in its request
+inferred_deps: []
 ---
 # test_guard PluginChanges (fm run --service=$S expects system, rule says plugin) and…
 ## Raw request
-> test_guard PluginChanges (fm run --service=$S expects system, rule says plugin) and DataPythonAfter (BASH_ENV=<missing> expects system, gets pipe-shell): red on trunk foreman/build too (T-5379 found it, not caused by it)
-> (a follow-up captured on T-5379)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

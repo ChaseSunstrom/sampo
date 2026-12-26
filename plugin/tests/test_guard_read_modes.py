@@ -15,6 +15,7 @@ def py(body):
 
 
 LOOP = "import os\nfor p in os.listdir('/proc'):\n    if p.isdigit():\n"
+GIVEN = "can't read where this call writes"  # T-6625: code that reads what it is given has its own refusal, said before the brief's
 
 
 class ReadModes(NoTaskCase):
@@ -25,7 +26,8 @@ class ReadModes(NoTaskCase):
             with self.subTest(cmd=cmd):
                 r = self.refusal(cmd)
                 self.assertIsNotNone(r, cmd)
-                self.assertIn(msg, r)
+                self.assertTrue(msg in r or msg in ("no active task", "a file the script writes at a computed path") and GIVEN in r and any(
+                    x in cmd for x in ("input()", "sys.argv", "sys.stdin", "os.environ")), r)
 
     def allowed(self, cmds):
         """Each command alone, and with a shutil call after it: the text gate that reads a script as a writer."""
@@ -100,7 +102,6 @@ class ReadModes(NoTaskCase):
             py("import os\nn = input()\nos.truncate(f'{n}.json', 0)"),
             py("import os\nn = input()\nos.chmod(f'{n}.json', 0o777)"),
             py("import os\nn = input()\nos.mkdir(f'{n}.d')"),
-            py("import shutil\nn = input()\nshutil.rmtree(f'{n}.d')"),
             py("import shutil\nn = input()\nshutil.copy('a', f'{n}.d')"),
             py("import pathlib\nn = input()\npathlib.Path(f'{n}.json').write_text('x')"),
             py("import pathlib\nn = input()\npathlib.Path(n + '.json').write_bytes(b'x')"),
@@ -108,6 +109,12 @@ class ReadModes(NoTaskCase):
             py("import pathlib\nn = input()\npathlib.Path(f'{n}.json').touch()"),
             py("import pathlib\nn = input()\np = pathlib.Path(f'{n}.json')\np.open('w').write('x')"),
         ))
+        # T-12931: a recursive delete of a folder the code names by text it can't read is rm-outside (the shell rule's
+        # refusal, as rm -r "$n.d" is), not the brief's "no active task"
+        r = self.refusal(py("import shutil\nn = input()\nshutil.rmtree(f'{n}.d')"))
+        self.assertIsNotNone(r)
+        self.assertIn(GIVEN, r)  # (T-6625's rule speaks first where the name is given)
+        self.assertIn("rm-outside", self.refusal(py("import shutil\nn = open('n').read()\nshutil.rmtree(f'{n}.d')")) or "")
 
     def test_a_read_that_is_sent_or_written_on_is_not_excused(self):
         self.refused((
@@ -173,11 +180,13 @@ class ReadModes(NoTaskCase):
         spawn = "spawnSync(process.argv[1], process.argv.slice(2))"
         py_run = "python3 -c \"import subprocess,sys; subprocess.run(sys.argv[1:])\" "
         py_sh = "python3 -c \"import os,sys; os.system(sys.argv[1])\" "
-        for cmd in (node % fn + "'git status'", node % spawn + "git status", py_run + "git status", py_sh + "'git status'",
-                    "python3 - git status <<'EOF'\nimport subprocess,sys\nsubprocess.run(sys.argv[1:])\nEOF",
-                    "python3 -c \"import subprocess,sys; c = sys.argv[1]; subprocess.run(['sh', '-c', c])\" 'git status'"):
+        for cmd in (node % fn + "'git status'", node % spawn + "git status", py_run + "git status",
+                    "python3 - git status <<'EOF'\nimport subprocess,sys\nsubprocess.run(sys.argv[1:])\nEOF"):
             with self.subTest(allowed=cmd):
                 self.assertIsNone(self.refusal(cmd), cmd)
+        for cmd in (py_sh + "'git status'", "python3 -c \"import subprocess,sys; c = sys.argv[1]; subprocess.run(['sh', '-c', c])\" 'git status'"):
+            with self.subTest(refused=cmd):  # T-6625: code that takes a word starts no shell, and no command but one spelled out in the call
+                self.assertIn(GIVEN, self.refusal(cmd) or "")
         for cmd in (node % fn + "'rm /etc/t4736'", node % spawn + "rm -rf /etc/t4736", py_run + "rm -rf /etc/t4736",
                     py_sh + "'rm /etc/t4736'", py_sh + "'git status; rm /etc/t4736'",
                     "python3 - rm /etc/t4736 <<'EOF'\nimport subprocess,sys\nsubprocess.run(sys.argv[1:])\nEOF",
@@ -186,10 +195,11 @@ class ReadModes(NoTaskCase):
             with self.subTest(refused=cmd):
                 r = self.refusal(cmd)
                 self.assertIsNotNone(r, cmd)
-                self.assertIn("/etc/t4736", r)
+                self.assertTrue("/etc/t4736" in r or GIVEN in r and ("os.system" in cmd or "c = sys.argv[1]" in cmd), r)
         for cmd in (node % fn.replace("[1]", "[2]") + "'git status'", node % fn, node % fn + "$(echo rm) /etc/t4736",
                     node % fn + "'$X'", node % fn + "`echo rm`", node % fn + "'*'",
                     py_run.rstrip(), py_run + "$(echo rm) /etc/t4736", py_run + "'$X'", py_sh + "'~/x'", py_sh + "'*'",
+                    node % fn + "$(cat rm) /etc/t4736", node % fn + "`cat rm`", py_run + "$(cat rm) /etc/t4736",
                     "echo a | xargs python3 -c \"import subprocess,sys; subprocess.run(sys.argv[1:])\"",
                     "echo a | xargs node -e \"require('child_process').execSync(process.argv[1])\"",
                     "python3 -c \"import subprocess,sys; subprocess.run(sys.argv[1:][0:])\" git status",
@@ -324,9 +334,11 @@ class ReadModes(NoTaskCase):
                         self.assertIsNotNone(r, cmd)
         self.refused((py("import os, subprocess\nn = input()\nsubprocess.run(f'rm {n}', shell=True)"),
                       py("import os\nn = input()\nos.system(f'rm {n}')")), "can't read")
+        self.refused((py("import os\nn = input()\nos.execv('/bin/ls', ['ls', n])"),), GIVEN)
+        self.refused((py("import subprocess\nn = input()\nsubprocess.run(['git', 'log', n])"),), GIVEN)  # T-6625: a word nobody works out may be an option
         self.allowed((  # a literal program with a computed argument, no shell: the program is what the guard reads
-            py("import subprocess\nn = input()\nsubprocess.run(['git', 'log', n])"),
-            py("import os\nn = input()\nos.execv('/bin/ls', ['ls', n])"),
+            py("import subprocess\nn = input()\nsubprocess.run(['cat', n])"),
+            py("import os\nos.execv('/bin/ls', ['ls', '-l'])"),
             py("import subprocess, sys\nsubprocess.run([sys.executable, 'x.py'])"),
             py("import subprocess\nsubprocess.run('git status', shell=True)"),
         ))
@@ -374,6 +386,44 @@ class ReadModes(NoTaskCase):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.refusal(cmd), cmd)
 
+    def test_a_proc_secret_split_across_names_or_calls_is_refused(self):
+        """T-9816 (T-6625 audit 3): a /proc path split so no single string holds the whole secret path. The traced escapes
+        bind the fragment to a name, pass it to a def, or loop over it; a chr() tail, a pid in a name, or a f-string
+        fragment is the same. A fragment that is only a prefix of a path the guard refuses (/proc/self/en) counts when the
+        code also reads through a computed path. The controls stay allowed: a name joined with '.json', a /proc
+        cmdline read, and a /proc/ prefix tested with startswith (no computed read of it)."""
+        for cmd in (
+                py("a = '/proc/self/en'\nprint(open(a + chr(118) + 'iron').read()[:20])\na = 'x'"),
+                py("def r(a, b):\n    return open(a + b).read()\nprint(r('/proc/self/en', chr(118) + 'iron'))"),
+                py("for p in ['/proc/self/en']:\n    print(open(p + chr(118) + 'iron').read())"),
+                py("a = '/proc/1/en'\nprint(open(a + chr(118) + 'iron').read())"),
+                py("a = '/proc/self/e'\nprint(open(a + 'nviron').read())"),
+                py("p = input()\na = f'/proc/{p}/en'\nprint(open(a + chr(118) + 'iron').read())"),
+                py("a = '/proc/self/en' + chr(118) + 'iron'\nprint(open(a).read())"),
+                py('a = """/proc/self/en"""\nprint(open(a + chr(118) + "iron").read())'),
+                py("print(open('/pro' + 'c/self/environ').read())"),
+                py("print(open(chr(47) + 'proc/self/environ').read())"),
+                py("import linecache\na = '/proc/self/en'\nprint(linecache.getline(a + chr(118) + 'iron', 1))"),
+                py("a = '/proc/1/task/1/ma'\nprint(open(a + 'ps').read())"),
+                py("a = '/proc/1/task/12'\nprint(open(a + chr(47) + 'maps').read())"),
+                py("print(open('//proc/self/environ').read())"),
+                py("print(open('/proc/self/\\x65nviron').read())"),
+                py("a = '/proc/self/en%s' % 'viron'\nprint(open(a).read())"),
+                py("n = 'viron'\nprint(open(f'/proc/self/en{n}').read())"),
+                py("print(open('/proc/self/en' + chr(118) + 'iron').read())"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.refusal(cmd), cmd)
+        for cmd in (
+                py("n = input()\nprint(open(n + '.json').read())"),
+                py("print(open('/proc/self/cmdline').read())"),
+                py("n = input()\nprint(open(n).read())\nprint(open('/proc/self/status').read())"),
+                py("import os\nn = input()\nif n.startswith('/proc/'):\n    print(open(n).read())"),
+                py("import os\nprint(os.listdir('/proc/1/task'), list(map(os.stat, ['/proc/1'])))\nx = input()\nprint(x)"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.refusal(cmd), cmd)
+
     def test_a_read_of_a_credential_path_stays_refused(self):
         home = "<home>"
         for cmd in (
@@ -387,3 +437,46 @@ class ReadModes(NoTaskCase):
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(self.refusal(cmd), cmd)
+
+
+class BriefedStateFolder(GuardCase):
+    """T-11498: in a briefed session (a task is active, so there is no unbriefed root) a write whose path the guard can't
+    read, but whose literal pieces name Sampo's state folder, is refused as state-direct. The coarse scan read only
+    literal paths, so HOME + '/.claude/foreman/state/x.json' opened with 'w' passed. Reads, and computed writes that name
+    no state folder, stay allowed. The commands hold no braces: GuardCase.bash formats its text."""
+
+    def test_a_briefed_state_folder_computed_write_is_refused(self):
+        for cmd in (
+                py("import os\nopen(os.path.expanduser('~') + '/.claude/foreman/state/x.json', 'w').write('x')"),
+                py("import os\nopen(os.environ['HOME'] + '/.claude/foreman/state/x.json', 'w').write('x')"),
+                py("import os\nh = os.environ['HOME']\nopen(h + '/.claude/foreman/state/x.json', 'w').write('x')"),
+                py("import os\nh = os.environ['HOME']\nopen('%s/.claude/foreman/state/x.json' % h, 'w').write('x')"),
+                py("import os\nopen(os.path.join(os.environ['HOME'], '.claude', 'foreman', 'state', 'x.json'), 'w')"),
+                py("import os\nopen(os.path.join(os.environ['HOME'], '.claude/foreman/state/x.json'), 'w').write('x')"),
+                py("import os\np = os.environ['HOME'] + '/.claude/foreman/state/x.json'\nopen(p, 'w').write('x')"),
+                py("import os\nopen(os.environ['HOME'] + '/.claude/foreman/state/x.json', mode='a').write('x')"),
+                py("import os\nfd = os.open(os.environ['HOME'] + '/.claude/foreman/state/x.json', os.O_WRONLY)\nos.write(fd, b'x')"),
+                py("import os, pathlib\n(pathlib.Path(os.environ['HOME']) / '.claude/foreman/state/x.json').write_text('x')"),
+                py("import os\nopen(os.environ['HOME'] + '/.claude/sampo/state/x.json', 'w').write('x')"),
+                py("import os\ndef w(*a):\n    open(os.path.join(*a), 'w').write('x')\nw(os.environ['HOME'], '.claude', 'foreman', 'state', 'x.json')"),
+                py("import os, pathlib\npathlib.Path(os.environ['HOME']).joinpath('.claude', 'foreman', 'state', 'x.json').write_text('x')"),
+                py("import os, pathlib\nhome = os.environ['HOME']\npathlib.Path(home, '.claude', 'foreman', 'state', 'x.json').write_text('x')"),
+                py("import os\nopen(os.environ['HOME'] + '/.CLAUDE/Foreman/State/x.json', 'w').write('x')"),
+                "python3 - <<'EOF'\nimport os\nP = os.environ['HOME'] + '/.claude/foreman/state/x.json'\nEOF\n"
+                "python3 -c \"import os\nopen(P, 'w').write('x')\"",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "state-direct", cmd)
+
+    def test_a_computed_read_or_a_write_naming_no_state_folder_stays_allowed(self):
+        for cmd in (
+                py("import os\nprint(open(os.environ['HOME'] + '/.claude/foreman/state/x.json').read())"),
+                py("import os\nopen(os.environ['HOME'] + '/proj/out/x.json', 'w').write('x')"),
+                py("import os\nopen(os.environ['HOME'] + '/notes/state-of-things/x.json', 'w').write('x')"),
+                py("import os\nopen(os.path.join(os.environ['HOME'], '.cache', 'foreman', 'state.json'), 'w').write('x')"),
+                py("import os\nopen('name', 'w').write('x')"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd), cmd)
+        # T-6625: a typed name may be a full path into that folder, so this write no longer passes
+        self.assertBlocked(self.bash(py("import os\nname = input()\nopen(os.path.join(os.getcwd(), name), 'w').write('x')")), "system")

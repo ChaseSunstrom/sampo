@@ -28,13 +28,33 @@ class Base(ForemanTestCase):
 class Activation(Base):
     def test_a_past_task_on_the_files_being_touched_now_ranks_first(self):
         a = self.done("Fix the export timeout on slow disks", "export/csv.py")
+        held = self.done("Fix the export timeout on slow networks", "net/upload.py")  # T-0002 is held out
         b = self.done("Fix the export timeout on slow links", "net/upload.py")
         self.fm("task", "new", "Export hangs again", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s",
                 "--focus")
-        c.log_event(self.p, "touched", task="T-0003", data={"file": os.path.join(self.repo, "net/upload.py")})
+        active = c.active_brief_fast(self.p)
+        c.log_event(self.p, "touched", task=active.id, data={"file": os.path.join(self.repo, "net/upload.py")})
         hits = json.loads(self.fm("recall", "export timeout slow", "--json").stdout)
         ids = [h["label"].split()[0] for h in hits]
+        self.assertNotIn(held, ids)
         self.assertLess(ids.index(b), ids.index(a), ids)
+
+    def test_activation_in_another_directory_boosts_only_the_active_projects_relative_path(self):
+        from sampo import recall
+        self.fm("task", "new", "Export hangs again", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s",
+                "--focus")
+        tid = c.active_brief_fast(self.p).id
+        c.log_event(self.p, "touched", task=tid, data={"file": os.path.join(self.repo, "net/upload.py")})
+        self.assertNotEqual(os.path.realpath(os.getcwd()), os.path.realpath(self.repo))
+        score = recall.activation(self.p)
+        self.assertEqual(score("brief", {"files": ["net/upload.py"]}), recall.ACTIVE_BOOST)
+        self.assertEqual(score("brief", {"files": ["elsewhere/upload.py"]}), 1.0)
+
+    def test_activation_uses_the_active_index_without_parsing_the_entire_backlog(self):
+        from unittest import mock
+        from sampo import recall
+        with mock.patch.object(c, "load_briefs", side_effect=AssertionError("read entire backlog")):
+            self.assertEqual(recall.activation(self.p)("brief", {"files": []}), 1.0)
 
 
 class Lesions(Base):

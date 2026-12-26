@@ -52,6 +52,9 @@ class BoardSurfaces(ForemanTestCase):
         real = json.loads(self.fm("ui", "--json").stdout)
         demo = json.loads(self.fm("ui", "--demo").stdout)
         self.assertEqual(set(real) - set(demo), set())
+        self.assertEqual(set(demo["station_history"]), set(real["station_history"]))
+        self.assertTrue(all(isinstance(points, list) for points in demo["station_history"].values()))
+        self.assertIs(demo["stale"], False)
         self.assertEqual(set(real["active"]) - set(demo["active"]), set())
         self.assertEqual(set(real["mode"]) - set(demo["mode"]), set())
 
@@ -85,7 +88,7 @@ class BoardSurfaces(ForemanTestCase):
         self.assertIsNone(c.find_project(plain, create=False))
 
     def test_docs_name_the_tmux_line_and_lsp_diagnostics(self):
-        self.assertIn("sampo state --line)", read_text(os.path.join(ROOT, "README.md")))
+        self.assertIn("sampo state --line)", read_text(os.path.join(ROOT, "docs", "claude-code.md")))
         ref = read_text(os.path.join(ROOT, "plugin", "skills", "intake", "references", "execute.md"))
         self.assertIn("LSP", ref)
         self.assertIn("diagnostics", ref)

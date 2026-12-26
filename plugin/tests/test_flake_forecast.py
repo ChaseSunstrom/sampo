@@ -93,6 +93,15 @@ class FlakeForecast(ForemanTestCase):
         self.assertIn("possibly a real break", text)
         self.assertNotIn("quiet box", text)  # a quiet box needs no quiet-box hint
 
+    def test_a_load_tagged_entry_is_never_known_flake_blame_or_a_forecast_row(self):  # T-11586
+        self.write_ledger({"flaky": {
+            "m.C.loaded": {"fails": 5, "passes": 1, "last": ago(1), "load": True, "why": "m.C.loaded (x)\ntimed out"},
+            "m.C.chance": {"fails": 2, "passes": 0, "last": ago(1), "why": "m.C.chance (x)\n1 != 2"}}})
+        self.assertEqual(sorted(ff.history(self.p.dir)), ["m.C.chance"])
+        self.assertEqual([r["name"] for r in ff.ranked(ff.history(self.p.dir), per_cpu=0.2)], ["m.C.chance"])
+        known, _new = ff.classify(ff.history(self.p.dir), ["m.C.loaded", "m.C.chance"], per_cpu=0.2)
+        self.assertEqual([k["name"] for k in known], ["m.C.chance"])
+
     def test_counts_are_the_writers_whole_numbers_or_nothing(self):
         self.assertEqual(ff.counts({"fails": 2, "passes": 1}), (2, 1))
         for bad in ({"fails": True, "passes": 1}, {"fails": 0, "passes": 3}, {"fails": 1, "passes": -1},

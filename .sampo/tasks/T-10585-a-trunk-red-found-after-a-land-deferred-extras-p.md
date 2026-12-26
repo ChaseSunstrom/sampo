@@ -13,7 +13,6 @@ asked: derived
 ---
 # A trunk red found after a land (deferred extras, post-merge verify) gets an urgent fix…
 ## Raw request
-> A trunk red found after a land (deferred extras, post-merge verify) gets an urgent fix lane and a builder at once, and the next train waits only for that class, not for every merge (2026-12-03: test_code.TaskRun went red with T-5378 and stopped every train for hours)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

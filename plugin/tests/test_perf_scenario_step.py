@@ -3,6 +3,9 @@ scenario's command as a step of its own. It was a substring test: `echo 'python3
 quoted as an argument to another program passed it without timing the scenario. Now the verify and the scenario are both
 split into their shell steps by the guard's own tokenizer (quotes, comments and separators read as a shell reads them), a
 leading env assignment, time or timeout wrapper is set aside, and the scenario's steps must appear among the verify's."""
+# map-links: plugin/lib/sampo/smith.py plugin/lib/sampo/models.py plugin/lib/sampo/cli.py plugin/lib/sampo/core.py
+# map-links: plugin/lib/sampo/edit.py plugin/lib/sampo/killsafe.py plugin/lib/sampo/prove.py plugin/lib/sampo/budget.py
+# map-links: plugin/lib/sampo/serve.py plugin/lib/sampo/smallcards.py plugin/lib/sampo/vsearch.py plugin/bin/fm plugin/bin/sampo
 import unittest
 
 from test_perf_measure_first import FIELDS, PERF, SCENARIO

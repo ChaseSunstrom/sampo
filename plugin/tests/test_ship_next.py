@@ -26,8 +26,8 @@ class ShipNext(ForemanTestCase):
         sh(self.repo, "commit", "-qm", "add " + name)
 
     def grant(self):
-        self.fm("decide", "push to main whenever work waits", "--cites",
-                self.user_steer("push to main whenever work waits"))  # T-4845: the user's own words, from a prompt
+        self.fm("decide", "Grant: push main", "--cites",
+                self.user_steer("Grant: push main"))  # T-4845: the user's own words, from a prompt; T-4918: the grant is the field alone
 
     def nxt(self):
         return self.fm("next").stdout

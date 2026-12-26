@@ -5,12 +5,14 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase
 
 import run
+from sampo import workers
 
 
 class Slots(ForemanTestCase):
@@ -116,11 +118,11 @@ class Slots(ForemanTestCase):
         mark = run._mark(run._slot_folder())  # a live priority waiter's marker; the slot itself is free
         self.addCleanup(os.close, mark[0])
         start = time.monotonic()
-        with run.cpu_slot(wait=1, poll=0.01) as s:
+        with run.cpu_slot(wait=2, poll=0.01) as s:  # T-3620: a second of room, so a loaded host stays inside the bound
             waited = time.monotonic() - start
             self.assertEqual(s, 0)
-        self.assertGreaterEqual(waited, 0.5)
-        self.assertLess(waited, 1)
+        self.assertGreaterEqual(waited, 1)
+        self.assertLess(waited, 2)
 
     def test_a_dead_priority_waiters_marker_blocks_nobody(self):
         with run.cpu_slot():
@@ -199,7 +201,7 @@ class Slots(ForemanTestCase):
         t.join()
         lines = buf.getvalue().splitlines()
         self.assertEqual(len(lines), 2, lines)  # never a line per poll: one at the start of the wait, one at its end
-        self.assertRegex(lines[0], r"^run\.py: waiting for a CPU slot, \d+ s$")
+        self.assertRegex(lines[0], rf"^run\.py: waiting for a CPU slot, \d+ s \(holder PIDs {os.getpid()}\)$")
         self.assertRegex(lines[1], r"^run\.py: got a CPU slot after \d+ s$")
 
     def test_slot_wait_once_per_run_py_however_many_classes_wait(self):
@@ -294,6 +296,53 @@ class Slots(ForemanTestCase):
                 self.assertIsNone(s)  # never hangs: it runs anyway once the wait is up
             self.assertLess(time.monotonic() - start, 2)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux login runtime")
+    def test_headless_and_login_runners_contend_for_one_slot(self):
+        login = os.path.join(self.tmp, str(os.getuid()))
+        os.mkdir(login, 0o700)
+        os.environ["XDG_RUNTIME_DIR"] = login
+        folder = run._slot_folder()
+        # The second runner starts with a fresh interpreter and a different temporary directory.
+        code = """import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import run
+run._USER_RUN_ROOT = tempfile.tempdir = sys.argv[2]
+folder = run._slot_folder()
+print(json.dumps([folder, run._take(folder, [0]) is not None]))
+"""
+        env = os.environ.copy()
+        env.pop("XDG_RUNTIME_DIR")
+
+        def headless():
+            return json.loads(subprocess.check_output([sys.executable, "-B", "-c", code, run.HERE, self.tmp],
+                                                      env=env, timeout=15))
+
+        with run.cpu_slot(wait=1) as held:
+            self.assertEqual(held, 0)
+            self.assertEqual(headless(), [folder, False])
+        self.assertEqual(headless(), [folder, True])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux login runtime")
+    def test_slot_lookup_preserves_private_runtimes_and_rejects_an_unsafe_default(self):
+        login = os.path.join(self.tmp, str(os.getuid()))
+        fallback = os.path.join(self.tmp, f"sampo-slots-{os.getuid()}")
+        with mock.patch.object(run, "_USER_RUN_ROOT", self.tmp), \
+                mock.patch.object(run.tempfile, "gettempdir", return_value=self.tmp):
+            os.environ.pop("XDG_RUNTIME_DIR")
+            self.assertEqual(run.slot_path(), fallback)
+            os.symlink(self.tmp, login)
+            self.assertEqual(run.slot_path(), fallback)
+            os.unlink(login)
+            os.mkdir(login)
+            os.chmod(login, 0o755)
+            self.assertEqual(run.slot_path(), fallback)
+            os.chmod(login, 0o700)
+            wanted = os.path.join(login, os.path.basename(fallback))
+            self.assertEqual(run.slot_path(), wanted)
+            self.assertFalse(os.path.exists(wanted))
+            os.environ["XDG_RUNTIME_DIR"] = self.tmp
+            self.assertEqual(run.slot_path(), fallback)
+
     def test_an_unusable_slot_folder_runs_without_a_slot(self):
         # review (T-3297): a squatted or unwritable folder must not abort the run
         blocker = os.path.join(self.tmp, f"sampo-slots-{os.getuid()}")
@@ -318,7 +367,7 @@ class Slots(ForemanTestCase):
                 mock.patch.object(run, "CGROUP_ROOT", root), mock.patch("os.cpu_count", lambda: 16):
             self.assertEqual(run.slot_count(), 8)  # a 50% cap on 16 CPUs, set on the parent
         with mock.patch.object(run, "_cgroup_dir", lambda: None), mock.patch("os.cpu_count", lambda: 16):
-            self.assertEqual(run.slot_count(), 16)
+            self.assertEqual(run.slot_count(), 14)  # T-5485: leave two free on a 16-core host
 
     def test_each_class_runs_in_a_slot_and_tells_its_children(self):
         seen = []
@@ -439,6 +488,159 @@ class Slots(ForemanTestCase):
         self.assertLess(run.WAITED["test_w.W"] - before, 0.5)
 
 
+class LandYield(ForemanTestCase):
+    """T-11013: a land run (origin land, a priority run) holds a land- marker for as long as one of its classes waits or
+    runs. While one is live an ordinary run (neither priority nor low) takes no slot and waits, for LAND_MAX s from its
+    first yield, then competes as any run does; a dead land's marker (its holder gone) is ignored and removed."""
+
+    def setUp(self):
+        super().setUp()
+        env = {"XDG_RUNTIME_DIR": self.tmp, "XDG_CACHE_HOME": os.path.join(self.tmp, "cache"), "SAMPO_SLOTS": "1"}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for k in (run.SLOT_ENV, "FOREMAN_SLOT", "SAMPO_SLOT_PRIORITY", "FOREMAN_SLOT_PRIORITY", run.LOW_ENV, "FOREMAN_SLOT_LOW"):
+            os.environ.pop(k, None)
+        self.folder = run._slot_folder()
+        for d, new in ((run._LEFT, {}), (run._LAND_YIELD, {"first": None}), (run._LAND, {"n": 0, "mark": None})):
+            patch = mock.patch.dict(d, new, clear=True)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def land_marker(self):
+        mark = run._mark(self.folder, "land-")
+        self.assertIsNotNone(mark)
+        self.addCleanup(run._unmark, mark)
+        return mark
+
+    def slot(self, wait=1.0):
+        with run.cpu_slot(wait=wait, poll=0.02) as got:
+            return got
+
+    def test_a_live_land_marker_leaves_an_ordinary_run_no_slot_and_the_summary_says_so(self):
+        self.land_marker()
+        start = time.monotonic()
+        got = self.slot(wait=2.0)
+        self.assertIsNone(got, "the ordinary run started no class beside a land")
+        self.assertGreaterEqual(time.monotonic() - start, 1.9, "and waited for its slot the whole wait")
+        self.assertIn(run.LEFT_LAND, run.left_now())
+        self.assertIn("yielded to a land", run.left_note(run.left_now(), 2.0))
+
+    def test_a_builder_after_the_grace_can_take_only_one_idle_reserved_slot(self):
+        self.land_marker()
+        with mock.patch.object(run, "slot_count", return_value=8), \
+                mock.patch.dict(os.environ, {run.RESERVE_ENV: "1"}), \
+                mock.patch.object(run, "LAND_RESERVE_AFTER", 0, create=True):
+            with run.cpu_slot(wait=0.3, poll=0.01) as got:
+                self.assertEqual(got, 6)
+                self.assertIsNone(self.slot(wait=0.15), "slot 7 and the ordinary pool stay untouched")
+            self.assertEqual(self.slot(wait=0.3), 6)
+
+    def test_a_waiting_wide_gate_cannot_use_the_reserve_but_a_small_priority_run_can(self):
+        self.land_marker()
+        wide = run._mark(self.folder, suffix=run.GATE_SUFFIX)
+        self.addCleanup(run._unmark, wide)
+        with mock.patch.object(run, "slot_count", return_value=8), \
+                mock.patch.dict(os.environ, {run.RESERVE_ENV: "1"}), \
+                mock.patch.object(run, "LAND_RESERVE_AFTER", 0):
+            self.assertEqual(self.slot(wait=0.2), 6)
+            small = run._mark(self.folder)
+            self.addCleanup(run._unmark, small)
+            self.assertIsNone(self.slot(wait=0.12))
+            self.assertTrue(run._prio_waiting(self.folder, suffix=run.GATE_SUFFIX))
+
+    def test_consecutive_classes_share_one_grace_period_only_while_the_land_is_continuous(self):
+        self.land_marker()
+        with mock.patch.object(run, "slot_count", return_value=8), \
+                mock.patch.dict(os.environ, {run.RESERVE_ENV: "1"}):
+            run._LAND_YIELD["first"] = time.monotonic() - run.LAND_RESERVE_AFTER - 1
+            for _ in range(2):
+                self.assertEqual(self.slot(wait=0.2), 6)
+            with mock.patch.object(run, "_prio_waiting", return_value=False):
+                self.assertFalse(run._land_yield(self.folder))
+            self.assertIsNone(self.slot(wait=0.12), "a later land gets its own grace period")
+
+    def test_builder_reserve_respects_priority_grace_and_small_pools(self):
+        self.land_marker()
+        with mock.patch.object(run, "slot_count", return_value=8), \
+                mock.patch.dict(os.environ, {run.RESERVE_ENV: "1"}):
+            self.assertIsNone(self.slot(wait=0.12))
+            with mock.patch.object(run, "LAND_RESERVE_AFTER", 0, create=True):
+                with mock.patch.object(run, "slot_count", return_value=4):
+                    self.assertIsNone(self.slot(wait=0.12))
+                with mock.patch.dict(os.environ, {run.PRIO_ENV: run.SHIP_PRIO}):
+                    self.assertIsNone(self.slot(wait=0.12))
+                mark = run._mark(self.folder)
+                self.addCleanup(run._unmark, mark)
+                self.assertIsNone(self.slot(wait=0.12))
+
+    def test_no_land_marker_leaves_the_only_slot_to_the_ordinary_run(self):
+        self.assertIsNotNone(self.slot())
+
+    def test_a_dead_land_marker_is_ignored_and_removed(self):
+        fd, path = run._mark(self.folder, "land-")
+        os.close(fd)  # its holder is gone: the lock went with it and the file stays
+        self.assertIsNotNone(self.slot(), "a dead land's marker blocks nobody")
+        self.assertFalse(os.path.exists(path), "and it is removed")
+
+    def test_the_land_marker_yields_only_for_land_max_then_the_ordinary_run_proceeds(self):
+        self.land_marker()
+        with mock.patch.object(run, "LAND_MAX", 0.3):
+            start = time.monotonic()
+            got = self.slot(wait=10.0)
+            took = time.monotonic() - start
+        self.assertIsNotNone(got, "past the bound the ordinary run competes for the slot")
+        self.assertLess(took, 5, "and does not wait out its whole wait")
+
+    def test_a_land_run_holds_a_marker_while_it_runs_and_none_once_it_ends(self):
+        with mock.patch.dict(run._ORIGIN, {"v": "land"}):
+            with run.cpu_slot(wait=5.0, poll=0.02) as got:
+                self.assertIsNotNone(got, "a land is not held off by its own marker")
+                self.assertTrue([x for x in os.listdir(self.folder) if x.startswith("land-")], "it marks itself while it runs")
+        self.assertEqual([x for x in os.listdir(self.folder) if x.startswith("land-")], [], "and unmarks when it ends")
+
+    def test_a_ship_suite_is_a_priority_run_with_no_land_beside_it(self):
+        """T-11038: a ship's own suite (SAMPO_SLOT_PRIORITY=ship) takes freed slots first, as a =1 run does, while no land waits."""
+        with mock.patch.dict(os.environ, {run.PRIO_ENV: run.SHIP_PRIO}):
+            self.assertTrue(run.wants_priority())
+            self.assertIsNotNone(self.slot(), "the ship's suite gets its slot")
+
+    def test_a_ship_suite_yields_to_a_live_land_marker_like_an_ordinary_run(self):
+        """T-11038: a ship's suite class starting while a land- marker is live takes no slot and waits as an ordinary run
+        does (LAND_MAX from its first yield), so the land's classes go first."""
+        self.land_marker()
+        with mock.patch.dict(os.environ, {run.PRIO_ENV: run.SHIP_PRIO}):
+            start = time.monotonic()
+            got = self.slot(wait=2.0)
+        self.assertIsNone(got, "the ship's suite class started beside a land")
+        self.assertGreaterEqual(time.monotonic() - start, 1.9)
+        self.assertIn(run.LEFT_LAND, run.left_now())
+
+    def test_a_ship_suite_class_that_starts_after_the_land_ends_is_a_priority_again(self):
+        """T-11038: the yield is per class: once the land's marker is gone, the next class of the ship's suite is priority."""
+        mark = run._mark(self.folder, "land-")
+        with mock.patch.dict(os.environ, {run.PRIO_ENV: run.SHIP_PRIO}):
+            self.assertIsNone(self.slot(wait=0.3), "beside the live land it yields")
+            run._unmark(mark)
+            self.assertIsNotNone(self.slot(), "with no land left it takes its slot")
+
+    def test_a_ship_suite_class_already_waiting_yields_when_a_land_starts(self):
+        """T-11038 review: a ship's class that was waiting before the land's marker appeared takes no freed slot either."""
+        held = run._take(self.folder, run.lanes(1)[1])
+        self.assertIsNotNone(held)
+
+        def land_then_free():
+            self.land_marker()
+            os.close(held[1])
+
+        later = threading.Timer(0.3, land_then_free)
+        with mock.patch.dict(os.environ, {run.PRIO_ENV: run.SHIP_PRIO}):
+            later.start()
+            got = self.slot(wait=1.5)
+        later.join()
+        self.assertIsNone(got, "the waiting ship class took the slot beside the land")
+
+
 class LandSuite(ForemanTestCase):
     """T-10676: a full suite whose origin is land (the train's gate) ranks between a builder's and the ship's on the machine's
     suite lock: while it waits, ordinary full-suite waiters stand off the lock for at most SUITE_STANDOFF, so it takes the
@@ -454,33 +656,60 @@ class LandSuite(ForemanTestCase):
                   run.LOW_ENV, "FOREMAN_SLOT_LOW"):
             os.environ.pop(k, None)
         self.folder = run._slot_folder()
-        self.stops = []
-        self.addCleanup(lambda: [e.set() for e in self.stops])
+
+    # Independent suites run in sibling processes. A child of the holder (or a
+    # thread in the holder) must hit RecursiveSuite, which SuiteSlot tests separately.
+    PEER = """
+import select, sys, time
+sys.path.insert(0, sys.argv[1])
+import run
+rank, name, path = sys.argv[2:]
+with run.suite_slot(time.time() + 120, rank):
+    if name:
+        with open(path, "a") as log:
+            print(name, file=log)
+    else:
+        print("held", flush=True)
+        while not run.ENDED and not select.select([sys.stdin], [], [], 0.1)[0]:
+            pass
+        print("asked" if run.ENDED else "released")
+"""
+
+    def peer(self, rank, name):
+        proc = subprocess.Popen([sys.executable, "-c", self.PEER, run.HERE, rank, name, self.order_path],
+                                stdin=subprocess.PIPE if not name else subprocess.DEVNULL, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=10)
+
+        self.addCleanup(cleanup)
+        return proc
 
     def hold(self, rank=run.RANK_NORMAL):
-        """The suite lock, held by a thread until the returned event is set."""
-        held, free = threading.Event(), threading.Event()
+        import select
+        self.order_path = os.path.join(self.tmp, f"order-{time.monotonic_ns()}")
+        self.holder = self.peer(rank, "")
+        self.assertTrue(select.select([self.holder.stdout], [], [], 10)[0], "the lock was not free")
+        self.assertEqual(self.holder.stdout.readline().strip(), "held")
 
-        def body():
-            with run.suite_slot(time.time() + 120, rank):
-                held.set()
-                free.wait(30)
+    def release(self, asked=False):
+        if asked:
+            self.assertTrue(self.wait_for(lambda: self.holder.poll() is not None), "the low holder did not yield")
+        else:
+            self.assertIsNone(self.holder.poll(), "the holder ended before release")
+        out, err = self.holder.communicate(timeout=10)  # closing stdin releases a holder
+        self.assertEqual(self.holder.returncode, 0, err)
+        self.assertEqual(out.strip(), "asked" if asked else "released", err)
 
-        t = threading.Thread(target=body, daemon=True)
-        t.start()
-        self.stops.append(free)
-        self.addCleanup(t.join, 10)
-        self.assertTrue(held.wait(5), "the lock was not free")
-        return free
-
-    def waiter(self, rank, log, name):
-        def body():
-            with run.suite_slot(time.time() + 120, rank):
-                log.append((name, time.monotonic()))
-        t = threading.Thread(target=body, daemon=True)
-        t.start()
-        self.addCleanup(t.join, 10)
-        return t
+    def finished(self, *peers):
+        for proc in peers:
+            _, err = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 0, err)
+        with open(self.order_path) as f:
+            return f.read().splitlines()
 
     def markers(self, suffix=""):
         return [x for x in os.listdir(self.folder) if x.startswith("suite-") and x.endswith(suffix)]
@@ -505,20 +734,38 @@ class LandSuite(ForemanTestCase):
         with mock.patch.dict(os.environ, {run.LOW_ENV: "1"}):
             self.assertEqual(run.suite_rank("builder"), run.RANK_LOW)
 
+    def test_full_suites_with_separate_caches_share_the_same_runtime_pool(self):
+        self.hold()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": os.path.join(self.tmp, "fixture-cache")}):
+            low = self.peer(run.RANK_LOW, "background")
+        self.assertTrue(self.wait_for(self.markers))
+        self.assertIsNone(low.poll(), "different cache homes let two full suites run together")
+        self.release()
+        self.assertEqual(self.finished(low), ["background"])
+        self.assertEqual(self.markers(), [])
+
+    def test_private_runtime_pools_do_not_block_each_other(self):
+        self.hold()
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": os.path.join(self.tmp, "private")}):
+            private = self.peer(run.RANK_NORMAL, "private")
+        self.assertTrue(self.wait_for(lambda: private.poll() is not None))
+        self.assertEqual(self.finished(private), ["private"])
+        self.release()
+
     def test_the_holder_writes_the_rank_it_holds_at(self):
-        free = self.hold(run.RANK_LAND)
-        lock = os.path.join(os.environ["XDG_CACHE_HOME"], "sampo", "suite.lock")
+        self.hold(run.RANK_LAND)
+        lock = os.path.join(self.folder, "suite", "suite.lock")
         with open(lock) as f:
-            self.assertEqual(json.load(f)["rank"], "land")
-        free.set()
+            stamp = json.load(f)
+        self.assertEqual((stamp["rank"], stamp["pid"]), ("land", self.holder.pid))
+        self.release()
 
     def test_a_waiting_land_suite_leaves_a_marker_of_its_own_and_removes_it(self):
-        free, log = self.hold(), []
-        t = self.waiter(run.RANK_LAND, log, "land")
+        self.hold()
+        land = self.peer(run.RANK_LAND, "land")
         self.assertTrue(self.wait_for(lambda: self.markers(run.LAND_SUFFIX)), "the waiting land suite says so")
-        free.set()
-        t.join(10)
-        self.assertEqual([n for n, _ in log], ["land"])
+        self.release()
+        self.assertEqual(self.finished(land), ["land"])
         self.assertEqual(self.markers(), [], "nobody waits: no marker is left")
 
     def test_an_ordinary_waiter_stands_off_the_lock_while_a_land_suite_waits_but_only_for_the_bound(self):
@@ -542,37 +789,38 @@ class LandSuite(ForemanTestCase):
                 self.assertLess(time.monotonic() - start, 0.5, rank)
 
     def test_a_land_suite_takes_the_lock_before_eight_ordinary_waiters_when_the_holder_ends(self):
-        for _ in range(3):  # without the stand-off the nine poll at random phases and the land suite wins one in nine
-            free, log = self.hold(), []
-            land = self.waiter(run.RANK_LAND, log, "land")
+        for _ in range(3):  # without the stand-off the nine poll at random phases and land wins one in nine
+            self.hold()
+            land = self.peer(run.RANK_LAND, "land")
             self.assertTrue(self.wait_for(lambda: self.markers(run.LAND_SUFFIX)))
-            others = [self.waiter(run.RANK_NORMAL, log, f"run{i}") for i in range(8)]
-            time.sleep(0.5)  # every ordinary waiter has polled the lock
-            free.set()
-            for t in [land, *others]:
-                t.join(30)
-            self.assertEqual(len(log), 9)
-            self.assertEqual(log[0][0], "land", "the land suite takes the lock first")
+            names = [f"run{i}" for i in range(8)]
+            others = [self.peer(run.RANK_NORMAL, name) for name in names]
+            self.assertTrue(self.wait_for(lambda: len(self.markers()) == 9, secs=20), "all peers must be queued")
+            self.release()
+            order = self.finished(land, *others)
+            self.assertCountEqual(order, ["land", *names])
+            self.assertEqual(order[0], "land", "the land suite takes the lock first")
 
     def test_only_a_ship_asks_a_low_holder_to_end(self):
         for rank, asks in ((run.RANK_LAND, False), (run.RANK_NORMAL, False), (run.RANK_SHIP, True)):
-            free, log = self.hold(run.RANK_LOW), []
-            with mock.patch.object(run, "_ask_to_end", return_value=0) as ask:
-                t = self.waiter(rank, log, "w")
-                time.sleep(1.5)
-                self.assertEqual(bool(ask.called), asks, rank)
-            free.set()
-            t.join(10)
+            with self.subTest(rank=rank):
+                self.hold(run.RANK_LOW)
+                peer = self.peer(rank, "w")
+                if not asks:
+                    self.assertTrue(self.wait_for(self.markers))
+                    time.sleep(1.5)
+                self.release(asked=asks)
+                self.assertEqual(self.finished(peer), ["w"])
 
     def test_a_land_suite_waiting_makes_no_holder_end_and_the_holder_keeps_running(self):
-        free, log = self.hold(run.RANK_LOW), []
-        t = self.waiter(run.RANK_LAND, log, "land")
+        self.hold(run.RANK_LOW)
+        land = self.peer(run.RANK_LAND, "land")
         self.assertTrue(self.wait_for(lambda: self.markers(run.LAND_SUFFIX)))
         time.sleep(1.2)  # past the holder's end-request poll
-        self.assertEqual(log, [], "the land suite still waits")
-        self.assertEqual([x for x in os.listdir(os.path.join(os.environ["XDG_CACHE_HOME"], "sampo")) if x.startswith(run.END_ASK)], [])
-        free.set()
-        t.join(10)
+        self.assertIsNone(land.poll(), "the land suite still waits")
+        self.assertEqual([x for x in os.listdir(os.path.join(self.folder, "suite")) if x.startswith(run.END_ASK)], [])
+        self.release()
+        self.assertEqual(self.finished(land), ["land"])
 
 
 @unittest.skipUnless(hasattr(os, "sched_getscheduler"), "scheduler policies (SCHED_IDLE) are Linux only")
@@ -586,9 +834,43 @@ class Idle(unittest.TestCase):
 
     def child(self, name):
         from sampo import night
+        if os.sched_getscheduler(0) == os.SCHED_IDLE:  # T-13065: a background run's class: its children can't leave the policy
+            self.skipTest("this class runs at SCHED_IDLE, which its children inherit")
         code = "import os;print(os.sched_getscheduler(0), os.nice(0))"
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, preexec_fn=night.priority(name))
         return [int(x) for x in r.stdout.split()]
+
+    def test_a_class_yields_to_a_land_only_from_a_run_that_sits_at_nice_19(self):  # T-14081 (T-13065)
+        for nice, land, want in ((19, False, True), (19, True, False), (10, False, False), (0, False, False)):
+            with mock.patch.object(run.os, "getpriority", return_value=nice), mock.patch.object(run, "is_land", return_value=land):
+                self.assertEqual(run.yields_to_a_land(), want, (nice, land))
+        with mock.patch.object(run.os, "getpriority", side_effect=OSError):
+            self.assertFalse(run.yields_to_a_land())
+
+    def test_the_class_process_takes_the_policy_the_run_names(self):  # the real BOOT, in a folder with one test
+        import shutil
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="idle-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "probe_idle.py"), "w") as f:
+            f.write("import os, subprocess, sys, unittest\n\nclass Probe(unittest.TestCase):\n    def test_policy(self):\n"
+                    "        kid = subprocess.run([sys.executable, '-c', 'import os; print(os.sched_getscheduler(0))'],\n"
+                    "                             capture_output=True, text=True).stdout\n"
+                    "        self.assertNotIn('RUNPY_IDLE', os.environ)\n"
+                    "        self.assertEqual((os.sched_getscheduler(0), int(kid)), (int(os.environ['WANT']),) * 2)\n")
+
+        def rc(want, idle):
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNPY_TESTS": tmp, "TMPDIR": tmp, "WANT": str(want)}
+            env.update({"RUNPY_IDLE": "1"} if idle else {})
+            r = subprocess.run([sys.executable, "-c", run.BOOT, "0", "-q", "probe_idle.Probe"], cwd=tmp, env=env,
+                               capture_output=True, text=True)
+            return r.returncode, r.stderr[-600:]
+
+        code, err = rc(os.SCHED_IDLE, True)
+        self.assertEqual(code, 0, err)
+        if os.sched_getscheduler(0) != os.SCHED_IDLE:
+            self.assertEqual(rc(os.SCHED_OTHER, False)[0], 0)
+            self.assertNotEqual(rc(os.SCHED_IDLE, False)[0], 0, "the probe fails when the policy is another")
 
     def test_generator_jobs_run_at_nice_19_and_never_sched_idle(self):
         # T-3296: the moons jobs take the project lock per row; SCHED_IDLE would stretch each hold under load
@@ -657,9 +939,89 @@ class Callers(ForemanTestCase):
 
     def test_the_lands_gate_asks_at_the_high_class(self):
         self.stamp_review(self.tid)  # T-5968: a lane trains once its review is recorded at its tip
+        self._check_merging([self.tid], None)  # T-4963: and its check
         self.fm("lane", "train", self.tid, env=self.ENV)
         # whatever ran before it in the lane stays ordinary; the gate on the merged tree is the last run
         self.assertEqual(self.classes()[-1:], ["1"], "the train's gate ran at the high class")
+
+
+class FullBox:
+    """T-13148: a stand-in kith pod, full (every try answers NO_SLOT) until its free_at (monotonic); it counts the tries it got."""
+
+    def __init__(self, free_at=0.0):
+        self.free_at, self.calls = free_at, 0
+
+    def run_pyargs(self, session, rel, pyargs, env, timeout):
+        self.calls += 1
+        if time.monotonic() < self.free_at:
+            return workers.Result(workers.NO_SLOT, "", 0.0, False)
+        return workers.Result(0, "", 0.0, False)
+
+
+def lease_on(tp):
+    """A lease on a stand-in worker: the fields Pool.execute keeps counts in, and the transport it sends the class to."""
+    w = types.SimpleNamespace(name="stand-in", tp=tp, session={}, classes=0, seconds=0.0, timed=0, timed_s=0.0, est_s=0.0, no_private=False)
+    return types.SimpleNamespace(w=w)
+
+
+class LandOnPod(ForemanTestCase):
+    """T-13148: a land's class on a full kith pod waits about as long as a short pause (a local land's wait is one poll of
+    cpu_slot), and an ordinary class leaves a pod to a live land- marker here as it leaves a local slot to one (LandYield)."""
+
+    def setUp(self):
+        super().setUp()
+        env = {"XDG_RUNTIME_DIR": self.tmp, "XDG_CACHE_HOME": os.path.join(self.tmp, "cache"), "SAMPO_SLOTS": "1"}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for k in (run.SLOT_ENV, "FOREMAN_SLOT", "SAMPO_SLOT_PRIORITY", "FOREMAN_SLOT_PRIORITY", run.LOW_ENV, "FOREMAN_SLOT_LOW"):
+            os.environ.pop(k, None)
+        self.folder = run._slot_folder()
+        for d, new in ((run._LEFT, {}), (run._LAND_YIELD, {"first": None}), (run._LAND, {"n": 0, "mark": None})):
+            patch = mock.patch.dict(d, new, clear=True)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.pool = workers.Pool([], self.tmp, "tests")  # no workers: Pool.execute only counts and retries
+        self.pool.first = True  # workers first: a full box is tried again (the run's own mode)
+
+    def land_marker(self):
+        mark = run._mark(self.folder, "land-")
+        self.assertIsNotNone(mark)
+        self.addCleanup(run._unmark, mark)
+        return mark
+
+    def test_pod_yields_is_the_local_land_rule(self):
+        self.assertFalse(run._pod_yields(), "no land is live")
+        self.land_marker()
+        self.assertTrue(run._pod_yields(), "an ordinary class yields to a live land")
+        with mock.patch.dict(run._ORIGIN, {"v": "land"}):
+            self.assertFalse(run._pod_yields(), "a land never yields to a land")
+        with mock.patch.dict(os.environ, {run.LOW_ENV: "1"}):
+            self.assertFalse(run._pod_yields(), "a low class leaves its slots to ordinary runs, not to a land")
+
+    def test_an_ordinary_class_sends_nothing_to_a_pod_while_a_land_is_live(self):
+        self.land_marker()
+        tp = FullBox()  # a free pod: only the live land holds the ordinary class off it
+        r = self.pool.execute(lease_on(tp), ["-c", "pass"], {}, 30, yields=run._pod_yields)
+        self.assertEqual(r.rc, workers.NO_SLOT, r)
+        self.assertEqual(tp.calls, 0, "beside a live land the ordinary class is not sent to the pod at all")
+
+    def test_an_ordinary_class_keeps_retrying_a_full_pod_when_no_land_is_live(self):
+        tp = FullBox(free_at=time.monotonic() + 0.2)
+        with mock.patch.object(workers, "NO_SLOT_PAUSE", 0.05):
+            r = self.pool.execute(lease_on(tp), ["-c", "pass"], {}, 30, yields=run._pod_yields)
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertGreater(tp.calls, 1, "with no land live it keeps trying the full pod")
+
+    def test_a_land_class_gets_a_freed_pod_slot_within_a_short_pause(self):
+        """T-13148: a land's pause before the next try is LAND_NO_SLOT_PAUSE_MAX at most (an ordinary class's is up to
+        NO_SLOT_PAUSE_MAX, 15 s), so its wait for a freed slot is about its local wait, not a pause of 0.75-1 s or more."""
+        free = time.monotonic() + 0.3
+        tp = FullBox(free_at=free)
+        r = self.pool.execute(lease_on(tp), ["-c", "pass"], {}, 30, land=True, yields=run._pod_yields)
+        overshoot = time.monotonic() - free
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertLess(overshoot, 0.3, f"the land got the freed pod slot {overshoot:.2f} s after it was freed ({tp.calls} tries)")
 
 
 if __name__ == "__main__":

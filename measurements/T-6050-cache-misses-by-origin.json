@@ -1,0 +1,59 @@
+{
+  "by_origin": {
+    "builder": {
+      "cached": 120452,
+      "cpu_s": 276601.8,
+      "cpu_s_per_run": 94.24,
+      "miss_share": 0.7183,
+      "ran": 307141,
+      "runs": 2935,
+      "saved_cpu_s": 56045.8
+    },
+    "land": {
+      "cached": 41331,
+      "cpu_s": 141654.0,
+      "cpu_s_per_run": 233.75,
+      "miss_share": 0.7349,
+      "ran": 114574,
+      "runs": 606,
+      "saved_cpu_s": 16151.7
+    },
+    "probe": {
+      "cached": 783,
+      "cpu_s": 19108.9,
+      "cpu_s_per_run": 6369.64,
+      "miss_share": 0.85,
+      "ran": 4436,
+      "runs": 3,
+      "saved_cpu_s": 139.2
+    },
+    "ship": {
+      "cached": 36,
+      "cpu_s": 328939.3,
+      "cpu_s_per_run": 12182.94,
+      "miss_share": 0.9999,
+      "ran": 437052,
+      "runs": 27,
+      "saved_cpu_s": 70.9
+    },
+    "verify": {
+      "cached": 53113,
+      "cpu_s": 84953.7,
+      "cpu_s_per_run": 3146.43,
+      "miss_share": 0.6193,
+      "ran": 86415,
+      "runs": 27,
+      "saved_cpu_s": 16362.5
+    }
+  },
+  "per_landed_lane": {
+    "cpu_s": 145310.6,
+    "cpu_s_per_lane": 2270.5,
+    "lanes": 64
+  },
+  "rows": 3598,
+  "window": [
+    1795866380.629,
+    1795968397.478
+  ]
+}

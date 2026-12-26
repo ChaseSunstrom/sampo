@@ -2,7 +2,7 @@
 another clone or machine can pick the work up.
 
 Briefs (and their archive), decisions and research travel; the ledger, meta, sessions, pending asks, gates and views
-stay local. Nothing from the mirror counts for this machine's gates: grants (`allow`, `approved`) are stripped both
+stay local. Nothing from the mirror counts for this machine's gates: grants (CONSENT_KEYS) are stripped both
 ways, fm's `[ran]`/`[tree]` marks and audits recorded elsewhere are neutralized on import, and focus (active) is per
 machine. fm writes the folder (the guard treats hand edits as state-direct); its markdown is left out of the worktree
 id, so exports don't stale audits, while anything else put there still shows.
@@ -26,9 +26,20 @@ from sampo import core as c
 DIR = c.MIRROR
 OLD = c.MIRRORS[1]  # T-3342: the folder before the rename; read while DIR is absent, moved by move()
 STAMPS = "sync-stamps.json"  # T-3349: per mirrored file, its source's and its mirror copy's (mtime_ns, size) last export
-SCRUB = 2  # T-3508 (2: T-3547): the stamps' "v"; bump when _outgoing changes, so the next export rewrites every mirrored file
-LOCAL_ONLY = ("allow", "approved", "plugin_pin")
-LEASE_MARKS = ("lane", "lane_branch", "builder", "builder_proc", "cost_cap", "cap_hit")  # one machine's marks on a brief
+LEAVE_OUT = ".sampo-leave-out"  # a tracked file at the root: what the mirror never holds
+SCRUB = 4  # Bump when _outgoing changes. Recheck stamps once to scrub process records in older exports.
+_STAGES = c.GATE_STAGES
+# The keys of a brief that hold a yes of the user's, or what they set about its stages. It was given on this machine for this task,
+# so none travels, and a rollback keeps them as they are now: a repo, another machine or an old copy grants nothing here.
+CONSENT_KEYS = ("allow", "approved", "approved_ask", "plugin_pin", "publish_expires", "publish_spent_until", "connectors_ok",
+                *(f"stage_{s}" for s in _STAGES), *(f"stage_{s}_granted" for s in _STAGES))
+# The same in a project's meta.json, which no mirror holds and home import never takes (home.META_KEYS): the stage table, its rules,
+# asks, answers and pairs, and the user's words already used (hitl).
+CONSENT_META = ("stages", "stage_rules", "stage_answers", "stage_spent", "stage_replies", "prompt_tasks", "stage_heard", "stage_absent",
+                "pending_asks", "gate_grants", "race_splits")
+LOCAL_ONLY = CONSENT_KEYS
+PROCESS_MARKS = ("builder_proc", "worker_proc")  # T-14010: _stamp_worker records the same machine identity in both
+LEASE_MARKS = ("lane", "lane_branch", "builder", *PROCESS_MARKS, "cost_cap", "cap_hit")
 
 
 def settle(b, new, why="it arrived from the repo's .sampo/ (fm sync), not from a request here"):
@@ -49,6 +60,9 @@ Sampo's task briefs, decisions and research for this repository, mirrored by `sa
 can pick the work up (`sampo sync import`, or automatically at session start). Sampo writes this folder; change the
 work through sampo, not by editing these files. Approvals, run marks, audits and focus never count on another machine;
 home folders read as ~ and private hosts as <host>.
+With `SAMPO_HUNK_RESOLVER=on`, a train may ask the configured local model for the fix role to order small Python conflicts.
+All proposals and rebuilds share 120 seconds per train.
+The train checks the merged result and records the lanes and files. The default is off.
 """
 MAX_IMPORT = 1_000_000  # bytes; a mirrored note bigger than this is left in the repo
 _ID = re.compile(r"^(T-\d{4,})")
@@ -69,6 +83,16 @@ def _busy(root):
     gd = c._git(root, "rev-parse", "--absolute-git-dir").strip()
     return not gd or c._git(root, "symbolic-ref", "-q", "HEAD") == "" or any(
         os.path.exists(os.path.join(gd, n)) for n in ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"))
+
+
+def _train_runs(p):
+    """T-7125: a train holds the project's trunk lock: the move's commit would move foreman/build under it (T-6500's rule
+    for every trunk commit). The move waits for a later export."""
+    try:
+        with c.lock(os.path.join(p.dir, "train"), timeout=0):
+            return False
+    except c.LockTimeout:
+        return True
 
 
 def _ours(d):
@@ -144,9 +168,9 @@ def move(p, retry=False):
     if meta.get("sync_move_error") and not retry:
         return None
     git = bool(c.git_root(root)) and bool(c._git(root, "rev-parse", "--git-dir"))
-    if git and _busy(root):
+    if git and (_busy(root) or _train_runs(p)):
         return None
-    tracked = git and c._git(root, "ls-files", "--", OLD, timeout=30).strip() != ""
+    tracked =git and c._git(root, "ls-files", "--", OLD, timeout=30).strip() != ""
     ignored = git and not tracked and c.mirror_ignored(root, OLD)
     n, both = len(list(_walk(old))), os.path.isdir(new)
     try:
@@ -256,17 +280,245 @@ def _travels(rel):
     return rel.startswith(BRIEFS) or rel.startswith("research/") or rel in ("decisions.md", "fixes.md")  # T-1032
 
 
-def _for_mirror(text):
+def _for_mirror(text, held=frozenset()):
     b = c.Brief.parse(text)
-    for k in LOCAL_ONLY:
+    for k in LOCAL_ONLY + PROCESS_MARKS:
         b.meta.pop(k, None)
-    return b.render()
+    if not held:
+        return b.render()
+    for k, v in list(b.meta.items()):
+        kept = _without_ids(held, v)
+        if kept is None:
+            b.meta.pop(k)
+        else:
+            b.meta[k] = kept
+    head, sep, body = b.render().partition("\n---\n")
+    return head + sep + _without_lines(held, body)
 
 
-def _outgoing(rel, text):
-    """A local file as the mirror holds it: a brief without grants; no secret, home folder or private host (T-3508).
-    Export writes it and import compares with it, so a redacted copy never reads as a local change."""
-    return c.redact_local(c.redact(_for_mirror(text) if rel.startswith(BRIEFS) else text))
+def _left_out(root):
+    """.sampo-leave-out beside .sampo/: what a public repo keeps out of its mirror, one entry a line (# starts a
+    comment): a task id, a file as the mirror names it, or `open-security` (each SECURITY brief that is not done or
+    dropped, so an unrepaired weakness is not published). `_held` turns the entries into ids. The export leaves out, and
+    takes back out, every file whose name holds such an id, and each line that names one in any other mirrored file; the
+    local records stay. Not UTF-8 or not readable: a ValueError or OSError, which stops the export, never 'nothing is
+    left out'."""
+    try:
+        with open(os.path.join(os.path.dirname(root), LEAVE_OUT), encoding="utf-8") as f:
+            return left_entries(f.read())
+    except FileNotFoundError:
+        return set()
+
+
+def left_entries(text):
+    """The entries of a .sampo-leave-out. One that names nothing the mirror could hold (T-007, open_security) is a
+    ValueError: read as nothing, it would publish what its writer meant to keep."""
+    left = {ln.split("#")[0].strip() for ln in text.splitlines()} - {""}
+    for x in sorted(left):
+        if x not in ("open-security", DAY_BUDGET) and not _NAMED.fullmatch(x) and not _travels(x):
+            raise ValueError(f"{LEAVE_OUT}: {x!r} is no task id, no file of the mirror, not open-security and not {DAY_BUDGET}")
+    return left
+
+
+_NAMED = re.compile(r"(?i)(?<![a-z0-9])T-\d{4,}")
+DAY_BUDGET = "day-budget"  # the entry that keeps the amounts of the owner's daily budget at home; its text stays
+_SPENDING = re.compile(r"(?i)\b(?:caps?|budgets?|spen[dt])\b|\d(?: a |/| per )day\b")
+_DAY = re.compile(r"(?i)\b(?:day|daily|today)\b|\b20\d\d-\d\d-\d\d\b|(?:\d|USD)(?: \w+)? cap\b|\bcap=\d")
+_NUM = r"\d[\d,]*(?:\.\d+)?"
+_AMOUNT = re.compile(rf"(?i)(\$ ?|\bUSD ?|--day |\bcap[= ](?:(?:as|is|was|at|of) )?|\bof \.){_NUM}|{_NUM}(?= (?:to|of) (?:the )?{_NUM} USD\b| ?USD\b)")
+
+
+def _amounts(held, line):
+    """The line without the amounts of a day's cap, budget or spend, when the repo keeps those at home."""
+    if DAY_BUDGET not in held or not _SPENDING.search(line) or not _DAY.search(line):
+        return line
+    return _AMOUNT.sub(lambda m: (m.group(1) or "") + "N", line)
+
+
+
+def _names(held, text):
+    return bool(held) and any(x.upper() in held for x in _NAMED.findall(text))
+
+
+def _open_security(b):
+    return b.type == "SECURITY" and b.meta.get("status") not in ("done", "dropped")
+
+
+def held_ids(left, briefs):
+    """The ids the entries of .sampo-leave-out withhold: those written there, each open SECURITY brief's under
+    `open-security`, and each brief's whose title names one of them (a review's leftovers tell the same story)."""
+    held = {x.upper() for x in left if _NAMED.fullmatch(x)} | left & {DAY_BUDGET}  # no id: _amounts asks for it
+    if "open-security" in left:
+        held |= {b.id for b in briefs if _open_security(b)}
+    while more := {b.id for b in briefs if b.id not in held and _names(held, b.title)}:
+        held |= more
+    return held
+
+
+def _archived_open(p, known=None):
+    """[key, ids] of the archived SECURITY briefs that are still open. Thousands of briefs lie there and an export runs at
+    every change, so the answer is kept (known: the stamps' copy) while no archive folder changed: a brief that moves in
+    or out, or is saved, changes its folder's time."""
+    top = os.path.join(p.dir, "archive")
+    key = sorted([os.path.relpath(d, top), os.stat(d).st_mtime_ns] for d, _, _ in os.walk(top))
+    if known and known[0] == key:
+        return known
+    ids = []
+    for d, _, files in os.walk(top):
+        for f in files:
+            if m := _ID.match(f):
+                try:
+                    if _open_security(c.Brief.parse(_read(os.path.join(d, f)))):
+                        ids.append(m.group(1))
+                except (OSError, ValueError):
+                    ids.append(m.group(1))
+    return [key, sorted(ids)]
+
+
+def _held(p, left, archived=None):
+    """Every withheld id, from this machine's records. archived: _archived_open's answer, when the caller has it."""
+    if not left:
+        return set()
+    errors = []
+    if "open-security" in left:
+        left = left | set((archived or _archived_open(p))[1])
+    held = held_ids(left, c.load_briefs(p, errors=errors))
+    # a brief that can't be read may be an open weakness: its id is withheld until it can
+    return held | {m.group(1) for path, _ in errors for m in [_ID.match(os.path.basename(path))] if m}
+
+
+def _withheld(left, held, rel):
+    return rel in left or _names(held, rel)
+
+
+_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+_ROW = re.compile(r"\s*(?:\||\{)")  # a table row or a JSON line stands alone
+_HEAD = re.compile(r"(#+)\s")
+_BOLD = re.compile(r"\*\*[^*]+\*\*:?\s*$")  # at the start of a block a line all in bold is used as the lowest heading
+_LINE = re.compile(r"(?:=+|-{3,})\s*$")  # under a line of text it makes that line a heading
+_FENCE = re.compile(r"\s*(```+|~~~+)")
+
+
+def _blocks(lines):
+    """(kind, end) of each block of a note: blank, head, fence (to its closing line), item, row or text (a paragraph)."""
+    i = 0
+    while i < len(lines):
+        ln, end = lines[i], i + 1
+        kind = ("blank" if not ln.strip() else "head" if _HEAD.match(ln) or _BOLD.match(ln) else "fence" if _FENCE.match(ln)
+                else "row" if _ROW.match(ln) else "item" if _ITEM.match(ln) else "text")
+        if kind == "fence":
+            mark = _FENCE.match(ln)[1]
+            while end < len(lines) and not lines[end].strip().startswith(mark):
+                end += 1
+            end = min(end + 1, len(lines))
+        elif kind == "text" and end < len(lines) and _LINE.match(lines[end]):
+            kind, end = "head", end + 1
+        elif kind in ("item", "text"):
+            while end < len(lines) and lines[end].strip() and not any(
+                    rx.match(lines[end]) for rx in (_HEAD, _FENCE, _ROW, _ITEM)):
+                end += 1
+        yield kind, end
+        i = end
+
+
+def _told(held, lines):
+    """For each line whether it tells of a withheld brief. A finding runs over several lines, and the ones without the id
+    tell it as well: with a line that names one goes its whole paragraph, list item, table row or code block; what is
+    indented under it; under a heading, the section; and after a colon the list, table or code that follows."""
+    out, i = [], 0
+    depth = section = None  # told: what is indented deeper than this; what stands under a heading of this level
+    after = ()  # told: the next blocks while they are of these kinds
+    for kind, end in _blocks(lines):
+        block, i = lines[i:end], end
+        if kind == "blank":
+            out.append(section is not None)
+            continue
+        indent = len(block[0]) - len(block[0].lstrip())
+        named = any(_names(held, ln) for ln in block)
+        if kind == "head":
+            level = (1 if block[1][0] == "=" else 2) if len(block) > 1 else 7
+            if m := _HEAD.match(block[0]):
+                level = len(m[1])
+            if section is not None and level <= section:
+                section = None
+            if named and section is None:
+                section = level
+        if depth is not None and indent <= depth:
+            depth = None
+        told = named or depth is not None or section is not None or kind in after
+        if named:
+            depth = indent if depth is None else depth
+            colon = block[-1].rstrip().endswith(":")
+            after = ("item", "row", "fence") if colon and kind == "text" else ("fence",) if colon and kind == "item" else ()
+        elif kind not in after:
+            after = after if depth is not None else ()
+        elif kind == "fence":
+            after = ()
+        else:
+            after = (kind,)  # the list or the table to its end, not what comes after it
+        out += [told] * len(block)
+    return out
+
+
+def _without_lines(held, text):
+    if not held:
+        return text
+    lines = text.splitlines(True)
+    return "".join(_amounts(held, ln) for ln, told in zip(lines, _told(held, lines)) if not told)
+
+
+def _without_ids(held, value):
+    """A front matter value without the withheld ids: a list keeps its other entries, a text that names one is None."""
+    if isinstance(value, list):
+        return [x for x in value if not (isinstance(x, str) and _names(held, x))]
+    return value if not isinstance(value, str) else None if _names(held, value) else _amounts(held, value)
+
+
+def _holds(path, words):
+    with open(path, "rb") as f:
+        data = f.read()
+    return any(w in data for w in words)
+
+
+def _put_back(theirs, mine, held):
+    """The repo's newer copy of a brief with what the export had withheld from this machine's own: each such line after
+    the line it followed here, and the front matter values. Without it a pull would lose them for good."""
+    if not held:
+        return theirs
+    ours = c.Brief.parse(mine)
+    for k, v in ours.meta.items():
+        if _without_ids(held, v) == v:
+            continue
+        if isinstance(v, list) and isinstance(theirs.meta.get(k), list):  # the repo's own additions stay
+            theirs.meta[k] = theirs.meta[k] + [x for x in v if isinstance(x, str) and _names(held, x) and x not in theirs.meta[k]]
+        elif theirs.meta.get(k) in (None, _without_ids(held, v)):
+            theirs.meta[k] = v
+    head, sep, body = theirs.render().partition("\n---\n")
+    mine = ours.render().partition("\n---\n")[2].split("\n")
+    full = {}
+    for ln in mine:
+        full.setdefault(_amounts(held, ln), []).append(ln)
+    # two lines may differ in their amounts alone: they come back in their order
+    lines, at, gone = [full[ln].pop(0) if full.get(ln) else ln for ln in body.split("\n")], 0, False
+    told = _told(held, mine)
+    for i, ln in enumerate(mine):
+        if told[i]:
+            if not i or not told[i - 1]:  # a run of withheld lines comes back whole, unless the repo has it
+                run = mine[i:next((j for j in range(i, len(mine)) if not told[j]), len(mine))]
+                gone = any(x not in lines for x in run if _names(held, x))
+            if gone:
+                lines.insert(at, ln)
+                at += 1
+        elif ln.strip() and ln in lines[at:]:
+            at = lines.index(ln, at) + 1
+    return c.Brief.parse(head + sep + "\n".join(lines))
+
+
+def _outgoing(rel, text, held=frozenset()):
+    """A local file as the mirror holds it: a brief without grants; no secret, home folder or private host (T-3508), and
+    no line that names a withheld brief. Export writes it and import compares with it, so a redacted copy never reads
+    as a local change."""
+    return c.redact_local(c.redact(_for_mirror(text, held) if rel.startswith(BRIEFS) else _without_lines(held, text)))
 
 
 def _namer():
@@ -336,12 +588,25 @@ def _save_base(p, base):
 
 def export(p):
     """Bring the mirror up to date with local state, leaving files that changed in the repo for the import.
-    Returns the number of files written."""
+    Returns the number of files written. Direct callers can request a one-time export on a fresh project,
+    but an explicit sync off stops even a direct refresh before it touches the mirror."""
+    meta = c.read_meta(p)
+    if meta.get("sync", True) is not True:
+        return 0
     root = mirror(p)
     if os.path.islink(root):
         raise OSError(f"{root} is a symlink; fm sync writes only a real folder")
-    base, written, here, name, gone = dict(c.read_meta(p).get("sync_base") or {}), 0, {}, _namer(), set()
-    old, stamps = _stamps(p), {"v": _version()}
+    base, written, here, name, gone = dict(meta.get("sync_base") or {}), 0, {}, _namer(), set()
+    left = _left_out(root)
+    old, stamps, out = _stamps(p), {"v": _version()}, set()
+    if "open-security" in left:
+        stamps["archived"] = _archived_open(p, old.get("archived"))
+    held = _held(p, left, stamps.get("archived"))
+    stamps["left"], stamps["held"] = sorted(left), sorted(held)
+    if old.get("left", []) != stamps["left"]:  # another list: every file is looked at again
+        old = {}
+    # a weakness opened or closed: only the files that name it are written again (a new one is mostly named nowhere)
+    moved = [x.encode() for t in held ^ set(old.get("held", [])) for x in (t, t.lower())] if old else []
     readme = os.path.join(root, "README.md")  # an older fm wrote its own wording: refreshed with the first re-scrub
     if not os.path.exists(readme) or not old and os.path.isfile(readme) and _read(readme) != README \
             and _read(readme).startswith(("# " + DIR + "\n", "# " + OLD + "\n")):  # fm's heading: not the user's own
@@ -355,15 +620,24 @@ def export(p):
         rel = name(lrel)  # T-3574: the mirror's name for it, redacted; base and stamps key by it
         if rel != lrel and not m:
             gone.add(lrel)  # a research note's old-named copy, dropped below while it is still ours
+        if left and (_withheld(left, held, rel) or _withheld(left, held, lrel)):
+            out.add(rel)  # its copy goes in the last walk
+            continue
         src, dest = os.path.join(p.dir, lrel), os.path.join(root, rel)
         seen = [_stamp(src), _stamp(dest)]
-        if seen[1] and old.get(rel) == seen and rel in base:  # T-3349: neither side moved since the last export
+        if seen[1] and old.get(rel) == seen and rel in base and not (moved and _holds(src, moved)):  # T-3349: neither side moved since the last export
             stamps[rel] = seen
             if m:
                 here[m.group(1)] = rel
             continue
         try:
-            text = _outgoing(rel, _read(src))  # the mirror is committed: no secret from any older note may reach it
+            text = _read(src)
+            if left and m:  # _held reads tasks/ alone: an archived brief is judged here
+                b = c.Brief.parse(text)
+                if _names(held, b.title) or "open-security" in left and _open_security(b):
+                    out.add(rel)
+                    continue
+            text = _outgoing(rel, text, held)  # the mirror is committed: no secret from any older note may reach it
         except c.PrivateTermsUnreadable:
             raise  # T-4804: the list broke mid-export: stop, never skip a file's scrub
         except ValueError:
@@ -383,11 +657,13 @@ def export(p):
         stamps[rel] = [_stamp(src), _stamp(dest)]
     for rel in list(_walk(root)):  # a brief archived here moved (or renamed): drop its old copy if it is still ours
         m = _ID.match(os.path.basename(rel))
-        if (rel in gone or rel.startswith(BRIEFS) and m and here.get(m.group(1), rel) != rel) \
+        home = bool(left) and (rel in out or _withheld(left, held, rel))  # an older copy under the other folder too
+        if (home or rel in gone or rel.startswith(BRIEFS) and m and here.get(m.group(1), rel) != rel) \
                 and _sha(_read(os.path.join(root, rel))) == base.get(rel):
             os.remove(os.path.join(root, rel))
             base.pop(rel, None)
             stamps.pop(rel, None)
+            written += home
     import time
     from sampo import eco, mandate
     # one file per machine, so pulls never conflict; recomputed at most every 10 minutes (the seal scans the ledger)
@@ -453,6 +729,7 @@ def import_(p):
     root, res, name = mirror(p), {"added": 0, "updated": 0, "conflicts": []}, _namer()
     base = dict(c.read_meta(p).get("sync_base") or {})
     mine = {b.id: b for b in c.load_briefs(p, include_archive=True)}
+    held = _held(p, _left_out(root))
     active = {b.id for b in mine.values() if b.status in ("active", "verifying")}
     notes = {n: r for r in ("research/" + x for x in _walk(os.path.join(p.dir, "research"))) if (n := name(r)) != r}
     for rel in _walk(root):
@@ -477,7 +754,7 @@ def import_(p):
                 continue
             local = mine.get(theirs.id)
             if local:  # T-3395: keep this machine's own audit rows, as exported; its copy may be in tasks/ or archive/
-                theirs = _from_mirror(cur, _outgoing(rel, _read(local.path)))
+                theirs = _from_mirror(cur, _outgoing(rel, _read(local.path), held))
             if local and name(os.path.relpath(local.path, p.dir).replace(os.sep, "/")) == rel:
                 dest = local.path  # T-3574: the mirror's redacted name for this machine's own file: it keeps its name
             # T-3396: focus is per checkout: a task active here (main or a lane) stays active whatever the repo's older
@@ -491,7 +768,7 @@ def import_(p):
                 _write(dest, theirs.render())
                 res["added"] += 1
             else:
-                mine_text = _outgoing(rel, _read(local.path))
+                mine_text = _outgoing(rel, _read(local.path), held)
                 if base.get(rel) is None and (theirs.meta.get("updated") or "") <= (local.meta.get("updated") or ""):
                     base[rel] = h  # never synced, and this copy is as new: keep it (the next export writes it)
                     continue
@@ -505,6 +782,7 @@ def import_(p):
                                             f"theirs is in {_set_aside(p, rel, cur)}")
                     base[rel] = h
                     continue
+                theirs = _put_back(theirs, _read(local.path), held)
                 theirs.meta.pop("confirm_why", None)  # T-1750: only this machine says why a task waits
                 for k in LOCAL_ONLY + LEASE_MARKS + ("confirm", "confirm_why"):  # T-1749: this machine's own marks
                     if k in local.meta:  # and yes stay
@@ -516,14 +794,14 @@ def import_(p):
                 res["updated"] += 1
         elif rel in ("decisions.md", "fixes.md") or os.path.basename(rel) == "steers.md":  # T-3333: steers too, # append-only: take the lines this copy lacks (T-1032: fixes)
             have = _read(dest) if os.path.exists(dest) else ""
-            seen = set(have.splitlines()) | set(_outgoing(rel, have).splitlines())  # ours, as exported too
+            seen = set(have.splitlines()) | set(_outgoing(rel, have, held).splitlines())  # ours, as exported too
             extra = [l for l in c.plain_lines(cur).splitlines() if l.strip() and l not in seen]
             if extra:
                 _write(dest, have.rstrip("\n") + ("\n" if have else "") + "\n".join(extra) + "\n")
                 res["updated"] += 1
         elif os.path.basename(rel) in LINE_FILES:  # T-3333: both sides' lines, each once, in one order
             have = _read(dest) if os.path.exists(dest) else ""
-            ours = set(_outgoing(rel, have).splitlines()) - set(have.splitlines())  # T-3508: ours, as exported
+            ours = set(_outgoing(rel, have, held).splitlines()) - set(have.splitlines())  # T-3508: ours, as exported
             merged = merge_lines(have, "\n".join(l for l in c.plain_lines(cur).splitlines() if l not in ours))
             if merged != have:
                 _write(dest, merged)
@@ -531,7 +809,7 @@ def import_(p):
         elif not os.path.exists(dest):
             _write(dest, c.plain_lines(cur))  # pulled text: no terminal sequences
             res["added"] += 1
-        elif cur not in (ours := _read(dest), _outgoing(rel, ours)):  # T-3508: or the same, as exported
+        elif cur not in (ours := _read(dest), _outgoing(rel, ours, held)):  # T-3508: or the same, as exported
             res["conflicts"].append(f"{rel}: differs here; kept this one, theirs is in {_set_aside(p, rel, cur)}")
         base[rel] = h
     _save_base(p, base)
@@ -615,6 +893,9 @@ def cmd_sync(args):
         with c.lock(p.dir):
             try:
                 if args.action == "export":
+                    # T-14010: even the legacy move can write and commit files. Check under the project lock first.
+                    if c.read_meta(p).get("sync") is not True:
+                        raise cli.UsageError("sync is off. Run sampo sync on to enable mirroring before exporting.")
                     move(p, retry=True)
                     res = {"written": export(p)}
                     text = f"{res['written']} file(s) written to {mirror(p)}."

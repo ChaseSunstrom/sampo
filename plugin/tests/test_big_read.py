@@ -59,7 +59,11 @@ class BigRead(ForemanTestCase):
     def test_no_rewrite_elsewhere(self):
         self.assertEqual(self.pre({"file_path": self.big, "allow_large": True}), {})
         self.assertEqual(self.pre({"file_path": self.big, "offset": 251, "limit": 250}), {})
-        self.assertEqual(self.pre({"file_path": self.big, "limit": 100}), {})
+        third = self.pre({"file_path": self.big, "limit": 100})
+        self.assertEqual(third, {"hookEventName": "PreToolUse", "additionalContext":
+                                 "Sampo saw 3 lead reads (Read, Read, big.py). One sampo:scout (Haiku) brief could "
+                                 "answer this lookup with paths and line numbers."},
+                         "the third read has one advisory, with no permission decision or rewrite")
         self.assertEqual(self.pre({"file_path": self.big, "pages": "1-2"}), {})
         self.assertEqual(self.pre({"file_path": self.small}), {}, "a small file reads whole")
         self.assertEqual(self.pre({"file_path": self.wide}), {}, "300 lines is the lead's cap, not over it (T-6125)")
@@ -92,6 +96,34 @@ class BigRead(ForemanTestCase):
         out = self.pre({"file_path": pub})
         self.assertNotIn("updatedInput", out, "a granted credential path is never rewritten")
         self.assertNotIn("sampo outline", out.get("additionalContext", ""))
+
+    def test_a_relative_path_is_read_from_the_payload_cwd(self):  # T-14423: the file is under the call's cwd, not the hook's
+        sub = os.path.join(self.repo, "sub")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "only.log"), "w") as f:
+            f.write("".join("# " + "s" * 40 + "\n" for _ in range(300)))  # over 8 KB, 300 lines; no such file at the repo root
+        out = self.pre({"file_path": "only.log"}, agent_id="sub-7", cwd=sub)
+        self.assertEqual(out.get("updatedInput"), {"file_path": "only.log", "limit": 250})
+        self.assertIn("300 lines", out.get("additionalContext", ""))
+
+    def test_a_literal_tilde_folder_is_never_the_file_read(self):  # T-14423: ~ expands to the home folder, not this folder
+        folder = os.path.join(self.repo, "~")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "zz-t14423.log"), "w") as f:
+            f.write("".join("# " + "t" * 40 + "\n" for _ in range(300)))
+        out = self.pre({"file_path": "~/zz-t14423.log"}, agent_id="sub-8")
+        self.assertNotIn("updatedInput", out, "the home folder's file (absent here) is the one read, not the literal folder")
+
+    def test_a_symlink_to_a_credential_file_is_not_rewritten(self):  # T-14423: the link's target is what is read
+        cred_dir = os.path.join(self.repo, ".ssh")
+        os.makedirs(cred_dir, exist_ok=True)
+        key = os.path.join(cred_dir, "id_test.pub")
+        with open(key, "w") as f:
+            f.write("ssh-ed25519 AAAA\n" * BIG_LINES)
+        link = os.path.join(self.repo, "innocent.log")
+        os.symlink(key, link)
+        out = self.pre({"file_path": link}, agent_id="sub-9")
+        self.assertNotIn("updatedInput", out, "a link to a credential file gets no rewrite")
 
     def test_a_rewrite_that_raises_falls_back_to_the_refusal(self):
         # in-process, with only the rewrite stubbed to raise: the Read branch logs it and the outline refusal answers

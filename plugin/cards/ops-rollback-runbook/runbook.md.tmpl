@@ -1,0 +1,27 @@
+# Roll back to ${artifact}
+
+Put the running release back to ${artifact} and confirm it serves.
+
+## Dry run
+
+Read only. Shows the running version and that the target exists, and changes nothing:
+
+    git describe --tags --always
+    git rev-parse --verify ${artifact}^{commit}
+
+## Steps
+
+1. Write down the running version from the first dry-run command. It is the roll-forward target if this rollback fails.
+2. Move to the target: check out ${artifact} in the deploy checkout, or redeploy its build with the usual deploy command.
+3. Restart the affected services (see the service restart runbook).
+4. Run the verify commands below.
+
+## Verify
+
+    git describe --tags --always
+
+It must print ${artifact}. Then run the health check the service README names.
+
+## Rollback
+
+Roll forward to the version written down in step 1: check out that tag, restart, and verify again. Do not delete the newer release.

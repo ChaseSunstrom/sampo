@@ -196,7 +196,7 @@ none: tests and hook text only; no verb, flag or doc page changed
 - 2026-11-30T23:53:55Z steer: the land's verify gate refuses every lane merge while T-3923's conflict record is red, this lane included, and the guard refuses git merge in the main checkout: the reviewed branch diff (a2d9e96359, 26 hunks, 14 files) goes onto trunk as plain edits through sampo edit, then finish commits it
 - 2026-11-30T23:54:12Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a2598f9253bf7df3b (branch worktree-agent-a2598f9253bf7df3b kept: not merged)
 - 2026-11-30T23:54:13Z focused
-- 2026-11-30T23:59:04Z steer: criterion 3's cap is 1450 bytes (decided 2026-11-30), not 1200; the reviewed branch a2d9e96359 pins it with a dated comment
+- 2026-11-30T23:59:04Z steer: criterion 3's cap is N bytes (decided 2026-11-30), not 1200; the reviewed branch a2d9e96359 pins it with a dated comment
 - 2026-12-01T00:02:16Z scope: test_zz_probe_ctx.py, test_zz_probe_ctx2.py, test_zz_probe_lat.py, test_zz_probe_total.py and ANDON.md were the builder's scratch in its lane worktree; none is in the applied diff or the main checkout (git status shows only the 14 reviewed files)
 - 2026-12-01T00:04:54Z affected tests waived: the 14 touched modules plus T-3923's 16 conflict classes ran green on this exact tree (1806 tests run, 1135 green from the cache, exit 0, 2026-11-30 23:5x UTC, step 6 evidence); hooks.py and cli.py pu
 - 2026-12-01T00:05:01Z done
@@ -204,7 +204,6 @@ none: tests and hook text only; no verb, flag or doc page changed
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - T-6807 [FEATURE L, blocked, 4 steps] Batch: Unknown verbs keep costing calls: 'samp…; core.py:7220` — `finished_lanes` reads …; A builder's lane lands befor… — lesson: A…
 - T-5444 [FIX M, blocked, 2 steps] NOW: FIX!: land 100+ finished lanes in under 30 minutes, not days (the user, 2026-11-21:… — lesson: When a later safety net (the behind …
 - decision 2026-11-30: Ship red-first keeps trunk's inherited red classes beside the baseline-recorded ones

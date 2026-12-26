@@ -17,7 +17,7 @@
   Done when: scouting Foreman's repo files nothing from fixture directories, and a run started in `$HOME` refuses with "not a project root".
 
 - **Spend initiative only from leftover usage headroom** — FEATURE — value 4 — effort M — risk low — category: budget
-  Why: the budget is a shared $35 and usage window. Unasked work must not leave the user short mid-week. assumption: the current cap is per-day, not a floor on the user's reserve.
+  Why: the budget is a shared $N and usage window. Unasked work must not leave the user short mid-week. assumption: the current cap is per-day, not a floor on the user's reserve.
   Done when: with headroom under the reserve floor, `fm find` runs nothing and prints the floor, and it resumes after the window resets.
 
 - **Commit initiative work under its own author identity** — FEATURE — value 3 — effort S — risk low — category: attribution

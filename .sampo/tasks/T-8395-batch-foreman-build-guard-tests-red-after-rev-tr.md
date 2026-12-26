@@ -11,8 +11,7 @@ created: 2026-11-29T23:27:25Z
 updated: 2026-12-03T15:05:55Z
 asked: derived
 batch: [T-7176, T-7685, T-7700, T-8189, T-8208, T-8226, T-8227, T-8254]
-inferred_deps: [T-7678]
-inferred_why: T-7678: named in its request
+inferred_deps: []
 planned_by: run-plan
 plan_verify: [python3 plugin/tests/run.py test_guard_option_inventory, python3 plugin/tests/run.py test_guard]
 rival_at: 2026-12-02T02:31:44Z
@@ -39,21 +38,12 @@ pilot_exc_tries: 1
 pilot_exc_code: 513569450f61
 pilot_exc_at: 2026-12-02T10:55:17Z
 builder: 2026-12-03T15:03:27Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_4ccf9b8e-ff2-143
 lane_branch: worktree-wf_4ccf9b8e-ff2-143
 lane_started: 2026-12-03T15:05:55Z
 ---
 # Batch: foreman/build guard tests red after rev…; Trunk red test_guard_option_inventory.O…; FIX: test_guard_option_inven…
 ## Raw request
-> T-7176: FIX: foreman/build guard tests red after revert 36505a812: GuardHeredoc (test_pass4), SameAsFm (test_guard_sampo), ScriptPipeShell (test_guard_pipes) — the revert removed the heredoc-to-python guard but its tests still assert it; not from T-4845
-> T-7685: FIX: trunk red test_guard_option_inventory.OptionInventory: {'exam model': ['cmd_exam']} != {} (the exam command's model option is not in the guard's option inventory); red on foreman/build at d4312c4c5, seen while running the guard family for T-7678
-> T-7700: FIX: test_guard_option_inventory OptionInventory: 'exam model' reaches cmd_exam, and the guard (fmguard._fm_stored) does not read its value as a command (pre-existing on trunk 9a17b4a3f2)
-> T-8189: FIX: test_guard DataPythonAfter (BASH_ENV= with a pipe expects system) and PluginChanges (fm run --service=$S expects system) fail on foreman/build
-> T-8208: FIX: trunk red on foreman/build: test_guard.PluginChanges (fm run --service=$S gives plugin, test wants system) and test_guard.DataPythonAfter (BASH_ENV=missing; curl|python3 gives pipe-shell, test wants system)
-> T-8226: FIX: test_guard's two table rows for run --service=$S (expects system, now plugin) and BASH_ENV=…; curl | python3 (expects system, now pipe-shell) fail on trunk foreman/build (T-7051 found it: red_after_merge)
-> T-8227: FIX: two guard tests fail at HEAD a096b67914: PluginChanges (fm run --service=$S gives category plugin, not system) and DataPythonAfter (BASH_ENV=… ; curl | python3 -c gives pipe-shell, not system)
-> T-8254: FIX: test_guard.PluginChanges (test_plugin_mcp_and_config_changes_need_the_users_yes: 'fm run --service=$S' classed plugin, not system) and test_guard.DataPythonAfter (test_data_python_ignores_what_runs_after: BASH_ENV=… curl | python3 classed pipe-shell, not system) are red on trunk 6f55c5dc8d too (found while closing T-5782; not caused by its lazy() change)
 ## Interpretation
 Reading 1 (chosen): one FIX batch of the eight member guard reds on foreman/build (T-7176, T-7685, T-7700, T-8189, T-8208, T-8226, T-8227, T-8254): reproduce each at HEAD, decide per failure whether the guard or its expectation is intended (git show 36505a812 and the guard's security notes), fix the one that is wrong, and close each member done in T-8395. One plan read, one gate run, one review and one commit. Reading 2: a narrow fix of only the OptionInventory red; ruled out because PluginChanges, DataPythonAfter and the heredoc reds are named by their own tickets. Reading 3: revert the guard to its pre-revert state; ruled out because the revert itself is the cause the batch names, and the approval path must stay.
 ## Assumptions (confidence)
@@ -94,7 +84,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/fmguard.py, plugin/lib/s
 - 2026-12-03T15:05:38Z focused
 - 2026-12-03T15:05:50Z focused
 ## Follow-ups captured
-- [ ] FIX: FIX: T-6670 review: BoardAddCmd asserts argparse internals only (test_guard.py:7498); run a guard row for the board --cmd verb (f-95b9ec7b followup)
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
 Readings:
@@ -122,7 +111,6 @@ Failure modes:
 - [x] rival approach: Run the whole guard family (`python3 -m pytest -q plugin/tests -k guard`) once at the end. The tickets show fixing one test exposed another across branches. — answered: adopted: the whole guard family runs once at close, as the gate run
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6670 [SECURITY L, blocked, 9 steps] Batch: SECURITY: guard gaps found in T-3600 be…; Ward's pipe-shell check doesn't see a p…; SECURITY: fmguard._fm_sandbo… — lesson: …
 - T-8091 [FIX M, active, 3 steps] Guard red on trunk: test_guard PluginChanges (echo "$(...)" reads as pipe-shell, not…
 - T-8425 [FEATURE M, planned, 5 steps] Batch: Test isolation: run.py child_env passes…; The live guard refuses python3 plugin/t…; test_guard lines 766-767 use…
 - decision 2026-11-28: OptionInventory failure (exam model -> cmd_exam) is pre-existing: the base commit 9a17b4a3f2 fails the same way; this lane does not touch it

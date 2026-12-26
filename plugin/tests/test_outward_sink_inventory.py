@@ -38,23 +38,53 @@ KINDS = ("fixed", "model", "routed")  # fixed: no free text (a fixed route, a nu
 REVIEWED = {
     ("sampo/bench_swe.py", "fetch_rows"): ("fixed", "pages the public benchmark's rows: a dataset name Sampo keeps and an offset; no text of the user's leaves", ['urlopen to a built URL']),
     ("sampo/ci.py", "_api"): ("fixed", "GitHub REST GET of this repo's runs and checks: the repo name from its git remote and a fixed route; a sensitive project or FOREMAN_NO_NET never reaches it", ['urllib Request to a built URL']),
+    ("sampo/triggers.py", "poll_comments"): ("fixed", "gh pr list of the open PRs' numbers and comments: PR_COMMENTS, a constant argv, a read; only with a budget the user gave, never for a sensitive project or under FOREMAN_NO_NET", ['gh argv passed by name']),
+    ("sampo/triggers.py", "pr_comments"): ("fixed", "sampo pr comments, typed by someone: the same constant argv, a read", ['gh argv passed by name']),
     ("sampo/ci.py", "_latest"): ("fixed", "gh run list: fixed words and the branch name, a read", ['gh argv passed by name']),
     ("sampo/concerns.py", "_url_answers"): ("fixed", "GET of a URL the concerns list names, no body and no query of ours; reads a status", ['urllib Request to a built URL']),
+    ("sampo/connectors/http.py", "_fetch"): (
+        "routed", "opens the request Http.call built, after _check_request_text read its path and body", ["urlopen to a built URL"]),
+    ("sampo/connectors/http.py", "Http.call"): (
+        "routed", "_check_request_text refuses a path or body that needs redaction before sending to a configured host",
+        ["urllib Request with data"]),
     ("sampo/deps.py", "_get"): ("fixed", "GET of a public package registry's JSON for a dependency name from the project's manifest; https, redirects re-checked", ['urllib Request to a built URL']),
     ("sampo/eco.py", "_tracker"): ("routed", "the Jira or Linear lookup of a ticket key (a read), and the comment or GraphQL post whose text eco._post redacts first, its only posting caller", ['urllib Request to a built URL', 'urllib Request with data', 'urllib Request with data']),
+    ("sampo/eco.py", "sync_close"): ("fixed", "T-14055: closes the linked issue by its number once the close comment is posted under the publish grant; carries no text", ['gh write close']),
     ("sampo/eco.py", "_gh_json"): ("fixed", "the read-only gh helper (its docstring): the argv is the caller's read list", ['gh argv passed by name']),
     ("sampo/eco.py", "_post.ask"): ("routed", "Linear's issue lookup (a fixed query) and the commentCreate whose body eco._post has redacted", ['Jira or Linear post']),
+    ("sampo/factory/agent.py", "Client.post"): ("routed", "the machine agent's POST to its own Factory hub (T-5288): every string value goes through redact_local before json.dumps; the bearer token travels in a header", ['urllib Request with data']),
+    ("sampo/factory/serve.py", "_hub_answers"): ("fixed", "GET of the Factory hub's own address to see that it answers; no body and no text of the user's", ['urlopen to a built URL']),
     ("sampo/foresight.py", "ci_main"): ("fixed", "GitHub Actions run list for a branch: the repo from git's remote, the branch percent-quoted; a read", ['urllib Request to a built URL']),
+    ("sampo/forge.py", "open_request"): (
+        "routed", "the request title and body pass through redact_local before either forge CLI, alongside branch names",
+        ["gh write create --base --body --head --title",
+         "gh write create --description --source-branch --target-branch --title --yes"]),
+    ("sampo/forge.py", "comment"): (
+        "routed", "the comment passes through redact_local before the GitLab call with a numeric request ID",
+        ["gh write note -m"]),
+    ("sampo/forge.py", "_bb_call"): (
+        "routed", "comment and _bitbucket redact the body and title before passing a structured request to Bitbucket",
+        ["urllib Request with data"]),
     ("sampo/live.py", "_get_json"): ("fixed", "a loopback (127.0.0.1) status GET; the local server's own URL, never leaves the machine", ['urlopen to a built URL']),
     ("sampo/models.py", "_local_context.ask"): ("model", "a model server's context-size metadata call (a model name from config, to a loopback or the user's own server); no prompt text", ['urllib Request with data']),
     ("sampo/models.py", "served_context"): ("model", "Ollama's /api/show with a configured model name, to the user's own server, for its context size; no prompt text", ['urllib Request with data']),
-    ("sampo/models.py", "_send"): ("model", "model transport: the body is the caller's prompt for the endpoint the user configured (a local server or their own key); redacting a prompt belongs to the code that builds it, not to this transport", ['urllib Request with data']),
+    ("sampo/models.py", "_show_quant"): (
+        "model", "quantization lookup sends the model name to its configured model server", ["urllib Request with data"]),
+    ("sampo/models.py", "_open_probe"): ("model", "opens a metadata request its caller built (each is listed), in local-only mode to a pinned loopback address", ['urlopen to a built URL', 'urlopen to a built URL']),
+    ("sampo/models.py", "_served_file"): ("model", "GET of a loopback llama.cpp server's /props for the model file it serves; no prompt", ['urlopen to a built URL']),
+    ("sampo/models.py", "_send_retrying"): ("model", "model transport: the body is the caller's prompt for the endpoint the user configured (a local server or their own key); redacting a prompt belongs to the code that builds it, not to this transport", ['urllib Request with data']),
     ("sampo/moonscale.py", "_up"): ("model", "GET of the user's model server's /models list: the base URL from the model profile, the key in a header", ['urllib Request to a built URL']),
-    ("sampo/outside.py", "latest"): ("fixed", "GET of a registry's latest release for a dependency name; public https only (research.public_https)", ['urllib Request to a built URL']),
+    ("sampo/outside.py", "_get"): ("fixed", "GET of a registry's latest release for a dependency name or the Claude Code changelog; public https only (research.public_https) unless a named environment override says otherwise (an https host, or loopback http); the URL and fixed headers are all that is sent; one gate for both (T-0281)", ['urllib Request to a built URL']),
     ("sampo/pr.py", "threads"): ("fixed", "GraphQL read of a PR's review threads: a constant query and the owner and name GitHub gave", ['gh api write -F -f']),
     ("sampo/pr.py", "train"): ("fixed", "merge by PR number, pinned to the tested head sha; carries no text", ['gh write merge --match-head-commit --merge']),
     ("sampo/readme.py", "_answers"): ("fixed", "a GET of a link the project's own docs publish, to see that it answers; the link is the only thing sent", ['urlopen to a built URL']),
     ("sampo/research.py", "fetch"): ("fixed", "GET of a public https page a research source names (public_https checked on each hop); the URL is the only thing sent", ['urllib Request to a built URL']),
+    ("sampo/shadow.py", "_RelayHandler._proxy"): (
+        "model", "relays the model client's request body to the configured model origin on the profile's model routes",
+        ["urllib Request with data"]),
+    ("sampo/serverpool.py", "_status"): ("fixed", "GET of a model server the user marked as their own, to see that it answers before a worker goes there; "
+                                         "no body and no text of the user's. Its key, when it has one, goes only to the address models._check_url judged", [
+                                             'urllib Request to a built URL']),
     ("sampo/shadow.py", "probe_state"): ("fixed", "GET of a model server's /models route (a LAN or loopback server from the model profile) to see whether it is up; the key, when the server wants one, is a bearer header sent only where models._check_url allows it; no text of ours leaves", ['urllib Request to a built URL']),
     ("sampo/smoke.py", "_other_checks"): ("fixed", "GET of the project's own smoke-check URL from its config", ['urlopen to a built URL']),
 }
@@ -203,6 +233,11 @@ def _alias(tree):
     return {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
 
 
+def _opener_open(n):
+    """`X.open(url)` where X names an opener (build_opener(...), _proof_opener(), opener): urlopen by another name."""
+    return isinstance(n.func, ast.Attribute) and n.func.attr == "open" and "opener" in ast.unparse(n.func.value).lower()
+
+
 def _request_built(url, call, parents, alias, tree):
     """A name that the enclosing function (or the module) assigns from a Request(...) call."""
     if not isinstance(url, ast.Name):
@@ -235,7 +270,7 @@ def _sinks(rel, tree, wrappers):
                 out.append((n, "urllib Request with data"))
             elif url is not None and not isinstance(url, ast.Constant):
                 out.append((n, "urllib Request to a built URL"))
-        elif name == "urlopen":
+        elif name == "urlopen" or _opener_open(n):
             url = n.args[0] if n.args else kw.get("url")
             data = n.args[1] if len(n.args) > 1 else kw.get("data")
             if _given(data):
@@ -358,17 +393,28 @@ def _load_lib():
 
 
 class OutwardSinkInventory(unittest.TestCase):
+    @classmethod
+    @functools.lru_cache(maxsize=1)
+    def _report(cls):
+        # Share just this class run's small result. Synthetic fixtures still call _audit independently.
+        return _audit(_load_lib(), REVIEWED)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._report.cache_clear()
+        super().tearDownClass()
+
     def test_every_outward_sink_is_routed_or_reviewed(self):
-        open_, _, _, sites = _audit(_load_lib(), REVIEWED)
+        open_, _, _, sites = self._report()
         self.assertEqual(open_, [], "route each through redact_local, or review it with a kind and a reason: "
                          + "; ".join(f"{k[0]} {k[1]}: {sites[k]}" for k in open_))
 
     def test_a_reviewed_entry_is_still_an_unrouted_sink(self):
-        _, stale, _, _ = _audit(_load_lib(), REVIEWED)
+        _, stale, _, _ = self._report()
         self.assertEqual(stale, [], "reviewed, but no longer an unrouted sink: drop it from the list")
 
     def test_each_entry_names_a_kind_and_a_reason(self):
-        _, _, bad, _ = _audit(_load_lib(), REVIEWED)
+        _, _, bad, _ = self._report()
         self.assertEqual(bad, [], f"kind is one of {KINDS}, and the reason is not empty")
 
     def test_an_unrouted_post_fails(self):
@@ -380,6 +426,12 @@ class OutwardSinkInventory(unittest.TestCase):
                            "    body = rl(body)\n    urllib.request.urlopen(urllib.request.Request('https://x.example', "
                            "data=body))\n")
         self.assertEqual(_audit({"s.py": routed}, {})[0], [], "a name redacted above the sink is routed")
+
+    def test_a_send_through_a_named_opener_is_a_sink(self):
+        for call in ("_proof_opener().open(url)", "urllib.request.build_opener(H).open(url, body)", "self.opener.open(url)"):
+            src = {"s.py": ast.parse(f"import urllib.request\n\ndef send(self, url, body):\n    {call}\n")}
+            self.assertEqual(_audit(src, {})[0], [("s.py", "send")], call)
+        self.assertEqual(_audit({"s.py": ast.parse("def read(path):\n    path.open('w')\n")}, {})[0], [], "a file is no opener")
 
     def test_a_gh_issue_create_through_a_wrapper_fails(self):
         wrapper = ast.parse("import subprocess\n\ndef _gh(p, *argv):\n    return subprocess.run(['gh', *argv])\n\n"
@@ -476,6 +528,20 @@ class OutwardSinkInventory(unittest.TestCase):
         self.assertEqual(_audit(src, {})[0], [("s.py", "send")])
 
 
+class InventoryLifetime(unittest.TestCase):
+    def test_each_suite_has_one_fresh_library_scan(self):
+        names = ("test_every_outward_sink_is_routed_or_reviewed", "test_a_reviewed_entry_is_still_an_unrouted_sink",
+                 "test_each_entry_names_a_kind_and_a_reason")
+        with mock.patch(__name__ + "._load_lib", return_value={}) as load, \
+                mock.patch(__name__ + "._audit", return_value=([], [], [], {})) as audit:
+            for count in (1, 2):
+                suite = unittest.TestSuite(OutwardSinkInventory(name) for name in names)
+                result = suite.run(unittest.TestResult())
+                self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+                self.assertEqual(load.call_count, count)
+                self.assertEqual(audit.call_count, count)
+
+
 class PrPostRedactsTheBody(ForemanTestCase):
     """T-5288: pr.post sends its body through redact_local strictly, before the publish grant is spent."""
 
@@ -501,6 +567,24 @@ class PrPostRedactsTheBody(ForemanTestCase):
             return ""
         with mock.patch.object(pr, "_gh", side_effect=gh):
             return pr.post(self.p, c.find_brief(self.p, self.tid), body, 12)
+
+    def test_reviewed_forge_transports_receive_redacted_titles_and_bodies(self):
+        from sampo import forge
+        raw = "wombatcorp at 10.0.0.1"
+        for host in ("github", "gitlab", "bitbucket"):
+            with self.subTest(host=host), mock.patch.object(forge, "_run", return_value="ok") as run, \
+                    mock.patch.object(forge, "_bb_call", return_value={}) as bb:
+                url = f"https://{host}.example/owner/repo.git"
+                forge.open_request(self.p, host, url, "topic", "main", raw, raw)
+                if host != "github":
+                    forge.comment(self.p, host, url, "12", raw)
+                sent = (bb if host == "bitbucket" else run).call_args_list
+                self.assertEqual(len(sent), 1 if host == "github" else 2)
+                for i, call in enumerate(sent):
+                    payload = str(call.args[1])
+                    self.assertNotIn("wombatcorp", payload)
+                    self.assertNotIn("10.0.0.1", payload)
+                    self.assertEqual(payload.count("<private> at <host>"), 1 if i else 2)
 
     def test_the_body_goes_out_redacted_and_the_grant_is_spent(self):
         self.grant()

@@ -21,7 +21,7 @@
   Done when: `sampo louhi models` prints a table of kind × model → chosen rung → pass rate vs frontier, and the rung changes when seeded results change.
 
 - **Escalate to frontier only when local models disagree** — PERFORMANCE — value 4 — effort S — risk low — category: cost routing
-  Why: the 27B and the 35B MoE are both available and the frontier costs real money against the $200 cap. Agreement between two cheap readers is a signal, so frontier calls happen only on a split.
+  Why: the 27B and the 35B MoE are both available and the frontier costs real money against the $N cap. Agreement between two cheap readers is a signal, so frontier calls happen only on a split.
   Done when: over a held-out set, frontier calls drop by at least half while the final pass rate stays within 2 points of always-frontier.
 
 - **Few-shot from the user's own accepted briefs** — FEATURE — value 4 — effort S — risk low — category: retrieval

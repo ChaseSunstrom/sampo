@@ -59,22 +59,32 @@ NOTICE = re.compile(r"Your login expires in|Your \w+ plan includes|clau\.de/api-
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # every CSI, not shot._SGR's colours alone: a cast event opens with \x1b[H\x1b[2J
 
 
+USAGE = re.compile(r"\b(?:5h|7d) [━─ ]*\d+%")  # the account's own usage of its plan
+
+
+def _blank(x, start, end):
+    """The row x with its characters start to end as spaces, its colour codes kept, so the screen's layout holds."""
+    i, parts = 0, []
+    for tok in re.split(f"({ANSI.pattern})", x):
+        if not tok.startswith("\x1b"):  # ponytail: one space per character; a wide one would shift the row
+            tok, i = "".join(" " if start <= i + k < end else c for k, c in enumerate(tok)), i + len(tok)
+        parts.append(tok)
+    return "".join(parts)
+
+
 def quiet(s, sep="\n"):
     """T-2055: blank each startup notice (an installed but disabled plugin's hooks.json warning still prints; the login
-    expiry, plan promo and tmux tip are account or harness noise): its characters up to the Sampo panel's │ become
-    spaces, so the panel beside it and the screen's layout hold."""
+    expiry, plan promo and tmux tip are account or harness noise) up to the Sampo panel's │, so the panel beside it holds.
+    T-7531: and the status line's plan usage, which is the recorder's own, not the demo's."""
     out = []
     for x in s.split(sep):
         plain = ANSI.sub("", x)
         m = NOTICE.search(plain)
         if m:
             end = plain.find("│", m.end())
-            end, i, parts = len(plain) if end < 0 else end, 0, []
-            for tok in re.split(f"({ANSI.pattern})", x):
-                if not tok.startswith("\x1b"):  # ponytail: one space per character; a wide one would shift the row
-                    tok, i = "".join(" " if i + k < end else c for k, c in enumerate(tok)), i + len(tok)
-                parts.append(tok)
-            x = "".join(parts)
+            x = _blank(x, 0, len(plain) if end < 0 else end)
+        for m in USAGE.finditer(plain):
+            x = _blank(x, *m.span())
         out.append(x)
     return sep.join(out)
 

@@ -32,6 +32,7 @@ Write that first, then the config below.
 - Use `${CLAUDE_PLUGIN_ROOT}` for bundled binaries; it resolves in `command`, `args`, `env` and `workspaceFolder`.
 - Document the install step for the server binary in the README.
 - Keep `diagnostics` on unless the server is noisy; diagnostics are pushed into context after edits.
+- Use the official LSP plugins for the languages the repo has (T-12153 picks: `pyright-lsp` for Python, `gopls-lsp` for Go, `rust-analyzer-lsp`, `clangd-lsp`); each one only works when its binary is on PATH, which `setup-plugins.sh` checks before installing.
 
 ## Avoid
 - A `command` with spaces and flags in one string: it fails. Split into `command` and `args`.

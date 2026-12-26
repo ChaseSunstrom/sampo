@@ -2,7 +2,7 @@
 """Sampo hook dispatcher (PROTECTED CORE): `hook <Event>` with the event JSON on stdin; `hook --agent X <Event>`
 for another coding agent's event (fmagents reads it into Claude Code's shape and answers in X's format).
 
-One entry point per event (see hooks.json). Non-guard failures exit 0; the PreToolUse guard fails closed.
+One entry point per event (see hooks.json). A failed import refuses guarded tools and task completion. Other events can skip the broken library.
 """
 import os
 import sys
@@ -13,10 +13,71 @@ try:  # T-4780: the stage clock's first mark (hooks.stage_start reads it). macOS
 except Exception:
     _T0 = None
 
+_BEGAN = _T0  # the call's own start: under a re-exec (below) the first process's, when it is a sane one
+try:
+    _sent = os.environ.get("SAMPO_HOOK_ORIGIN") or os.environ["FOREMAN_HOOK_ORIGIN"]  # either name, as hooks._child_origin
+    if os.environ.get("FOREMAN_PY_CHILD") and 0 <= _T0 - float(_sent) <= 20:
+        _BEGAN = float(_sent)
+except (KeyError, TypeError, ValueError):
+    pass
+
 ARGV = sys.argv[1:]
 AGENT = ARGV[1] if ARGV[:1] == ["--agent"] and len(ARGV) > 1 else None  # T-0324: Codex, Gemini CLI, opencode
 EVENT = ((ARGV[2:] if AGENT else ARGV) or [""])[0]
-TOOL_EVENT = EVENT in ("PreToolUse", "BeforeTool")
+TOOL_EVENT = EVENT in ("PreToolUse", "BeforeTool", "PreSkillShellCommand")  # T-10928: the skill-shell gate fails closed like the tool guard
+# T-6237: a headless lane session's PreToolUse is answered by the guard in a child this process waits on. hooks.json's timeout
+# (20 s) fails open, so this process answers deny itself at HEADLESS_WATCHDOG_S after its own start, and kills the child's
+# group (the child leads it; a bypass run's filter refuses setpgid, so then the child alone is killed). The child is the whole
+# hook (its imports, the interpreter probe and the guard), so a stall anywhere in it is watched. A child that exits other than
+# 0 or 2 is a deny too: Claude Code reads any other exit (1, a crash) as allow.
+HEADLESS_WATCHDOG_S = 12.0
+if EVENT == "PreToolUse" and AGENT is None and not os.environ.get("FOREMAN_PY_CHILD") and os.environ.get("FOREMAN_PILOT_HEADLESS") \
+        and os.environ.get("FOREMAN_PILOT_LANE"):
+    import json
+    import signal
+    _clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+    _due = (_T0 if _T0 is not None else time.clock_gettime(_clock)) + HEADLESS_WATCHDOG_S
+    try:
+        _pid = os.fork()
+    except OSError:  # a watch that cannot start denies the call: no guard runs unwatched
+        _pid = None
+    if _pid == 0:
+        try:
+            os.setpgid(0, 0)  # the child leads its own group, so the deadline's kill takes everything it started
+        except OSError:  # a bypass run's filter refuses setpgid: the child alone is killed below
+            pass
+    elif _pid is not None:
+        try:
+            os.setpgid(_pid, _pid)  # the parent's call as well: the group exists before the first deadline check
+        except OSError:
+            pass
+    if _pid != 0:  # this process answers; the forked child carries on as the hook
+        _code = None
+        try:
+            while _pid is not None:
+                _done, _status = os.waitpid(_pid, os.WNOHANG)
+                if _done:
+                    _code = os.waitstatus_to_exitcode(_status)
+                    break
+                if time.clock_gettime(_clock) >= _due:
+                    try:
+                        os.killpg(_pid, signal.SIGKILL)
+                    except OSError:  # no group of its own: the child alone
+                        os.kill(_pid, signal.SIGKILL)
+                    for _ in range(50):  # reaped soon after SIGKILL; never a blocking wait (an unkillable child would hang the hook)
+                        if os.waitpid(_pid, os.WNOHANG)[0]:
+                            break
+                        time.sleep(0.01)
+                    break
+                time.sleep(0.01)
+        except OSError:  # no child to wait for, or a failed wait: no answer, so a deny
+            _code = None
+        if _code in (0, 2):
+            os._exit(_code)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": "Sampo's guard did not answer (in time, or at "
+                                                 "all): a headless lane session is refused this call (T-6237)"}}), flush=True)
+        os._exit(2)
 PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 LIB = os.path.join(PLUGIN, "lib")
 sys.path.insert(0, LIB)
@@ -31,10 +92,11 @@ def _temp_open(path):
         return os.open(os.path.join(real, name), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
 
 
-if os.environ.get("SAMPO_HOOK_MODULES"):  # T-3139: the bench asks which plugin files this process imported
+_hook_modules = os.environ.get("SAMPO_HOOK_MODULES") or os.environ.get("FOREMAN_HOOK_MODULES")  # T-14385: either name
+if _hook_modules:  # T-3139: the bench asks which plugin files this process imported
     import atexit  # (only into a file under a fixed temp root)
 
-    def _dump_modules(out=os.environ["SAMPO_HOOK_MODULES"]):
+    def _dump_modules(out=_hook_modules):
         try:
             top = os.path.dirname(PLUGIN) + os.sep
             files = sorted({f[len(top):] for f in (getattr(m, "__file__", None) for m in list(sys.modules.values()))
@@ -74,25 +136,109 @@ except Exception:
     pass
 
 
+GREEN_REF = "refs/sampo/green/hook"
+
+
+def tested_parent(git, root, head, broken):
+    """Recover an import from a damaged source file only. A ref by itself cannot authorize old code.
+    Require a private smoke record for this checkout and an otherwise unchanged plugin. Never retry
+    a handler, answer a completion check, or roll back a policy change."""
+    import stat
+    if EVENT != "PreToolUse" or AGENT:
+        return None
+    candidate = (git("rev-parse", "--verify", "-q", GREEN_REF) or "").strip()
+    if not candidate or git("symbolic-ref", "-q", GREEN_REF) or \
+            (git("rev-parse", "--verify", head + "^1") or "").strip() != candidate:
+        return None
+    directory = (git("rev-parse", "--absolute-git-dir") or "").strip()
+    if not os.path.isabs(directory):
+        return None
+    path = os.path.join(directory, "sampo-hook-tested")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+            return None
+        if f.read(8192) != candidate.encode("ascii") + b"\0" + os.fsencode(os.path.realpath(root)):
+            return None
+    # Only a syntactically damaged prefix or suffix of a tested source. No intervening executable edits.
+    files = (git("diff", "--no-ext-diff", "--no-renames", "--name-only", candidate, head, "--", "plugin") or "").splitlines()
+    if files != [broken] or not files[0].startswith("plugin/lib/") or not files[0].endswith(".py"):
+        return None
+    # A newer staged or working policy outside the damaged file cannot be judged by its parent.
+    # --quiet returns no output on equality. Failure or a difference returns None from git().
+    for opts in (("--cached",), ()):
+        if git("diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", *opts, head, "--",
+               "plugin", ":(exclude,literal)" + broken) != "":
+            return None
+    before = git("show", candidate + ":" + files[0])
+    after = git("show", head + ":" + files[0])
+    if not before or not after or before == after or not (before.startswith(after) or after.startswith(before)):
+        return None
+    try:
+        compile(after, files[0], "exec")
+    except SyntaxError:
+        return candidate
+    return None
+
+
 def committed_library():
     """Load Sampo's library as last committed (git HEAD of Sampo's own repo, plugin/ at its top; GIT_* variables
     ignored) into sys.modules, for when the working copy can't be imported: a half-applied edit must not block every
     tool call, and the committed guard still decides. False when there is no committed copy."""
     import subprocess
-    import types
     root = os.path.dirname(PLUGIN)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    # T-11974: a tool call's hook is killed at 20 s, and a killed hook lets the call through unread. So all git calls of
+    # the load end 15 s after this process's start (whatever ran before them), and a module imported later has until 18 s:
+    # out of time, the call is refused. Another event only loses its text at its limit.
+    clock = lambda: time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    began = _BEGAN if _BEGAN is not None else clock()
+    ends = [began + 15 if TOOL_EVENT else float("inf")]
+    # A core that loads sets a gate before git (jobgit's audit hook, which nothing takes away): the working copy's, or the one of a
+    # HEAD that then fails. It asks core where the state is, and the core of this load is itself read by these git calls: so they
+    # stand aside of each gate that was seen, as before there was one
+    gates = []
+
     def git(*args):
-        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=5, env=env)
+        left = ends[0] - clock()
+        if left <= 0:
+            raise TimeoutError("no time left to load the committed library")
+        if (gate := sys.modules.get("sampo.jobgit")) is not None and gate not in gates:
+            gates.append(gate)
+        for gate in gates:
+            gate.GENTLE = True  # should it be asked again: a hook is never stopped by a job's plant
+        here = [g for g in (getattr(m, "_HERE", None) for m in gates) if g is not None]
+        was = [getattr(g, "off", False) for g in here]
+        try:
+            for g in here:
+                g.off = True
+            r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=min(5, left), env=env)
+        finally:
+            for g, off in zip(here, was):
+                g.off = off
         return r.stdout if r.returncode == 0 else None
     try:
         if os.path.realpath((git("rev-parse", "--show-toplevel") or "").strip() or "/nonexistent") != \
                 os.path.realpath(root):
             return False
-        names = [os.path.basename(n)[:-3] for n in (git("ls-tree", "--name-only", "HEAD", "plugin/lib/sampo/") or "").split()
-                 if n.endswith(".py") and os.path.basename(n) != "__init__.py"]
-        if not {"core", "hooks"} <= set(names) or git("cat-file", "-e", "HEAD:plugin/lib/fmguard.py") is None:
+        # T-11532: a landing can move HEAD between imports. Resolve once for this finder and its lazy imports.
+        head = (git("rev-parse", "--verify", "HEAD^{commit}") or "").strip()
+        if not head:
+            return False
+    except Exception:
+        return None
+
+    def load(sha):
+        listed = (git("ls-tree", "--name-only", "-r", sha, "plugin/lib/sampo/") or "").split()
+        names = [os.path.basename(n)[:-3] for n in listed
+                 if os.path.dirname(n) == "plugin/lib/sampo" and n.endswith(".py") and os.path.basename(n) != "__init__.py"]
+        # T-11018: the sampo.base package (lib/sampo/base/, stdlib only) is resolved the same way, by its dotted name
+        names += ["base." + os.path.basename(n)[:-3] for n in listed
+                  if os.path.dirname(n) == "plugin/lib/sampo/base" and n.endswith(".py") and os.path.basename(n) != "__init__.py"]
+        if not {"core", "hooks"} <= set(names) or git("cat-file", "-e", f"{sha}:plugin/lib/fmguard.py") is None:
             return False
         # T-2781: every sampo.* and fmguard import resolves to HEAD source through a finder, in normal import order,
         # with an empty package __path__: a sibling never falls back to the working tree, and a name HEAD lacks raises
@@ -101,7 +247,7 @@ def committed_library():
 
         class HeadFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             def find_spec(self, fullname, path=None, target=None):
-                if fullname == "sampo":
+                if fullname in ("sampo", "sampo.base"):
                     return importlib.util.spec_from_loader(fullname, self, is_package=True)
                 if fullname == "fmguard" or (fullname.startswith("sampo.") and fullname[6:] in names):
                     return importlib.util.spec_from_loader(fullname, self)
@@ -109,15 +255,19 @@ def committed_library():
                     raise ImportError(f"{fullname} is not in the committed library")
 
             def exec_module(self, mod):
-                rel = "lib/fmguard.py" if mod.__name__ == "fmguard" else f"lib/sampo/{mod.__name__[6:]}.py"
                 if mod.__name__ == "sampo":
                     mod.__path__ = []
                     return
-                src = git("show", f"HEAD:plugin/{rel}")
+                if mod.__name__ == "sampo.base":  # T-11018: its modules come from this finder by name, never the working tree
+                    mod.__path__ = []
+                    rel = "lib/sampo/base/__init__.py"
+                else:
+                    rel = "lib/fmguard.py" if mod.__name__ == "fmguard" else f"lib/sampo/{mod.__name__[6:].replace('.', '/')}.py"
+                src = git("show", f"{sha}:plugin/{rel}")
                 if src is None:
-                    raise ImportError(f"{rel} is not in HEAD")
+                    raise ImportError(f"{rel} is not in {sha[:12]}")
                 mod.__file__ = os.path.join(PLUGIN, rel)
-                exec(compile(src, f"HEAD:plugin/{rel}", "exec"), mod.__dict__)
+                exec(compile(src, f"{sha[:12]}:plugin/{rel}", "exec"), mod.__dict__)
 
         for k in [k for k in sys.modules if k == "sampo" or k.startswith("sampo.") or k == "fmguard"]:
             del sys.modules[k]  # stale working-tree entries from the failed import
@@ -126,9 +276,21 @@ def committed_library():
         importlib.invalidate_caches()
         for m in ("sampo.core", "fmguard", "sampo.hooks"):
             importlib.import_module(m)
-        return True
+        ends[0] += 3  # loaded: what the guard still imports; its own deadline is 14 s
+        return "HEAD"
+
+    try:
+        try:
+            return load(head)
+        except SyntaxError as error:
+            prefix = head[:12] + ":"
+            if not (error.filename or "").startswith(prefix):
+                return None
+            sha = tested_parent(git, root, head, error.filename[len(prefix):])
+            if sha and load(sha):
+                return sha
     except Exception:
-        return False
+        return None
 
 
 def _our_id():
@@ -145,6 +307,14 @@ def _our_id():
     return next((i for i in ids if i in have), ids[0])
 
 
+def _no_guard(exc):
+    """The refusal of a tool call when no library loads, the committed one neither: why, and the way out."""
+    way = f"the plugin or run: claude plugin disable {_our_id()}"
+    if "Sampo is being updated" in str(exc):  # hooks.py met a core.py of another version (hooks.CORE_NEEDED)
+        return f"Sampo is being updated; try again in a few seconds. The tool call was not run. If this stays, fix {way}"
+    return f"Sampo guard unavailable ({exc!r}); the tool call was blocked (fail-closed). Fix {way}"
+
+
 try:
     from sampo import hooks
     if AGENT:
@@ -156,13 +326,16 @@ except Exception as exc:  # broken install: never block unless this is the guard
     except Exception:
         pass
     # T-2532: every event runs as last committed (Stop, SessionStart and the rest too, not silently off)
-    if not committed_library():
+    chosen = committed_library()
+    if not chosen:
+        if EVENT == "TaskCompleted":
+            print("Sampo: task completion refused because the evidence checker could not load.", file=sys.stderr)
+            sys.exit(2)
         if not TOOL_EVENT:
             print(f"Sampo {EVENT} hook skipped: its library failed to import ({exc!r}) and no committed copy loaded",
                   file=sys.stderr)
             sys.exit(0)
-        print(f"Sampo guard unavailable ({exc!r}); the tool call was blocked (fail-closed). "
-              f"Fix the plugin or run: claude plugin disable {_our_id()}", file=sys.stderr)
+        print(_no_guard(exc), file=sys.stderr)
         sys.exit(2)
     from sampo import hooks
     if AGENT:
@@ -171,13 +344,25 @@ except Exception as exc:  # broken install: never block unless this is the guard
         except Exception:  # no committed adapter either: refuse in the way every agent reads as a block
             if not TOOL_EVENT:
                 sys.exit(0)
-            print(f"Sampo guard unavailable ({exc!r}); the tool call was blocked (fail-closed)", file=sys.stderr)
+            print(_no_guard(exc), file=sys.stderr)
             sys.exit(2)
-    hooks.log_error(EVENT, f"the working copy of Sampo's library failed to import ({exc!r}); using the "
-                             f"committed library (fix plugin/lib)")
+    if chosen == "HEAD":
+        hooks.log_error(EVENT, f"the working copy of Sampo's library failed to import ({exc!r}); using the "
+                         "committed library (fix plugin/lib)")
+    else:
+        hooks.log_error(EVENT, f"the working copy of Sampo's library failed to import ({exc!r}); using the "
+                         f"tested library {chosen[:12]} (fix plugin/lib)")
 try:  # T-4780: stage clock (outside the dispatch sampo-fast mirrors); a failure here never changes the answer
     hooks.stage_start(_T0, EVENT)
 except Exception:
     pass
-_data = STDIN.decode("utf-8", "replace") if STDIN is not None else sys.stdin.read()
+try:  # T-4450: bytes, never a strict text read. T-14068: a closed stdin reads as empty input, not a traceback
+    _data = STDIN.decode("utf-8", "replace") if STDIN is not None else sys.stdin.buffer.read().decode("utf-8", "replace")
+except Exception:  # a tool call with no readable input is refused as malformed (fail closed); other events ignore it
+    _data = "{" if TOOL_EVENT else ""
+try:  # a library from before the gate (the committed one, in a merge) has none
+    from sampo import jobgit
+    jobgit.GENTLE = True  # a hook is never stopped by a job's plant: its git is hardened there
+except ImportError:
+    pass
 sys.exit(agents.hook(AGENT, EVENT, _data) if AGENT else hooks.run(EVENT, _data))

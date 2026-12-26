@@ -197,7 +197,6 @@ Reading 1: do T-4212, T-4215, T-4551, T-4621, T-4696, T-4699, T-4885, T-4971 as 
 ## Approach (options → choice → why)
 1. use what exists: fix the payload parse in hooks.py _run (hooks.py:180) once, so every hook tolerates the trailing data; add one failing test per member first; likely outcome: all eight crashes stop with one change to how the raw payload is read; fails if: the hook emitters write two JSON documents, so the fix has to go upstream to the emitter instead. 2. do less: fix only the SessionStart and UserPromptSubmit crashes (T-4212, T-4215) and leave the other six; fails if: the other six criteria stay unmet. 3. per-hook patches: fix each hook separately with its own replay; fails if: eight near-identical changes give eight chances to diverge. Choice 1 (65%): all eight tracebacks come from the same parse line, so one fix covers them, and the replays confirm it, although the emitter cause is not yet ruled out.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-4212: Spar:19bf4ed090d6 SessionStart: json.decoder.JSONDecodeError: Extra data: line 1 column…

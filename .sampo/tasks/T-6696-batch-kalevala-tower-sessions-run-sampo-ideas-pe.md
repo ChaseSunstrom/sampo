@@ -45,13 +45,13 @@ lane_stop: merged 2026-11-29T21:50:24Z
 ---
 # Batch: Kalevala tower sessions run sampo ideas…; PERFORMANCE: sampo mission packs run 4,…
 ## Raw request
-> T-3903: Kalevala tower sessions run sampo ideas --rounds 4 with a $1000 per-run cap: 2026-11-08 each Mission step fanned out 8 Sonnet lens sessions per round, and stopping the round loop left them running as orphans (parent 1); cap a tower session's ideas run (rounds, lenses, $), have them die with their parent, and count their spend in the tower's step
+> T-3903: Kalevala tower sessions run sampo ideas --rounds 4 with a $N per-run cap: 2026-11-08 each Mission step fanned out 8 Sonnet lens sessions per round, and stopping the round loop left them running as orphans (parent 1); cap a tower session's ideas run (rounds, lenses, $), have them die with their parent, and count their spend in the tower's step
 > T-3979: PERFORMANCE: sampo mission packs run 4,700–5,000 words against the 2,000-word target (seen in T-1331 and T-1382), and every lens and round pays for them: trim the pack (cap each section, drop what the lenses don't use) and fail loud past the target
 ## Interpretation
 Reading 1: do T-3903, T-3979 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-6696. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)
 ## Acceptance criteria
-- [x] T-3903: Kalevala tower sessions run sampo ideas --rounds 4 with a $1000 per-run cap: 2026-11-08… works — verify with `python3 plugin/tests/run.py test_tower -k IdeasCap`
+- [x] T-3903: Kalevala tower sessions run sampo ideas --rounds 4 with a $N per-run cap: 2026-11-08… works — verify with `python3 plugin/tests/run.py test_tower -k IdeasCap`
 - [x] T-3979: PERFORMANCE: sampo mission packs run 4,700–5,000 words against the 2,000-word target… works — verify with `python3 plugin/tests/run.py test_mission_pack -k WordTarget`
 ## Non-goals
 ## Approach (options → choice → why)
@@ -60,7 +60,7 @@ Reading 1: do T-3903, T-3979 as one batch: one plan read, one gate run, one revi
 Blast radius (sampo graph blast): co-changes plugin/tests/test_audit_run.py, plugin/lib/sampo/auditrun.py, plugin/tests/test_lanepilot.py, docs/map/ops-5.md, plugin/lib/sampo/lanes.py; past FIXes T-6896, T-7418.
 ## Execution prompt
 ## Steps
-1. [x] T-3903: Kalevala tower sessions run sampo ideas --rounds 4 with a $1000 per-run cap: 2026-11-08…
+1. [x] T-3903: Kalevala tower sessions run sampo ideas --rounds 4 with a $N per-run cap: 2026-11-08…
 2. [x] T-3979: PERFORMANCE: sampo mission packs run 4,700–5,000 words against the 2,000-word target…
 ## Resume here
 <!-- auto -->
@@ -125,11 +125,10 @@ none: the CHANGELOG line is the user-facing doc
 ## Follow-ups captured
 - [captured T-8093] FEATURE: PDEATHSIG reaps only the lens's claude process: its tool subprocesses (own pgid) and non-Linux hosts stay until the next SessionStart sweep (T-6696 review: adversary MEDIUM, edge LOW; thread-scoped PDEATHSIG LOW) (f-d2b6f74c folded)
 - [captured T-8094] FEATURE: mission pack: 'drop what the lenses don't use' is only a count cap per section; pick sections per lens (T-6696 review: intent LOW, T-3979) (f-1c8e83d5 folded)
-- [captured T-8099] FEATURE: ideas and mission follow-ups from T-6696's audit: ideas' claude children never check the per-command budget per child (budget.check runs once up front, so the $6 run cap does not bind lens rounds); mission's steers cap by count (STEERS=20)… (f-e0ce9b0d folded) — whole text: audits/T-6696.finding-e0ce9b0d.md
+- [captured T-8099] FEATURE: ideas and mission follow-ups from T-6696's audit: ideas' claude children never check the per-command budget per child (budget.check runs once up front, so the $N run cap does not bind lens rounds); mission's steers cap by count (STEERS=20)… (f-e0ce9b0d folded) — whole text: audits/T-6696.finding-e0ce9b0d.md
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-6616 [RESEARCH M, blocked, 6 steps] Batch: Improve the hooks: sampo mission + samp…; Improve fm code: sampo mission + sampo …; Improve fm: sampo mission + …
-- T-6712 [FEATURE S, done, 2 steps] Batch: Catch it earlier (T-3929): no test ran …; Catch it earlier (T-4445): the survey, …
 - T-6797 [CLEAN M, blocked, 2 steps] Batch: Wrapper sets outside the guard drift fr…; fastbuild.corpus and test_fast_equiv ke… — lesson: a flag after any wrapper hides the…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - the similar finished task took 2 steps

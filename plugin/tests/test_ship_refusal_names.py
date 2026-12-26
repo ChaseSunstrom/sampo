@@ -158,6 +158,40 @@ class FullRefusalRecord(ForemanTestCase):
             line = release._full_refusal(self.p, tail, 1, [], [], "python3 plugin/tests/run.py", wt="/wt", run_id="abc", **kw)
         return line, rr
 
+    def test_interrupted_suite_is_incomplete_until_there_is_failure_evidence(self):
+        for code in (-15, 143, -9, 137, 124):
+            with self.subTest(code=code), mock.patch.object(c, "run_record", return_value=None):
+                def refusal(text):
+                    return release._full_refusal(self.p, text, code, [], [], "python3 plugin/tests/run.py",
+                                                 wt="/wt", run_id="abc")
+                line = refusal("unfinished")
+                self.assertNotIn("the test failed", line)
+                self.assertIn("incomplete", line)
+                self.assertIn("nothing was pushed", line)
+                self.assertIn("ship-test.log", line)
+                if code == -15:
+                    self.assertIn("SIGTERM", line)
+                    self.assertNotIn("ran out of time", line, "a signal alone does not prove a timeout")
+                failed = refusal(red_out("test_x.One"))
+                self.assertIn("the test failed", failed)
+                self.assertIn("test_x.One", failed)
+
+    def test_the_suite_budget_scales_to_twice_the_default_but_never_past_an_explicit_limit(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FOREMAN_SHIP_TIMEOUT_S", None)
+            os.environ.pop("SAMPO_SHIP_TIMEOUT_S", None)
+            for load, want in ((1, 7200), (1.5, 10800), (9, 14400)):
+                with mock.patch.object(c, "load_factor", return_value=load):
+                    caps = release.ship_caps()
+                    self.assertEqual(caps["suite"], want)
+                    self.assertEqual(caps["wait"], 7200 + release.WAIT_SLACK)
+                    self.assertEqual(release.ship_caps(17)["suite"], 17)
+                    self.assertGreaterEqual(release.ship_life(), sum(caps.values()))
+                    self.assertGreaterEqual(release.ship_span(), sum(caps.values()) - caps["wait"])
+            os.environ["FOREMAN_SHIP_TIMEOUT_S"] = "90"
+            with mock.patch.object(c, "load_factor", return_value=9):
+                self.assertEqual(release.ship_caps()["suite"], 90)
+
     def test_the_record_read_by_run_id_gives_class_test_and_the_exception(self):
         rec = {"ok": False, "failed": [{"class": "test_a.A", "test": "test_one", "first": "KeyError: 'x'"},
                                        {"class": "test_b.B", "test": "", "first": "import failed: no module q"}]}
@@ -178,6 +212,22 @@ class FullRefusalRecord(ForemanTestCase):
         self.assertIn("test_x.X.test_it: ValueError: boom", line)
         self.assertIn("test_x.X.test_two: AssertionError: 1 != 2", line)
         self.assertNotIn("Traceback", line)
+
+    def test_a_run_cut_with_classes_not_run_says_it_ran_out_of_time(self):
+        """T-9174: a suite the cap ended with classes never started ran out of time: it names them and never says failed."""
+        cut = "run.py: stopped at its deadline\n  not run class: test_a.A\n  not run class: test_b.B\n"
+        for code in (-15, 124):
+            with self.subTest(code=code), mock.patch.object(c, "run_record", return_value=None):
+                line = release._full_refusal(self.p, cut, code, [], [], "python3 plugin/tests/run.py", wt="/wt", run_id="abc")
+                self.assertIn("ran out of time", line)
+                self.assertIn("not run: test_a.A, test_b.B", line)
+                self.assertNotIn("no failing class named", line)
+                self.assertNotIn("failed", line)
+                self.assertIn("nothing was pushed", line)
+        with mock.patch.object(c, "run_record", return_value=None):
+            red = release._full_refusal(self.p, red_out("test_c.C") + cut, -15, [], [], "x", wt="/wt", run_id="abc")
+        self.assertIn("failing test_c.C", red, "a real red still names its class")
+        self.assertNotIn("ran out of time", red)
 
     def test_a_green_or_unreadable_record_changes_nothing_and_no_run_id_reads_nothing(self):
         line, _ = self.refusal(red_out("test_c.C"), {"ok": True, "failed": []})
@@ -322,6 +372,84 @@ class LandShipLog(ForemanTestCase):
         grant, line = self.ship(1, "", "fm: nope\n")
         self.assertEqual(grant, self.tid)
         self.assertIn("nope", line)
+
+
+class TrunkRedOwner(ForemanTestCase):
+    """T-8894: a ship refused for classes an open trunk-red task owns says so: the user asked why nothing was pushed for a
+    week, and the refusal named no task that was working it."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def owner(self, *classes, status="planned"):
+        from sampo import cli
+        b = cli._create(self.p, "Trunk red: x", "FIX", "S", status, raw="x", source="discovered", net=False)
+        b.meta.update(trunk_red=sorted(classes))
+        c.save_brief(self.p, b)
+        return b.id
+
+    def refusal(self, *classes):
+        return release._full_refusal(self.p, red_out(*classes), 1, [], [], "x")
+
+    def test_a_refusal_for_classes_an_open_trunk_red_task_owns_names_it(self):
+        tid = self.owner("test_a.A", "test_b.B")
+        line = self.refusal("test_b.B", "test_a.A")
+        self.assertIn(f"owned by {tid}", line)
+
+    def test_a_subset_of_the_owners_classes_is_owned_and_the_lowest_task_is_named(self):
+        first = self.owner("test_a.A", "test_b.B")
+        self.owner("test_a.A")
+        self.assertIn(f"owned by {first}", self.refusal("test_a.A"))
+
+    def test_a_refusal_split_across_owners_names_the_one_owning_most(self):
+        self.owner("test_a.A")
+        two = self.owner("test_b.B", "test_c.C")
+        line = self.refusal("test_a.A", "test_b.B", "test_c.C", "test_d.D")
+        self.assertIn(f"owned by {two} (2 of 4 red classes)", line)
+
+    def test_a_closed_owner_or_unowned_red_names_none(self):
+        self.owner("test_a.A", status="done")
+        self.assertNotIn("owned by", self.refusal("test_a.A"))
+        self.assertNotIn("owned by", self.refusal("test_z.Z"))
+
+    def test_a_failing_lookup_leaves_the_refusal_as_it_was(self):
+        self.owner("test_a.A")
+        with mock.patch("sampo.lanes.trunk_red_owner", side_effect=OSError("gone")):
+            line = self.refusal("test_a.A")
+        self.assertIn("failing test_a.A", line)
+        self.assertNotIn("owned by", line)
+
+
+class RedFirstOnce(unittest.TestCase):
+    """T-8203: a class one red-first pass ran green on this tree is not run again by the next pass on the same tree."""
+
+    def test_an_overlapping_class_runs_once_and_a_changed_tree_runs_it_again(self):
+        import tempfile
+        release._GREEN = (None, frozenset())
+        with tempfile.TemporaryDirectory() as wt:
+            os.makedirs(os.path.join(wt, "plugin", "tests"))
+            with open(os.path.join(wt, "plugin", "tests", "run.py"), "w", encoding="utf-8"):
+                pass
+            recorded = {"test_a.A": "T-1", "test_b.B": "T-1"}
+            tree = ["tree1"]
+            with mock.patch.object(release, "_recorded_red", return_value=recorded), \
+                    mock.patch.object(c, "worktree_tree", side_effect=lambda root, *a, **k: tree[0]), \
+                    mock.patch.object(c, "run_command", return_value=(0, "")) as run:
+                release._record_green(wt, ["test_a.A"])  # the rerun before this pass ran it green on this tree
+                release._red_first_runs(None, wt, {}, [])
+                ran = run.call_args[0][1]
+                self.assertIn("test_b.B", ran)
+                self.assertNotIn("test_a.A", ran, "a class green on this tree is not run twice")
+                release._record_green(wt, ["test_b.B"])
+                self.assertIsNone(release._red_first_runs(None, wt, {}, []), "every class is green here: nothing runs")
+                self.assertEqual(run.call_count, 1)
+                tree[0] = "tree2"  # a changed tree never reuses a record
+                release._red_first_runs(None, wt, {}, [])
+                self.assertEqual(run.call_count, 2)
+                self.assertIn("test_a.A", run.call_args[0][1])
+        release._GREEN = (None, frozenset())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+{
+  "name": "py-sinks",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "List the calls in Python source that need a second look, each with its location: shell=True, os.system, eval or exec, pickle.loads, yaml.load without a safe loader, verify=False, and hashlib md5 or sha1. Advisory: it reads the source, changes nothing and blocks no audit.",
+  "examples": ["which calls here are dangerous", "find shell=True and eval in this code", "list the insecure sinks",
+               "where does this code call pickle or yaml.load", "check for weak hashes and verify=False",
+               "security sinks in this Python source"],
+  "inputs": {"type": "object", "required": ["path"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.pyi?", "description": "the Python file, relative to the worktree"}
+  }},
+  "files": ["$path"]
+}

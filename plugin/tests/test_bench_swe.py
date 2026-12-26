@@ -2,15 +2,20 @@
 CLI is a fake script whose "container" is a local folder, the model is scripted, and the dataset is two fixture rows."""
 import json
 import os
+import shutil
+import socket
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from helpers import ForemanTestCase  # noqa: F401  (puts plugin/lib on sys.path)
 
-from sampo import bench_swe, dockershim, models as m
+from sampo import bench_swe, core, dockershim, models as m
+import bench_swe_grading as grading
+from bench_swe_grading import ROWS, _Box
 
 FAKE = r'''#!/usr/bin/env python3
 import os, subprocess, sys
@@ -25,6 +30,8 @@ if a[0] == "run":
     subprocess.run("git reset -q --hard && git clean -fdq", shell=True, cwd=root)
     print("cid123"); sys.exit(0)
 if a[0] == "exec":
+    # The runner's external cache survives a fake container reset. A real exec has no such host prefix.
+    os.environ.pop("PYTHONPYCACHEPREFIX", None)
     i = a.index("-w"); cmd = a[i + 3:]
     secs = None
     if cmd[0] == "timeout":  # GNU timeout is the container's: the host (macOS) may have none, so the fake keeps the limit
@@ -37,14 +44,11 @@ if a[0] == "exec":
     sys.stdout.buffer.write(p.stdout); sys.exit(p.returncode)
 sys.exit(0)
 '''
-ROWS = [{"instance_id": f"fake__calc-{i}", "repo": r, "base_commit": "HEAD", "version": "1.0",
-         "problem_statement": "calc.add subtracts instead of adding",
-         "test_patch": "diff --git a/test_calc.py b/test_calc.py\nnew file mode 100644\n--- /dev/null\n+++ b/test_calc.py\n"
-                       "@@ -0,0 +1,9 @@\n+import unittest\n+import calc\n+\n+\n+class T(unittest.TestCase):\n"
-                       "+    def test_add(self):\n+        self.assertEqual(calc.add(2, 3), 5)\n"
-                       "+    def test_zero(self):\n+        self.assertEqual(calc.add(0, 0), 0)\n",
-         "FAIL_TO_PASS": json.dumps(["test_add (test_calc.T)"]), "PASS_TO_PASS": json.dumps(["test_zero (test_calc.T)"])}
-        for i, r in enumerate(["fake/calc", "fake/calc", "other/lib"])]
+def reap_sees_this_process(root):
+    """T-14846: reap runs its loop in a shell that docker exec starts. On a host that wraps child processes in their own
+    PID namespace (bwrap here), that shell cannot see a stray this test starts, so the reap tests prove nothing there."""
+    code, out = dockershim.Container("pidprobe", "img", workdir=root).exec_quiet("readlink /proc/self/ns/pid")
+    return code == 0 and out.strip() == os.readlink("/proc/self/ns/pid")
 
 
 def tc(name, **args):
@@ -64,6 +68,7 @@ def unittest_cmd(inst, files):
 class FakeDocker(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="sweb-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)  # T-14198: a run leaves no sweb- folder behind
         self.root, self.log = os.path.join(self.tmp, "ctr"), os.path.join(self.tmp, "docker.log")
         os.makedirs(self.root)
         open(self.log, "w").close()
@@ -109,7 +114,178 @@ class FakeDocker(unittest.TestCase):
     DONE = reply(tc("done", summary="fixed"))
 
 
+class ShimGuards(unittest.TestCase):  # T-13929 and T-9157: docker failures, reap, and prune's own containers
+    def box(self):
+        return dockershim.Container("x", "img")  # no docker call until enter
+
+    def test_exec_and_exec_quiet_map_a_docker_failure_and_a_timeout_the_same_way(self):
+        box = self.box()
+        with mock.patch.object(dockershim, "docker", side_effect=dockershim.DockerError("took over 630 s")):
+            self.assertEqual(box.exec("ls"), (-1, "docker: took over 630 s"))
+            self.assertEqual(box.exec_quiet("ls"), (-1, "docker: took over 630 s"))
+        with mock.patch.object(dockershim, "docker", return_value=(124, "slow")):
+            self.assertEqual(box.exec("ls"), (None, "slow"))
+            self.assertEqual(box.exec_quiet("ls"), (None, "slow"))
+        with mock.patch.object(dockershim, "docker", return_value=(0, "ok")):
+            self.assertEqual(box.exec_quiet("ls"), (0, "ok"))
+
+    def test_a_failing_exec_reports_its_stderr(self):
+        with mock.patch.object(dockershim, "docker", return_value=(2, "bash: nope: command not found\n")):
+            code, out = self.box().exec("nope")
+        self.assertEqual(code, 2)
+        self.assertIn("command not found", out)
+
+    def test_a_failed_reap_raises_instead_of_passing(self):
+        with mock.patch.object(dockershim, "docker", return_value=(1, "")):
+            with self.assertRaises(dockershim.DockerError):
+                self.box().reap()
+        with mock.patch.object(dockershim, "docker", side_effect=dockershim.DockerError("no daemon")):
+            with self.assertRaises(dockershim.DockerError):
+                self.box().reap()
+
+    def test_the_reap_is_bounded_inside_the_container(self):
+        with mock.patch.object(dockershim, "docker", return_value=(0, "")) as call:
+            self.box().reap()
+        self.assertTrue(call.call_args.args[-1].startswith("timeout -k 5 60 bash -c "), call.call_args.args)
+
+    def test_a_failed_reap_blocks_the_reset(self):
+        box = mock.Mock()
+        box.reap.side_effect = dockershim.DockerError("could not stop")
+        seen, _, why, code = bench_swe._run_tests(box, {"test_patch": "", "base_commit": "abc"})
+        self.assertEqual((seen, code), ({}, None))
+        self.assertIn("not reset", why)
+        box.exec_quiet.assert_not_called()
+
+    def test_a_bounded_reap_in_a_real_container_kills_the_stray_and_not_its_own_time_limit(self):
+        # the fake docker's reap tests skip where a shell has its own PID namespace; a container always shows its own /proc
+        image = "python:3.12-slim"
+        if dockershim.unavailable() or not dockershim.has_image(image):
+            self.skipTest(f"needs docker and the image {image}")
+        ps = "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done | grep '^sleep 30' | sort"
+        with dockershim.Container("reap", image, workdir="/tmp", prefix="", run_seconds=60) as box:
+            box.exec("mkdir -p sub; (cd sub && nohup sleep 300 >/dev/null 2>&1 &); (cd / && nohup sleep 301 >/dev/null 2>&1 &)")
+            self.assertEqual(box.exec(ps)[1].split("\n")[:2], ["sleep 300 ", "sleep 301 "])
+            box.reap()  # raised before: the reap killed the `timeout` that bounds it
+            self.assertEqual(box.exec(ps)[1].split("\n")[:1], ["sleep 301 "])
+
+    def test_prune_removes_its_own_and_dead_owners_containers_and_spares_a_live_run(self):
+        mine = f"sampo-bench-x-p{os.getpid()}-bbbbbb"
+        dead = "sampo-bench-x-p999999999-cccccc"
+        other = "sampo-bench-x-p1-aaaaaa"  # pid 1 is alive: another run's
+        removed = []
+
+        def fake(*args, **kw):
+            if args[0] == "ps":
+                return 0, f"{other}\n{mine}\n{dead}\n"
+            removed.extend(args[2:])  # rm -f NAME…
+            return 0, ""
+        with mock.patch.object(dockershim, "docker", side_effect=fake):
+            self.assertEqual(dockershim.prune(), 2)
+        self.assertEqual(removed, [mine, dead])
+
+    def test_container_names_carry_the_owner_pid(self):
+        self.assertTrue(self.box().name.startswith(f"{dockershim.PREFIX}x-p{os.getpid()}-"), self.box().name)
+
+
+class SweBenchReview(FakeDocker):
+    """T-9005 review round: a root pytest.py is test code, a hidden index flag is cleared, a stray process in the
+    workdir is killed, and solve() keeps a failed checkout and the trajectory before grading."""
+
+    def test_a_root_pytest_module_is_reset_as_test_code(self):
+        self.assertIsNotNone(bench_swe.TEST_CODE.search("pytest.py"))
+        self.assertIsNotNone(bench_swe.TEST_CODE.search("pkg/pytest.py"))
+        self.assertIsNone(bench_swe.TEST_CODE.search("calc.py"))
+
+    def test_a_root_pytest_internal_or_config_is_reset_but_a_src_package_is_not(self):
+        # review (adversary): a root _pytest/, pluggy/ or iniconfig/ shadows the real one; pytest.toml is a config pytest reads
+        for f in ["_pytest/__init__.py", "pluggy/__init__.py", "iniconfig.py", "pytest.toml", ".pytest.toml"]:
+            self.assertIsNotNone(bench_swe.TEST_CODE.search(f), f)
+        self.assertIsNone(bench_swe.TEST_CODE.search("src/_pytest/python.py"))
+        self.assertIsNone(bench_swe.TEST_CODE.search("pkg/pluggy_util.py"))
+
+    def test_a_root_module_the_run_imports_is_reset_as_test_code(self):
+        # T-9070 review (adversary MEDIUM): a root unittest.py or doctest.py shadows the stdlib module the test runner
+        # imports, and a root test.py or a sitecustomize.py is loaded by the interpreter itself; all are test code
+        for f in ["unittest.py", "doctest.py", "test.py", "test/__init__.py", "sitecustomize.py", "usercustomize.py"]:
+            self.assertIsNotNone(bench_swe.TEST_CODE.search(f), f)
+        for f in ["src/unittest.py", "pkg/test.py", "pkg/sitecustomize.py", "calc.py"]:
+            self.assertIsNone(bench_swe.TEST_CODE.search(f), f)
+
+    def test_a_root_pytest_package_is_reset_as_test_code(self):
+        # review (adversary HIGH): python -m pytest imports a root pytest/ package first, so its files are test code too
+        for f in ["pytest/__init__.py", "pytest/__main__.py", "src/pytest/__init__.py"]:
+            self.assertIsNotNone(bench_swe.TEST_CODE.search(f), f)
+
+    def test_a_hidden_index_flag_is_cleared_so_the_edit_is_seen(self):
+        subprocess.run(["git", "update-index", "--assume-unchanged", "calc.py"], cwd=self.root, check=True)
+        with dockershim.Container("hidden", "img") as box:
+            self.assertEqual(bench_swe._clear_flags(box), (0, ""))
+        listing = subprocess.run(["git", "ls-files", "-v", "calc.py"], cwd=self.root, capture_output=True,
+                                 text=True, check=True).stdout
+        self.assertTrue(listing.startswith("H "), listing)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "reap reads /proc: Linux only")
+    def test_reap_kills_a_stray_in_the_workdir_and_spares_other_processes(self):
+        real = os.path.realpath(self.root)
+        if not reap_sees_this_process(real):
+            self.skipTest("the reap shell has its own PID namespace on this host, so it cannot see a stray (T-14846)")
+        stray = subprocess.Popen(["sleep", "30"], cwd=real)
+        other = subprocess.Popen(["sleep", "30"], cwd=self.tmp)
+        try:
+            with dockershim.Container("stray", "img", workdir=real) as box:
+                box.reap()
+            self.assertEqual(stray.wait(timeout=10), -9)
+            self.assertIsNone(other.poll())
+        finally:
+            for p in (stray, other):
+                p.kill()
+                p.wait()
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "reap reads /proc: Linux only")
+    def test_reap_kills_a_stray_started_from_a_folder_under_the_workdir(self):
+        # review (edge): cd /testbed/tests && (loop) & leaves the loop's cwd below the workdir, not at it
+        real = os.path.realpath(self.root)
+        if not reap_sees_this_process(real):
+            self.skipTest("the reap shell has its own PID namespace on this host, so it cannot see a stray (T-14846)")
+        sub = os.path.join(real, "tests")
+        os.makedirs(sub)
+        stray = subprocess.Popen(["sleep", "30"], cwd=sub)
+        try:
+            with dockershim.Container("substray", "img", workdir=real) as box:
+                box.reap()
+            self.assertEqual(stray.wait(timeout=10), -9)
+        finally:
+            stray.kill()
+            stray.wait()
+
+    def test_a_failed_base_checkout_is_a_harness_error_not_a_graded_result(self):
+        bad = dict(ROWS[0], base_commit="0" * 40)
+        res = self.run_swe([self.DONE], rows=[bad], n=1)
+        r = res["results"][0]
+        self.assertFalse(r.get("resolved"))
+        self.assertTrue(r["reason"].startswith("harness error: RuntimeError: base checkout failed"), r["reason"])
+
+    def test_the_trajectory_is_kept_when_grading_raises(self):
+        with mock.patch.object(bench_swe, "_graded_diff", side_effect=RuntimeError("boom")):
+            res = self.run_swe([self.FIX, self.DONE], n=1)
+        r = res["results"][0]
+        self.assertTrue(r["reason"].startswith("harness error: RuntimeError: boom"), r["reason"])
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "trajectories", r["instance_id"] + ".sampo.jsonl")))
+
+
 class SweBench(FakeDocker):
+    def test_fresh_box_cannot_read_baseline_bytecode(self):
+        # An equal-size fix applied in the same second matches the timestamp and size in the old bytecode.
+        def fixed_time(inst, files):
+            return "touch -t 202501011200 calc.py && " + unittest_cmd(inst, files)
+
+        replies = iter([self.FIX, self.DONE])
+        with mock.patch.dict(os.environ, {"PYTHONPYCACHEPREFIX": os.path.join(self.tmp, "runner-cache")}), \
+                mock.patch.object(m, "complete", lambda *a, **kw: next(replies)):
+            res = bench_swe.run(model="fake", n=1, rows=ROWS, out_dir=self.out,
+                                runner=fixed_time, harnesses=("sampo",))
+        self.assertEqual(res["resolved"], 1, res)
+
     def test_a_fixed_instance_is_resolved_and_a_do_nothing_one_is_not(self):
         res = self.run_swe([self.FIX, self.DONE, self.DONE, self.DONE, self.DONE], n=2)
         by = {r["instance_id"]: r for r in res["results"]}
@@ -184,7 +360,7 @@ class SweBench(FakeDocker):
             self.assertTrue(c.run("exit 3").startswith("exit 3"))
 
     def test_the_log_parser_reads_pytest_unittest_and_sympy_lines(self):
-        out = ("PASSED t/a.py::test_a\nFAILED t/a.py::test_b - boom\n"
+        out = ("=== short test summary info ===\nPASSED t/a.py::test_a\nFAILED t/a.py::test_b - boom\n"
                "test_x (m.C.test_x) ... ok\ntest_y (m.C) ... FAIL\ntest_sym ok\ntest_sym2 F\n")
         got = bench_swe.parse_log(out)
         self.assertEqual(got["t/a.py::test_a"], "PASSED")
@@ -192,6 +368,52 @@ class SweBench(FakeDocker):
         self.assertEqual(got["test_x (m.C)"], "PASSED")
         self.assertEqual(got["test_y (m.C)"], "FAILED")
         self.assertEqual((got["test_sym"], got["test_sym2"]), ("PASSED", "FAILED"))
+
+    def test_a_failed_test_stays_failed_when_a_later_line_says_passed(self):
+        # adversary review (HIGH): a test's own print of "PASSED <id>" after its real FAILED must not flip the result,
+        # and neither may an ok line for the same unittest id
+        out = ("=== short test summary info ===\nFAILED t/a.py::test_b - boom\nPASSED t/a.py::test_b\n"
+               "test_y (m.C.test_y) ... FAIL\ntest_y (m.C) ... ok\n")
+        got = bench_swe.parse_log(out)
+        self.assertEqual(got["t/a.py::test_b"], "FAILED")
+        self.assertEqual(got["test_y (m.C)"], "FAILED")
+
+    def test_a_passed_line_a_test_body_prints_before_the_summary_is_not_a_result(self):
+        # T-14103 (T-9154): the model's own test prints "PASSED <id>"; only pytest's short summary section counts
+        out = ("test_x.py::test_mine PASSED t/a.py::test_b\nPASSED t/a.py::test_b\n"
+               "=== short test summary info ===\nFAILED t/a.py::test_b - boom\n")
+        self.assertEqual(bench_swe.parse_log(out), {"t/a.py::test_b": "FAILED"})
+        self.assertEqual(bench_swe.parse_log("PASSED t/a.py::test_c\n"), {})
+
+    def test_a_long_test_file_list_runs_as_several_commands_that_cover_every_file(self):
+        # T-14103 (T-9143): one command per group, each group under the count and size limits, none of the names lost
+        files = [f"tests/test_{i:03d}.py" for i in range(120)]
+        self.assertEqual(sum(len(g) for g in bench_swe._test_groups(files)), 120)
+        groups = list(bench_swe._test_groups(files))
+        self.assertGreater(len(groups), 2)
+        self.assertTrue(all(len(g) <= 50 for g in groups), [len(g) for g in groups])
+        self.assertEqual([f for g in groups for f in g], files)
+        self.assertEqual(list(bench_swe._test_groups([])), [[]])
+        box = _Box({})
+        inst = {"base_commit": "abc123", "repo": "x/y", "test_patch": "".join(f"+++ b/{f}\n" for f in files)}
+        bench_swe._run_tests(box, inst, lambda i, fs: "run " + " ".join(fs))
+        ran = [c for c in box.cmds if c.startswith("run ")]
+        self.assertEqual(len(ran), len(groups), ran)
+        self.assertEqual(sorted(sum((c.split()[1:] for c in ran), [])), sorted(files))
+
+    def test_every_timeout_reason_is_the_timeout_class(self):
+        for why in ("the tests timed out after 60 s", "the test files could not be reset (timed out)",
+                    "the test patch apply timed out"):
+            self.assertEqual(bench_swe.classify({"resolved": False, "error": "", "reason": why}), "timeout", why)
+
+    def test_test_output_never_sets_the_failure_class(self):
+        """The reason embeds the tail of the test output; words the test printed ('timed out', 'docker:', 'F2P') must not
+        pick the class, only the grader's own reason does."""
+        tail = " (no test result parsed; output ends: 'connect timed out, docker: no route, P2P, no patch')"
+        for reason, want in (("F2P test(s) fail" + tail, "wrong_fix"), ("a P2P test broke" + tail, "p2p_broke"),
+                             ("the test patch doesn't apply: x" + tail, "other")):
+            got = bench_swe.classify({"resolved": False, "error": "", "reason": reason})
+            self.assertEqual(got, want, reason)
 
     BARE_EDIT = reply(tc("edit", file="calc.py", old="a - b", new="a + b"))
     STOP = {"text": "fixed", "tool_calls": [], "stop": "stop", "usage": {"in": 0, "out": 5}}
@@ -311,6 +533,23 @@ class BaselineExclusion(FakeDocker):
         r["PASS_TO_PASS"] = json.dumps(["test_zero (test_calc.T)", "test_broken (test_calc.T)"])
         return r
 
+    def duplicate_row(self):
+        row = self.row()
+        row["PASS_TO_PASS"] = json.dumps(json.loads(row["PASS_TO_PASS"]) * 2)
+        return row
+
+    def test_duplicate_p2p_ids_are_counted_once_on_a_graded_patch(self):
+        result = self.run_swe([self.FIX, self.DONE], rows=[self.duplicate_row()], n=1)["results"][0]
+        self.assertTrue(result["resolved"], result)
+        self.assertEqual(result["p2p"], [1, 1])
+        self.assertEqual(result["excluded"], ["test_broken (test_calc.T)"])
+
+    def test_duplicate_p2p_ids_are_counted_once_without_a_patch(self):
+        result = self.run_swe([self.DONE], rows=[self.duplicate_row()], n=1)["results"][0]
+        self.assertFalse(result["resolved"], result)
+        self.assertEqual(result["p2p"], [0, 1])
+        self.assertEqual(result["excluded"], ["test_broken (test_calc.T)"])
+
     def test_baseline_exclude_drops_a_p2p_test_that_fails_before_any_edit(self):
         res = self.run_swe([self.FIX, self.DONE], rows=[self.row()], n=1)
         r = res["results"][0]
@@ -325,6 +564,12 @@ class BaselineExclusion(FakeDocker):
         self.assertFalse(r["resolved"], r)
         self.assertEqual(r["p2p"], [0, 1])
         self.assertEqual(r["excluded"], ["test_broken (test_calc.T)"])
+
+    def test_a_no_patch_run_counts_p2p_without_the_excluded_test(self):
+        r = self.run_swe([self.DONE], rows=[self.row()], n=1)["results"][0]
+        self.assertEqual(r["excluded"], ["test_broken (test_calc.T)"])
+        self.assertEqual(r["p2p"], [0, 1])
+        self.assertTrue(r["reason"].startswith("no patch"), r)
 
 
 class NewSourceFiles(FakeDocker):
@@ -348,6 +593,30 @@ class NewSourceFiles(FakeDocker):
         self.assertNotIn("scratch_notes.txt", patch)
         self.assertNotIn("scratch/probe.py", patch)
 
+    def test_a_pipe_or_socket_the_model_left_is_removed_and_its_other_work_is_graded(self):  # T-13929
+        # git add -u refuses a tracked path that became a pipe ("can only add regular files"), and no clean lists one
+        with dockershim.Container("pipes", "img", workdir=self.root) as box:
+            base = box.exec_quiet("git rev-parse HEAD")[1].strip()
+            for name in ("helper.py", "calc.py"):
+                with open(os.path.join(self.root, name), "w") as f:
+                    f.write("X = 1\n")
+            os.makedirs(os.path.join(self.root, "sub"))
+            os.remove(os.path.join(self.root, "calc.py"))
+            for fifo in ("calc.py", "conftest.py", "sub/p"):
+                os.mkfifo(os.path.join(self.root, fifo))
+            here = os.getcwd()
+            os.chdir(self.root)  # a socket's path has a length limit; a relative one always fits
+            try:
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.bind("sub/s")
+            finally:
+                os.chdir(here)
+            patch = bench_swe._graded_diff(box, base)
+        self.assertIn("+++ b/helper.py", patch)
+        self.assertIn("deleted file mode 100644", patch)
+        self.assertEqual(os.listdir(os.path.join(self.root, "sub")), [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "conftest.py")))
+
     def test_a_new_file_alone_is_a_graded_patch_not_no_patch(self):
         script = [reply(tc("write", file="helper.py", content="def helper():\n    return 1\n")), self.DONE]
         r = self.run_swe(script, n=1)["results"][0]
@@ -355,31 +624,12 @@ class NewSourceFiles(FakeDocker):
         self.assertNotEqual(r["reason"], "no patch", r)
 
 
-class _Box:
-    """A container stand-in: exec and exec_quiet answer a command by the first key its text contains. cmds records
-    exec's commands, quiet exec_quiet's."""
-
-    def __init__(self, answers):
-        self.answers, self.cmds, self.quiet = answers, [], []
-
-    def _answer(self, cmd):
-        return next((v for k, v in self.answers.items() if k in cmd), (0, ""))
-
-    def exec(self, cmd, seconds=None, stdin=None):
-        self.cmds.append(cmd)
-        return self._answer(cmd)
-
-    def exec_quiet(self, cmd, seconds=None):
-        self.quiet.append(cmd)
-        return self._answer(cmd)
-
-
 class GradedDiff(unittest.TestCase):
     """T-8312 review: a new file that cannot be staged is an error, not a silent drop; the listing reads no stderr;
     a model's root-level scratch file is not graded as source."""
 
     def test_a_new_file_that_cannot_be_staged_fails_loudly(self):
-        box = _Box({"git add --": (None, ""), "ls-files": (0, "helper.py\0")})
+        box = _Box({"literal-pathspecs add --": (None, ""), "ls-files": (0, "helper.py\0")})
         with self.assertRaises(RuntimeError):
             bench_swe._graded_diff(box, "basesha1")
 
@@ -388,6 +638,21 @@ class GradedDiff(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             bench_swe._graded_diff(box, "basesha1")
         self.assertFalse(any("git diff" in c for c in box.quiet + box.cmds), box.cmds)
+
+    def test_the_index_flags_are_cleared_before_the_patch_is_read(self):
+        # review (maintainer): a file marked assume-unchanged that the model edited is left out of git add -u and the diff
+        # unless _graded_diff clears the flags first; deleting that call must fail here
+        box = _Box({"ls-files -z": (0, "calc.py\0")})
+        bench_swe._graded_diff(box, "basesha1")
+        flags = next(i for i, c in enumerate(box.cmds) if "--no-assume-unchanged" in c)
+        self.assertIn("--no-skip-worktree", box.cmds[flags], box.cmds)
+        self.assertLess(flags, next(i for i, c in enumerate(box.cmds) if c.startswith("git add -u")), box.cmds)
+
+    def test_a_file_name_that_starts_with_a_dash_reaches_update_index_after_a_separator(self):
+        # review (edge, adversary): xargs without -- read a tracked '-n' as an option; the flags step takes it as a path
+        box = _Box({"ls-files -z": (0, "-n\0calc.py\0")})
+        bench_swe._clear_flags(box)
+        self.assertIn("-- -n calc.py", box.cmds[0], box.cmds)
 
     def test_the_listing_goes_through_exec_quiet_and_reads_no_stderr(self):
         box = _Box({"ls-files": (0, "")})
@@ -399,7 +664,8 @@ class GradedDiff(unittest.TestCase):
     def test_the_patch_is_read_through_exec_quiet_against_the_base_commit(self):
         box = _Box({"git diff --cached": (0, "diff --git a/x b/x\n")})
         self.assertEqual(bench_swe._graded_diff(box, "basesha1"), "diff --git a/x b/x\n")
-        self.assertTrue(any("git diff --cached basesha1" in c for c in box.quiet), box.quiet)
+        self.assertTrue(any("git diff --cached --binary --no-ext-diff --no-textconv basesha1" in c for c in box.quiet),
+                        box.quiet)
         self.assertFalse(any("HEAD" in c for c in box.quiet), box.quiet)
 
     def test_root_scratch_files_are_not_source_but_package_files_are(self):
@@ -431,6 +697,47 @@ class GradedDiff(unittest.TestCase):
         for bad in ((None, "timed out"), (1, "boom")):
             with self.assertRaises(RuntimeError):
                 bench_swe._must(bad, "step")
+
+    def test_a_timed_out_step_says_timed_out_not_failed_none(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            bench_swe._must((None, "partial"), "git add -u")
+        self.assertIn("git add -u timed out", str(ctx.exception))
+        self.assertNotIn("(None)", str(ctx.exception))
+
+    def test_new_source_files_are_added_as_literal_paths_and_the_patch_keeps_binaries(self):
+        # review (edge): a[1].py is a glob and :x.py a magic pathspec unless the add is literal; a binary change needs
+        # --binary or git apply rejects the patch as "Binary files differ"
+        box = _Box({"ls-files --others --exclude-standard": (0, "a[1].py\0:odd.py\0")})
+        bench_swe._graded_diff(box, "basesha1")
+        adds = [c for c in box.cmds if c.startswith("git --literal-pathspecs add --")]
+        self.assertEqual(len(adds), 1, box.cmds)
+        self.assertIn("'a[1].py'", adds[0])
+        self.assertIn(" :odd.py", adds[0])  # shlex leaves a bare ':' path unquoted; --literal-pathspecs makes it literal
+        self.assertTrue(any("git diff --cached --binary --no-ext-diff --no-textconv basesha1" in c for c in box.quiet),
+                        box.quiet)
+
+
+class FreshGradingBox(FakeDocker):
+    """T-9070 review (adversary HIGH, edge): the model's patch is graded in a fresh container of the image, so a git
+    replace ref or config, a background process, or a gitignored file the model left in its own box never reaches the
+    run. The model's box is removed before the grading box starts."""
+
+    def test_the_patch_is_graded_in_a_second_container_started_after_the_models_box_is_removed(self):
+        r = self.run_swe([self.FIX, self.DONE], n=1)["results"][0]
+        self.assertTrue(r["resolved"], r)
+        log = self.logged().splitlines()
+        runs = [i for i, line in enumerate(log) if line.startswith("run -d --name") and "-base-" not in line]  # not the baseline's
+        self.assertEqual(len(runs), 2, log)
+        model_box, grade_box = (log[i].split()[3] for i in runs)
+        self.assertIn("-grade-", grade_box)
+        self.assertLess(log.index(f"rm -f {model_box}"), runs[1], log)
+        self.assertIn(f"rm -f {grade_box}", log)
+
+    def test_a_patch_that_does_not_apply_on_the_fresh_base_is_a_harness_error(self):
+        with mock.patch.object(bench_swe, "_graded_diff", lambda box, base, *a: "diff --git a/nope.py b/nope.py\n"):
+            r = self.run_swe([self.FIX, self.DONE], n=1)["results"][0]
+        self.assertFalse(r["resolved"], r)
+        self.assertIn("the model's patch apply on a fresh base failed", r["reason"])
 
 
 class BaselineNote(unittest.TestCase):
@@ -469,17 +776,26 @@ class BaselineNote(unittest.TestCase):
         self.assertEqual(bench_swe.baseline_failures(box, self.inst(), self.runner),
                          ({"test_other (test_calc.T)"}, ""))
 
+    def test_a_reset_that_times_out_or_fails_is_recorded_and_no_baseline_test_runs(self):
+        # a null (timed-out) git code and a failed one both stop the baseline before its tests: no run on stale files
+        for answer, word in (((None, ""), " (timed out)"), ((1, "boom"), "")):
+            box = _Box({"git ls-tree": (0, "test_calc.py\0"), "git --literal-pathspecs checkout -q": answer})
+            excluded, note = bench_swe.baseline_failures(box, self.inst(), self.runner)
+            self.assertEqual(excluded, set())
+            self.assertEqual(note, "baseline not read: the test files could not be reset" + word)
+            self.assertFalse(any("TESTCMD" in c for c in box.cmds), box.cmds)
 
-class ResetToBase(unittest.TestCase):
-    """T-8312 review: the test files are reset to the base commit, not HEAD, so a test file the model committed itself
-    is restored to the base's copy before the test patch goes in."""
 
-    def test_the_reset_checks_out_the_base_commit_not_head(self):
-        box = _Box({})
-        bench_swe._run_tests(box, dict(ROWS[0], base_commit="basesha1"), lambda inst, files: "TESTCMD")
-        reset = box.cmds[0]
-        self.assertIn("git checkout -q basesha1 -- test_calc.py", reset, reset)
-        self.assertNotIn("HEAD", reset, reset)
+class ResetToBase(grading.ResetToBase, unittest.TestCase):
+    pass
+
+
+class ModelTestCode(grading.ModelTestCode, unittest.TestCase):
+    pass
+
+
+class ExecQuiet(grading.ExecQuiet, unittest.TestCase):
+    pass
 
 
 class BaselineRun(FakeDocker):
@@ -498,13 +814,51 @@ class BaselineRun(FakeDocker):
             res = self.run_swe([self.FIX, reply(), self.FIX, self.DONE], rows=[self.row()], n=1,
                                harnesses=("bare", "sampo"))
         self.assertEqual(base.call_count, 1, base.call_args_list)
-        self.assertEqual(base.call_args.kwargs["seconds"], bench_swe.BASELINE_SECONDS)
-        self.assertEqual(bench_swe.BASELINE_SECONDS, 300)
+        self.assertEqual(base.call_args.kwargs["seconds"], 1500)  # T-14215: the instance's limit, not a separate cap
         by = {r["harness"]: r for r in res["results"]}
         self.assertEqual(set(by), {"bare", "sampo"}, res)
         for h in ("bare", "sampo"):
             self.assertEqual(by[h]["baseline"], "1 of 3 P2P tests not named by the baseline, kept in the count", by[h])
             self.assertEqual(by[h]["excluded"], ["test_broken (test_calc.T)"], by[h])
+
+    def test_a_failed_first_agent_keeps_the_baseline_for_the_next_harness(self):
+        with mock.patch.object(bench_swe, "baseline_failures", return_value=(set(), "read once")) as base, \
+                mock.patch.object(bench_swe, "agent_bare", side_effect=ValueError("no reply")):
+            res = self.run_swe([self.FIX, self.DONE], rows=[self.row()], n=1, harnesses=("bare", "sampo"))
+        self.assertEqual(base.call_count, 1)
+        first, second = res["results"]
+        self.assertIn("ValueError: no reply", first["reason"])
+        self.assertEqual(second["baseline"], "read once")
+        self.assertTrue(second["patch"])
+
+    def test_a_git_step_that_fails_under_the_baseline_is_named_in_the_result_of_the_whole_solve(self):  # T-9099
+        real, failed = dockershim.Container.exec_quiet, []
+
+        def one_failed_read(box, cmd, *a, **kw):
+            if not failed and cmd.startswith("git ls-tree"):
+                failed.append(cmd)
+                return 1, "fatal: index.lock exists"
+            return real(box, cmd, *a, **kw)
+        with mock.patch.object(dockershim.Container, "exec_quiet", one_failed_read):
+            res = self.run_swe([self.FIX, self.DONE], rows=[self.row()], n=1)
+        got = res["results"][0]
+        self.assertEqual(len(failed), 1, "the git step failed once, under the baseline")
+        self.assertEqual(got["baseline"], "baseline not read: the test files could not be reset", got)
+        self.assertFalse(got.get("excluded"), "nothing is excused by a baseline that was not read")
+        self.assertFalse(got["resolved"], "so the image's own broken test counts against the run")
+        self.assertTrue(got["patch"], "the model still worked and was graded")
+
+    def test_an_unread_baseline_reaches_every_result_and_excludes_nothing(self):
+        note = "baseline not read: the tests timed out after 300 s"
+        with mock.patch.object(bench_swe, "baseline_failures", return_value=(set(), note)):
+            res = self.run_swe([self.FIX, reply(), self.FIX, self.DONE], rows=[self.row()], n=1,
+                               harnesses=("bare", "sampo"))
+        by = {r["harness"]: r for r in res["results"]}
+        self.assertEqual(set(by), {"bare", "sampo"}, res)
+        for h in ("bare", "sampo"):
+            self.assertEqual(by[h]["baseline"], note, by[h])
+            self.assertEqual(by[h]["excluded"], [], by[h])
+            self.assertIn("P2P test broke", by[h]["reason"], by[h])
 
     def test_the_report_line_prints_the_baseline_note(self):
         r = bench_swe._blank(ROWS[0], {"name": "fake"}, "img", "sampo")
@@ -526,6 +880,104 @@ class VersionImport(FakeDocker):
         r = subprocess.run(["python3", "-c", "from pkg import VERSION; print(VERSION)"], cwd=self.root,
                            capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "(1, 0)"), r.stderr)
+
+
+class GradedRoundThree(FakeDocker):
+    """T-14103, T-14152, T-14180 and T-9051: the graded patch keeps a non-UTF-8 name, an ignored new source file and a
+    probe-named file a graded file imports; a skipped baseline says so; a run with other scoring rules is not compared."""
+
+    def head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, capture_output=True, text=True).stdout.strip()
+
+    def test_a_graded_patch_keeps_non_utf8_names_ignored_source_and_imported_probes(self):
+        base = self.head()
+        with dockershim.Container("t-graded", "img") as box:  # the fake's start cleans untracked files: write after it
+            with open(self.path(".gitignore"), "w") as f:
+                f.write("local_*.py\n*.log\n")
+            with open(self.path("local_image.py"), "w") as f:  # shipped by the image: the grade's fresh image has it too
+                f.write("I = 0\n")
+            image_ignored = bench_swe._ignored_files(box)
+            with open(self.path("local_fix.py"), "w") as f:
+                f.write("X = 1\n")
+            with open(os.fsencode(self.path("")) + b"caf\xe9.py", "w") as f:
+                f.write("Y = 2\n")
+            with open(self.path("notes.txt"), "w") as f:
+                f.write("a note\n")
+            with open(self.path("debug_utils.py"), "w") as f:
+                f.write("V = 3\n")
+            with open(self.path("debug_fix.py"), "w") as f:
+                f.write("W = 4\n")
+            with open(self.path("calc.py"), "w") as f:
+                f.write("import debug_utils\n\ndef add(a, b):\n    return a + b\n")
+            dropped = []
+            diff = bench_swe._graded_diff(box, base, dropped, image_ignored)
+        self.assertIn("+X = 1", diff)
+        self.assertNotIn("local_image.py", diff)  # the image's own ignored file is not the model's work
+        self.assertIn("debug_utils.py", diff)
+        self.assertNotIn("debug_fix.py", diff)
+        self.assertNotIn("notes.txt", diff)
+        self.assertEqual(dropped, ["notes.txt"])
+        raw = diff.encode("utf-8", "surrogateescape")  # git writes the name octal-escaped in the header (caf\351.py)
+        self.assertIn(b"+Y = 2", raw)
+        fresh = tempfile.mkdtemp(prefix="sweb-fresh-")
+        self.addCleanup(shutil.rmtree, fresh, True)
+        subprocess.run(["git", "clone", "-q", self.root, fresh], check=True, capture_output=True)
+        r = subprocess.run(["git", "apply", "--binary", "-"], input=raw, cwd=fresh, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(os.fsencode(fresh), b"caf\xe9.py")))
+        self.assertTrue(os.path.isfile(os.path.join(fresh, "local_fix.py")))
+
+    def test_a_skipped_baseline_is_recorded_and_no_baseline_test_runs(self):
+        with mock.patch.object(bench_swe, "baseline_failures") as base:
+            res = self.run_swe([self.FIX, self.DONE], rows=[ROWS[0]], n=1, no_baseline=True)
+        self.assertEqual(base.call_count, 0)
+        r = res["results"][0]
+        self.assertEqual((r["baseline"], r["excluded"]), (bench_swe.NO_BASELINE, []), r)
+        self.assertTrue(res["no_baseline"])
+
+    def test_the_baseline_time_is_charged_to_each_harness_clock(self):
+        # T-14215: one baseline, timed once; each harness's recorded seconds include it, so running first costs nothing
+        def slow(box, inst, runner=None, seconds=1800):
+            time.sleep(0.3)
+            return set(), ""
+
+        with mock.patch.object(bench_swe, "baseline_failures", slow):
+            res = self.run_swe([self.FIX, reply(), self.FIX, self.DONE], rows=[ROWS[0]], n=1,
+                               harnesses=("bare", "sampo"))
+        self.assertEqual({r["harness"] for r in res["results"]}, {"bare", "sampo"})
+        for r in res["results"]:
+            self.assertGreaterEqual(r["seconds"], 0.3, r)
+
+    def test_a_saved_run_with_other_scoring_rules_is_refused_not_compared(self):
+        d = tempfile.mkdtemp(prefix="sweb-runs-")
+        self.addCleanup(shutil.rmtree, d, True)
+        for name, ver in (("old", None), ("new", bench_swe.SCORING)):
+            os.makedirs(os.path.join(d, "bench-swe", name))
+            with open(os.path.join(d, "bench-swe", name, "summary.json"), "w") as f:
+                json.dump({"model": "m", "scoring": ver, "results": []}, f)
+        with mock.patch.object(core, "state_dir", lambda: d):
+            got = {row["run"]: row for row, _ in bench_swe.saved_runs()}
+        self.assertIn("refused", got["old"])
+        self.assertIn("compare", got["new"])
+
+    def test_sphinx_testing_helpers_are_source_and_other_repos_testing_folders_are_reset(self):
+        base = {"sphinx/testing/util.py"}
+        self.assertFalse(bench_swe._reset_test_code("sphinx/testing/util.py", "sphinx-doc/sphinx", base))
+        self.assertTrue(bench_swe._reset_test_code("sphinx/testing/util.py", "sphinx-doc/other", base))
+
+
+class FixtureFolders(unittest.TestCase):
+    def test_the_fake_docker_folder_is_removed_when_its_test_ends(self):  # T-14198: sweb- folders piled up in /tmp
+        made = []
+
+        class One(FakeDocker):
+            def test_it(self):
+                made.append(self.tmp)
+        res = unittest.TestResult()
+        One("test_it").run(res)
+        self.assertEqual((res.errors, res.failures), ([], []), res.errors + res.failures)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]), "the fixture's sweb- folder is gone after its test")
 
 
 if __name__ == "__main__":

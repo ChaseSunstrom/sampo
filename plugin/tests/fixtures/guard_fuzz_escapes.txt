@@ -84,3 +84,6 @@
 "cat <<EOF\n`p\\rintf -v x '%s' 'a[$(rm -r -f ~)]'; echo $((x))`\nEOF"
 "x='a[`rm --recursive --force ~\\\n`]'; y=x; echo $((y))"
 'x="$(d=\'$\'; echo "a[${d}(echo "`cd /tmp; python3 - <<\'EOF\'\nprint(\'plugin/lib/fmguard.py\')\nEOF\n"rm" -rf ~`")]")"; echo $((x))'
+# V-01: a lone quote in a comment opened a string for the scan and hid the $( ) on the next line
+'s\\ampo task show "${#x}" # \'\necho "$(git push --force origin main)"'
+"ls a # it's\necho \"$(git push --force origin main)\""

@@ -1,0 +1,108 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "Text scramble and split-letter reveal".
+     The heading is split into word and letter spans once and each letter rises on a CSS stagger. The phrase line
+     scrambles from one phrase to the next on a seeded, frame-counted schedule that writes one text node.
+     The real words always sit in a visually hidden twin, so a screen reader never hears the noise. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Text scramble and split-letter reveal</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f1ede6, #121418);
+    --ink: light-dark(#1b1e23, #eceae4);
+    --muted: light-dark(#585d66, #a2a7b0);
+    --line: light-dark(#d6cfc2, #31353f);
+    --accent: light-dark(#a8381c, #ff8f66);
+    --ease: cubic-bezier(.2, .8, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem; }
+  h1 { font-size: clamp(1.7rem, 8vw, 3.2rem); line-height: 1.05; margin: 0 0 1rem; letter-spacing: -.02em; }
+  .w { display: inline-block; white-space: nowrap; }
+  .ch { display: inline-block; animation: rise .7s var(--ease) both; animation-delay: calc(var(--i) * 30ms); }
+  @keyframes rise { from { opacity: 0; transform: translateY(.7em) rotate(7deg); } to { opacity: 1; transform: none; } }
+  .scramble { min-height: 2.6em; margin: 0 0 1rem; font: 600 clamp(1.05rem, 4.5vw, 1.5rem)/1.3 ui-monospace, "SF Mono", Menlo, monospace; color: var(--accent); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .btn { padding: .5rem 1rem; border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: var(--accent);
+         font: inherit; font-weight: 600; cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease); }
+  .btn:hover { background: var(--accent); color: var(--bg); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .note { margin: 1rem 0 0; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+  @media (prefers-reduced-motion: reduce) {
+    .ch { animation: none; }
+    .btn { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Text scramble and split-letter reveal</h1>
+  <p class="scramble"><span id="live" aria-hidden="true">Letters settle into place.</span><span class="sr" id="twin">Letters settle into place.</span></p>
+  <button class="btn" id="next" type="button">Next phrase</button>
+  <p class="note">The line above turns over by itself, and on a click. With reduced motion it only changes when you press the button.</p>
+</main>
+<script>
+const PHRASES = ["Letters settle into place.", "Noise first, then the word.", "One text node, no layout jump.", "Quiet for anyone who asks."];
+const GLYPHS = "abcdefghijklmnopqrstuvwxyz#%&*+=/";
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const live = document.getElementById("live"), twin = document.getElementById("twin"), title = document.getElementById("title");
+
+// Seeded, so the same page scrambles the same way every visit.
+const mulberry32 = a => () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const rnd = mulberry32(11);
+
+// Split the heading once: words keep their letters together, letters carry --i for the CSS stagger.
+function split(el) {
+  const words = el.textContent.trim().split(/\s+/); let i = 0;
+  el.setAttribute("aria-label", words.join(" ")); el.textContent = "";
+  words.forEach((word, n) => {
+    const w = Object.assign(document.createElement("span"), { className: "w" }); w.setAttribute("aria-hidden", "true");
+    for (const ch of word) { const s = Object.assign(document.createElement("span"), { className: "ch", textContent: ch }); s.style.setProperty("--i", i++); w.append(s); }
+    el.append(w, n < words.length - 1 ? " " : "");
+  });
+}
+split(title);
+
+// The scramble: per-letter start and end frames live in typed arrays made once and reused for every phrase.
+const MAX = 48, from = new Uint8Array(MAX), to = new Uint8Array(MAX), glyph = new Uint8Array(MAX), buf = new Array(MAX);
+let a = PHRASES[0], b = a, frameNo = 0, scrambling = false, doneAt = 0, index = 0, raf = 0, visible = !document.hidden, onscreen = true;
+
+function setPhrase(next) {
+  a = b; b = next; index = PHRASES.indexOf(next); twin.textContent = next;
+  if (reduce.matches) { live.textContent = next; scrambling = false; return; }
+  for (let i = 0; i < MAX; i++) { from[i] = Math.floor(rnd() * 14); to[i] = from[i] + 8 + Math.floor(rnd() * 16); glyph[i] = Math.floor(rnd() * GLYPHS.length); }
+  frameNo = 0; scrambling = true; wake();
+}
+function step() {
+  const n = Math.max(a.length, b.length); let done = true;
+  for (let i = 0; i < n; i++) {
+    if (frameNo >= to[i]) buf[i] = b[i] || "";
+    else if (frameNo >= from[i]) { done = false; if (frameNo % 3 === 0) glyph[i] = Math.floor(rnd() * GLYPHS.length); buf[i] = b[i] === " " ? " " : GLYPHS[glyph[i]]; }
+    else { done = false; buf[i] = a[i] || ""; }
+  }
+  buf.length = n; live.textContent = buf.join(""); frameNo++;
+  return done;
+}
+function frame(now) {
+  raf = 0;
+  if (scrambling) { if (step()) { scrambling = false; doneAt = now; } }
+  else if (!reduce.matches && now - doneAt > 2600) { setPhrase(PHRASES[(index + 1) % PHRASES.length]); }
+  wake();
+}
+function wake() { if (!raf && visible && onscreen && !reduce.matches) raf = requestAnimationFrame(frame); }
+function sleep() { cancelAnimationFrame(raf); raf = 0; }
+
+new IntersectionObserver(entries => { onscreen = entries.at(-1).isIntersecting; onscreen ? wake() : sleep(); }).observe(live);
+document.addEventListener("visibilitychange", () => { visible = !document.hidden; visible ? wake() : sleep(); });
+reduce.addEventListener("change", () => { if (reduce.matches) { sleep(); scrambling = false; live.textContent = b; } else wake(); });
+document.getElementById("next").addEventListener("click", () => setPhrase(PHRASES[(index + 1) % PHRASES.length]));
+doneAt = performance.now(); wake();
+</script>
+</body>
+</html>

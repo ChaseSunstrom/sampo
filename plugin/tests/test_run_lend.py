@@ -92,11 +92,15 @@ class Clock:
 
     def __init__(self):
         self.now = 1000.0
+        self.owner = threading.current_thread()
 
     def monotonic(self):
-        return self.now
+        return self.now if threading.current_thread() is self.owner else time.monotonic()
 
     def sleep(self, seconds):
+        # run.time is shared. A background timer must still sleep and must never advance the simulated queue.
+        if threading.current_thread() is not self.owner:
+            return time.sleep(seconds)
         self.now += seconds
 
 
@@ -272,6 +276,16 @@ class Gate(Pool):
         patched.start()
         self.addCleanup(patched.stop)
         self.wait_for(900, "suite-")
+
+    def test_background_poll_does_not_spend_the_slot_wait_budget(self):
+        with self.fake_clock() as clock:
+            before = clock.now
+            poll = threading.Thread(target=run.time.sleep, args=(0.01,))
+            poll.start()
+            poll.join()
+            self.assertEqual(clock.now, before)
+            run.time.sleep(2)
+            self.assertEqual(clock.now, before + 2)
 
     def test_a_waiter_in_a_small_run_is_not_counted_in_the_divisor(self):
         self.fill(100, [0, 1])
@@ -504,21 +518,20 @@ class Gate(Pool):
             slot, waited = self.take_fake(100, clock)
         self.assertEqual((slot in range(1, ORDINARY), waited), (True, 0.0), "a gate's marker does not hold off every first slot")
 
-    def test_a_run_holding_a_slot_defers_to_a_gate_past_the_plain_bound_and_then_takes_one(self):
+    def test_a_run_holding_a_slot_defers_to_a_gate_past_the_plain_bound_for_its_whole_wait(self):
         self.gate_marker_holding_one()
         run._held_add(1)
         with mock.patch.object(run, "DEFER_MAX", 10.0), self.fake_clock() as clock:
-            slot, waited = self.take_fake(100, clock)
-        self.assertGreater(waited, 10.0 + 2.6, "past DEFER_MAX, which a plain marker keeps")
-        self.assertTrue(run.GATE_MAX <= waited <= run.GATE_MAX + 2.6, f"and to GATE_MAX: {waited}")
-        self.assertIn(slot, range(1, ORDINARY))
+            slot, waited = self.take_fake(100, clock, wait=600.0)
+        self.assertTrue(300.0 <= waited <= 302.6, f"past DEFER_MAX, which a plain marker keeps, to half its wait: {waited}")
+        self.assertEqual(slot, POOL - 2, "the gate keeps the pool's six slots for the wait: the run takes the reserve, which a gate never takes")
 
-    def test_with_the_switch_off_a_gate_is_deferred_to_for_gate_max_too(self):
+    def test_with_the_switch_off_a_gate_is_deferred_to_for_the_whole_wait_too(self):
         self.gate_marker_holding_one()
         with mock.patch.dict(os.environ, {run.FAIR_ENV: "0"}), mock.patch.object(run, "DEFER_MAX", 10.0), self.fake_clock() as clock:
-            slot, waited = self.take_fake(100, clock)
-        self.assertTrue(run.GATE_MAX <= waited <= run.GATE_MAX + 2.6, f"the old rule defers to the gate's marker: {waited}")
-        self.assertIn(slot, range(1, ORDINARY))
+            slot, waited = self.take_fake(100, clock, wait=600.0)
+        self.assertTrue(300.0 <= waited <= 302.6, f"the old rule defers to the gate's marker to half its wait: {waited}")
+        self.assertEqual(slot, POOL - 2, "and then the reserve, not a pool slot")
 
     def test_a_lane_class_under_a_deadline_is_not_left_unstarted_by_a_long_gate(self):
         # T-4247 for a class that is neither small nor narrow: its deferral to a gate is half its own wait at most
@@ -971,6 +984,51 @@ class Stream(ForemanTestCase):
     def test_with_the_switch_off_it_asks_nothing_and_keeps_every_slot_as_before(self):
         long, passes = self.seen("off", {run.FAIR_ENV: "0"})
         self.assertEqual(long, [], "no share and no yield is asked with the switch off")
+
+
+class SlotWaitBound(Pool):
+    """T-13574: the run's wait bound (its deadline) is the whole slot wait: a memory wait that spends part of it does not
+    start a fresh full wait for the slot, and a slot that never frees gives up at the bound (the class runs slotless)."""
+
+    def test_slot_wait_line_names_each_holder_once_without_tracing(self):
+        import io
+        self.fill(300, [0, 1])
+        self.fill(200, range(2, ORDINARY))
+        with self.fake_clock() as clock, mock.patch.object(run, "mem_short", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            for _ in range(2):
+                self.assertIsNone(self.take_fake(100, clock, wait=run.SAY_WAIT + 1)[0])
+        lines = [line for line in err.getvalue().splitlines() if "waiting for a CPU slot" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith("(holder PIDs 200, 300)"), lines)
+
+    def test_maximum_jitter_is_capped_with_and_without_slots(self):
+        self.fill(200, list(range(ORDINARY)))
+        with self.fake_clock() as clock, mock.patch.object(run.random, "uniform", return_value=5), self.as_pid(100):
+            with run.cpu_slot(wait=1, poll=0.5) as slot:
+                self.assertIsNone(slot)
+            self.assertEqual(clock.now, 1001)
+            with mock.patch.object(run, "mem_short", return_value="low"):
+                run._memory_wait(1002, 1)
+                self.assertEqual(clock.now, 1002)
+                with run.cpu_slot(wait=1, poll=0.5) as slot:
+                    self.assertIsNone(slot)
+                self.assertEqual(clock.now, 1003)
+
+    def test_a_memory_wait_spends_the_bound_and_the_slot_wait_does_not_restart_it(self):
+        self.fill(200, list(range(ORDINARY)))  # every ordinary slot is held by another run for the whole test
+        with self.fake_clock() as clock, mock.patch.object(run, "mem_short", side_effect=lambda *a, **k: "memory short"
+                                                           if clock.now < 1300 else None), self.as_pid(100):
+            with run.cpu_slot(wait=600, poll=0.5) as s:
+                self.assertIsNone(s, "no slot is free: the class runs without one")
+        self.assertLessEqual(clock.now - 1000.0, 600 + 1.0, "the memory wait and the slot wait share one bound")
+
+    def test_with_no_memory_wait_the_slot_wait_is_the_bound_as_before(self):
+        self.fill(200, list(range(ORDINARY)))
+        with self.fake_clock() as clock, self.as_pid(100):
+            with run.cpu_slot(wait=60, poll=0.5) as s:
+                self.assertIsNone(s)
+        self.assertLessEqual(clock.now - 1000.0, 60 + 1.0)
 
 
 if __name__ == "__main__":

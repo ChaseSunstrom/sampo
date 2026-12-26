@@ -18,7 +18,101 @@ def _lib():
 CACHED_RAN = ("Ran 0 tests in 0.0s (0 jobs, 4 at a time; slowest: none; cpu 0.1 s); 2 more green in the cache\n\nOK\n")
 
 
+class SilentEvidence(ForemanTestCase):
+    """T-14793. An ordinary assertion may pass silently. A masked exit proves nothing."""
+    assertion = '''test -z "$(find reports -name stale 2>/dev/null | head -1)"'''
+
+    def recorded(self, cmd, ran=True):
+        from sampo import core as c
+        b = c.Brief.new("T-0001", "report freshness", "FIX", "S", status="planned")
+        b.add_ac("stale reports are absent", cmd)
+        b.add_evidence(cmd, c.run_result(0, ""), ac=1, ran=ran, tree="abcdef")
+        b.check_ac(1)
+        return b
+
+    def test_only_the_identical_assertion_without_the_fallback_can_be_reopened(self):
+        from sampo import cli, core as c
+        cmd = self.assertion.strip()
+        masked = cmd + " || true"
+        b = self.recorded(masked)
+        evidence = b.evidence()
+        from types import SimpleNamespace
+        self.p = SimpleNamespace(dir=self.home)
+        c.write_atomic(os.path.join(self.p.dir, "run.require-proof"), "")
+        with self.subTest(stage="reason"):
+            with self.assertRaisesRegex(c.PolicyError, "always succeeds.*task ac T-0001 edit 1"):
+                cli._proof_required(self.p, b, tree="abcdef")
+        b.edit_ac(1, verify=cmd)
+        self.assertEqual(b.verify_cmds(unchecked=True), [(1, cmd)])
+        self.assertEqual(b.evidence(), evidence)
+        self.assertIn(masked, b.section("Log"))
+        with self.assertRaises(c.PolicyError):
+            cli._proof_required(self.p, b, tree="abcdef")
+        b.add_evidence(cmd, c.run_result(1, ""), ac=1, ran=True, tree="abcdef")
+        with self.assertRaises(c.PolicyError):
+            cli._proof_required(self.p, b, tree="abcdef")
+        b.add_evidence(cmd, c.run_result(0, ""), ac=1, ran=True, tree="abcdef")
+        b.check_ac(1)
+        cli._proof_required(self.p, b, tree="abcdef")
+        with self.assertRaises(c.PolicyError):
+            cli._proof_required(self.p, b, tree="123abc")
+
+    def test_edit_reopens_a_silent_cli_assertion_for_verification(self):
+        self.fm("init")
+        real = "test -f report.txt"
+        old = real + " || true"
+        with open(os.path.join(self.repo, "report.txt"), "w") as f:
+            f.write("ready")
+        tid = json.loads(self.fm("task", "new", "Report", "--type", "FIX", "--tier", "S",
+                                 "--ac", "the report exists :: " + old, "--step", "read it", "--json").stdout)["id"]
+        self.fm("focus", tid)
+        self.fm("task", "evidence", tid, "--ac", "1", "--run", old)
+        self.fm("task", "ac", tid, "edit", "1", "--verify", real)
+        self.fm("task", "evidence", tid, "--ac", "1", "--run", real)
+        text = self.fm("task", "show", tid, "--full").stdout
+        for cmd in (old, real):
+            self.assertIn(f"`{cmd}` → exit 0 · (no output) [ran]", text)
+
+    def test_a_masked_check_cannot_be_swapped_for_a_different_one(self):
+        from sampo import core as c
+        cmd = self.assertion.strip()
+        masked = cmd + " || true"
+        for old, new, text, ran in ((masked, "test -d reports", None, True), (masked, cmd, "other", True),
+                                     (cmd, "true", None, True), (masked, cmd, None, False),
+                                     ("true || true", "true", None, True),
+                                     ("test -e reports || true || true", "test -e reports || true", None, True)):
+            with self.subTest(old=old, new=new, text=text, ran=ran):
+                b = self.recorded(old, ran)
+                with self.assertRaises(c.PolicyError):
+                    b.edit_ac(1, text=text, verify=new)
+                self.assertEqual(b.verify_cmds(), [(1, old)])
+                self.assertTrue(b.acceptance()[0].checked)
+
+    def test_silent_success_is_valid_for_an_assertion_but_not_a_native_test_run(self):
+        from sampo import cli
+        for cmd, passes in ((self.assertion.strip(), True), ("python3 plugin/tests/run.py test_core", False)):
+            self.assertEqual(cmd in cli._recorded_checks(self.recorded(cmd), "abcdef")[0], passes)
+
+
 class RunResult(ForemanTestCase):
+    def test_partial_evidence_does_not_reuse_an_earlier_full_pass(self):
+        from sampo import cli, core as c
+        b = c.Brief.new("T-0001", "device coverage", "FIX", "S", status="planned")
+        cmd = "python3 plugin/tests/run.py test_device"
+        b.add_ac("read the device", cmd)
+        b.add_evidence(cmd, c.run_result(0, "Ran 2 tests in 0.1s\nOK"), ac=1, ran=True, tree="old")
+        self.assertIn(cmd, cli._recorded_checks(b)[0])
+        for tail in ("Ran 2 tests in 0.1s\nOK (skipped=1)", "Ran 2 tests in 0.1s (1 jobs); skipped=1\nOK",
+                     "Ran 2 tests in 0.1s\nOK (expected failures=1)", "1 passed, 1 skipped in 0.12s"):
+            with self.subTest(tail=tail):
+                self.assertFalse(c.passing_result("exit 0 · " + tail.replace("\n", " / ")))
+                result = c.run_result(0, tail + "\n" + "noise\n" * 10, cmd)
+                self.assertFalse(c.passing_result(result))
+                b.add_evidence(cmd, result, ac=1, ran=True, tree="old")
+                self.assertNotIn(cmd, cli._recorded_checks(b)[0])
+        for result in ("exit 0 · ignored telemetry skipped=1", "exit 0 · 2 skipped messages", "exit 0 · " + CACHED_RAN):
+            self.assertTrue(c.passing_result(result))
+
     def test_a_long_green_run_keeps_its_ran_line_and_its_ok(self):
         c = _lib()
         noise = "".join(f"test_module_{i}.py::test_case_{i} PASSED with a long descriptive line of output\n"

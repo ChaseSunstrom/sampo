@@ -1,0 +1,390 @@
+{
+ "accounts.py": [
+  "_save"
+ ],
+ "ahead.py": [
+  "act",
+  "wake"
+ ],
+ "anergy.py": [
+  "rows"
+ ],
+ "anomaly.py": [
+  "_save"
+ ],
+ "bench.py": [
+  "run_arm",
+  "stranger"
+ ],
+ "board.py": [
+  "layout_set"
+ ],
+ "budget.py": [
+  "_edit_budget",
+  "_flow_save",
+  "lane_meter",
+  "note_snapshot",
+  "reserve_subagent"
+ ],
+ "bus.py": [
+  "record_pid",
+  "steering_tick"
+ ],
+ "callcards.py": [
+  "_cache_put",
+  "_hook_scratch",
+  "_write_offer_state",
+  "run_tests"
+ ],
+ "cardauthor.py": [
+  "author",
+  "seal"
+ ],
+ "ci.py": [
+  "_take_lock"
+ ],
+ "cli.py": [
+  "_evidence_bg",
+  "_forge_brief",
+  "_keep_quiet",
+  "_save_dirty",
+  "_sign_receipt",
+  "_stack_dumps",
+  "_threat_model",
+  "cmd_research",
+  "task_hypo"
+ ],
+ "commitments.py": [
+  "_compact",
+  "_defer",
+  "record_fix"
+ ],
+ "core.py": [
+  "_active_hits",
+  "_spool_turn_waste",
+  "bench_path",
+  "fair_lock",
+  "finished_lanes",
+  "flush_turn_waste",
+  "ledger_totals",
+  "load_briefs",
+  "note_ns",
+  "note_skills",
+  "pin_slug",
+  "progress",
+  "progress_end",
+  "put",
+  "schedule_observer",
+  "stamp_call",
+  "stamp_typed"
+ ],
+ "cost.py": [
+  "_per_lane",
+  "native_record"
+ ],
+ "critic.py": [
+  "_private_shots"
+ ],
+ "debugcore.py": [
+  "note"
+ ],
+ "doors.py": [
+  "_snapshot"
+ ],
+ "eco.py": [
+  "capture_once"
+ ],
+ "edit.py": [
+  "_sweep_queue"
+ ],
+ "fastmerge.py": [
+  "_waiting"
+ ],
+ "find.py": [
+  "blindspots",
+  "cmd_blindspots",
+  "save_flags"
+ ],
+ "foldcheck.py": [
+  "mark"
+ ],
+ "hooks.py": [
+  "_builder_beat",
+  "_by_hand_note",
+  "_due_every",
+  "_first_time",
+  "_leads_hold",
+  "_leads_note",
+  "_mark_subcompact",
+  "_mark_watch",
+  "_nav_note",
+  "_release_interrupt",
+  "_said_once",
+  "_same_note",
+  "_session_title",
+  "_stamp_lastcmd",
+  "_sweep_killed",
+  "_touch_seen",
+  "interrupt",
+  "wait_timer"
+ ],
+ "hunkmerge.py": [
+  "split"
+ ],
+ "ideas.py": [
+  "_popen",
+  "cmd_ideas"
+ ],
+ "implied.py": [
+  "stop_question"
+ ],
+ "jeffexport.py": [
+  "export"
+ ],
+ "jobsreg.py": [
+  "add",
+  "progress"
+ ],
+ "kalevala.py": [
+  "_decide_lock",
+  "_restart",
+  "tower_lock"
+ ],
+ "keeper.py": [
+  "spawn"
+ ],
+ "landlock.py": [
+  "state_grants"
+ ],
+ "lanepilot.py": [
+  "_stamp_aside"
+ ],
+ "lanes.py": [
+  "_collect_builder",
+  "_conflict_brief",
+  "_headless_spawn",
+  "_keep_andon",
+  "_pm_claim",
+  "_pm_held",
+  "_pm_settle",
+  "_pm_update_locked",
+  "_save_drop",
+  "_split_script",
+  "_write_orphan_state",
+  "builder_brief",
+  "changes_brief",
+  "compare",
+  "pm_record",
+  "record_shot_server",
+  "score"
+ ],
+ "lib.py": [
+  "admit_problems",
+  "source_add"
+ ],
+ "localruns.py": [
+  "record_attempt",
+  "save_replay"
+ ],
+ "long.py": [
+  "local",
+  "session"
+ ],
+ "louhi.py": [
+  "__init__",
+  "_foresight",
+  "_session_slot",
+  "_triggers",
+  "launch"
+ ],
+ "mcp.py": [
+  "cmd_new"
+ ],
+ "measure.py": [
+  "note_pipeline_merged"
+ ],
+ "mint.py": [
+  "_copy"
+ ],
+ "models.py": [
+  "_ledger",
+  "_save_learned",
+  "note_call",
+  "note_refused"
+ ],
+ "modelup.py": [
+  "_send"
+ ],
+ "modkit.py": [
+  "refresh",
+  "request"
+ ],
+ "moondraw.py": [
+  "promotion"
+ ],
+ "moons.py": [
+  "rate"
+ ],
+ "moonscale.py": [
+  "_clear_down",
+  "_mark_down",
+  "bench_writers",
+  "families",
+  "record_misses",
+  "refresh_misses"
+ ],
+ "moonstore.py": [
+  "snapshot"
+ ],
+ "mutate.py": [
+  "run_each"
+ ],
+ "outsideeyes.py": [
+  "_save",
+  "sweep"
+ ],
+ "pymerge.py": [
+  "union"
+ ],
+ "recover.py": [
+  "beat",
+  "journal",
+  "recover",
+  "safe",
+  "spawn"
+ ],
+ "redfirst.py": [
+  "_store",
+  "spawn"
+ ],
+ "regen.py": [
+  "regen"
+ ],
+ "remotecap.py": [
+  "_acquire"
+ ],
+ "research.py": [
+  "_ask"
+ ],
+ "respcache.py": [
+  "put"
+ ],
+ "retrieval.py": [
+  "_save"
+ ],
+ "returnjobs.py": [
+  "drain"
+ ],
+ "risk.py": [
+  "_nominate"
+ ],
+ "roles.py": [
+  "_save"
+ ],
+ "rune.py": [
+  "_file",
+  "_genesis_ledger",
+  "_log_reader",
+  "_read",
+  "_read1",
+  "_verdict"
+ ],
+ "scene.py": [
+  "soak"
+ ],
+ "second.py": [
+  "debate",
+  "set_mark_pid"
+ ],
+ "selfgate.py": [
+  "_refusal_store",
+  "_save",
+  "gate"
+ ],
+ "selfstate.py": [
+  "tick"
+ ],
+ "serve.py": [
+  "_handoff_write",
+  "start"
+ ],
+ "session.py": [
+  "record_stop",
+  "refresh"
+ ],
+ "sessum.py": [
+  "spawn_detached"
+ ],
+ "shadow.py": [
+  "_duty_lock"
+ ],
+ "smallcards.py": [
+  "_batch_note",
+  "_briefs"
+ ],
+ "smith.py": [
+  "_drop_built",
+  "_register",
+  "_think_update",
+  "_tool_parse",
+  "deadline_checkpoint"
+ ],
+ "steward_base.py": [
+  "train_shared"
+ ],
+ "sync.py": [
+  "_aside",
+  "_set_aside",
+  "cmd_private"
+ ],
+ "targets.py": [
+  "_take_lock"
+ ],
+ "tidy.py": [
+  "_backup_state",
+  "_dead_projects",
+  "check_project"
+ ],
+ "toolproof.py": [
+  "_run"
+ ],
+ "train.py": [
+  "_attempt_record",
+  "_publish_stack",
+  "_spawn_check",
+  "_spawn_hold",
+  "_take_ticket"
+ ],
+ "tripwire.py": [
+  "start"
+ ],
+ "update.py": [
+  "_scheduled",
+  "auto_tick",
+  "set_auto"
+ ],
+ "verifier.py": [
+  "run"
+ ],
+ "wardhead.py": [
+  "_slow",
+  "_trip",
+  "_unreadable",
+  "run"
+ ],
+ "watch.py": [
+  "_grep_kept",
+  "_kept",
+  "_station_history"
+ ],
+ "work.py": [
+  "write_brief"
+ ],
+ "workers.py": [
+  "_health_lock",
+  "_save_state"
+ ],
+ "yardrun.py": [
+  "pin"
+ ]
+}

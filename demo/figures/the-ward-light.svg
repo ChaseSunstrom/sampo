@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 362" width="880" height="362" role="img" aria-label="The Ward: a table of 6 rows (Area, Stopped until you grant it): Deletes; Git; Secrets; System; Outward; Sampo itself. Its text follows">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 442" width="880" height="442" role="img" aria-label="The Ward: a table of 6 rows (Area, Stopped until you grant it): Deletes; Git; Secrets; System; Outward; Sampo itself. Its text follows">
 <title>The Ward: a table of 6 rows (Area, Stopped until you grant it): Deletes; Git; Secrets; System; Outward; Sampo itself. Its text follows</title>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#46526a}.b{font-weight:600;fill:#0f1722}.i{fill:#0f1722}.d{fill:#5b6679}.h{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600;letter-spacing:.08em}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#0f1722}.k{fill:#c42a5c;fill-opacity:.11;stroke:#c42a5c;stroke-opacity:.38}</style>
-<rect x="0.5" y="0.5" width="879" height="361" fill="#f6f7f9" stroke="#d5dce7"/>
+<rect x="0.5" y="0.5" width="879" height="441" fill="#f6f7f9" stroke="#d5dce7"/>
 <rect x="1" y="1" width="878" height="37" fill="#ffffff"/>
 <path d="M0.5 38H879.5M0.5 66H879.5" stroke="#d5dce7"/>
 <rect x="14" y="11" width="24.4" height="17" fill="#c42a5c"/>
@@ -32,21 +32,48 @@
 <text x="154.2" y="216" font-size="14" textLength="83.3" lengthAdjust="spacing" xml:space="preserve">the network,</text>
 <rect x="243.2" y="201.9" width="76" height="18.6" rx="3" class="k"/>
 <text x="247.2" y="215.5" font-size="12.6" textLength="68" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">curl | sh</text>
-<rect x="1" y="232" width="878" height="42" fill="#ffffff"/>
+<rect x="1" y="232" width="878" height="122" fill="#ffffff"/>
 <path d="M14 232H864" stroke="#e8ecf2"/>
 <text x="14" y="257.5" font-size="10.5" class="h d">04</text>
 <text x="46" y="258" font-size="14" class="b" xml:space="preserve">System</text>
-<text x="154.2" y="258" font-size="14" xml:space="preserve">disk, firewall and system-service changes</text>
-<path d="M14 274H864" stroke="#e8ecf2"/>
-<text x="14" y="299.5" font-size="10.5" class="h d">05</text>
-<text x="46" y="300" font-size="14" class="b" xml:space="preserve">Outward</text>
-<text x="154.2" y="300" font-size="14" xml:space="preserve">publish and deploy commands; starting a remote session</text>
-<rect x="1" y="316" width="878" height="42" fill="#ffffff"/>
-<path d="M14 316H864" stroke="#e8ecf2"/>
-<text x="14" y="341.5" font-size="10.5" class="h d">06</text>
-<text x="46" y="342" font-size="14" class="b" xml:space="preserve">Sampo itself</text>
-<text x="154.2" y="342" font-size="14" textLength="542.3" lengthAdjust="spacing" xml:space="preserve">direct writes to Sampo state; edits to Sampo&#x27;s protected core and to Claude Code&#x27;s</text>
-<rect x="702.2" y="327.9" width="113.8" height="18.6" rx="3" class="k"/>
-<text x="706.2" y="341.5" font-size="12.6" textLength="105.8" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">~/.claude.json</text>
-<path d="M1 13V1H13M867 361H879V349" fill="none" stroke="#0a86b0" stroke-width="2"/>
+<text x="154.2" y="258" font-size="14" textLength="533.1" lengthAdjust="spacing" xml:space="preserve">disk, firewall and system-service changes; ending the session&#x27;s own tmux server (</text>
+<rect x="689.3" y="243.9" width="91.2" height="18.6" rx="3" class="k"/>
+<text x="693.3" y="257.5" font-size="12.6" textLength="83.2" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">kill-server</text>
+<text x="782.5" y="258" font-size="14" xml:space="preserve">), or its</text>
+<text x="154.2" y="278" font-size="14" textLength="207.7" lengthAdjust="spacing" xml:space="preserve">tmux session, window or pane (</text>
+<rect x="363.9" y="263.9" width="98.7" height="18.6" rx="3" class="k"/>
+<text x="367.9" y="277.5" font-size="12.6" textLength="90.7" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">kill-session</text>
+<text x="464.7" y="278" font-size="14" textLength="3.8" lengthAdjust="spacing" xml:space="preserve">,</text>
+<rect x="474.1" y="263.9" width="91.2" height="18.6" rx="3" class="k"/>
+<text x="478.1" y="277.5" font-size="12.6" textLength="83.2" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">kill-window</text>
+<text x="567.2" y="278" font-size="14" textLength="3.8" lengthAdjust="spacing" xml:space="preserve">,</text>
+<rect x="576.6" y="263.9" width="76" height="18.6" rx="3" class="k"/>
+<text x="580.6" y="277.5" font-size="12.6" textLength="68" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">kill-pane</text>
+<text x="658.3" y="278" font-size="14" xml:space="preserve">naming the lead&#x27;s), or any</text>
+<rect x="154.2" y="283.9" width="91.2" height="18.6" rx="3" class="k"/>
+<text x="158.2" y="297.5" font-size="12.6" textLength="83.2" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">source-file</text>
+<text x="251" y="298" font-size="14" xml:space="preserve">on that server (its commands aren&#x27;t read), or Claude&#x27;s process tree, the user&#x27;s login sessions</text>
+<text x="154.2" y="318" font-size="14" textLength="4.2" lengthAdjust="spacing" xml:space="preserve">(</text>
+<rect x="160.4" y="303.9" width="159.2" height="18.6" rx="3" class="k"/>
+<text x="164.4" y="317.5" font-size="12.6" textLength="151.2" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">loginctl terminate-*</text>
+<text x="325.3" y="318" font-size="14" textLength="5.2" lengthAdjust="spacing" xml:space="preserve">/</text>
+<rect x="336.1" y="303.9" width="53.4" height="18.6" rx="3" class="k"/>
+<text x="340.1" y="317.5" font-size="12.6" textLength="45.4" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">kill-*</text>
+<text x="391.5" y="318" font-size="14" textLength="279.7" lengthAdjust="spacing" xml:space="preserve">) or every process outside its own session (</text>
+<rect x="673.2" y="303.9" width="68.5" height="18.6" rx="3" class="k"/>
+<text x="677.2" y="317.5" font-size="12.6" textLength="60.5" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">killall5</text>
+<text x="743.7" y="318" font-size="14" xml:space="preserve">) (no grant lifts</text>
+<text x="154.2" y="338" font-size="14" xml:space="preserve">these)</text>
+<path d="M14 354H864" stroke="#e8ecf2"/>
+<text x="14" y="379.5" font-size="10.5" class="h d">05</text>
+<text x="46" y="380" font-size="14" class="b" xml:space="preserve">Outward</text>
+<text x="154.2" y="380" font-size="14" xml:space="preserve">publish and deploy commands; starting a remote session</text>
+<rect x="1" y="396" width="878" height="42" fill="#ffffff"/>
+<path d="M14 396H864" stroke="#e8ecf2"/>
+<text x="14" y="421.5" font-size="10.5" class="h d">06</text>
+<text x="46" y="422" font-size="14" class="b" xml:space="preserve">Sampo itself</text>
+<text x="154.2" y="422" font-size="14" textLength="542.3" lengthAdjust="spacing" xml:space="preserve">direct writes to Sampo state; edits to Sampo&#x27;s protected core and to Claude Code&#x27;s</text>
+<rect x="702.2" y="407.9" width="113.8" height="18.6" rx="3" class="k"/>
+<text x="706.2" y="421.5" font-size="12.6" textLength="105.8" lengthAdjust="spacingAndGlyphs" class="c" xml:space="preserve">~/.claude.json</text>
+<path d="M1 13V1H13M867 441H879V429" fill="none" stroke="#0a86b0" stroke-width="2"/>
 </svg>

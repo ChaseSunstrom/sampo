@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import re
 import subprocess
 from unittest import mock
 
@@ -331,6 +332,67 @@ class ForgeSequences(ForemanTestCase):
         self.assertIn(c.PRIVATE_UNREADABLE, got.stdout + got.stderr)
         self.assertEqual(len(c.load_briefs(self.p)), n)
 
+    def test_the_nightly_pass_drafts_a_chore_only_at_five_runs_in_three_sessions(self):  # T-8663
+        jobs = self.fm_json("night", "--dry-run", env=self.env)["jobs"]
+        self.assertIn(["repeats", "--chores"], [j["argv"] for j in jobs])
+
+        def verbs(k):
+            return [("Bash", {"command": x}) for x in ("sampo lane recover --all", f"sampo task show T-{k}" if k else "sampo queue --json", "sampo lane land")]
+        other = [("Bash", {"command": x}) for x in ("mkdir -p out", "docker run app", "sampo lane list")]
+
+        def chores():
+            return self.fm_json("repeats", "--chores", env=self.env)["drafts"]
+        for i, k in enumerate((1, 2, 3)):
+            self.write(f"v{i}.jsonl", f"v{i}", verbs(k) + other + verbs(k + 3) + other)
+        self.assertEqual(chores(), [], "each run named another task: a routine takes no arguments, so it would act on the first one")
+        for i in range(3):
+            os.remove(os.path.join(self.folder, f"v{i}.jsonl"))
+            self.write(f"s0/subagents/agent-{i}.jsonl", f"b{i}", verbs(0) + other + verbs(0) + other)
+        self.assertEqual(chores(), [], "what builders repeat is no chore of the lead")
+        self.write("s1.jsonl", "s1", verbs(0) + other + verbs(0) + other)
+        self.write("s2.jsonl", "s2", verbs(0) + other + verbs(0) + other + verbs(0) + other)
+        self.assertEqual(chores(), [], "five runs, but in two sessions")
+        self.write("s3.jsonl", "s3", verbs(0) + other)
+        made = chores()
+        self.assertEqual(len(made), 1, "the chore, and no draft for the routine that is not all sampo verbs")
+        with open(made[0]["path"], encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["steps"], [["lane", "recover", "--all"], ["queue", "--json"], ["lane", "land"]])
+        self.assertIn("plugin/macros/", " ".join(a.text for b in c.load_briefs(self.p) if b.id == made[0]["task"]
+                                                for a in b.acceptance()))
+        self.assertEqual(chores(), [], "a second night files nothing")
+
+    def test_a_routine_with_a_p_flag_that_is_no_test_selector_is_still_found(self):  # T-8663 review: -p is a selector only in a test run
+        verbs = [("Bash", {"command": "mkdir -p out"}), ("Bash", {"command": "docker run -p 8080:80 app"}),
+                 ("Bash", {"command": "sampo lane land"})]
+        for sid in ("s1", "s2"):
+            self.write(sid + ".jsonl", sid, verbs)
+        got = self.fm_json("repeats", "--sequences", env=self.env)
+        routines = [" → ".join(r["calls"]) for r in got["sequences"]]
+        self.assertTrue(any("mkdir -p" in r for r in routines), routines)
+
+    def test_a_three_verb_routine_is_drafted_as_a_sampo_do_routine_and_selector_runs_are_no_routine(self):  # T-8663
+        verbs = [("Bash", {"command": "sampo lane recover --all"}), ("Bash", {"command": "sampo task show T-1"}),
+                 ("Bash", {"command": "sampo lane land"})]
+        selector = [("Bash", {"command": f"python3 plugin/tests/run.py -k case_{k}"}) for k in range(3)]
+        for sid in ("s1", "s2"):
+            self.write(sid + ".jsonl", sid, verbs + selector)
+        got = self.fm_json("repeats", "--sequences", env=self.env)
+        routines = [" → ".join(r["calls"]) for r in got["sequences"]]
+        self.assertTrue(any("sampo lane recover" in r for r in routines), routines)
+        self.assertFalse([r for r in routines if "run.py" in r], "a test-runner selector is never a routine")
+        drafts = self.forge()
+        self.assertEqual(len(drafts), 1, drafts)
+        self.assertTrue(drafts[0]["path"].endswith(".json"), drafts[0]["path"])
+        self.assertIn(os.sep + "research" + os.sep, drafts[0]["path"])
+        found = [b for b in c.load_briefs(self.p) if drafts[0]["task"] == b.id]
+        self.assertEqual(len(found), 1)
+        name = re.search(r"plugin/macros/([a-z0-9-]+)\.json", " ".join(a.text for a in found[0].acceptance())).group(1)
+        with open(drafts[0]["path"], encoding="utf-8") as f:
+            body = json.load(f)
+        self.assertEqual(body["steps"], [["lane", "recover", "--all"], ["task", "show", "T-1"], ["lane", "land"]])
+        from sampo import macros
+        macros._check(name, body)  # the name is a routine name and the body loads as one
+
     def test_days_must_be_a_real_window(self):
         got = self.fm("repeats", "--sequences", "--forge", "--days", "0", env=self.env, check=False)
         self.assertNotEqual(got.returncode, 0)
@@ -408,7 +470,8 @@ class ForgeSequences(ForemanTestCase):
 
 # T-6388: every project's transcripts, failures and repeats, and what --file turns them into
 HOME = os.path.expanduser("~")
-USER = os.path.basename(HOME.rstrip("/")) or "user"
+# A temporary HOME often ends in "home", which also appears in the masked "-home-~-" prefix.
+TRANSCRIPT_USER = "fixtureviewer"
 NPM_ERR = "Command failed: npm test -- --ci\nFAIL tests/a.test.js"
 HOOK_ERR = f"PreToolUse:Edit hook blocked: edit of {HOME}/kith/a.py denied by the guard"
 SSH_ERR = "ssh: connect to host 10.0.0.7 port 22: Connection refused"
@@ -421,7 +484,7 @@ def _transcripts(test):
     a kith folder under the user's home. Failures are tool results with is_error; the rest are interrupted turns and
     API errors. Both folders hold the same three-call routine, in four sessions."""
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    kith = os.path.join(test.cfg, "projects", f"-home-{USER}-kith")
+    kith = os.path.join(test.cfg, "projects", f"-home-{TRANSCRIPT_USER}-kith")
     n = [0]
 
     def call(sid, name, inp, error=None):
@@ -477,6 +540,37 @@ class AllProjects(ForemanTestCase):  # T-6388: sampo repeats --all-projects, fro
     def report(self, *args):
         return self.fm_json("repeats", "--all-projects", *args, env=self.env)
 
+    def test_pretool_refusals_are_a_subset_of_tool_errors_and_leave_executed_failures_intact(self):
+        folder = os.path.join(self.cfg, "projects", "-work-refusals")
+        os.makedirs(folder)
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        results = [
+            ("Bash", "sampo ask --help", [{"type": "text", "text": "  PreToolUse:Bash hook error: run ask alone"}]),
+            ("Monitor", "sleep 30", "PreToolUse:Monitor hook blocked: wait"),
+            ("Bash", "make", "Exit code 1\nPreToolUse:Bash hook error: logged by the process"),
+            ("Bash", "sampo task show", "sampo: refused by the command"),
+            ("Bash", "cat log", "PreToolUse:Edit hook blocked: mismatched tool"),
+        ]
+        for sid in ("r1", "r2"):
+            with open(os.path.join(folder, sid + ".jsonl"), "w") as stream:
+                for i, (name, cmd, error) in enumerate(results):
+                    block = {"type": "tool_use", "id": str(i), "name": name, "input": {"command": cmd}}
+                    result = {"type": "tool_result", "tool_use_id": str(i), "is_error": True, "content": error}
+                    for role, part in (("assistant", block), ("user", result)):
+                        stream.write(json.dumps({"type": role, "timestamp": stamp, "sessionId": sid,
+                                                 "message": {"role": role, "content": [part]}}) + "\n")
+        report = self.report()
+        project = next(row for row in report["projects"] if row["project"] == "-work-refusals")
+        self.assertEqual((project["calls"], project["failures"]), (10, 10))  # T-6388: every is_error stays counted
+        self.assertEqual((project["pretool_refusals"], project["other_errors"]), (4, 6))
+        for row in report["classes"]:
+            refused = row["shape"] in ("sampo ask --help", "Monitor", "Edit")
+            self.assertEqual(row["pretool_refusals"], 2 if refused else 0, row)
+            self.assertEqual(row["other_errors"] + row["pretool_refusals"], row["count"])
+        self.assertEqual(sum(x["pretool_refusals"] for x in report["classes"]), 6)  # includes two kith edits
+        text = self.fm("repeats", "--all-projects", env=self.env).stdout
+        self.assertIn("10 tool errors (4 PreToolUse refusals, 6 other)", text)
+
     def test_AllProjects_reports_failure_classes_turns_and_routines_from_every_project(self):
         r = self.report()
         projects = {x["project"]: x for x in r["projects"]}
@@ -521,8 +615,8 @@ class AllProjects(ForemanTestCase):  # T-6388: sampo repeats --all-projects, fro
             self.assertNotIn("deploy@", shown)
             if HOME not in ("", "/"):
                 self.assertNotIn(HOME, shown)
-            if USER not in ("", "root"):
-                self.assertNotIn(f"-{USER}-", shown)
+            self.assertNotIn(TRANSCRIPT_USER, shown)
+        self.assertIn("-home-~-kith", out)
         self.assertIn("npm test", text)
         self.assertIn("hook blocked", text)
 
@@ -616,6 +710,15 @@ class FilesClasses(ForemanTestCase):  # T-6388: sampo repeats --all-projects --f
         self.assertEqual(self.file()["filed"], [])
         self.assertEqual((len(c.load_briefs(self.p)), len(self.requests())), (n_tasks, n_requests))
 
+    def test_a_repeated_refusal_files_once_as_a_refusal_and_keeps_its_dismissal_key(self):
+        hook = next(x for x in self.report()["classes"] if "hook blocked" in x["error"])
+        filed, = [x for x in self.file()["filed"] if x["key"] == hook["key"]]
+        self.assertEqual(filed["kind"], "refusal")
+        brief = next(b for b in c.load_briefs(self.p) if b.id == filed["task"])
+        self.assertIn("PreToolUse refusals", brief.title)
+        self.assertNotIn("failed calls", brief.section("Raw request"))
+        self.assertEqual(self.file()["filed"], [])
+
     def test_FilesClasses_skips_a_class_a_dismissal_or_an_open_task_already_covers(self):
         classes = self.report()["classes"]
         hook = next(x for x in classes if "hook blocked" in x["error"])
@@ -628,10 +731,166 @@ class FilesClasses(ForemanTestCase):  # T-6388: sampo repeats --all-projects --f
         self.assertNotIn(ssh["key"], filed_keys, "a class an open task names is covered")
         self.assertEqual(len(filed_keys), 2, "the npm class and the routine still file")
 
+    def test_T14189_a_call_that_left_only_an_exit_code_is_reported_and_files_no_task(self):
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        for sid in ("bare-1", "bare-2"):  # "git log --oneline …: Exit code N" was filed as a FIX with nothing to fix
+            rows = [{"type": "assistant", "timestamp": stamp, "sessionId": sid, "message": {"content": [
+                        {"type": "tool_use", "id": sid, "name": "Bash", "input": {"command": "git log --oneline --bogus"}}]}},
+                    {"type": "user", "timestamp": stamp, "sessionId": sid, "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": sid, "content": "Exit code 1", "is_error": True}]}}]
+            with open(os.path.join(self.folder, sid + ".jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(x) for x in rows) + "\n")
+        bare = [x for x in self.report()["classes"] if x["error"] == "Exit code N"]
+        self.assertEqual([x["sessions"] for x in bare], [2], "the class is seen in enough sessions to be filed")
+        filed = {x["key"] for x in self.file()["filed"]}
+        self.assertEqual(len(filed), 4, "the classes that name an error still file")
+        self.assertNotIn(bare[0]["key"], filed)
+
     def test_FilesClasses_night_runs_the_all_projects_pass_with_file(self):
         from sampo import night
         argv = [args for _, args, _ in night.jobs(self.p)]
         self.assertTrue(any(a[:1] == ["repeats"] and "--all-projects" in a and "--file" in a for a in argv), argv)
+
+    def test_T7612_another_projects_run_over_the_same_transcripts_files_nothing_and_the_owner_reruns_nothing(self):
+        from helpers import git_repo
+        first = self.file()
+        self.assertEqual(len(first["filed"]), 4)
+        other = git_repo(self.tmp, name="other")
+        self.fm("init", cwd=other)
+        n_tasks = len(c.load_briefs(self.p))
+        self.assertEqual(self.fm_json("repeats", "--all-projects", "--file", env=self.env, cwd=other)["filed"], [],
+                         "a key another project filed is not filed again")
+        self.assertEqual(self.file()["filed"], [], "the owner's rerun files nothing")
+        self.assertEqual(len(c.load_briefs(self.p)), n_tasks)
+
+    def test_T14189_a_bare_exit_code_gives_way_to_the_error_line_after_it(self):
+        from sampo import repeats
+        self.assertEqual(repeats._norm_error("Exit code 1\nValueError: bad 42"), "ValueError: bad N")
+        self.assertEqual(repeats._norm_error("Exit code 2"), "Exit code N", "a bare exit code is still a class's error")
+        self.assertEqual(repeats._norm_error("Exit code 2\n\n"), "Exit code N")
+
+    def test_T13887_the_write_fence_refusal_is_no_repeated_failure(self):  # its exit 126 and its line name the guard, not an error
+        from sampo import repeats
+        self.assertTrue(repeats._fence_exit("Exit code 126\nSampo fence: refused: python3 is not a file its owner can change"))
+        self.assertTrue(repeats._fence_exit("Sampo fence: refused: no bubblewrap"))
+        self.assertFalse(repeats._fence_exit("Exit code 1\nValueError: bad 42"), "a routine's own failure still counts")
+        self.assertFalse(repeats._fence_exit("Exit code 1\nValueError: bad\nSampo fence: later"))
+
+    def test_T7612_two_card_requests_for_one_key_write_one_row(self):
+        from sampo import callcards, repeats
+        row = {"calls": ["Bash", "Read"], "count": 3, "sessions": 2}
+        self.assertTrue(repeats._card_request("routine-key", row))
+        self.assertFalse(repeats._card_request("routine-key", row))
+        self.assertEqual([r["key"] for r in callcards.bench_rows(callcards.requests_path())], ["routine-key"])
+
+
+class FailureLogBatch(ForemanTestCase):
+    """T-6722. A file full of repeats must not rescan the whole project and rewrite the same brief per line."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def burst(self, log, message, label):
+        from sampo import friction
+        path = os.path.join(self.p.dir, log)
+
+        def send(first, n):
+            with open(path, "a", encoding="utf-8") as f:
+                for i in range(first, first + n):
+                    f.write(f"item-{i:02} {message}\n")
+
+        with mock.patch.object(friction, "_local_label", side_effect=AssertionError("known log forms need no model")):
+            send(0, 2)
+            self.assertEqual(friction.scan(self.p)["filed"], 1)
+            send(2, 25)
+            with mock.patch.object(c, "load_briefs", wraps=c.load_briefs) as loads, \
+                    mock.patch.object(c, "save_brief", wraps=c.save_brief) as saves, \
+                    mock.patch.object(c.Brief, "_edit_disk_section", autospec=True, side_effect=c.Brief._edit_disk_section) as edits:
+                result = friction.scan(self.p)
+            self.assertEqual((result["joined"], result["filed"]), (25, 0))
+            self.assertEqual((loads.call_count, saves.call_count, edits.call_count), (1, 1, 1))
+            brief, = [b for b in c.load_briefs(self.p) if b.meta.get("failure_class") == label]
+            entries = [r.split("instance: item-")[1][:2] for r in brief.section("Log").splitlines() if "instance: item-" in r]
+            self.assertEqual(entries, [f"{i:02}" for i in range(2, 27)])
+            self.assertEqual(friction.scan(self.p)["lines"], 0)
+
+    def test_a_trigger_limit_does_not_reassign_a_different_failure_ticket(self):
+        from sampo import eco, friction
+        with open(os.path.join(self.p.dir, "land.log"), "w") as log:
+            log.write("refused: parked one\nrefused: parked two\nrefused: parked three\n")
+        result = friction.scan(self.p)
+        self.assertEqual((result["filed"], result["joined"]), (1, 1))
+        brief, = c.load_briefs(self.p)
+        self.assertEqual(brief.meta["failure_class"], "parked")
+        with open(os.path.join(self.p.dir, "ship.log"), "w") as log:
+            log.write("ship timed out\n" * 3)
+        with mock.patch.object(eco, "capture_once", return_value=(brief, False)):
+            result = friction.scan(self.p)
+        self.assertEqual(result["joined"], 2)
+        kept = c.find_brief(self.p, brief.id)
+        self.assertEqual(kept.meta["failure_class"], "parked")
+        self.assertEqual(kept.section("Log").count("instance (timed out): ship timed out"), 3)
+        self.assertIn("instance: refused: parked three", kept.section("Log"))
+
+    def test_two_busy_land_lines_file_nothing(self):  # T-7232: a land another run holds is an expected wait, not a failure
+        from sampo import friction
+        busy = ("2026-12-20T10:00:00Z refused: a land is already running: another sampo lane land is running. It holds "
+                "the trunk, and the land lock (land/.lock) is held by pid 123. The trunk lock is separate. sampo lane "
+                "merge --now takes the trunk lock alone and still checks its own permissions and gates.\n")
+        with open(os.path.join(self.p.dir, "land.log"), "w") as log:
+            log.write(busy * 2)
+        result = friction.scan(self.p)
+        self.assertEqual((result["filed"], result["lines"]), (0, 0))
+        self.assertEqual(c.load_briefs(self.p), [])
+
+    def test_red_class_repeated_train_failures_keep_order_with_one_save(self):
+        self.burst("land.log", "merge turns the gates red, failed test", "red")
+
+    def test_ship_testing_class_saves_one_open_refusal_when_many_snapshots_fail(self):
+        self.burst("ship.log", "refused: testing 6 commits on origin main", "ship testing refused")
+
+    def test_timed_out_class_joins_all_close_timeouts_without_a_retry_scan(self):
+        self.burst("land.log", "not finished: linked tests timed out", "timed out")
+
+    def test_stopped_class_appends_builder_returns_only_once(self):
+        self.burst("local-1.log", "refused: the local builder stopped (1)", "stopped")
+
+    def test_ship_timed_out_class_keeps_the_timeout_after_a_long_command(self):
+        self.burst("ship.log", "subprocess.TimeoutExpired: " + "Arg " * 70 + "timed out after 67.0 seconds",
+                   "ship timed out")
+
+
+class RepeatedFailureRefused(ForemanTestCase):  # T-6173: the land's 'refused' class (why-not-caught / CHANGELOG close gaps)
+    """The class's instances (T-4138, T-4175: 'lands but its close will be refused') named a close line the land read from
+    nowhere. The change that removes the class: the Close fields' WHY-NOT-CAUGHT and CHANGELOG lines clear the gap the land
+    and accept check (train._close_gaps), so a finished M fix that carries them is not refused."""
+
+    CLOSE = "CHANGELOG: Fixes the exporter (T-0001).\nLESSON: a lesson.\nDOCS: none: internal\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.fm("task", "new", "Fix it", "--type", "FIX", "--tier", "M", "--ac", "ok :: true", "--step", "work in calc.py")
+        for sec in ("Interpretation", "Approach (options → choice → why)"):  # what a planned task holds before it starts
+            self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x "
+                    "2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
+        self.fm("focus", "T-0001")
+
+    def close_gaps(self, text):
+        from sampo import train
+        self.fm("task", "set", "T-0001", "--section", "Close fields", "--text", text)
+        return train._close_gaps(c.find_brief(self.p, "T-0001"), "normal")
+
+    def test_refused_class_close_fields_with_the_lines_clear_the_close_gaps(self):
+        gaps = self.close_gaps(self.CLOSE + "WHY-NOT-CAUGHT: no test feeds an empty CSV to the exporter\n")
+        self.assertEqual([g for g in gaps if g.startswith(("why-not-caught", "no CHANGELOG"))], [], gaps)
+
+    def test_refused_class_without_the_why_line_is_still_named(self):  # the control: the refusal is not simply gone
+        gaps = self.close_gaps(self.CLOSE)
+        self.assertTrue([g for g in gaps if g.startswith("why-not-caught")], gaps)
 
 
 class JsonDecodeObstacle(ForemanTestCase):  # T-8454 (T-8213): no Sampo hook dies on empty stdin with a JSON decode error
@@ -1360,3 +1619,170 @@ class OrchestrationTripwire(ForemanTestCase):  # T-3935: the note at the moment 
         ctx = self.write("big.sh", body)
         self.assertLess(time.monotonic() - t, 8)
         self.assertIn("sampo capture", ctx, "a huge script is still judged, from its capped read")
+
+
+class OtherHarnessRoutines(Transcripts):  # T-13535: a routine run under Codex counts as one run under Claude Code
+    routine = Sequences.routine
+
+    def codex(self, sid, cmds):
+        """A Codex rollout of this project (shell calls: a command list, `bash -lc <script>` as Codex sends it)."""
+        ts = self.now
+        path = os.path.join(self.codex_home, "sessions", "2026", "12", "13", f"rollout-{sid}.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        rows = [{"timestamp": ts, "type": "session_meta", "payload": {"id": sid, "cwd": os.path.realpath(self.repo)}}]
+        for i, (name, inp) in enumerate(cmds):
+            rows.append({"timestamp": ts, "type": "response_item", "payload": {
+                "type": "function_call", "name": name, "arguments": json.dumps(inp), "call_id": f"{sid}-{i}"}})
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_a_shell_call_of_every_harness_has_the_token_of_a_bash_call(self):
+        want = repeats._call("Bash", {"command": "git -C /work/repo1 status"})[0]
+        for name, inp in (("shell", {"command": ["bash", "-lc", "git -C /work/repo1 status"]}),
+                          ("exec_command", {"cmd": "git -C /work/repo1 status"}),
+                          ("run_shell_command", {"command": "git -C /work/repo1 status"}),
+                          ("bash", {"command": "git -C /work/repo1 status"})):
+            self.assertEqual(repeats._call(name, inp)[0], want, name)
+        self.assertEqual(repeats._call("shell", {"command": ["git", "status"]})[0], "git status", "a plain argv is joined")
+        self.assertEqual(repeats._call("shell", {})[0], "Bash", "no command: the bare shell token, as for Bash")
+
+    def test_repeats_sequences_read_codex_rollouts_of_the_project_too(self):
+        self.codex_home = os.path.join(self.tmp, "codex")
+        for k in (1, 2, 3):
+            cmds = [("shell", {"command": ["bash", "-lc", n["command"]]}) if t == "Bash" else ("apply_patch", {"input": "x"})
+                    for t, n in self.routine(k)]
+            self.codex(f"cx{k}", cmds)
+        r = self.fm_json("repeats", "--sequences", env=dict(self.env, CODEX_HOME=self.codex_home))
+        self.assertEqual([(x["calls"], x["count"], x["sessions"]) for x in r["sequences"]],
+                         [(["git status", "sampo task evidence …", "apply_patch", "python3 -m unittest …"], 3, 3)])
+
+
+class Shapes(Transcripts):  # T-14518: a Bash command the sessions run by hand again and again, one habit per shape
+    def test_a_bash_shape_run_in_two_sessions_is_a_habit_counted_by_its_calls_and_weeks(self):
+        self.write("s1.jsonl", "s1", [("Bash", {"command": "cd /work && S=/tmp/x; sampo task show T-0001"}),
+                                      ("Bash", {"command": "sampo task show T-0002 --section Steps"}),
+                                      ("Bash", {"command": "sampo task show T-0003"})])
+        self.write("s2.jsonl", "s2", [("Bash", {"command": "sampo task show T-0004"}),
+                                      ("Bash", {"command": "sampo task show T-0005"})])
+        shapes = self.fm_json("repeats", "--sequences", env=self.env)["shapes"]
+        self.assertEqual([(x["shape"], x["count"], x["sessions"]) for x in shapes], [("sampo task show …", 5, 2)])
+        self.assertEqual(sum(shapes[0]["weeks"].values()), 5)  # the calls by the ISO week of their transcript file
+
+    def test_a_shape_of_one_session_a_single_call_or_a_state_change_is_no_habit(self):
+        self.write("s1.jsonl", "s1", [("Bash", {"command": "sampo task show T-0001"})] * 3
+                   + [("Bash", {"command": "git commit -m 'x'"})] * 3 + [("Bash", {"command": "uptime"})] * 3)
+        self.write("s2.jsonl", "s2", [("Bash", {"command": "git commit -m 'y'"})] * 2)
+        self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["shapes"], [])
+
+    def test_a_habit_keeps_no_secret_of_the_transcript(self):  # the request keeps no path word too: test_cardmine
+        calls = [("Bash", {"command": "cat /home/alice/secret-plan.md"}),
+                 ("Bash", {"command": "curl -u alice:hunter2 https://example.invalid/x"})]
+        self.write("s1.jsonl", "s1", calls * 2)
+        self.write("s2.jsonl", "s2", calls)
+        text = json.dumps(self.fm_json("repeats", "--sequences", env=self.env)["shapes"])
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("curl", text)  # a POST-capable call is no read habit: it is not counted at all
+
+
+class ShapeGuard(Transcripts):  # T-14518 review: a habit is read-only on every call, and a session is a session id
+    def habit(self, cmd, sessions=("s1", "s2")):
+        for sid in sessions:
+            self.write(f"{sid}.jsonl", sid, [("Bash", {"command": cmd})] * 2)
+
+    def test_a_state_change_hidden_behind_a_chain_or_a_prefix_is_no_habit(self):
+        for cmd in ("sampo show T-1 && sampo task finish T-1", "python3 -m sampo task finish T-1",
+                    "timeout 9 fm lane land T-1", "sed -i s/a/b/ f.txt", "git switch main", "git branch -D x",
+                    "echo x > notes.txt", "find . -name x -delete", "npm install left-pad"):
+            with self.subTest(cmd=cmd):
+                self.habit(cmd)
+                self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["shapes"], [], cmd)
+                os.unlink(os.path.join(self.folder, "s1.jsonl"))
+                os.unlink(os.path.join(self.folder, "s2.jsonl"))
+
+    def test_read_habits_stay(self):
+        self.habit("git status --short")
+        self.assertEqual([x["shape"] for x in self.fm_json("repeats", "--sequences", env=self.env)["shapes"]],
+                         ["git status --short"])
+
+    def test_a_main_file_and_its_subagent_in_one_session_are_one_session(self):
+        self.write("s1.jsonl", "s1", [("Bash", {"command": "cat a.txt"})] * 2)
+        self.write("s1/subagents/agent-x.jsonl", "s1", [("Bash", {"command": "cat a.txt"})] * 2)
+        self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["shapes"], [])
+
+    def test_output_options_subshells_and_background_jobs_are_no_habit(self):  # T-14518 review 2
+        for cmd in ("sort -o out.txt in.txt", "sort --output=x in", "uniq a b", "find . -fls out",
+                    "git diff --output=x", "echo ok & cp a b", "echo $(tee f)", "cat <(tee f < x)",
+                    "sampo do sweep-lanes", "sampo card call conflict-resolve take=ours", "sed -n 1w/tmp/x f"):
+            with self.subTest(cmd=cmd):
+                self.habit(cmd)
+                self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["shapes"], [], cmd)
+                os.unlink(os.path.join(self.folder, "s1.jsonl"))
+                os.unlink(os.path.join(self.folder, "s2.jsonl"))
+
+
+class Coverage(Transcripts):  # T-14526: the gauge: per day and actor, the Bash calls and the ones that run a card
+    def stamped(self, rel, sid, ts, calls):
+        path = os.path.join(self.folder, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        lines = [{"type": "assistant", "timestamp": ts, "sessionId": sid,
+                  "message": {"content": [{"type": "tool_use", "id": f"{sid}-{i}", "name": n, "input": inp}]}}
+                 for i, (n, inp) in enumerate(calls)]
+        with open(path, "w") as f:
+            f.write("\n".join(json.dumps(x) for x in lines) + "\n")
+
+    def test_the_gauge_counts_bash_calls_that_run_a_card_per_day_and_actor(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        d2, d1 = ((now - datetime.timedelta(days=n)).strftime("%Y-%m-%d") for n in (2, 1))
+        self.stamped("s1.jsonl", "s1", f"{d2}T10:00:00.000Z",
+                     [("Bash", {"command": "sampo card call read-ranges path=a.py"}), ("Bash", {"command": "git status"}),
+                      ("mcp__plugin_sampo_sampo__card_call", {"name": "read-ranges"})])
+        self.stamped("s1/subagents/agent-a.jsonl", "s1", f"{d1}T10:00:00.000Z",
+                     [("Bash", {"command": "fm card call read-ranges path=b.py"}), ("Bash", {"command": "uptime"})])
+        self.stamped("s2.jsonl", "s2", f"{d1}T11:00:00.000Z", [("Bash", {"command": "uptime"})])
+        from sampo import callcards
+        os.makedirs(os.path.dirname(callcards.offers_path()), exist_ok=True)
+        with open(callcards.offers_path(), "w") as f:  # T-14504: what each actor was offered, beside what it called
+            f.write("".join(json.dumps({"at": f"{d1}T09:00:00Z", "card": "read-ranges", "site": s}) + "\n"
+                            for s in ("subagent", "subagent", "session", "suggest")))
+        days = self.fm_json("repeats", "--sequences", env=self.env)["coverage"]["days"]
+        self.assertEqual(days[d2]["lead"], {"bash": 2, "via_cards": 1, "card_calls": 1, "share": 0.5, "offers": 0})
+        self.assertEqual(days[d1]["sub"], {"bash": 2, "via_cards": 1, "card_calls": 0, "share": 0.5, "offers": 2})
+        self.assertEqual(days[d1]["lead"], {"bash": 1, "via_cards": 0, "card_calls": 0, "share": 0.0, "offers": 1})
+        self.assertNotIn("a.py", json.dumps(days))  # counts only: no command text
+        said = self.fm("repeats", "--sequences", env=self.env).stdout
+        self.assertIn("Cards, lead: 2 card call(s) beside 3 Bash calls, 1 card(s) offered at a start.", said)
+        self.assertIn("Cards, subagents: 1 card call(s) beside 2 Bash calls, 2 card(s) offered at a start.", said)
+
+
+class ShapeGuardRound3(Transcripts):  # T-14518 review 3: the find exec family, a clustered sort -o, rg --pre, git grep -O
+    def habit(self, cmd, sessions=("s1", "s2")):
+        for sid in sessions:
+            self.write(f"{sid}.jsonl", sid, [("Bash", {"command": cmd})] * 2)
+
+    def test_the_exec_family_clustered_sort_output_and_pre_commands_are_no_habit(self):
+        for cmd in ("find . -name x -execdir sh -c y ;", "find . -name x -okdir rm y ;", "sort -ro out.txt in.txt",
+                    "rg --pre sh x", "git grep -O less x"):
+            with self.subTest(cmd=cmd):
+                self.habit(cmd)
+                self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["shapes"], [], cmd)
+                os.unlink(os.path.join(self.folder, "s1.jsonl"))
+                os.unlink(os.path.join(self.folder, "s2.jsonl"))
+
+
+class ShapeGuardAllowList(Transcripts):  # T-14518 review 3: sampo and fm take read verbs only, an allow-list
+    def habit(self, cmd, sessions=("s1", "s2")):
+        for sid in sessions:
+            self.write(f"{sid}.jsonl", sid, [("Bash", {"command": cmd})] * 2)
+
+    def test_a_sampo_verb_not_on_the_read_list_is_no_habit(self):
+        for cmd in ("sampo init", "sampo sweep-lanes x", "fm init", "sampo task evidence T-1 --step 1 --run x"):
+            with self.subTest(cmd=cmd):
+                self.habit(cmd)
+                self.assertEqual(self.fm_json("repeats", "--sequences", env=self.env)["shapes"], [], cmd)
+                os.unlink(os.path.join(self.folder, "s1.jsonl"))
+                os.unlink(os.path.join(self.folder, "s2.jsonl"))
+
+    def test_a_sampo_read_verb_is_still_a_habit(self):
+        self.habit("sampo task show T-1")
+        self.assertEqual([x["shape"] for x in self.fm_json("repeats", "--sequences", env=self.env)["shapes"]],
+                         ["sampo task show …"])

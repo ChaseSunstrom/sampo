@@ -270,6 +270,39 @@ class Apply(Fixture):
         self.assertFalse(r["fast"]["ok"])
         self.assertIn("Python hook stays", update.render(r))
 
+    def test_session_guidance_matches_the_actual_committed_change(self):
+        self.quiet()
+        cases = (
+            ("plugin/lib/sampo/core.py", "N = 3\n", "", "now"),
+            ("plugin/hooks/hooks.json", '{"hooks": {}}', "/reload-plugins", "reload"),
+            ("plugin/rules/new.md", "a changed rule", "Read", "read"),
+            ("plugin/monitors/monitors.json", "{}", "Restart", "restart"),
+        )
+        with mock.patch("sampo.bus.send") as tell:
+            for path, body, step, bucket in cases:
+                put(self.dev, path, body)
+                git(self.dev, "add", "-A")
+                git(self.dev, "commit", "-qm", "single change")
+                git(self.dev, "push", "-q", "origin", "main")
+                result = update.run(self.app)
+                self.assertEqual(result["status"], "updated")
+                self.assertEqual(result["reach"][bucket], 1)
+                if step:
+                    self.assertIn(step, result["restart"])
+                else:
+                    self.assertEqual(result["restart"], "")
+                if bucket != "restart":
+                    self.assertNotIn("restart", update.render(result).lower())
+                if bucket == "now":
+                    tell.assert_not_called()
+                else:
+                    tell.assert_called_once()
+                tell.reset_mock()
+
+    def test_session_guidance_falls_back_to_restart_when_the_diff_is_unreadable(self):
+        with mock.patch("sampo.reach.needs", side_effect=ValueError("missing commit")):
+            self.assertIn("Restart", update._restart(self.app, self.first, self.first))
+
     def test_a_running_session_is_told_what_to_do_only_when_plugin_files_changed(self):
         self.quiet()
         self.release(rel="plugin/lib/sampo/core.py", text="N = 3\n", msg="library change")
@@ -442,3 +475,157 @@ class ReviewFixes(Fixture):
         cut = update._line("word " * 200)
         self.assertEqual((len(cut), cut[-1]), (300, "…"))
         self.assertEqual(update._line("a\n  b\tc"), "a b c")
+
+
+class AutoUpdate(ForemanTestCase):
+    def test_auto_toggle_is_persistent_never_an_update(self):
+        self.assertTrue(update.auto_enabled())
+        self.assertIn("automatic updates: off", self.fm("update", "--auto", "off").stdout)
+        self.assertFalse(update.auto_enabled())
+        self.assertNotEqual(self.fm("update", "--auto", "on", "--undo", check=False).returncode, 0)
+        self.assertFalse(update.auto_enabled())
+        self.fm("update", "--auto", "on")
+        self.assertTrue(update.auto_enabled())
+        for key in ("SAMPO_NO_AUTOUPDATE", "FOREMAN_NO_AUTOUPDATE"):
+            with mock.patch.dict(os.environ, {key: "1"}):
+                self.assertFalse(update.auto_enabled())
+
+    def test_auto_a_damaged_switch_does_not_become_consent(self):
+        put(update.c.state_dir(), update.AUTO_FILE, "{")
+        self.assertFalse(update.auto_enabled())
+        self.assertFalse(update.set_auto(False))
+        self.assertFalse(update.auto_enabled())
+
+
+class AutoRelease(Fixture):
+    def setUp(self):
+        super().setUp()
+        from types import SimpleNamespace
+        self.quiet()
+        put(self.dev, "plugin/bin/sampo", "#!/usr/bin/env python3\n")
+        put(self.dev, "plugin/hooks/hooks.json", '{"hooks":{"PreToolUse":[{}],"SessionStart":[{}]}}')
+        put(self.dev, "plugin/lib/sampo/update.py", "pass\n")
+        self.first = self.release("1.0.1", ".gitignore", "state/\n")
+        git(self.app, "pull", "-q", "--ff-only", "origin", "main")
+        self.p = SimpleNamespace(root=self.app, dir=self.tmp, lane=None)
+        self.meta = {"drive": True}
+        for patch in (mock.patch.object(update.c, "PLUGIN_ROOT", os.path.join(self.app, "plugin")),
+                      mock.patch.object(update.c, "foreman_home", return_value=self.app),
+                      mock.patch.object(update.c, "read_meta", return_value=self.meta),
+                      mock.patch.object(update.c, "panicked", return_value=False),
+                      mock.patch.object(update.c, "active_brief_fast", return_value=None),
+                      mock.patch.object(update, "OFFICIAL_ORIGIN", self.origin),
+                      mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": "", "FOREMAN_NO_NET": ""})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        put(update.c.state_dir(), "install-manifest.json", json.dumps({"installed": update.c.now()}))
+
+    def tick(self, now=1_800_000_000, start=None):
+        return update.auto_tick(self.p, self.meta, now=now, spawn=start or mock.Mock())
+
+    def test_auto_daily_even_across_parallel_timers_and_switch_changes(self):
+        calls = []
+        def start(*args):
+            calls.append(args)
+            self.assertFalse(self.tick(), "another tick cannot claim this slot")
+        self.assertTrue(self.tick(start=start))
+        update.set_auto(False)
+        self.assertFalse(self.tick(1_800_086_400))
+        update.set_auto(True)
+        self.assertFalse(self.tick(1_800_086_399))
+        self.assertTrue(self.tick(1_800_086_400, start))
+        self.assertEqual(len(calls), 2)
+
+    def test_auto_paused_background_and_network_guards_precede_admission(self):
+        for key in ("FOREMAN_NO_NET", "FOREMAN_NO_BACKGROUND", "SAMPO_NO_AUTOUPDATE"):
+            with mock.patch.dict(os.environ, {key: "1"}):
+                self.assertFalse(self.tick())
+        for meta in ({"paused": True}, {"drive": False}, {"sensitive": True}):
+            with mock.patch.dict(self.meta, meta):
+                self.assertFalse(self.tick())
+        with mock.patch.object(update.c, "panicked", return_value=True):
+            self.assertFalse(self.tick())
+        with mock.patch.object(update.c, "consent_overridden", return_value=True):
+            self.assertFalse(self.tick())
+        with mock.patch.object(update.c, "active_brief_fast", return_value=True):
+            self.assertFalse(self.tick())
+        self.assertTrue(self.tick())
+
+    def test_auto_rejects_untrusted_or_development_or_dirty_checkout(self):
+        with mock.patch.object(update, "OFFICIAL_ORIGIN", "https://example.invalid/another.git"):
+            self.assertFalse(self.tick())
+        with mock.patch.object(self.p, "root", self.dev):
+            self.assertFalse(self.tick())
+        git(self.app, "checkout", "-qb", "work")
+        self.assertFalse(self.tick())
+        git(self.app, "checkout", "-q", "main")
+        put(self.app, "plugin/lib/sampo/core.py", "unsaved\n")
+        self.assertFalse(self.tick())
+
+    def test_auto_rejects_hidden_edits_and_development_worktrees(self):
+        os.mkdir(os.path.join(self.app, ".git", "worktrees"))
+        self.assertFalse(self.tick())
+        os.rmdir(os.path.join(self.app, ".git", "worktrees"))
+        git(self.app, "update-index", "--assume-unchanged", "plugin/lib/sampo/core.py")
+        put(self.app, "plugin/lib/sampo/core.py", "work in progress")
+        self.assertEqual(git(self.app, "status", "--porcelain"), "")
+        self.assertFalse(self.tick())
+
+    def test_auto_rejects_concurrent_sessions_unfinished_update_or_missing_install_receipt(self):
+        with mock.patch("sampo.bus.live", return_value=[{}]):
+            self.assertFalse(self.tick())
+        put(self.app, ".git/" + update.RECORD, '{"status":"updating"}')
+        self.assertFalse(self.tick())
+        os.remove(os.path.join(self.app, ".git", update.RECORD))
+        os.remove(os.path.join(update.c.state_dir(), "install-manifest.json"))
+        self.assertFalse(self.tick())
+
+    def test_auto_switch_is_checked_again_after_fetch_and_before_moving(self):
+        self.release()
+        plan = update._plan(self.app)
+        def stop(*args):
+            update.set_auto(False)
+            return plan
+        with mock.patch.object(update, "_plan", side_effect=stop):
+            self.assertEqual(update._automatic(self.p, self.meta)["status"], "refused")
+        self.assertEqual(self.head(), self.first)
+
+    def test_auto_malformed_release_never_moves_the_install(self):
+        self.release(version="?")
+        self.assertEqual(update._automatic(self.p, self.meta)["status"], "refused")
+        self.assertEqual(self.head(), self.first)
+
+    def test_auto_broken_release_never_moves_the_install(self):
+        self.release(text="def invalid(")
+        self.assertEqual(update._automatic(self.p, self.meta)["status"], "refused")
+        self.assertEqual(self.head(), self.first)
+
+    def test_auto_has_to_record_the_undo_point_before_moving_head(self):
+        self.release()
+        with mock.patch.object(update, "_write_record", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                update._automatic(self.p, self.meta)
+        self.assertEqual(self.head(), self.first)
+
+    def test_auto_reservation_is_single_use_and_expires(self):
+        claims = []
+        with mock.patch.object(update.c, "find_project", return_value=self.p), \
+                mock.patch.object(update.c, "log_event"), \
+                mock.patch.object(update, "_automatic", return_value={"status": "current"}) as run, \
+                mock.patch.object(update.time, "time", return_value=1_800_086_401):
+            self.assertTrue(self.tick(start=claims.append))
+            self.assertEqual(update._scheduled(claims[-1]), 1)
+            self.assertTrue(self.tick(1_800_086_400, claims.append))
+            self.assertEqual(update._scheduled("another"), 1)
+            self.assertEqual(update._scheduled(claims[-1]), 0)
+            self.assertEqual(update._scheduled(claims[-1]), 1)
+            run.assert_called_once()
+
+    def test_auto_trusted_release_is_reversible(self):
+        latest = self.release()
+        with mock.patch("sampo.reach.tell"):
+            self.assertEqual(update._automatic(self.p, self.meta)["status"], "updated")
+        self.assertEqual(self.head(), latest)
+        self.assertEqual(update.run(self.app, undo=True)["status"], "undone")
+        self.assertEqual(self.head(), self.first)

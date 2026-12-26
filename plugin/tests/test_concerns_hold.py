@@ -46,11 +46,66 @@ class Case(HookCase):
         out = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": msg, "session_id": session})
         return parse(out) or {}
 
+    def backlog(self):
+        path = os.path.join(self.p.dir, "steers.jsonl")
+        stale = stamp(86400)
+        before = os.path.getsize(path) if os.path.exists(path) else 0
+        with open(path, "a", encoding="utf-8") as f:
+            for i in range(400):
+                row = dict(session="other", uuid=f"old-{i}", at=stale, kind="steer",
+                           text="out of order " * 8, concern="from yesterday")
+                f.write(json.dumps(row) + "\n")
+        self.assertGreater(os.path.getsize(path) - before, 2 * cn.HOLD_MAX)
+        return path
+
     def held(self, out):
         return out.get("decision") == "block" and "Sampo concerns" in (out.get("reason") or "")
 
 
 class Hold(Case):
+    def test_fresh_saying_at_a_new_books_start_survives_a_backlog_beyond_the_tail(self):
+        self.prompt()
+        cid = self.book("fresh", "ship a café change")
+        self.backlog()
+        latest = self.book("latest", "check the package")
+        out = self.stop()
+        self.assertIn(cid, out.get("reason", ""))
+        self.assertIn(latest, out["reason"])
+        self.assertNotIn("from yesterday", out["reason"])
+        self.assertFalse(self.held(self.stop()))
+
+    def test_late_booking_since_the_previous_stop_survives_a_second_turn_and_a_large_backlog(self):
+        self.backlog()
+        self.prompt()
+        self.assertFalse(self.held(self.stop()))
+        cid = self.book("late", "the page should load", at=stamp(5))
+        self.backlog()
+        self.prompt()
+        self.assertIn(cid, self.stop().get("reason", ""))
+        self.assertFalse(self.held(self.stop()))
+
+    def test_nonzero_turn_start_is_session_local_even_after_more_backlog(self):
+        self.backlog()
+        self.prompt()
+        self.prompt("other")
+        first = self.book("first", "repair a form")
+        second = self.book("second", "update status", session="other")
+        self.backlog()
+        out = self.stop()
+        self.assertIn(first, out.get("reason", ""))
+        self.assertNotIn(second, out["reason"])
+        self.assertIn(second, self.stop(session="other").get("reason", ""))
+        self.assertFalse(self.held(self.stop()))
+
+    def test_rotation_does_not_seek_to_an_old_books_offset_in_the_new_book(self):
+        path = self.backlog()
+        self.prompt()
+        os.rename(path, path + ".old")
+        cid = self.book("rotated", "check the new book")
+        self.backlog()
+        self.assertIn(cid, self.stop().get("reason", ""))
+        self.assertFalse(self.held(self.stop()))
+
     def test_hold_an_open_concern_with_nothing_behind_it_holds_the_stop_once(self):
         self.prompt()
         cid = self.book()
@@ -89,6 +144,18 @@ class Hold(Case):
         self.book("u2", "asked yesterday", at=stamp(86400))
         self.assertFalse(self.held(self.stop()), "a concern from long before this turn")
 
+    def test_out_of_order_backlog_does_not_hide_this_turn_or_hold_it_twice(self):
+        self.prompt()
+        cid = self.book("recent")
+        for i in range(48):
+            self.book(f"old-{i}", "from yesterday", session="another", at=stamp(86400))
+        self.assertLess(os.stat(os.path.join(self.p.dir, "steers.jsonl")).st_size, cn.HOLD_MAX)
+        out = self.stop()
+        self.assertTrue(self.held(out), out)
+        self.assertIn(cid, out["reason"])
+        self.assertNotIn("from yesterday", out["reason"])
+        self.assertFalse(self.held(self.stop()))
+
     def test_hold_the_reply_that_asks_the_user_something_is_not_held(self):
         self.prompt()
         self.book()
@@ -119,6 +186,40 @@ class Reopen(Case):
         self.book("u2", "the work reaches GitHub", repeat_of="u1", text="I said the work must reach GitHub")
         self.assertFalse(self.held(self.stop()), "its task is still behind it")
 
+
+    def closed(self, cid, seconds_ago, archived=False):
+        """A task that names the wish, closed that long ago (its Log says when), in the archive when asked."""
+        from unittest import mock
+        b = c.find_brief(self.p, self.make_task(f"push it ({cid})"))
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": stamp(seconds_ago)}):
+            b.meta["status"] = "done"
+            b.append_log("done", close=True)
+        c.save_brief(self.p, b)  # a later write: the brief's updated stamp is now
+        if archived:
+            folder = os.path.join(self.p.dir, "archive", "2026-11")
+            os.makedirs(folder, exist_ok=True)
+            os.replace(b.path, os.path.join(folder, os.path.basename(b.path)))
+        return b.id
+
+    def test_hold_a_wish_said_again_after_its_task_closed_whether_archived_or_not(self):  # S-B2 review: it was let go
+        for n, archived in enumerate((True, False)):
+            with self.subTest(archived=archived):
+                words = f"the {('chart', 'legend')[n]} reaches the page"
+                cid = self.book(f"a{n}", words, at=stamp(7200))
+                self.closed(cid, 3600, archived)
+                self.prompt()
+                self.book(f"b{n}", words, repeat_of=f"{words}, why not")
+                out = self.stop()
+                self.assertTrue(self.held(out), out)
+                self.assertIn(cid, out["reason"])
+                self.assertFalse(self.held(self.stop()), "once a saying")
+
+    def test_hold_nothing_for_a_wish_whose_task_closed_after_it_was_said(self):
+        cid = self.book("a1", at=stamp(7200))
+        self.prompt()
+        self.book("b1", repeat_of="the work reaches GitHub, why not", at=stamp(20))
+        self.closed(cid, 5, archived=True)
+        self.assertFalse(self.held(self.stop()))
 
     def test_hold_a_concern_first_said_before_this_turn_and_said_again_names_its_first_id(self):
         cid = self.book("u1", "the work reaches GitHub", at=stamp(3 * 3600))
@@ -239,7 +340,7 @@ class Cost(Case):
         with open(os.path.join(self.p.dir, "ledger.jsonl"), "a", encoding="utf-8") as f:
             f.write("\n".join(events) + "\n")
 
-    def decide(self, session="sess-1", calls=1):
+    def decide(self, session="sess-1", calls=1, **marks):
         """The hold's decision (what the Stop hook calls) `calls` times, each with a fresh gate record: (reason of the
         last call, bytes read from the project's files in total, ms per call)."""
         import builtins
@@ -282,7 +383,7 @@ class Cost(Case):
         reason, t0 = None, time.perf_counter()
         with mock.patch("builtins.open", opening):
             for _ in range(calls):
-                g = {"drive": {session: {"count": 0, "turn_at": time.time() - 60}}}
+                g = {"drive": {session: {"count": 0, "turn_at": time.time() - 60, **marks}}}
                 reason = hooks._concern_hold(self.p, sd, [], pl, g)
         ms = (time.perf_counter() - t0) * 1000 / calls
         if os.environ.get("HOLD_BENCH"):
@@ -303,6 +404,24 @@ class Cost(Case):
         self.book("u1", "someone else's ask", session="other-3", at=stamp(30))
         reason, read, _ = self.decide()
         self.assertIsNone(reason)
+        self.assertLess(read, self.BUDGET)
+
+    def test_two_far_apart_turn_marks_and_a_recent_tail_stay_inside_the_read_budget(self):
+        from sampo import hooks
+        turn = {}
+        hooks._concern_turn(self.p, turn)
+        cid = self.book("between", "late item")
+        self.backlog()
+        hooks._concern_turn(self.p, turn)
+        fresh = self.book("now", "current item")
+        self.backlog()
+        newest = self.book("last", "latest item")
+        reason, read, _ = self.decide(**turn)
+        for key in (cid, fresh, newest):
+            self.assertIn(key, reason or "")
+        self.assertLess(read, self.BUDGET)
+        reason, read, _ = self.decide(concern_start=[1, 2, -1], concern_prior=["0"] * 3)
+        self.assertIn(newest, reason or "")
         self.assertLess(read, self.BUDGET)
 
 

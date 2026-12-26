@@ -8,6 +8,7 @@ except derived caches (old statusline snapshots).
 import datetime
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import time
 from sampo import core as c
 from sampo import lanes
 from sampo.lanes import human
+from sampo.triggers import _looks_like_path, path_part
 
 ARCHIVE_AFTER_DAYS = 14
 INBOX_STALE_DAYS = 30
@@ -49,20 +51,6 @@ def finding(project, kind, severity, detail, fix="", auto=False, **extra):
 # ---------------------------------------------------------------- helpers
 
 _PATH_TOKEN = re.compile(r"`([^`\s]+)`")
-
-
-def _looks_like_path(tok):
-    if any(ch in tok for ch in "<>$*{}|()=,;") or "://" in tok or tok.startswith(("-", "@", "#")):
-        return False
-    if re.fullmatch(r"/[\w:-]+", tok):  # a slash command such as /sampo:intake, not a path
-        return False
-    return "/" in tok or bool(re.fullmatch(r"[\w.-]+\.[A-Za-z0-9]{1,6}", tok))
-
-
-def path_part(tok):
-    """T-4597: the file of a token that names a test as path::Class::test: the text before the first '::' (a token that
-    starts with '::' has no file part and stays whole)."""
-    return tok.split("::", 1)[0] or tok
 
 
 def dead_paths(text, base):
@@ -155,16 +143,23 @@ def _changed_since(root, path, t):
 
 def _git_facts(root, since):
     """T-1077: the paths in HEAD, the ones changed since HEAD, and when each path last changed on the first-parent
-    line since `since` (a merged lane's change at its merge), in three git calls; all empty outside git."""
-    head = set(c._git(root, "ls-tree", "-rz", "--name-only", "HEAD", timeout=30).split("\0")) - {""}
-    dirty = set(c._git(root, "diff", "-z", "--name-only", "HEAD", timeout=30).split("\0")) - {""}
-    log, ct = {}, 0
-    for line in c._git(root, "log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "--name-only",
-                       f"--since=@{int(since) - 2}", "--format=%x01%ct", timeout=30).splitlines():
-        if line.startswith("\x01"):
-            ct = int(line[1:])
-        elif line:
-            log.setdefault(line, ct)  # newest first
+    line since `since` (a merged lane's change at its merge), in three git calls; all empty outside git. T-14145: None
+    for all three when the tree or the changes can't be read, so stale_plans re-plans every scoped plan."""
+    if not c.git_root(root) or not c._git(root, "rev-parse", "-q", "--verify", "HEAD", fail=None).strip():
+        return set(), set(), {}  # T-14145: outside git, or a repo with no commit: nothing is tracked, so the files are read by mtime
+    head = c.git_names(root, "ls-tree", "-r", "--name-only", "HEAD", timeout=30)
+    dirty = c.git_names(root, "diff", "--name-only", "HEAD", timeout=30)
+    if head is None or dirty is None:
+        return None, None, None
+    head, dirty = set(head), set(dirty)
+    commits = c.git_log_names(c._git(root, "log", "-z", "--first-parent", "--diff-merges=first-parent", "--no-renames",
+                                     "--name-only", f"--since=@{int(since) - 2}", "--format=%x01%ct", timeout=30, fail=None))
+    if commits is None:  # decision: an unreadable history shows no landed change, so the caller treats the plans as stale
+        return head, dirty, None
+    log = {}
+    for header, names in commits:
+        for name in names:
+            log.setdefault(name, int(header))  # newest first
     return head, dirty, log
 
 
@@ -178,15 +173,24 @@ def stale_plans(p, briefs):
     planned = [b for b in briefs if b.status == "planned"]
     ats = {b.id: t.timestamp() + 1 for b in planned if (t := c.parse_ts(b.meta.get("updated")))}
     root = os.path.realpath(c.main_view(p).root)
+    unreadable = None
     if any(b.meta.get("scope") for b in planned if b.id in ats):
         head, dirty, log = _git_facts(root, min(ats.values()))
+        if head is None:  # T-14145: git can't say what the tree holds: every scoped plan is re-planned, never passed
+            unreadable = "git could not list the repo, so its scope can't be checked"
     out = {}
     for b in planned:
         dropped = next((d for d in b.meta.get("depends_on") or [] if status.get(d) == "dropped"), None)
         if dropped:
             out[b.id] = f"its dependency {dropped} was dropped"
             continue
+        if unreadable and b.meta.get("scope"):  # after the dropped check: its reason still shows
+            out[b.id] = unreadable
+            continue
         at = ats.get(b.id)
+        if at and b.meta.get("scope") and log is None:  # decision: unreadable history clears no scope, so the plan needs a re-plan
+            out[b.id] = "git could not read the history of its scope, so it needs a re-plan"
+            continue
         for s in b.meta.get("scope") or [] if at else []:
             path = os.path.realpath(os.path.join(root, s))
             if re.search(r"[*?\[]", s) or not path.startswith(root + os.sep):
@@ -275,6 +279,115 @@ def _prune_exam_work(p, apply, actions):
     return out
 
 
+STALE_CAPTURE_DAYS = 14
+CAPTURE_REPORT = "capture-review.json"
+
+
+def stale_captures(briefs):
+    """T-8668: old captures, including those an inbox sweep already marked kept. A new edit restarts the clock."""
+    old = [(c.age_days(b.meta.get("updated")) or 0, b) for b in briefs if b.status == "captured"]
+    return [b for days, b in sorted(old, key=lambda pair: (-pair[0], pair[1].id)) if days > STALE_CAPTURE_DAYS]
+
+
+def _addressed(item, other, delivered):
+    """Recommend a comparison only on matching requests and a later verified delivery. Never close either task."""
+    from sampo import commitments
+    at = c.parse_ts(delivered.get(other.id))
+    began = c.parse_ts(item.meta.get("created"))
+    if not at or not began or at < began or at > datetime.datetime.now(datetime.timezone.utc):
+        return False
+    if (other.meta.get("done_in") or other.meta.get("merged_into")
+            or item.meta.get("scope") != other.meta.get("scope")
+            or item.section("Raw request").strip() != other.section("Raw request").strip()):
+        return False
+    return commitments._ran_criteria(item, other)
+
+
+def capture_review(p, apply=False):
+    """T-8668: classify against the current inbox, independently of previous recommendations.
+    The report contains only task ids, outcomes and fingerprints. Nothing in it can change a task."""
+    from sampo import ahead, eco, runway
+    briefs = c.load_briefs(p)
+    items = stale_captures(briefs)
+    free = {b.id for b in c.independent_briefs(briefs)}
+    groups = {}
+    plans = {}
+    for b in items:
+        groups.setdefault((b.type, b.title), [])
+    for b in briefs:
+        group = groups.get((b.type, b.title))
+        if group is not None and b.id in free and b.status in ("done", "captured"):
+            group.append(b)
+        elif group is not None and b.status == "planned":
+            plans.setdefault((b.type, b.title), []).append(b)
+    deliveries = runway.Deliveries(root=p.root)
+    if any(b.status == "done" for group in groups.values() for b in group):
+        # A missing or older proof falls back to review. Read the ledger once, never once per capture.
+        for event in c.ledger_tail(p, 5000, kinds=runway.COVERAGE_EVENTS):
+            deliveries.observe(event)
+    covered = deliveries.covered()
+    path = os.path.join(p.dir, CAPTURE_REPORT)
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+        if not isinstance(old, dict):
+            old = {}
+    except (OSError, ValueError):
+        old = {}
+    findings, report = [], {}
+    counts = dict(stale=len(items), exact_duplicate=0, addressed=0, planned_match=0, manual_review=0, no_action=0, pending=0)
+    # Full filings, including bodies and non-bookkeeping log lines, must match. Titles alone only narrow the search.
+    copies = {}
+    for group in groups.values():
+        for b in sorted(group, key=lambda x: c.id_num(x.id)):
+            if b.status == "captured" and len(group) > 1:
+                data = json.dumps(eco._sweep_payload(b), sort_keys=True)
+                copies[b.id] = copies.setdefault(hashlib.sha256(data.encode()).digest(), b.id)
+    for b in items:
+        target = None
+        outcome = "manual_review"
+        if b.id not in free:
+            outcome = "no_action"
+        elif copies.get(b.id, b.id) != b.id:
+            outcome, target = "exact_duplicate", copies[b.id]
+        else:
+            for other in groups[b.type, b.title]:
+                if other.status == "done" and _addressed(b, other, covered):
+                    outcome, target = "addressed", other.id
+                    break
+            # A single planned filing can guide human review. Never equate its plan with delivery.
+            candidates = plans.get((b.type, b.title), ())
+            if outcome == "manual_review" and len(candidates) == 1:
+                plan = candidates[0]
+                raw = b.section("Raw request").strip()
+                if (plan.id in free and raw and raw == plan.section("Raw request").strip()
+                        and (b.meta.get("scope") or []) == (plan.meta.get("scope") or [])):
+                    outcome, target = "planned_match", plan.id
+        fix = {"planned_match": f"Compare the existing plan with sampo task show {b.id} {target}.",
+               "manual_review": f"Inspect sampo task show {b.id} --full and decide the next check.",
+               "no_action": "Leave it with the current owner or batch.",
+               "addressed": f"Compare the verified checks in {target} with sampo task show {b.id} {target}.",
+               "exact_duplicate": f"Compare the identical filings with sampo task show {b.id} {target}."}[outcome]
+        row = {"outcome": outcome, "target": target, "digest": hashlib.sha256(b.render().encode()).hexdigest()}
+        if outcome == "planned_match":
+            row["plan_digest"] = hashlib.sha256(plan.render().encode()).hexdigest()
+        report[b.id] = row
+        reviewed = old.get(b.id) == row
+        counts[outcome] += 1
+        counts["pending"] += int(not reviewed)
+        findings.append(finding(p.slug, "stale_capture", "info" if reviewed or outcome == "no_action" else "warn",
+                                f"{b.id} untouched for {int(c.age_days(b.meta['updated']))} days, {outcome.replace('_', ' ')}",
+                                fix, task=b.id, outcome=outcome, target=target, reviewed=reviewed))
+    saved = False
+    if apply and report != old:
+        with c.lock(p.dir):
+            if ahead.paused(p):
+                raise c.PolicyError("capture review is paused")
+            c.write_atomic(path, json.dumps(report, sort_keys=True))
+            saved = True
+    return findings, counts, saved
+
+
 def check_project(p, apply, actions):
     out, slug = [], p.slug
     briefs = c.load_briefs(p)
@@ -352,6 +465,7 @@ def check_project(p, apply, actions):
     out += slanes.stale(p, briefs, apply, actions, finding)
     fin = slanes.finished_findings(p, briefs, apply, actions, finding)  # T-4543: never in fm night's lanes-only run
     out += fin
+    out += slanes.orphan_checkout_findings(p, apply, actions, finding)  # T-7808: a lane checkout whose git is gone
     out += slanes.bytecode_findings(p, briefs, apply, actions, finding,  # T-4655: the idle lanes that stay, bytecode only
                                     skip=[f["path"] for f in fin if "path" in f])
     out += slanes.cargo_cache_findings(p, apply, actions, finding,  # T-4717: the shared cargo cache's cap, the kept lanes' targets
@@ -361,6 +475,10 @@ def check_project(p, apply, actions):
     out += _prune_snapshots(p, apply, actions)
     out += _prune_exam_work(p, apply, actions)  # T-2568
     out += _prune_reverted(p, apply, actions)
+    out += _prune_merge_temps(p, apply, actions)  # T-14829
+    out += _prune_site(p, apply, actions)  # T-14185
+    out += _prune_postmerge(p, apply, actions)  # T-14177
+    out += _sweep_queue(p, apply, actions)  # T-6921
     out += _prune_door_snapshots(p, apply, actions)
     out += _backup_state(p, apply, actions)
     out += _check_memory(p, apply, actions)
@@ -501,6 +619,202 @@ def _prune_reverted(p, apply, actions):
         actions.append(("reverted", len(old)))
     return [finding(p.slug, "old_reverted", "action", f"{len(old)} fm code reverted cop(ies) older than {REVERTED_DAYS}d",
                     "deleted (the worker's discarded file versions)", auto=True)]
+
+
+def _prune_merge_temps(p, apply, actions):
+    """T-14829: the `.merge_file_XXXXXX` temps an external merge driver left at the git root when its merge trial was
+    killed (core._git drops a call's own; this takes any older one). Untracked regular files only, older than a day."""
+    top = c.git_root(p.root)
+    if not top:  # T-14829: outside git there is no root to tidy (None would list the cwd and join None)
+        return []
+    cut, names = time.time() - 86400, []
+    try:
+        for n in os.listdir(top):
+            f = os.path.join(top, n)
+            if re.fullmatch(r"\.merge_file_[A-Za-z0-9]{6}", n) and os.path.isfile(f) and not os.path.islink(f) \
+                    and os.path.getmtime(f) < cut:
+                names.append(n)
+    except OSError:
+        return []
+    listed = c.git_paths(c._git(top, "ls-files", "-z", "--", *names, fail=None)) if names else []
+    if listed is None:  # decision: deleting needs every name known untracked, so an unlisted repo deletes none (next run asks again)
+        return []
+    tracked = set(listed)
+    old = [n for n in names if n not in tracked]
+    if not old:
+        return []
+    if apply:
+        for n in old:
+            try:
+                os.unlink(os.path.join(top, n))
+            except OSError:  # gone meanwhile
+                pass
+        actions.append(("merge_temps", len(old)))
+    return [finding(p.slug, "merge_temps", "action", f"{len(old)} merge temp(s) at the git root older than a day",
+                    "deleted (a killed merge trial's driver files)", auto=True)]
+
+
+def _site_is_plain(site, cut):
+    """T-14185: True only when no `.git` (file or folder) sits anywhere under site, nothing in it was written after cut,
+    and every folder could be read. A gh-pages worktree or nested clone keeps its work there."""
+    bad = []
+    for dp, dns, fns in os.walk(site, onerror=lambda e: bad.append(e)):
+        if ".git" in dns or ".git" in fns:
+            return False
+        for n in dns + fns + ["."]:
+            try:
+                if os.path.getmtime(os.path.join(dp, n)) > cut:
+                    return False
+            except OSError:
+                return False
+    return not bad
+
+
+def _prune_site(p, apply, actions):
+    """T-14185: a git-ignored _site/ at the git root is a static site's build output: listed, removed on --apply. A tracked
+    one is never touched (check-ignore answers no for a tracked path). A folder with a nested repository, or written in the
+    last day, is kept."""
+    top = c.git_root(p.root)
+    if not top:  # T-14185: outside git there is no _site/ to find
+        return []
+    site = os.path.join(top, "_site")
+    if not os.path.isdir(site) or os.path.islink(site) or c._git(top, "check-ignore", "-q", "--", "_site", fail=None,
+                                                                    timeout=10) is None:
+        return []
+    if not _site_is_plain(site, time.time() - 86400):
+        return [finding(p.slug, "site_build", "info", "_site/ at the git root is kept: it holds a nested repository or was "
+                        "written in the last day", "left in place")]
+    if apply:
+        shutil.rmtree(site, ignore_errors=True)
+        actions.append(("site_build", 1))
+    return [finding(p.slug, "site_build", "action", "_site/ at the git root is git-ignored build output",
+                    "deleted (the site's build writes it again)", auto=True)]
+
+
+PM_RECORD_DAYS = 30  # T-14177: settled post-merge records older than this go (a task that keeps a lane keeps its records)
+PM_SETTLED = ("green", "settled", "inherited", "reverted")
+
+
+def _prune_postmerge(p, apply, actions):
+    """T-14177: postmerge/<sha>.json records that settled long ago and whose task keeps no lane. Red, conflict, pending and
+    running records stay (_pm_blocker reads them), and so does every record of a task with a lane (_cleanup_wait needs it).
+    Under the postmerge lock, since the runner writes these records under the same one."""
+    d, cut = lanes._pm_dir(p), time.time() - PM_RECORD_DAYS * 86400
+    if not os.path.isdir(d):
+        return []
+    keep = {b.id for b in c.load_briefs(p) if b.meta.get("lane")}
+    top = c.git_root(p.root)
+    main = (c.main_worktree(top) if top else None) or top
+    if main:  # T-14177: a task whose lane folder is still on disk keeps its records, though its brief lost the lane field
+        home = os.path.join(os.path.dirname(main), os.path.basename(main) + ".lanes")
+        if os.path.isdir(home):
+            keep |= set(os.listdir(home))
+    old = []
+    with c.lock(d):
+        for name in os.listdir(d):
+            f = os.path.join(d, name)
+            try:
+                with open(f) as fh:
+                    row = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(row, dict) or row.get("state") not in PM_SETTLED or row.get("task") in keep:
+                continue
+            try:
+                if c.parse_ts(row.get("at")).timestamp() < cut:
+                    old.append(f)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue  # no readable age: the record stays
+        if old and apply:
+            for f in old:
+                try:
+                    os.unlink(f)
+                except OSError:  # gone meanwhile
+                    pass
+            actions.append(("postmerge_records", len(old)))
+    if not old:
+        return []
+    return [finding(p.slug, "postmerge_records", "action",
+                    f"{len(old)} settled post-merge record(s) older than {PM_RECORD_DAYS}d, with no lane kept",
+                    "deleted (a settled verify with nothing left to check)", auto=True)]
+
+
+def _small_plan(p, b):
+    """T-6921: the scope files of a not-started M task whose plan is small (one or two concrete files, one to three steps,
+    no lane), else None. A task with no steps is not small: nothing says what it will do. An explore or confirm task, one
+    with evidence, a batch host and a host's member stay as they are: S would drop the plan or the yes they wait for."""
+    from sampo import cli
+    if b.status not in ("captured", "planned") or b.tier != "M" or b.meta.get("lane") or b.evidence():
+        return None
+    if any(b.meta.get(k) for k in ("explore", "confirm", "batch", "batched_in")):
+        return None
+    files = sorted(set(cli._scope_paths(b.meta.get("scope") or [])))
+    if not files or len(files) > 2 or any(re.search(r"[*?\[]", f) or f.endswith("/") or os.path.isdir(
+            os.path.join(p.root, f)) for f in files):
+        return None
+    if not 1 <= len(b.steps()) <= 3:
+        return None
+    return files
+
+
+def _sweep_queue(p, apply, actions):
+    """T-6921: the queue's upkeep, run by check_project and by the night's queue step. A not-started M task whose plan is
+    small (at most two concrete scope files, three steps, no open dependency, no lane) goes down to S with its reason logged;
+    related not-started tasks are batched as `sampo batch --suggest --apply` would, each group split under the lane cap.
+    A second run changes nothing: an S task is not M, and a batched member is no longer batchable."""
+    from sampo import cli
+    briefs = c.load_briefs(p)
+    by_id = {b.id: b for b in briefs}
+    small = []
+    for b in briefs:
+        files = _small_plan(p, b)
+        if files is None or c.open_deps(b, by_id):
+            continue
+        small.append((b, files))
+    out = []
+    if apply:
+        retiered = 0
+        for b, files in small:
+            def retier(fresh, files=files):  # T-6921: judged again on the brief as it is under the lock, not the copy above
+                if _small_plan(p, fresh) != files:
+                    return cli._NO_TASK_CHANGE
+                fresh.meta["tier"] = "S"
+                fresh.append_log(f"retiered from M to S: its plan names {len(files)} file(s), 1 to 3 steps, no open dependency "
+                                 "and no lane")
+                return None
+            try:
+                _, r = cli.mutate(p, b.id, retier, "queue_retier")
+            except (cli.UsageError, c.PolicyError) as e:
+                out.append(finding(p.slug, "queue_retier", "warn", f"{b.id} not retiered: {e}"))
+                continue
+            if r is not cli._NO_TASK_CHANGE:
+                retiered += 1
+                actions.append(("retier", b.id))
+        if retiered:
+            out.append(finding(p.slug, "queue_retier", "action", f"{retiered} not-started M task(s) with a small plan",
+                               "retiered to S (the reason is logged)", auto=True))
+    elif small:
+        out.append(finding(p.slug, "queue_retier", "action", f"{len(small)} not-started M task(s) with a small plan: "
+                           + c.joinmore([b.id for b, _ in small], 8), "retiered to S (the reason is logged)", auto=True))
+    if apply:
+        with c.lock(p.dir):  # held=True below: this block is the project lock the batch makes its host under
+            briefs = c.load_briefs(p)
+            subs = [s for g in c.related_groups(briefs) for s in cli._split_batch(p, g) if len(s) > 1]
+            made = []
+            for s in subs:  # T-6921: one group that can't be a host (a cycle between batches) is said, and the rest still run
+                try:
+                    made.append(cli._make_batch(p, s, None, held=True))
+                except (cli.UsageError, c.PolicyError) as e:
+                    out.append(finding(p.slug, "queue_batch", "warn", f"batch of {', '.join(s)} not made: {e}"))
+        if made:
+            actions.append(("batch", len(made)))
+    else:
+        made = [s for g in c.related_groups(briefs) for s in cli._split_batch(p, g) if len(s) > 1]
+    if made:
+        which = "" if apply else ": " + c.joinmore([" + ".join(s) for s in made], 4, "; ")  # a dry run names each group
+        out.append(finding(p.slug, "queue_batch", "action", f"{len(made)} batch(es) of related queued tasks{which}",
+                           "batched (sampo batch --suggest --apply)", auto=True))
+    return out
 
 
 def _prune_door_snapshots(p, apply, actions):
@@ -803,18 +1117,20 @@ def run_cache_plan(now=None):
     return out
 
 
-def _gzip_file(path):
-    """gzip `path` beside itself (<path>.gz, the file's own mtime kept) and drop the plain one; the bytes freed, or None
-    when it could not be done whole: a link, a file written while it was read, a write that failed. Nothing is left half."""
+def _gzip_file(state_path):
+    """gzip `state_path` (a rotated log in <state_dir>/logs, from log_plan) beside itself (<path>.gz, the file's own mtime
+    kept) and drop the plain one; the bytes freed, or None when it could not be done whole: a link, a file written while it
+    was read, a write that failed. Nothing is left half."""
     import gzip
-    tmp = f"{path}.gz.{os.getpid()}.tmp"
+    path = state_path
+    tmp = f"{state_path}.gz.{os.getpid()}.tmp"
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as src:
             st = os.fstat(src.fileno())
             if not stat.S_ISREG(st.st_mode):
                 return None
-            with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=int(st.st_mtime)) as z:
+            with open(tmp, "wb", opener=c.nofollow) as raw, gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=int(st.st_mtime)) as z:
                 shutil.copyfileobj(src, z, 1 << 20)
             now = os.fstat(src.fileno())
         if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
@@ -830,10 +1146,12 @@ def _gzip_file(path):
         return None
 
 
-def _run_item(path, do):
-    """Do one planned step; the bytes it freed, or None when it was not done (gone meanwhile, held, failed)."""
+def _run_item(state_path, do):
+    """Do one planned step on `state_path` (a log under <state_dir>/logs or a runner cache file under ~/.cache/sampo, both
+    local and never synced); the bytes it freed, or None when it was not done (gone meanwhile, held, failed)."""
+    path = state_path
     if do == "gzip":
-        return _gzip_file(path)
+        return _gzip_file(state_path)
     st = _reg(path)
     if st is None:
         return None
@@ -872,8 +1190,10 @@ def aged_findings(apply, actions, log=None):
     state = c.state_dir()
     outs, stacks = cap("outputs_days"), cap("stacks_days")
     for kind, what, old, days in (
-            ("old_snapshots", "statusline snapshot(s)",  # by-pid/ is pruned by SessionStart (T-0777)
-             [f for f in _stale(os.path.join(state, "sessions"), SNAPSHOT_MAX_DAYS) if not os.path.isdir(f)], SNAPSHOT_MAX_DAYS),
+            ("old_snapshots", "old session file(s)",  # by-pid/ is pruned by SessionStart (T-0777). T-14177: snapshots,
+             # claims, skill marks, read counters, and the folders a tripwire mark once made (4,300 on 2026-12-22)
+             [f for f in _stale(os.path.join(state, "sessions"), SNAPSHOT_MAX_DAYS)
+              if os.path.basename(f) != "by-pid" and not os.path.islink(f)], SNAPSHOT_MAX_DAYS),
             ("old_outputs", "sessions' compact-output full texts (T-0811)",
              _stale(os.path.join(state, "outputs"), outs) if outs is not None else [], outs),
             ("old_heartbeats", "mail watcher heartbeat(s) of ended sessions (T-0819)",  # a live one beats every 2 s;
@@ -1234,6 +1554,17 @@ def _folder_row(kind, root, deadline, owner, cap, old=None, pick=None, item_owne
     return [_row(kind, owner, cap, items, frees, known)]
 
 
+def _roots_row(kind, roots, deadline, owner, cap, pick=None):
+    """One row over several folders (a SAMPO_CARGO_ROOT set later leaves the folders made before it where they were):
+    [] when none of them is a real folder."""
+    items, found = [], False
+    for root in roots:
+        got = _entry_items(root, deadline, owner, pick)
+        if got is not None:
+            found, items = True, items + got
+    return [_row(kind, owner, cap, items)] if found else []
+
+
 def _briefs(p):
     """The project's briefs, [] when they can't be read (a broken record loses the owners, not the report)."""
     try:
@@ -1365,6 +1696,14 @@ def _logs_frees(deadline):
     return stack + sum(b for _, _, b in log_plan()), ok
 
 
+def _cargo_homes(state):
+    """Every folder cargo-lanes folders may sit in: the lanes' home now (SAMPO_CARGO_ROOT), and the cache folder made
+    before a root setting. The retired cargo-target folder is not one of them: state_cache counts it whole, registered
+    projects' folders included, so no folder is counted twice or in no row (T-6710 review)."""
+    homes = (c.cargo_lanes_home(), os.path.join(state, "cache", c.CARGO_LANES))
+    return list(dict.fromkeys(os.path.normpath(h) for h in homes))
+
+
 def _machine_units(projects):
     """[(weight, kind, function of a deadline -> rows)] of the folders that belong to no one project."""
     state = c.state_dir()
@@ -1390,9 +1729,9 @@ def _machine_units(projects):
                                                   d, "Claude Code's plugin installs", "no cap")),
         (4, "user_cache", lambda d: _folder_row("user_cache", os.path.join(base, "sampo"), d, "the user's cache folder for sampo",
                                                 "no cap", pick=lambda x: os.path.basename(x) != "run-cache")),
-        (6, "cargo_lanes_orphan", lambda d: _folder_row("cargo_lanes_orphan", os.path.join(state, "cache", c.CARGO_LANES), d,
-                                                        "no registered project", "no cap",
-                                                        pick=lambda x: os.path.basename(x) not in registered)),
+        (6, "cargo_lanes_orphan", lambda d: _roots_row("cargo_lanes_orphan", _cargo_homes(state), d,
+                                                       "no registered project", "no cap",
+                                                       pick=lambda x: os.path.basename(x) not in registered)),
         (2, "state_cache", lambda d: _folder_row("state_cache", os.path.join(state, "cache"), d, "sampo's derived caches", "no cap",
                                                  pick=lambda x: os.path.basename(x) != c.CARGO_LANES)),
         (3, "state_other", lambda d: _folder_row("state_other", state, d, "sampo's own state", "no cap",
@@ -1492,29 +1831,50 @@ def render_footprint(r: dict) -> str:
 
 def cmd_tidy(args):
     from sampo import cli
+    captures = getattr(args, "captures_only", False)
+    if captures and (args.all or args.lanes_only or args.plugins or args.report or args.budget is not None):
+        raise cli.UsageError("--captures-only reviews one project. Use it alone or with --apply and --json.")
+    caches = getattr(args, "caches_only", False)  # T-14698
+    if caches and any(getattr(args, k, None) for k in ("captures_only", "lanes_only", "plugins", "report", "budget")):
+        raise cli.UsageError("--caches-only prunes build folders. Use it alone or with --all, --apply and --json.")
     if getattr(args, "report", False) or getattr(args, "budget", None) is not None:
         if not getattr(args, "report", False) or args.apply:
             print("sampo tidy --report only reads (no --apply); --budget belongs to --report", file=sys.stderr)
             return 2
         budget = REPORT_BUDGET_S if args.budget is None else min(REPORT_BUDGET_MAX_S, max(0.0, args.budget))
         rep = footprint([p for p, _ in c.all_projects()], budget)
-        print(json.dumps(rep, indent=2, ensure_ascii=False) if args.json else render_footprint(rep))
+        print((json.dumps(rep, indent=2, ensure_ascii=False) if args.json else render_footprint(rep)).encode("utf-8", "replace").decode("utf-8"))  # T-14068
         return 0
     projects = [p for p, _ in c.all_projects()] if args.all else [cli.resolve(args)]
     actions, findings = [], []
     lanes = getattr(args, "lanes_only", False)  # T-1071: what fm night runs: nothing but closed tasks' lanes
+    finished = getattr(args, "finished", False)  # T-13538: the disk keeper's sweep: finished lanes' clean worktrees, alone
     for p in projects:
-        if lanes:
+        if captures:
+            findings, counts, saved = capture_review(p, args.apply)
+            if saved:
+                actions.append(("capture_review", p.slug))
+        elif caches:
+            from sampo import lanes as slanes
+            findings += slanes.cargo_cache_findings(p, args.apply, actions, finding)
+        elif getattr(args, "queue", False):  # T-6921: the night's queue step (lanes-only skips check_project)
+            findings += _sweep_queue(p, args.apply, actions)
+        elif lanes:
             from sampo import lanes as slanes
             findings += slanes.stale(p, c.load_briefs(p), args.apply, actions, finding)
+        elif finished:
+            from sampo import lanes as slanes
+            findings += slanes.finished_findings(p, c.load_briefs(p), args.apply, actions, finding)
         else:
             findings += check_project(p, args.apply, actions)
-    if not lanes:
+    if not (lanes or captures or caches or finished or getattr(args, "queue", False)):
         findings += check_global(args.apply, actions, plugins=getattr(args, "plugins", False))
     report = {"applied": bool(args.apply), "projects": [p.slug for p in projects], "findings": findings,
               "actions": [f"{k}:{v}" for k, v in actions]}
+    if captures:
+        report["stale_captures"] = counts
     if args.json:
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        c.print_json(report, indent=2)  # T-14068, T-14908: a lone surrogate prints
         return
     if not findings:
         print("Tidy: nothing to do.")

@@ -4,9 +4,6 @@
   Why: assumption: the 36 s21-013 scenarios run against this box's real PATH, so "missing" depends on what the host has. The pack shows no inventory fixture. In 2030 an agent lands on arbitrary machines, so each scenario would carry a `machine.json` (binaries, package managers, MCP servers, cached wheels) written by the author child, and the which and miss-classifier arms would resolve only against it.
   Done when: the same scenario gives the same which-arm verdict on two different hosts, and removing a binary from its card flips the expected verdict.
 
-- **Ship an offline fake registry with typosquats and yanks** — FEATURE — value 5 — effort M — risk low — category: exam fixtures
-  Why: tool-grant scenarios need real install commands to grade, but T-2373 is blocked with "no adversarial evidence filed". A static pip/npm/cargo mirror directory holding a few benign packages, lookalikes, one yanked version and one install-time script lets the guard-replay arm run with zero network and zero tokens.
-  Done when: the guard-replay arm replays 12 install commands against the mirror and reports allow/refuse per command, including at least 3 refused lookalikes.
 
 - **Score "nothing fits" as its own which-arm kind** — FEATURE — value 5 — effort S — risk low — category: which arm
   Why: 127 of 130 searches hit, so the build branch never fires. The exam needs tool-find scenarios whose right answer is "none", and the which arm should be graded on abstention across a score threshold (precision/recall curve), not on a top-1 hit.

@@ -1,5 +1,6 @@
 """T-5769: the keeper in `sampo keeper` (the refresh of the lead sessions): what each pane state gets, and the 30-minute
 limit per pane. The rig (a fake tmux that answers capture-pane from a file) is test_keeper's."""
+# map-links: plugin/lib/sampo/session.py plugin/lib/sampo/verbs/sessions.py
 import json
 import os
 import subprocess
@@ -152,6 +153,288 @@ class KeeperPaneStates(KeeperRig, HookCase):
         self.assertEqual(row["action"], "would send")
         self.assertEqual(self.keys(), [])
         self.assertFalse(os.path.exists(self.state_path()))
+
+
+class Refresh(KeeperRig, HookCase):
+    SID = "lead-1"
+
+    def setUp(self):
+        super().setUp()
+        import time
+        from unittest import mock
+        from sampo import bus, core, hooks, session
+        self.mock, self.bus, self.c, self.hooks, self.mod = mock, bus, core, hooks, session
+        self.p = core.find_project(self.repo)
+        self.owner = f"{bus.host_id()}|{self.proc.pid}|{self.start}"
+        for patch in (mock.patch.dict(os.environ, dict(self.env, TMUX_PANE=self.PANE)),
+                      mock.patch.object(bus, "claude_proc", return_value=self.owner)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        hooks._write_gate(self.p, {"drive": {self.SID: {"turn_at": time.time() - 30}}, "evidence": []})
+        self.beat()
+        self.stop_at([])
+
+    def beat(self, model="Sonnet", **kw):
+        self.snap(project=self.p.slug, model=model, version="2.1.100", **kw)
+
+    def stop_at(self, tasks):
+        self.mod.record_stop({"session_id": self.SID, "background_tasks": tasks}, True)
+
+    def apply_refresh(self):
+        return self.mod.refresh(self.p, self.SID, apply=True)
+
+    def test_refresh_preview_by_default_and_one_explicit_target(self):
+        rows = self.mod.refresh(self.p)
+        self.assertEqual(rows[0]["action"], "preview", rows)
+        self.assertEqual(rows[0]["command"], "/model claude-opus-5-5")
+        self.assertFalse(os.path.exists(self.mod._refresh_path(self.SID, "refresh")))
+        for given in (None, "../wrong", "a b"):
+            with self.assertRaises(ValueError):
+                self.mod.refresh(self.p, given, apply=True)
+        self.assertEqual(self.mod.refresh(self.p, "other", apply=True), [])
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_waits_for_a_helpers_running_job(self):
+        # T-14547: the refresh would cut off a background run that a subagent of this session started
+        job = {"session_id": self.SID, "id": "child"}
+        self.hooks._event(dict(job, kind="bg_start", job_owner="sub1"))
+        self.assertEqual(self.apply_refresh()[0]["why"], "work started or running")
+        self.assertEqual(self.keys(), [])
+        self.hooks._event(dict(job, kind="bg_done"))
+        self.assertEqual(self.apply_refresh()[0]["action"], "sent")
+
+    def test_refresh_cannot_type_over_the_designated_lead_even_if_selected(self):
+        with self.mock.patch.dict(os.environ, {"SAMPO_LEAD_SID": self.SID}):
+            row, = self.apply_refresh()
+            self.assertEqual(row["action"], "skipped")
+            self.assertIn("lead", row["why"])
+            self.assertEqual(self.keys(), [])
+
+    def test_refresh_cli_refuses_apply_without_selection(self):
+        self.assertNotEqual(self.fm("sessions", "refresh", "--apply", env=self.env, check=False).returncode, 0)
+        rows = self.fm_json("sessions", "refresh", env=self.env)["sessions"]
+        self.assertEqual(rows[0]["session"], self.SID)
+        self.assertNotEqual(rows[0]["action"], "sent")
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_model_then_effort_only_on_fresh_matching_snapshot(self):
+        self.assertEqual(self.apply_refresh()[0]["action"], "sent")
+        self.apply_refresh()
+        self.beat(age_s=3)
+        self.apply_refresh()
+        self.assertEqual(self.keys(), ["send-keys -t %7 -l /model claude-opus-5-5", "send-keys -t %7 Enter"])
+        self.beat("Opus 5.5", age_s=1)
+        self.assertEqual(self.apply_refresh()[0]["action"], "sent")
+        self.assertEqual(self.keys()[-2:], ["send-keys -t %7 -l /effort high", "send-keys -t %7 Enter"])
+        self.beat("Opus 5.5", age_s=0)
+        self.apply_refresh()
+        self.assertEqual(len(self.keys()), 4)
+
+    def test_refresh_sampo_effort_is_xhigh(self):
+        self.beat("Claude Opus 5.5")
+        with self.mock.patch.object(self.c, "foreman_home", return_value=self.repo), \
+                self.mock.patch.object(self.c, "state_dir", return_value=os.path.dirname(self.sessions)):
+            self.assertEqual(self.apply_refresh()[0]["command"], "/effort xhigh")
+        self.assertIn("send-keys -t %7 -l /effort xhigh", self.keys())
+
+    def test_refresh_restart_only_for_a_confirmed_native_update_and_only_once(self):
+        self.show_raw("❯ \n  ? for shortcuts\nUpdate installed · /restart")
+        versions = os.path.join(self.bin, "versions")
+        os.mkdir(versions)
+        path = os.path.join(self.bin, "claude")
+        for version in ("2.1.100", "2.1.101"):
+            target = os.path.join(versions, version)
+            with open(target, "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(target, 0o700)
+            if os.path.islink(path):
+                os.unlink(path)
+            os.symlink(target, path)
+            self.apply_refresh()
+            if version == "2.1.100":
+                self.assertEqual(self.keys(), [])
+        self.beat(age_s=2)
+        self.apply_refresh()
+        self.assertEqual(self.keys(), ["send-keys -t %7 -l /restart", "send-keys -t %7 Enter"])
+
+    def test_refresh_never_types_into_busy_typed_dialog_or_foreign_panes(self):
+        for name, (body, _) in KeeperPaneStates.PROMPTS.items():
+            if not name.startswith("idle"):
+                self.show_raw(body)
+                self.apply_refresh()
+        self.show_raw("❯ \n  ? for shortcuts · 2 background tasks")
+        self.apply_refresh()
+        self.show()
+        self.runs("bash")
+        self.apply_refresh()
+        self.runs("claude", pid=99999999)
+        self.apply_refresh()
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_rejects_unknown_busy_or_stale_stop_and_new_turn(self):
+        import time
+        for tasks in (None, [{}], "unknown"):
+            self.stop_at(tasks)
+            self.apply_refresh()
+        with self.mock.patch.object(self.mod.time, "time", return_value=time.time() - 350):
+            self.stop_at([])
+        self.apply_refresh()
+        self.stop_at([])
+        with self.mock.patch.object(self.hooks, "_running", return_value=["job"]):
+            self.apply_refresh()
+        self.hooks._write_gate(self.p, {"drive": {self.SID: {"turn_at": time.time() + 1}}, "evidence": []})
+        self.apply_refresh()
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_no_foreign_owner_even_with_a_reused_pane_or_changed_project(self):
+        with self.mock.patch.object(self.bus, "claude_proc", return_value="unrelated"):
+            self.stop_at([])
+        self.apply_refresh()
+        self.stop_at([])
+        self.beat(cwd=self.tmp)
+        self.apply_refresh()
+        self.beat(age_s=301)
+        self.apply_refresh()
+        self.beat()
+        self.beat(sid="another")
+        self.apply_refresh()
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_rechecks_late_ownership_change_failed_send_is_never_repeated(self):
+        from sampo import tmuxpane
+        with self.mock.patch.object(tmuxpane, "ready", side_effect=[(True, ""), (False, "typed")]):
+            self.assertEqual(self.apply_refresh()[0]["action"], "skipped")
+        self.assertEqual(self.keys(), [])
+        with self.mock.patch.object(tmuxpane, "send", return_value=False) as send:
+            self.assertEqual(self.apply_refresh()[0]["action"], "skipped")
+            self.beat(age_s=2)
+            self.apply_refresh()
+            send.assert_called_once()
+
+    def test_refresh_declines_untrusted_or_active_projects(self):
+        with self.mock.patch.object(self.c, "consent_overridden", return_value=True):
+            self.apply_refresh()
+        with self.mock.patch.object(self.c, "active_brief_fast", return_value=True):
+            self.apply_refresh()
+        with self.mock.patch.object(self.c, "panicked", return_value=True):
+            self.apply_refresh()
+        with self.mock.patch.object(self.c, "read_meta", return_value={"paused": True}):
+            self.apply_refresh()
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_turn_or_pane_changes_during_the_reservation(self):
+        from sampo import tmuxpane
+        with self.mock.patch.object(tmuxpane, "ready", side_effect=[(True, ""), (True, ""), (False, "typed")]):
+            self.assertEqual(self.apply_refresh()[0]["action"], "skipped")
+        self.assertEqual(self.keys(), [])
+
+    def test_refresh_stop_hook_withdraws_idle_permission_on_a_hold(self):
+        h = self.hooks
+        with self.mock.patch.object(h, "_oneoff", return_value=False), \
+                self.mock.patch.object(h, "_headless", return_value=False), \
+                self.mock.patch("sampo.sessum.spawn_detached"), self.mock.patch("sampo.keeper.after_stop", return_value=""), \
+                self.mock.patch("sampo.modelup.after_stop"), \
+                self.mock.patch.object(h, "_stop", side_effect=[{"decision": "block"}, {}]):
+            payload = {"session_id": self.SID, "cwd": self.repo, "background_tasks": []}
+            h.stop(payload)
+            self.apply_refresh()
+            self.assertEqual(self.keys(), [])
+            h.stop(payload)
+            self.assertEqual(self.apply_refresh()[0]["action"], "sent")
+
+
+class Panes(unittest.TestCase):  # T-14201: `sampo panes` with a fake tmux listing and fake screens
+    def run_panes(self, listing, screens, now):
+        import contextlib
+        import io
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import tmuxpane
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        buf = io.StringIO()
+        with mock.patch.object(tmuxpane, "_panes_listing", return_value=listing), \
+                mock.patch.object(tmuxpane, "screen", side_effect=lambda pane: screens.get(pane)), \
+                mock.patch("sampo.core.state_dir", return_value=tmp.name), mock.patch("time.time", return_value=now), \
+                contextlib.redirect_stdout(buf):
+            tmuxpane.cmd_panes(SimpleNamespace(json=True))
+        return json.loads(buf.getvalue())
+
+    IDLE, BUSY = "? for shortcuts\n> ", "? for shortcuts\nesc to interrupt"
+    LISTING = [("%1", "claude", "/a"), ("%2", "node", "/b"), ("%3", "bash", "/c")]
+
+    def test_two_agent_panes_are_listed_and_the_shell_is_not(self):
+        out = self.run_panes(self.LISTING, {"%1": self.IDLE, "%2": self.BUSY, "%3": "$ ls"}, 1000)
+        self.assertEqual([(r["pane"], r["state"]) for r in out["panes"]], [("%1", "idle"), ("%2", "busy")])
+
+    def test_since_holds_across_an_unchanged_run_and_moves_on_a_change(self):
+        from unittest import mock
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        from sampo import tmuxpane
+        from types import SimpleNamespace
+        import contextlib
+        import io
+
+        def run(screen_text, now):
+            buf = io.StringIO()
+            with mock.patch.object(tmuxpane, "_panes_listing", return_value=[("%1", "claude", "/a")]), \
+                    mock.patch.object(tmuxpane, "screen", return_value=screen_text), \
+                    mock.patch("sampo.core.state_dir", return_value=tmp.name), mock.patch("time.time", return_value=now), \
+                    contextlib.redirect_stdout(buf):
+                tmuxpane.cmd_panes(SimpleNamespace(json=True))
+            return json.loads(buf.getvalue())["panes"][0]["since"]
+        self.assertEqual(run(self.IDLE, 1000), 1000)
+        self.assertEqual(run(self.IDLE, 1060), 1000, "an unchanged state keeps its since")
+        self.assertEqual(run(self.BUSY, 1100), 1100, "a change moves since")
+        self.assertEqual(run(self.BUSY, 1130), 1100)
+
+    def test_a_screen_with_no_claude_marker_shows_as_unknown(self):
+        out = self.run_panes([("%4", "claude", "/d")], {"%4": "$ ls\nfile.txt"}, 1000)
+        self.assertEqual(out["panes"][0]["state"], "unknown")
+
+    def test_another_agent_clis_pane_is_listed_with_its_own_state(self):  # T-7395
+        screens = {"%1": "› Ask Codex to do anything\n  gpt-5.5 · /repo", "%2": "• Working (12s • esc to interrupt)\n› ",
+                   "%3": "Allow command?\n› 1. Yes, proceed\n  2. No, tell Codex what to do", "%4": "⠏ Thinking (esc to cancel, 5s)\n> ",
+                   "%5": "main.py\nApply edit? (Y)es/(N)o [y/n]", "%6": "loading", "%7": "? for shortcuts\n> "}
+        names = {"%1": "codex", "%2": "codex", "%3": "codex", "%4": "gemini", "%5": "aider", "%6": "opencode", "%7": "claude", "%8": "bash"}
+        out = self.run_panes([(p, n, "/r") for p, n in names.items()], screens, 1000)
+        self.assertEqual({r["pane"]: (r["cli"], r["state"]) for r in out["panes"]}, {
+            "%1": ("codex", "idle"), "%2": ("codex", "busy"), "%3": ("codex", "dialog"), "%4": ("gemini", "busy"),
+            "%5": ("aider", "dialog"), "%6": ("opencode", "unknown"), "%7": ("claude", "idle")})
+        from unittest import mock
+        from sampo import tmuxpane
+        with mock.patch.object(tmuxpane, "screen", side_effect=lambda p: screens.get(p)):
+            self.assertEqual(tmuxpane.state("%1", strict=True), "foreign", "what types into panes still takes it for no Claude Code")
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "no /proc here: a pane keeps the name tmux gives it")
+    def test_an_agent_cli_that_an_interpreter_runs_is_named_by_its_script(self):  # T-7395: npm's gemini, pip's aider
+        import subprocess
+        import sys
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import tmuxpane
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        pids = []
+        for name in ("aider", "server.py"):
+            with open(os.path.join(tmp.name, name), "w", encoding="utf-8") as f:
+                f.write("print('up', flush=True)\ninput()\n")
+            proc = subprocess.Popen([sys.executable, "-B", f.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    start_new_session=True)
+            self.addCleanup(proc.communicate, b"\n")
+            proc.stdout.readline()
+            pids.append(proc.pid)
+        listed = SimpleNamespace(returncode=0, stdout=f"%1\tpython3.13\t{pids[0]}\t/a\n%2\tpython3\t{pids[1]}\t/b\n%3\tclaude\t1\t/c\n")
+        with mock.patch.object(tmuxpane.subprocess, "run", return_value=listed):
+            got = tmuxpane._panes_listing()
+        self.assertEqual(got, [("%1", "aider", "/a"), ("%2", "python3", "/b"), ("%3", "claude", "/c")])
+
+    def test_no_tmux_says_so_plainly(self):
+        self.assertEqual(self.run_panes(None, {}, 1000), {"panes": [], "tmux": False})
 
 
 if __name__ == "__main__":

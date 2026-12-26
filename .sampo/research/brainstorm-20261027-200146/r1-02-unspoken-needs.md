@@ -6,7 +6,7 @@
 
 - **Run unattended to a spend cap with no permission prompts** — FEATURE — value 5 — effort M — risk med — category: autonomy
   Why: The user said "don't ask me for anything… just go, full force, but efficient." Assumption: the queue and spend ledger exist, but a cap is not enforced across the whole queue.
-  Done when: a queue of three fixture tasks with a $0.50 cap runs without prompting, stops before the cap is exceeded, and prints the spend and the tasks left.
+  Done when: a queue of three fixture tasks with a $N cap runs without prompting, stops before the cap is exceeded, and prints the spend and the tasks left.
 
 - **Release edit leases when their run dies** — FIX — value 4 — effort S — risk low — category: code leases
   Why: The pack says leases outlive the run (drop_session only ran for worker runs), so the next run is refused for 20 minutes.

@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-26T16:47:44Z
 updated: 2026-11-30T05:33:33Z
 asked: derived
-done_in: T-8319
 ---
 # A Haiku builder lane ran sampo ship from its worktree (seen 2026-11-25); ship from a…
 ## Raw request
@@ -28,6 +27,4 @@ done_in: T-8319
 ## Verification evidence
 ## Log
 - 2026-11-26T16:47:44Z created
-- 2026-11-29T23:25:53Z batched into T-8319
-- 2026-11-30T05:33:33Z done in T-8319 (batch)
 ## Follow-ups captured

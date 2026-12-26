@@ -1,8 +1,10 @@
 # Sampo: brief a small model, in full
 
+Paths in this file are relative to the skill folder.
+
 ## The rules in full
 
-A 7-30B local model does the bulk at frontier quality when each call is narrow and a checker holds its answer. The model step of a calling card (`kind: model`, `sampo.callcards`) is that shape; any other prompt for a small model follows the same five rules.
+Measure a local model on held-out cases. Apply the same checks to calling cards (`kind: model`, `sampo.callcards`) and other small-model prompts.
 
 1. **One job per call.** One question, one answer: name a function, pick one of five labels, copy one value. A job with an "and" is two calls (chain two cards). The file text goes in as data, never as instructions.
 2. **A JSON schema for the answer.** `type: object`, every field named and typed, `additionalProperties: false`, a `maxLength` or `enum` where one fits. The card sends the schema with the prompt and refuses an answer that breaks it, naming the field.

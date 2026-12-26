@@ -42,6 +42,48 @@ def _tool_rows(p, since):
     return out
 
 
+def roster(p, sessions):
+    """T-12917: every live agent of this project, each once, as rows {id, kind, label, parent, state}: the live sessions
+    (`sessions`: the board's session rows, this project's only), their unstopped subagents (a subagent_start with no later
+    subagent_stop; the parent is the session whose 8-character id starts its session_id, and one with no listed session
+    is left out), the open lane builders (live.lanes) and the live run's worker tasks (serve._run_state; none for a dead
+    run). A task that is both a lane and a worker is a worker."""
+    from sampo import serve
+    rows, parents = [], {}
+    for s in sessions:
+        sid = str(s.get("id") or "")
+        if not s.get("mine") or not sid or sid in parents:
+            continue
+        parents[sid] = f"session:{sid}"
+        active = (s.get("age_s") or 0) < ACTIVE_S
+        rows.append({"id": parents[sid], "kind": "session", "label": _label(s.get("task") or s.get("project") or sid, 40),
+                     "parent": None, "state": "running" if active else "idle"})
+    starts = {}
+    for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 4000):
+        if e.get("project") and e.get("project") != p.slug:
+            continue
+        who = str(e.get("agent_id") or "")
+        if e.get("kind") == "subagent_start" and who:
+            starts[who] = e
+        elif e.get("kind") == "subagent_stop":
+            starts.pop(who, None)
+    for who, e in starts.items():
+        parent = parents.get(str(e.get("session_id") or "")[:8])
+        if parent:
+            rows.append({"id": f"subagent:{who}", "kind": "subagent", "label": _label(e.get("agent_type") or who, 40),
+                         "parent": parent, "state": "running"})
+    lanes = {}
+    for ln in live.lanes(p):
+        lanes[ln["task"]] = {"id": f"lane:{ln['task']}", "kind": "lane", "parent": None,
+                             "label": _label(f"{ln['task']} {ln.get('title') or ''}", 40),
+                             "state": "waiting" if ln.get("waiting") else "running"}
+    for tid in (serve._run_state(p) or {}).get("tasks") or []:
+        if isinstance(tid, str):
+            lanes.pop(tid, None)  # a lane that is also a run worker shows once, as the worker
+            rows.append({"id": f"worker:{tid}", "kind": "worker", "label": _label(tid, 40), "parent": None, "state": "running"})
+    return rows + list(lanes.values())
+
+
 def build(p):
     """The graph: {"at", "window_s", "nodes": [{id, kind, label, status, …}], "edges": [{from, to, kind, count, last,
     failed}], "truncated": {kind: n}}. The same model renders as the HTML view."""
@@ -175,7 +217,7 @@ def write(g, path=None):
     """Write the graph's HTML view (default: the state folder's agents.html) and return its path."""
     path = path or os.path.join(c.state_dir(), "agents.html")
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", opener=c.nofollow) as f:
         f.write(render_html(g))
     os.replace(tmp, path)
     return path

@@ -16,7 +16,7 @@ Changes needed. I could not run the tests (no shell). Everything below comes fro
 
 ## lens: operator
 - LOW — CHANGELOG.md — T-3316 has an entry (line 548) but this change adds none, though it adds a user-facing verb and a night job. The ordering tier 874 at cli.py:10017 duplicates the one at :9999.
-- Cost: the night job costs $0. It runs once a day (night EVERY=86400), makes at most 5 local calls, and files at most 2 tasks a night. After the first run the calls are cached, but the pool is re-read every night. It shares `OPEN_CAP=5` with the other finders, so up to 2 filings a night can fill those slots and crowd out `fm find` and the scout. I flag this only as a consequence of the shared cap.
+- Cost: the night job costs $N. It runs once a day (night EVERY=86400), makes at most 5 local calls, and files at most 2 tasks a night. After the first run the calls are cached, but the pool is re-read every night. It shares `OPEN_CAP=5` with the other finders, so up to 2 filings a night can fill those slots and crowd out `fm find` and the scout. I flag this only as a consequence of the shared cap.
 - The `sha1(` flag is a cache key, same as the existing use. Dismissed.
 
 ## lens: maintainer

@@ -17,7 +17,7 @@ The child environment is clean: `child_env` (ideas.py:341) runs `sanitize_env` (
 
 ## lens: edge
 - MEDIUM — plugin/lib/sampo/serve.py:1049-1053 and 2517 — PLAUSIBLE: a planning worker holds a slot for up to PLAN_WORKER_TIMEOUT (300 s), doubled by escalation (~10 min), and `room` at 2517 counts it, so a startable task that arrives later waits — preempt or cap planning when a startable head appears — plausible — siblings: serve.py:2599-2605
-- MEDIUM — plugin/lib/sampo/serve.py:1053, 1607-1612 — no per-task attempt cap: a refused gapped task is retried every PLAN_RETRY (1800 s), about 48 times a day, each attempt two headless sessions, bounded only by the 0.02 USD estimate at serve.py:1105-1107 — store a refusal count on the task and stop after N — high — siblings: serve.py:1105 (`_haiku_plan`'s budget check)
+- MEDIUM — plugin/lib/sampo/serve.py:1053, 1607-1612 — no per-task attempt cap: a refused gapped task is retried every PLAN_RETRY (1800 s), about 48 times a day, each attempt two headless sessions, bounded only by the N USD estimate at serve.py:1105-1107 — store a refusal count on the task and stop after N — high — siblings: serve.py:1105 (`_haiku_plan`'s budget check)
 
 ## Acceptance criteria
 - AC1 (`plan_workers`): not met as written. Workers do not write scope or use `sampo task plan --file`, and captured-task deps are not covered. The verify command was not run.

@@ -1,19 +1,26 @@
 """Unattended checks (T-0298): fm bench stranger — a newcomer session from the README alone, its stumbles captured as
 self items (T-0244); fm night — budgeted background work while the user is away, refused at high usage (T-0236)."""
 import contextlib
+import datetime
 import io
 import json
 import os
+import signal
 import subprocess
+import sys
 import time
+import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from helpers import ForemanTestCase, read_text
+from helpers import ForemanTestCase, after, busy_factor, read_text
 
+from sampo import callcards
 from sampo import core as c
 
-STUB = r'''#!/usr/bin/env python3
+# The stand-ins name this interpreter, not env's python3: from a fenced shell that one is the write fence again, which would hold
+# the test's own FOREMAN_STATE read-only.
+STUB = "#!" + sys.executable + r'''
 import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as f:
@@ -86,6 +93,29 @@ class Night(ForemanTestCase):
         """T-3362: this project as Sampo's home (scout._is_home): its home is the repo, its state stays where it is."""
         return {"FOREMAN_HOME": self.repo, "FOREMAN_STATE": c.state_dir()}
 
+    def test_card_fuzz_is_free_bounded_low_priority_and_only_in_the_home_dry_run(self):
+        from sampo import cli, night
+
+        def plan(env=None):
+            return json.loads(self.fm("night", "--dry-run", "--json", "--max-usd", "0", env=env).stdout)
+
+        self.assertNotIn("card fuzz", [job["name"] for job in plan()["jobs"]])
+        home = self.at_home()
+        row, = [job for job in plan(home)["jobs"] if job["name"] == "card fuzz"]
+        self.assertEqual(row["usd"], 0)
+        self.assertEqual(row["argv"][:2], ["card", "fuzz"])
+        self.assertIn("--capture", row["argv"], "a crash the night finds files a FIX (T-5657)")
+        args = cli.build_parser().parse_args(row["argv"])
+        self.assertEqual((args.runs, args.budget, args.seed % 3), (3, 60, 0))
+        self.assertIn("card", night.HEAVY)
+        self.assertIn("card fuzz", night.GENERATORS)
+        only = self.fm("night", "--dry-run", "--only", "card fuzz", env=home).stdout
+        self.assertIn("card fuzz", only)
+        self.assertIn("$0.00", only)
+        p = c.find_project(self.repo)
+        c.write_meta(p, dict(c.read_meta(p), sensitive=True))
+        self.assertEqual(plan(home)["jobs"], [])
+
     def test_landscape_is_weekly_and_only_in_the_home_project(self):  # T-3362
         def landscape(env=None):
             jobs = json.loads(self.fm("night", "--dry-run", "--json", env=env).stdout)["jobs"]
@@ -98,6 +128,15 @@ class Night(ForemanTestCase):
             meta["landscape_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
             c.write_meta(p, meta)
             self.assertEqual(bool(landscape(self.at_home())), listed, days)
+        meta = c.read_meta(p)  # T-3339 review: 6.5 days old, but the changelog went unread: the next night retries it
+        meta["landscape_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 6.5 * 86400))
+        meta["cc_unread"] = True
+        c.write_meta(p, meta)
+        self.assertEqual(landscape(self.at_home()), [["landscape", "--if-due", "--capture"]])
+        meta["cc_unread"] = False
+        self.assertEqual(c.write_meta(p, meta) or landscape(self.at_home()), [])  # read: back to the weekly rule
+        meta["landscape_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7.5 * 86400))
+        c.write_meta(p, meta)
         out = json.loads(self.fm("night", "--dry-run", "--json", env=self.at_home()).stdout)
         names = [j["name"] for j in out["jobs"]]
         self.assertIn("landscape", names)  # never scanned: due (T-3362: in Sampo's home project)
@@ -105,10 +144,9 @@ class Night(ForemanTestCase):
         self.assertIn("second session", names)
         self.assertLessEqual(sum(j["usd"] for j in out["jobs"]), out["limit"])
         tight = json.loads(self.fm("night", "--dry-run", "--max-usd", "0.001", "--json").stdout)
-        self.assertEqual([j["name"] for j in tight["jobs"]], ["scout", "dream", "failure classes", "repeats",
-                                                          "outside scripts", "spar",
-                                                          "cold files", "compost", "consolidate", "fits usage",
-                                                          "fits repeats"])  # only free jobs fit (T-6109: its own job; T-5239: census is home-only, not here)
+        self.assertEqual([j["name"] for j in tight["jobs"]], ["scout", "dream", "failure classes", "cards canary", "repeats",
+                                                          "chores", "loop steps", "outside scripts", "spar",
+                                                          "cold files", "oversee steer", "compost", "queue sweep", "consolidate", "trunk heartbeat"])  # only free jobs fit (T-6109: its own job; T-5239: census is home-only, not here)
         self.assertTrue(tight["skipped"])  # what didn't fit is named
         tid = json.loads(self.fm("task", "new", "x", "--type", "CLEAN", "--tier", "S", "--ac", "ok :: true", "--step", "a",
                                  "--json").stdout)["id"]
@@ -165,7 +203,7 @@ class Night(ForemanTestCase):
         self.fm("task", "new", "Stuck", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
         self.fm("task", "block", "T-0001", "waiting")
         self.assertIsNone(self._queue_job()[0])  # only a blocked task
-        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "work in notes.md")
         self.assertIsNone(self._queue_job()[0])  # L is never run overnight
         self.fm("task", "new", "Small", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
         job, _ = self._queue_job()
@@ -179,7 +217,7 @@ class Night(ForemanTestCase):
             out = json.loads(self.fm("night", "--dry-run", "--only", "no-lead drill", "--json").stdout)
             return next((j for j in out["jobs"] if j["name"] == "no-lead drill"), None)
         self.assertIsNone(job())  # empty queue
-        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "work in notes.md")
         self.assertIsNone(job())  # L is never drilled
         self.fm("task", "new", "Small", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
         self.assertEqual(job()["argv"][:3], ["drill", "no-lead", "--task"])  # pinned to the task the queue then skips
@@ -192,10 +230,10 @@ class Night(ForemanTestCase):
         p = c.find_project(self.repo)
 
         seen = []
-        real = snight.subprocess.run
+        real = snight._child
 
         def fake(argv, **kw):  # fm run closing T-0001
-            if "run" not in argv:  # the patch is process-wide: git (T-1080's risk read) runs for real
+            if "run" not in argv:  # only the queue job is faked
                 return real(argv, **kw)
             seen.append(argv)
             c.log_event(p, "task_done", task="T-0001", data={})
@@ -204,7 +242,7 @@ class Night(ForemanTestCase):
         cwd = os.getcwd()
         os.chdir(self.repo)
         try:
-            with mock.patch.object(snight.subprocess, "run", fake):
+            with mock.patch.object(snight, "_child", fake):
                 snight.cmd_night(args)
         finally:
             os.chdir(cwd)
@@ -212,6 +250,71 @@ class Night(ForemanTestCase):
         night = [e for e in c.ledger_tail(p, 50) if e.get("event") == "night"][-1]
         self.assertEqual(night["data"]["closed"], ["T-0001"])
         self.assertIn("closed T-0001", self.fm("digest").stdout)
+
+    def _queue_job_env(self, extra=None):  # T-10933: the env the night gives its fm child, jobs faked
+        import argparse
+        from sampo import night as snight
+        self.fm("task", "new", "Small", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        seen = []
+        real = snight._child
+
+        def fake(argv, **kw):  # only the queue job is faked
+            if "run" not in argv:
+                return real(argv, **kw)
+            seen.append(kw.get("env") or {})
+            return mock.Mock(returncode=0, stdout="finished", stderr="")
+        args = argparse.Namespace(only=["queue"], max_usd=5.0, dry_run=False, json=True, project=None)
+        cwd = os.getcwd()
+        os.chdir(self.repo)
+        # T-10933 review: night machines export the cap var (that is what this task deploys) and the child env
+        # paths keep CLAUDE_CODE_* (ideas.child_env strips only ADDITIONAL_DIRECTORIES names), so an exported
+        # value beats the default in cmd_night's setdefault and the default test fails on exactly the machines
+        # being deployed to. Pop before the patch.dict snapshot (extra applies at entry, so it still wins
+        # inside) and restore the machine's own value after.
+        var = snight.MODEL_LIMIT_VAR
+        exported = os.environ.pop(var, None)
+        try:
+            with mock.patch.object(snight, "_child", fake), \
+                    mock.patch.dict(os.environ, extra or {}):
+                snight.cmd_night(args)
+        finally:
+            os.chdir(cwd)
+            if exported is not None:
+                os.environ[var] = exported
+        self.assertTrue(seen, "the queue job spawned its fm child")
+        return seen[0], snight
+
+    def test_the_night_caps_a_subagents_model_limit_wait(self):  # T-10933
+        # CC 2.1.336's unattended-retry cap: a usage-limited subagent returns after it instead of sleeping until the
+        # reset, so the wave's slots free up; Sampo's value is the default and the background switch still rides along.
+        env, snight = self._queue_job_env()
+        self.assertEqual(env[snight.MODEL_LIMIT_VAR], snight.MODEL_LIMIT_WAIT_MS)
+        self.assertEqual(env["FOREMAN_NO_BACKGROUND"], "1")
+
+    def test_a_machine_export_is_stripped_so_the_default_cap_test_is_deterministic(self):  # T-10933 review
+        # the night machine's exported value rides in through os.environ (the deployed machines' child env keeps
+        # CLAUDE_CODE_*); without the helper's pop it beats the default in setdefault, and the default cap test
+        # above fails on exactly the machines the task deploys to. This test pins the helper's isolation, not
+        # the exported-wins semantics: an export does win over the default (the test below).
+        from sampo import night as snight
+        with mock.patch.dict(os.environ, {snight.MODEL_LIMIT_VAR: "999"}):
+            env, _ = self._queue_job_env()
+        self.assertEqual(env[snight.MODEL_LIMIT_VAR], snight.MODEL_LIMIT_WAIT_MS)
+
+    def test_an_empty_export_of_the_cap_falls_back_to_the_default(self):  # T-10933 review
+        # an exported empty string would reach Claude Code as an empty cap; an empty export counts as unset
+        from sampo import night as snight
+        with mock.patch.dict(os.environ, {snight.MODEL_LIMIT_VAR: "  "}):
+            env, _ = self._queue_job_env()
+        self.assertEqual(env[snight.MODEL_LIMIT_VAR], snight.MODEL_LIMIT_WAIT_MS)
+        # a padded value is passed on stripped, so Claude Code never sees the padding
+        env, _ = self._queue_job_env(extra={snight.MODEL_LIMIT_VAR: " 1000 "})
+        self.assertEqual(env[snight.MODEL_LIMIT_VAR], "1000")
+
+    def test_an_exported_model_limit_wait_cap_wins_over_the_default(self):  # T-10933
+        from sampo import night as snight
+        env, _ = self._queue_job_env({snight.MODEL_LIMIT_VAR: "1000"})
+        self.assertEqual(env[snight.MODEL_LIMIT_VAR], "1000")
 
     def test_high_usage_runs_nothing(self):
         sessions = os.path.join(c.state_dir(), "sessions")
@@ -251,6 +354,20 @@ class KalevalaNight(ForemanTestCase):  # T-3082 step 3: the night runs Kalevala'
 
     def project(self):
         return c.find_project(self.repo, create=False)
+
+    def test_project_hold_stops_before_the_next_round(self):
+        from sampo import night
+        p = self.project()
+
+        def rounds(project, stop, **kw):
+            c.update_meta(project, paused=True)
+            self.assertEqual(stop(), c.PAUSED_PROJECT)
+            return {"rounds": 0, "halted": stop()}
+
+        with mock.patch("sampo.kalevala.loop", side_effect=rounds):
+            out = night._kalevala_rounds(p, 0, 10)
+        self.assertEqual(out["exit"], 0, out)
+        self.assertIn("paused in this project", out["tail"])
 
     def test_a_damaged_manifest_says_why_kalevala_is_skipped(self):  # T-3265: a warning row, not a silent skip
         from sampo import kalevala, night
@@ -319,6 +436,22 @@ class KalevalaNight(ForemanTestCase):  # T-3082 step 3: the night runs Kalevala'
         self.assertEqual(res["exit"], 0)
         self.assertIn("spend reached the limit", res["tail"])
 
+    def test_a_marked_nights_rounds_stop_at_their_own_spend_not_at_other_sessions(self):
+        from sampo import budget, night
+        p, mark = self.project(), f"{budget._today()}-ab"
+        budget.set_caps(day=50.0)
+        budget.record("audit", usd=4.0)  # another session's, since the night began
+
+        def job(argv, root, env, timeout=None):
+            budget.record("kalevala", usd=0.1, runs=1, project=p.slug, detail="stub", child={"night": mark})
+            return 0
+        with mock.patch.object(budget, "NIGHT_ENV", "FOREMAN_SPEND_NIGHT", create=True), \
+                mock.patch.dict(os.environ, {"FOREMAN_SPEND_NIGHT": mark}), \
+                mock.patch("sampo.kalevala._run", side_effect=job) as run:
+            res = night._kalevala_rounds(p, 0.0, 0.25)
+        self.assertGreaterEqual(run.call_count, 3, "the $4 of another session stopped no round")
+        self.assertIn("spend reached the limit", res["tail"])
+
     def test_a_user_pause_stops_the_rounds_before_any_job(self):
         from sampo import budget, night
         p = self.project()
@@ -375,7 +508,7 @@ class KalevalaNight(ForemanTestCase):  # T-3082 step 3: the night runs Kalevala'
         self.assertNotIn("kalevala rounds", names)
 
 
-SECOND = r'''#!/usr/bin/env python3
+SECOND = "#!" + sys.executable + r'''
 import json, os, sys
 sys.stdin.read()
 if os.environ.get("STUB_HIGH"):  # usage climbs during the night
@@ -397,7 +530,7 @@ class PrePlan(ForemanTestCase):
 
     def test_pre_plan_reads_a_queued_l_tasks_plan_once(self):
         # T-0730: idle time reads the plan of a big queued task before anyone starts it
-        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Big", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "work in notes.md")
         out = json.loads(self.fm("night", "--dry-run", "--only", "pre-plan", "--json").stdout)
         self.assertEqual([j["argv"] for j in out["jobs"]], [["second", "plan", "T-0001"]])
         self.fm("task", "set", "T-0001", "--section", "Plan review", "--text", "read")
@@ -455,7 +588,8 @@ class NightGuards(ForemanTestCase):
         beat = os.path.join(c.find_project(self.repo).dir, "heartbeat-night.json")
         seen = os.path.join(self.tmp, "seen")
         with open(os.path.join(self.tmp, "bin", "claude"), "w") as f:
-            f.write(f"#!/usr/bin/env bash\ncat {beat} >> {seen}; echo >> {seen}\necho 'Error: boom' >&2\nexit 1\n")
+            f.write(f"#!/usr/bin/env bash\ncat {beat} >> {seen}; echo >> {seen}\n"
+                    "echo '{\"type\": \"result\", \"is_error\": true, \"result\": \"boom\", \"total_cost_usd\": 0}'\nexit 1\n")
         res = json.loads(self.fm("night", "--max-usd", "50", "--only", "second session", "--only", "landscape",
                                  "--only", "research debt", "--json", env=self.env).stdout)
         self.assertEqual([j["name"] for j in res["ran"]], ["second session", "landscape"])
@@ -503,24 +637,25 @@ class NightMoons(ForemanTestCase):  # T-2916: zero-dollar Moons jobs on the loca
     def test_both_jobs_are_listed_at_zero_only_while_a_local_model_answers_under_the_target(self):
         with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}):
             got = self.names()
-        self.assertEqual(list(got), ["moons grow", "moons funnel"])
+        self.assertEqual(list(got), ["moons grow", "moons held", "moons funnel", "moons ground"])
         grow, funnel = got["moons grow"][0], got["moons funnel"][0]
         self.assertEqual(grow[:2], ["moons", "grow"])
         self.assertEqual(grow[grow.index("--keep") + 1], str(self.ms.TARGET), "T-3046: the goal counts kept moons")
         self.assertNotIn("--target", grow)
-        for argv in (grow, funnel):
+        for argv in (grow, got["moons held"][0], funnel):
             self.assertIn("--local-only", argv)
-            self.assertTrue(int(argv[argv.index("--max-calls") + 1]) > 0)
-        self.assertEqual([u for _, u in got.values()], [0.0, 0.0])
+        self.assertGreater(float(grow[grow.index("--hours") + 1]), 0)
+        self.assertGreater(int(funnel[funnel.index("--max-calls") + 1]), 0)
+        self.assertTrue(all(u == 0.0 for _, u in got.values()))
         with mock.patch.object(self.ms, "_local", return_value=None):
             self.assertEqual(self.names(), {})
         with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}), \
                 mock.patch.object(self.ms, "rows", return_value=[{}] * self.ms.TARGET):
-            self.assertEqual(list(self.names()), ["moons grow", "moons funnel"], "rows alone don't meet the goal: kept moons do")
+            self.assertEqual(list(self.names()), ["moons grow", "moons held", "moons funnel", "moons ground"], "rows alone don't meet the goal: kept moons do")
         with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}), \
                 mock.patch.object(self.ms, "rows", return_value=[{}] * 5), \
                 mock.patch.object(self.ms, "TARGET", 2), mock.patch.object(self.ms, "survivors", return_value=2):
-            self.assertEqual(list(self.names()), ["moons funnel"], "the kept target is met: nothing to grow, rows to judge")
+            self.assertEqual(list(self.names()), ["moons funnel", "moons ground"], "the kept target is met: nothing to grow, rows to judge")
         with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}), \
                 mock.patch.object(self.ms, "rows", return_value=[{"id": "C-1"}] * self.ms.TARGET), \
                 mock.patch.object(self.ms, "TARGET", 0), \
@@ -541,6 +676,7 @@ class NightMoons(ForemanTestCase):  # T-2916: zero-dollar Moons jobs on the loca
             self.assertEqual(argv[argv.index("--grid") + 1], "all")
             self.assertEqual(argv[argv.index("--keep") + 1], "30000")
             self.assertIn("--local-only", argv)
+            self.assertEqual(argv[argv.index("--max-calls") + 1], "250", "T-14931: a call cap, so the job cannot run to the timeout")
             self.assertEqual(usd, 0.0)
             c.write_meta(self.p, {**c.read_meta(self.p), "sensitive": True})
             self.assertEqual(cards(), {}, "a sensitive project is not grown by night")
@@ -551,6 +687,50 @@ class NightMoons(ForemanTestCase):  # T-2916: zero-dollar Moons jobs on the loca
         with mock.patch.object(self.ms, "_local", return_value=None), \
                 mock.patch.object(smallcards, "kept_count", return_value=5):
             self.assertEqual(cards(), {}, "no local writer answers")
+
+    def test_T3112_the_gallery_grows_at_night_free_and_only_in_the_home_project(self):
+        from sampo import night, scout, worksgrow
+
+        def job():
+            return {n: (argv, usd) for n, argv, usd in night.jobs(self.p) if n == "works grow"}
+        self.assertIn("works grow", night.NAMES)
+        self.assertIn("works grow", night.GENERATORS)
+        with mock.patch.object(self.ms, "_local", return_value={"name": "jarvis"}) as local, \
+                mock.patch.object(scout, "_is_home", return_value=True) as home, \
+                mock.patch.object(worksgrow, "wants", return_value=True) as wants:
+            argv, usd = job()["works grow"]
+            self.assertEqual((argv[:4], usd), (["works", "grow", "--target", str(worksgrow.KEEP)], 0.0))
+            self.assertEqual(wants.call_args.args[1], "jarvis")
+            self.assertLess(worksgrow.LOCAL_HOURS * 3600 + 5 * worksgrow.TIMEOUT, night.JOB_TIMEOUT, "it ends by itself")
+            wants.return_value = False
+            self.assertEqual(job(), {}, "the target is met, or every type waits for the user")
+            wants.return_value, home.return_value = True, False
+            self.assertEqual(job(), {}, "another project has no gallery")
+            home.return_value = True
+            c.write_meta(self.p, {**c.read_meta(self.p), "sensitive": True})
+            self.assertEqual(job(), {})
+            c.write_meta(self.p, {**c.read_meta(self.p), "sensitive": False})
+            local.return_value = None
+            self.assertEqual(job(), {}, "no local writer answers")
+
+    def test_T3112_the_night_runs_a_local_job_where_no_paid_call_can_start(self):
+        from sampo import night
+        seen = {}
+
+        def child(argv, **kw):
+            seen[argv[2]] = kw["env"].get("SAMPO_LOCAL_ONLY"), kw["env"].get("SAMPO_NIGHT_JOB")
+            return subprocess.CompletedProcess(argv, 0, "", "ok\n")
+        jobs = [("works grow", ["works", "grow"], 0.0), ("scout", ["scout"], 0.0)]
+        env = {k: v for k, v in os.environ.items() if k not in ("SAMPO_LOCAL_ONLY", "FOREMAN_LOCAL_ONLY")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("sampo.night.jobs", return_value=jobs), \
+                mock.patch.object(night, "_child", side_effect=child), mock.patch("sampo.cli.resolve", return_value=self.p):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                night.cmd_night(SimpleNamespace(max_usd=0.0, only=None, dry_run=True, json=False))
+            self.assertIn("works grow: SAMPO_LOCAL_ONLY=1 fm works grow", out.getvalue(), "the row a person copies is free too")
+            with contextlib.redirect_stdout(io.StringIO()):
+                night.cmd_night(SimpleNamespace(max_usd=0.0, only=None, dry_run=False, json=True))
+        self.assertEqual(seen, {"works": ("1", "1"), "scout": (None, None)})
 
     def test_card_author_is_a_free_night_job_only_while_a_local_writer_answers_and_a_request_is_pending(self):  # T-5651
         from sampo import cardauthor, night
@@ -789,6 +969,44 @@ class NightLong(ForemanTestCase):  # T-5038: the long-horizon exam runs weekly a
         self.assertNotIn("long exam foreman", self.jobs())
 
 
+class JobBound(ForemanTestCase):  # T-9980: a wedged gate, in a session of its own, outlived the three hours
+    def setUp(self):
+        super().setUp()
+        from sampo import night
+        self.child = night._child
+
+    def test_a_job_past_its_time_takes_down_what_it_started_and_never_waits_on_its_pipe(self):
+        note = os.path.join(self.tmp, "gate.pid")
+        t0 = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.child(["sh", "-c", f"setsid sleep 90 & echo $! > {note}; wait"], cwd=self.repo, env=None, timeout=2)
+        self.assertLess(time.monotonic() - t0, 60, "the gate holds the output open, and nothing waits for it")
+        with open(note) as f:
+            pid = int(f.read())
+        end = time.monotonic() + 20 * busy_factor()
+        while time.monotonic() < end:
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    if f.read().rsplit(")", 1)[-1].split()[0] == "Z":
+                        return
+            except OSError:
+                return
+            time.sleep(0.05)
+        self.fail("the gate outlived its job")
+
+    def test_a_job_that_ends_gives_its_exit_and_both_outputs(self):
+        r = self.child(["sh", "-c", "echo out; echo err >&2; exit 3"], cwd=self.repo, env=None, timeout=60)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (3, "out\n", "err\n"))
+
+    def test_a_plain_stop_of_the_night_ends_the_job(self):
+        t0 = time.monotonic()
+        old = signal.signal(signal.SIGTERM, lambda *a: None)  # without the repair the job is waited for, not this test killed
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        with self.assertRaises(KeyboardInterrupt):
+            self.child(["sh", "-c", "kill -TERM $PPID; sleep 20"], cwd=self.repo, env=None, timeout=60)
+        self.assertLess(time.monotonic() - t0, 20)
+
+
 class NightStops(ForemanTestCase):  # T-3929: a $0 night runs its free jobs; a busy moons store is neither spend nor a failure
     def setUp(self):
         super().setUp()
@@ -812,10 +1030,19 @@ class NightStops(ForemanTestCase):  # T-3929: a $0 night runs its free jobs; a b
                 budget.record("stub", usd=spend[key], runs=1, project=p.slug, detail="stub")
             return subprocess.CompletedProcess(argv, codes.get(key, 0), "", f"{key} said\n")
         buf = io.StringIO()
-        with mock.patch("sampo.night.jobs", return_value=jobs), mock.patch.object(night.subprocess, "run", side_effect=child), \
+        with mock.patch("sampo.night.jobs", return_value=jobs), mock.patch.object(night, "_child", side_effect=child), \
                 mock.patch("sampo.cli.resolve", return_value=p), contextlib.redirect_stdout(buf):
             night.cmd_night(SimpleNamespace(max_usd=max_usd, only=None, dry_run=False, json=True))
         return json.loads(buf.getvalue())
+
+    def test_the_digest_shows_a_night_behind_3000_later_events_and_names_the_empty_job(self):
+        p = c.find_project(self.repo, create=False)
+        c.log_event(p, "night", data={"ran": [{"name": "spar", "exit": 0, "did": [0, "filed"]}, {"name": "scout", "exit": 0}]})
+        row = json.dumps({"ts": c.now(), "event": "stub"}) + "\n"
+        c.append_line(os.path.join(p.dir, "ledger.jsonl"), row * 3100)
+        text = self.fm("digest").stdout
+        self.assertIn("✓ spar, ✓ scout", text)
+        self.assertIn("- brought nothing in 30 days: spar ×1", text)
 
     def test_a_zero_limit_runs_every_free_job_and_skips_only_the_paid_one(self):
         jobs = [("scout", ["stub", "a"], 0.0), ("moons grow", ["stub", "b"], 0.0),
@@ -830,6 +1057,122 @@ class NightStops(ForemanTestCase):  # T-3929: a $0 night runs its free jobs; a b
         res = self.night(jobs, spend={"paid": 0.5}, max_usd=0.5)  # the first paid job costs more than its estimate
         self.assertEqual([j["name"] for j in res["ran"]], ["paid", "free"])
         self.assertIn("paid two", [s["name"] for s in res["skipped"]])
+
+    def test_a_job_says_what_it_did_and_the_plan_dates_its_last_result(self):
+        from sampo import night
+        p = c.find_project(self.repo, create=False)
+        jobs = [(n, ["stub", n], 0.0) for n in ("failure classes", "spar", "scout", "cold files")]
+        said = {"failure classes": ["did: 7 failures joined", "did: 0 failures joined", "did: 0 failures joined"],
+                "spar": ["did: 0 filed"] * 3, "scout": ["found did: 9 things"] * 3}
+
+        def run(n):
+            return lambda argv, **kw: subprocess.CompletedProcess(argv, 0, f"a line\n{said[argv[3]][n]}\n", "")
+        with mock.patch("sampo.cli.resolve", return_value=p), mock.patch.object(night, "RESULT_DAYS", 36500):
+            for n, day in enumerate(("2026-12-10", "2026-12-11", "2026-12-12")):
+                with mock.patch("sampo.night.jobs", return_value=jobs[:3]), mock.patch.object(night, "_child", side_effect=run(n)), \
+                        mock.patch.object(c, "now", return_value=f"{day}T08:30:00Z"), contextlib.redirect_stdout(io.StringIO()):
+                    night.cmd_night(SimpleNamespace(max_usd=0.0, only=None, dry_run=False, json=True))
+            buf = io.StringIO()
+            with mock.patch("sampo.night.jobs", return_value=jobs), contextlib.redirect_stdout(buf):
+                night.cmd_night(SimpleNamespace(max_usd=0.0, only=None, dry_run=True, json=False))
+            self.assertEqual(night.empty_jobs(p), {"spar": 3}, "for the digest: the ones that said they brought nothing")
+        ran = c.ledger_tail(p, 50, kinds=("night",))[0]["data"]["ran"]
+        self.assertEqual((ran[0]["tail"], ran[0]["did"]), ("a line", [7, "failures joined"]))
+        self.assertNotIn("did", ran[2], "a job that does not say it is unknown, never useless")
+        ends = {"failure classes": "; last result 2026-12-10: 7 failures joined", "spar": "; nothing in 3 runs, last run 2026-12-12",
+                "scout": "; ran 2026-12-12, result unknown", "cold files": "; no run on record"}
+        for name, end in ends.items():
+            line = next(x for x in buf.getvalue().splitlines() if x.startswith(f"  {name}: "))
+            self.assertTrue(line.endswith(end), line)
+
+    def booked(self, jobs, rows, max_usd=2.0, day=100.0, start=0.0):
+        """cmd_night over fake jobs, while rows[key] = [(feature, USD, mine)] are booked during the job of that key: mine by
+        the night's own child (its row carries the mark of the child's environment), else by another session. (result, argvs)"""
+        from sampo import budget, night
+        budget.set_caps(day=day)
+        p, ran = c.find_project(self.repo, create=False), []
+
+        def book(feature, usd, mark):
+            row = {"ts": c.now(), "day": budget._today(), "feature": feature, "usd": usd, "runs": 1, "tokens": None, "project": None}
+            c.append_line(os.path.join(c.state_dir(), "spend.jsonl"), json.dumps(dict(row, **mark)) + "\n")
+
+        def child(argv, *, env, **kw):
+            ran.append(argv[3:])
+            mark = env.get("FOREMAN_SPEND_NIGHT")
+            for feature, usd, mine in rows.get(argv[3], ()):
+                book(feature, usd, {"night": mark} if mine and mark else {})
+            return subprocess.CompletedProcess(argv, 0, "", f"{argv[3]} said\n")
+        if start:
+            book("audit", start, {})
+        buf = io.StringIO()
+        with mock.patch("sampo.night.jobs", return_value=jobs), mock.patch.object(night, "_child", side_effect=child), \
+                mock.patch.object(budget, "NIGHT_ENV", "FOREMAN_SPEND_NIGHT", create=True), \
+                mock.patch("sampo.cli.resolve", return_value=p), contextlib.redirect_stdout(buf):
+            night.cmd_night(SimpleNamespace(max_usd=max_usd, only=None, dry_run=False, json=True))
+        self.assertNotIn("FOREMAN_SPEND_NIGHT", os.environ, "the mark ends with the night")
+        return json.loads(buf.getvalue()), ran
+
+    # The night of 2026-12-12: 4 of its jobs ran, then "spend $10.42 reached the limit $2.00", of it $0.02 its own
+    DEC12 = [(n, ["stub", n], 0.0) for n in ("scout", "dream", "failure classes", "repeats", "moons grow", "sentinel")] + \
+        [("queue", ["run", "queue"], 1.0)]
+    DEC12_ROWS = {"repeats": [("audit", None, False), ("audit", 9.2299, False), ("audit", 1.1691, False)],
+                  "moons grow": [("moons-grow", 0.0172, True)]}
+
+    def test_what_other_sessions_spend_does_not_stop_the_night(self):
+        res, ran = self.booked(self.DEC12, self.DEC12_ROWS)
+        self.assertEqual((res["stopped"], len(res["ran"])), ("", 7), res)
+        self.assertEqual(ran[-1], ["queue", "--max-usd", "1.9828"], "the queue gets what the night itself has left")
+        self.assertEqual(self.held(), (0.0172, True))
+
+    def held(self):
+        """What the night's row says of its own spend: the measure in data/shipped-trials.json."""
+        data = c.ledger_events(c.find_project(self.repo, create=False), ("night",))[-1]["data"]
+        return data["own_usd"], data["held"]
+
+    def test_the_nights_own_spend_stops_it_beside_other_sessions(self):
+        res, _ = self.booked(self.DEC12, {"dream": [("audit", 9.0, False), ("dream", 2.5, True)]})
+        self.assertEqual([j["name"] for j in res["ran"]], ["scout", "dream"])
+        self.assertEqual(res["stopped"], "spend $2.50 reached the limit $2.00")
+        self.assertEqual(self.held(), (2.5, False))
+
+    def test_the_days_budget_stops_the_night_whoever_spent_it(self):
+        res, _ = self.booked(self.DEC12, self.DEC12_ROWS, day=30.0, start=20.0)
+        self.assertEqual([j["name"] for j in res["ran"]], ["scout", "dream", "failure classes", "repeats"])
+        self.assertIn("today's budget $30.00", res["stopped"])
+
+    def test_the_queue_gets_no_more_than_the_day_has_left(self):
+        _, ran = self.booked(self.DEC12, self.DEC12_ROWS, day=31.0, start=20.0)
+        self.assertEqual(ran[-1], ["queue", "--max-usd", "0.5838"])
+
+    def test_a_night_over_midnight_keeps_its_spend_and_so_does_a_clock_set_back(self):
+        from sampo import budget, night
+        today = datetime.date.today()
+        for shift in (-1, 0, 1):  # it began yesterday, today, or on a day the clock has since gone back from
+            began = (today + datetime.timedelta(days=shift)).isoformat()
+            rows = [(began, 1.0, f"{began}-ab"), (today.isoformat(), 0.5, f"{began}-ab"), (today.isoformat(), 9.0, None)]
+            with open(os.path.join(c.state_dir(), "spend.jsonl"), "w") as f:
+                f.writelines(json.dumps({"ts": f"{day}T12:00:00Z", "day": day, "feature": "audit", "usd": usd, "night": mark}) + "\n"
+                             for day, usd, mark in sorted(rows, key=lambda r: r[0]))
+            with mock.patch.object(budget, "NIGHT_ENV", "FOREMAN_SPEND_NIGHT", create=True), \
+                    mock.patch.dict(os.environ, {"FOREMAN_SPEND_NIGHT": f"{began}-ab"}):
+                self.assertEqual(night._own_usd(0.0), 1.5, shift)
+
+    def test_a_result_is_dated_by_the_users_day(self):
+        from sampo import night
+        self.addCleanup(time.tzset)  # runs after the zone is back
+        with mock.patch.dict(os.environ, {"TZ": "America/Chicago"}):
+            time.tzset()
+            self.assertEqual(night._local_day("2026-12-13T02:00:00Z"), "2026-12-12")
+            self.assertEqual(night._local_day("no time"), "no time")
+
+    def test_a_row_names_the_night_that_booked_it_and_a_collected_one_its_own(self):
+        from sampo import budget
+        budget.record("audit", 0.1)
+        with mock.patch.dict(os.environ, {budget.NIGHT_ENV: "2026-12-12-ab"}):
+            budget.record("audit", 0.2)
+            budget.record("builder", 0.3, recovered=True)
+            budget.record("builder", 0.4, recovered=True, child={"night": "2026-12-11-cd"})
+        self.assertEqual([e.get("night") for e in budget.ledger(1)], [None, "2026-12-12-ab", None, "2026-12-11-cd"])
 
     def test_two_busy_moons_exits_in_a_row_never_trip_the_breaker(self):  # the store is held by another funnel
         jobs = [("moons grow", ["stub", "grow"], 0.0), ("moons funnel", ["stub", "funnel"], 0.0),
@@ -850,6 +1193,15 @@ class NightStops(ForemanTestCase):  # T-3929: a $0 night runs its free jobs; a b
         self.assertEqual([j["name"] for j in res["ran"]], ["a", "model bench", "c"])
         self.assertEqual(res["stopped"], "", "a cut is not a failed job: the streak was reset, not extended")
         self.assertTrue(louhi._bench_rows(p)[-1]["cut"])
+
+    def test_a_held_store_neither_adds_a_failure_nor_resets_a_timeout_streak(self):
+        # T-3505 / T-3842. Exercise the current night loop rather than the old separate breaker helper.
+        jobs = [(key, ["stub", key], 0.0) for key in ("a", "funnel", "b", "c")]
+        res = self.night(jobs, codes={"a": 124, "funnel": 75, "b": 124})
+        self.assertEqual([j["name"] for j in res["ran"]], ["a", "funnel", "b"])
+        self.assertTrue(res["ran"][1]["busy"])
+        self.assertIn("busy", res["ran"][1]["tail"])
+        self.assertIn("in a row", res["stopped"])
 
     def test_two_real_failures_in_a_row_still_trip_the_breaker(self):
         jobs = [("a", ["stub", "x"], 0.0), ("b", ["stub", "y"], 0.0), ("c", ["stub", "z"], 0.0)]
@@ -879,7 +1231,7 @@ class NightLand(ForemanTestCase):  # T-4278: a heavy job (evolve, bench) waits w
         def child(argv, **kw):
             return subprocess.CompletedProcess(argv, 0, "", f"{argv[3]} said\n")
         out, err = io.StringIO(), io.StringIO()
-        patches = [mock.patch("sampo.night.jobs", return_value=jobs), mock.patch.object(night.subprocess, "run", side_effect=child),
+        patches = [mock.patch("sampo.night.jobs", return_value=jobs), mock.patch.object(night, "_child", side_effect=child),
                    mock.patch("sampo.cli.resolve", return_value=p), mock.patch("sampo.train.landing", side_effect=lands),
                    mock.patch("sampo.night._pause", side_effect=pauses.append)]
         if limit is not None:
@@ -891,6 +1243,26 @@ class NightLand(ForemanTestCase):  # T-4278: a heavy job (evolve, bench) waits w
             st.enter_context(contextlib.redirect_stderr(err))
             night.cmd_night(SimpleNamespace(max_usd=0.0, only=None, dry_run=False, json=True))
         return json.loads(out.getvalue()), out.getvalue(), err.getvalue(), pauses
+
+    def test_hold_at_entry_prevents_standing_orders_and_launch(self):
+        p = c.find_project(self.repo)
+        c.update_meta(p, paused=True)
+        with mock.patch("sampo.orders.run") as orders:
+            with self.assertRaisesRegex(c.PolicyError, "paused in this project"):
+                self.night([("scout", ["stub", "a"], 0.0)], lands=[])
+            orders.assert_not_called()
+
+    def test_hold_while_waiting_for_a_land_stops_the_night(self):
+        p = c.find_project(self.repo)
+
+        def landing(project):
+            c.update_meta(p, paused=True)
+            return False
+
+        jobs = [("model lesion x", ["evolve", "b"], 0.0), ("compost", ["stub", "c"], 0.0)]
+        res, _, _, _ = self.night(jobs, lands=landing)
+        self.assertEqual(res["ran"], [])
+        self.assertEqual(res["stopped"], c.PAUSED_PROJECT)
 
     def test_a_heavy_job_waits_while_a_land_runs_and_starts_when_it_ends(self):
         jobs = [("scout", ["stub", "a"], 0.0), ("model lesion x", ["evolve", "b"], 0.0), ("compost", ["stub", "c"], 0.0)]
@@ -926,6 +1298,39 @@ class NightLand(ForemanTestCase):  # T-4278: a heavy job (evolve, bench) waits w
         self.assertIn("skipped", err)
         self.assertEqual(res["stopped"], "")  # a skip is not a failed night
 
+    def test_a_land_past_its_wait_skips_later_heavy_jobs_without_waiting_again(self):  # T-14932
+        jobs = [("model lesion x", ["evolve", "b"], 0.0), ("bench y", ["bench", "b"], 0.0),
+                ("compost", ["stub", "c"], 0.0)]
+        res, _, err, pauses = self.night(jobs, lands=lambda project: True, limit=60)  # a land that never ends
+        self.assertEqual([j["name"] for j in res["ran"]], ["compost"])
+        self.assertEqual([s["name"] for s in res["skipped"]], ["model lesion x", "bench y"])
+        self.assertEqual(len(pauses), 2, "only the first heavy job waits its 60 s; the next one skips at once")
+
+    def test_a_land_check_that_raises_oserror_is_no_land_and_logged_once(self):  # T-14932
+        jobs = [("model lesion x", ["evolve", "b"], 0.0)]
+        res, _, err, pauses = self.night(jobs, lands=[OSError("lock folder gone")])
+        self.assertEqual([j["name"] for j in res["ran"]], ["model lesion x"])  # no land: the heavy job starts
+        self.assertEqual(pauses, [])
+        self.assertEqual(err.count("no land check"), 1)
+
+    def test_exam_bench_and_sentinel_are_heavy(self):  # T-14932
+        from sampo import night
+        for name in ("exam", "bench", "sentinel"):
+            with self.subTest(name=name):
+                self.assertIn(name, night.HEAVY)
+
+    def test_usage_that_climbs_during_a_land_wait_stops_the_heavy_job(self):  # T-7692: the re-check after the wait
+        snapshot = os.path.join(c.state_dir(), "sessions", "s.json")
+
+        def land(project):  # the land holds its lock; the statusline reads the weekly limit high meanwhile
+            with open(snapshot, "w") as f:
+                json.dump({"rate_limits": {"seven_day": {"used_percentage": 99}}}, f)
+            return False
+        jobs = [("model lesion x", ["evolve", "b"], 0.0), ("compost", ["stub", "c"], 0.0)]
+        res, _, _, _ = self.night(jobs, lands=land)
+        self.assertEqual(res["ran"], [], "the heavy job never starts once usage climbed during the wait")
+        self.assertIn("usage climbed", res["stopped"])
+
 
 class StrangerGuards(ForemanTestCase):
     def setUp(self):
@@ -948,7 +1353,7 @@ class StrangerGuards(ForemanTestCase):
         sessions = os.path.join(c.state_dir(), "sessions")
         os.makedirs(sessions, exist_ok=True)
         with open(os.path.join(sessions, "s.json"), "w") as f:
-            json.dump({"rate_limits": {"five_hour": {"used_percentage": 95}}}, f)
+            json.dump({"rate_limits": {"seven_day": {"used_percentage": 99}}}, f)
         self.assertNotEqual(self.fm("bench", "stranger", env=env, check=False).returncode, 0)
 
 
@@ -994,6 +1399,44 @@ class NightTick(ForemanTestCase):
             self.addCleanup(m.stop)
         self.ci_path = os.path.join(c.state_dir(), "ci", "o__r.json")
 
+    def test_scratch_cleanup_runs_offline_only_on_an_unpaused_hourly_tick(self):
+        with self.mock.patch.object(c, "scratch_hourly", return_value=2) as sweep, \
+                self.mock.patch.dict(os.environ, {"FOREMAN_NO_NET": "1"}):
+            self.tick(fetch_ci=False)
+            with self.mock.patch.object(c, "project_hold", return_value=True):
+                self.tick()
+            sweep.assert_not_called()
+            self.assertEqual(self.tick()["scratch_removed"], 2)
+            sweep.assert_called_once_with(self.p.root)
+
+    def test_hourly_tick_shares_only_current_dispatches_with_idle(self):
+        def launch(project, *, started):
+            if "land" in started:
+                started.add("runner")
+                raise OSError("state write failed")
+            return {"at": 60, "launched": {"runner": 50}}
+
+        with self.mock.patch.dict(os.environ, {"FOREMAN_NO_NET": "1"}), \
+                self.mock.patch("sampo.core.scratch_hourly", return_value=0), \
+                self.mock.patch("sampo.recover.tick", side_effect=[{"kind": "train", "pid": 42}, None]), \
+                self.mock.patch("sampo.watchdog.tick", side_effect=launch) as watch, \
+                self.mock.patch("sampo.lanes.idle_tick", return_value=None) as idle:
+            self.tick()
+            watch.assert_called_once_with(self.p, started={"runner", "land"})
+            idle.assert_called_once_with(self.p, started={"runner", "land"})
+            self.tick()
+            watch.assert_called_with(self.p, started=set())
+            idle.assert_called_with(self.p, started=set())
+
+    def test_auto_updates_only_from_hourly_timer_with_network_allowed(self):
+        with self.mock.patch("sampo.update.auto_tick", return_value=True) as start:
+            self.tick(fetch_ci=False)
+            with self.mock.patch.dict(os.environ, {"FOREMAN_NO_NET": "1"}):
+                self.tick()
+            start.assert_not_called()
+            self.assertEqual(self.tick()["autoupdate"], "started")
+            start.assert_called_once()
+
     def watch(self, **w):
         c.update_meta(self.p, watch=w)
 
@@ -1011,6 +1454,126 @@ class NightTick(ForemanTestCase):
 
     def night_events(self):
         return [e for e in c.ledger_tail(self.p, 500) if e.get("event") == "night_tick"]
+
+    def test_project_hold_skips_timer_and_stop_sweep_before_any_work(self):
+        c.update_meta(self.p, paused=True)
+        with mock.patch("sampo.orders.load", return_value=[]) as orders:
+            for fetch in (None, False):
+                self.assertIn(c.PAUSED_PROJECT, self.tick(fetch_ci=fetch)["notes"])
+            orders.assert_not_called()
+        self.assertFalse(self.night_events())
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "tick.lock")))
+
+    def test_three_matching_sweep_errors_survive_reload_and_stop_until_inputs_change(self):
+        from sampo import eco, night
+        self.fm("capture", "Preserve a failed sweep", "--new")
+        state = {}
+        with self.mock.patch.object(eco, "sweep_inbox", side_effect=OSError("private path")) as sweep:
+            for i in range(5):
+                state = json.loads(json.dumps(state))
+                r = night._inbox_sweep(self.p, state, 1800000000 + 3600 * i)
+                self.assertEqual(r["escalated"], i >= 2)
+                self.assertNotIn("private path", json.dumps([r, state]))
+            self.assertEqual(sweep.call_count, 3)
+            self.assertIn("sampo inbox sweep", r["reason"])
+        self.fm("capture", "Changed input restarts the rule pass", "--new")
+        self.assertEqual(night._inbox_sweep(self.p, state, 1800100000)["kept"], 2)
+        self.assertNotIn("error", state["inbox_sweep"])
+
+    def test_StaleCaptures_timer_reviews_kept_items_daily_without_a_model_or_brief_changes(self):
+        from sampo import tidy
+        tid = self.fm_json("capture", "Private fixture request", "--new")["id"]
+        b = c.find_brief(self.p, tid)
+        old = c.datetime.datetime.now(c.datetime.timezone.utc) - c.datetime.timedelta(days=21)
+        b.meta.update(swept="kept", updated=old.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        c.save_brief(self.p, b, touch=False)
+        before = c.brief_revision(b.path)
+        report = os.path.join(self.p.dir, tidy.CAPTURE_REPORT)
+        with self.mock.patch.object(tidy, "capture_review", wraps=tidy.capture_review) as review, \
+                self.mock.patch("sampo.second._child", side_effect=AssertionError("model called")):
+            self.tick(fetch_ci=False)
+            c.update_meta(self.p, paused=True)
+            self.tick()
+            c.update_meta(self.p, paused=False, sensitive=True)
+            self.tick()
+            review.assert_not_called()
+            self.assertFalse(os.path.exists(report))
+            c.update_meta(self.p, sensitive=False)
+            first = self.tick()
+            self.assertEqual(first["capture_review"]["manual_review"], 1)
+            self.assertIn("sampo tidy --captures-only", " ".join(first["notes"]))
+            self.assertNotIn("capture_review", self.tick())
+            review.assert_called_once_with(self.p, apply=True)
+            stamp = c.brief_revision(report)
+            path = os.path.join(self.p.dir, "tick.json")
+            with open(path, encoding="utf-8") as f:
+                seen = json.load(f)
+            self.assertNotIn("Private fixture", json.dumps(seen["capture_review"]))
+            seen["capture_review"]["at"] -= 86401
+            c.write_atomic(path, json.dumps(seen))
+            again = self.tick()
+            self.assertEqual(review.call_count, 2)
+            self.assertFalse(again["capture_review"]["saved"])
+            self.assertEqual(again["capture_review"]["pending"], 0)
+            self.assertEqual(c.brief_revision(report), stamp)
+            self.assertEqual(c.brief_revision(b.path), before)
+
+    def test_StaleCaptures_review_fault_retries_without_leaking_input(self):
+        from sampo import tidy
+        with self.mock.patch.object(tidy, "capture_review", side_effect=ValueError("private capture wording")):
+            notes = " ".join(self.tick()["notes"])
+        self.assertIn("capture review: ValueError", notes)
+        self.assertNotIn("private capture wording", notes)
+        self.assertIn("capture_review", self.tick())
+
+    def test_inbox_sweep_on_timer_after_a_burst_or_day_never_on_stop_or_pause(self):
+        from sampo import eco, night
+        self.fm("capture", "Inspect the latest change", "--new")
+        with self.mock.patch.object(eco, "sweep_inbox", wraps=eco.sweep_inbox) as sweep, \
+                self.mock.patch.object(night, "INBOX_BURST", 2):
+            self.tick(fetch_ci=False)
+            sweep.assert_not_called()
+            r = self.tick()
+            sweep.assert_called_once_with(self.p, write=True, automatic=True)
+            self.assertEqual(r["inbox_sweep"]["kept"], 1)
+            self.fm("capture", "Move billing settings", "--new")
+            self.tick()
+            self.assertEqual(sweep.call_count, 1)
+            self.fm("capture", "Redraw profile thumbnails", "--new")
+            c.update_meta(self.p, paused=True)
+            self.tick()
+            self.assertEqual(sweep.call_count, 1)
+            c.update_meta(self.p, paused=False)
+            self.tick()
+            self.assertEqual(sweep.call_count, 2)
+            self.fm("capture", "Cap memory use for sorting", "--new")
+            self.tick()
+            self.assertEqual(sweep.call_count, 2)
+            path = os.path.join(self.p.dir, "tick.json")
+            with open(path) as f:
+                seen = json.load(f)
+            seen["inbox_sweep"]["at"] -= 86401
+            c.write_atomic(path, json.dumps(seen))
+            self.tick()
+            self.assertEqual(sweep.call_count, 3)
+
+    def test_compound_ranking_runs_on_the_timer_and_never_takes_the_stop_sweep_lock(self):
+        from sampo import rerank
+        with self.mock.patch.object(rerank, "tick", return_value={"scored": 3}) as run:
+            self.assertNotIn("rerank", self.tick(fetch_ci=False))
+            run.assert_not_called()
+            self.assertEqual(self.tick()["rerank"], {"scored": 3})
+            run.assert_called_once_with(self.p)
+
+    def test_the_timer_tick_runs_the_out_of_band_shape_run_and_the_sweep_does_not(self):
+        # T-13167: the repo-shape run left the merge path; the hourly timer's tick runs it, the Stop hook's sweep never does
+        from sampo import fastmerge
+        with self.mock.patch.object(fastmerge, "shape_run", return_value={"state": "green", "sha": "a" * 40}) as run:
+            got = self.tick()
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(got.get("shape"), {"state": "green", "sha": "a" * 40})
+            self.tick(fetch_ci=False)
+            self.assertEqual(run.call_count, 1, "the sweep's tick runs no shape run")
 
     def test_orders_and_the_cached_ci_are_read_with_no_child_and_no_fetch(self):
         import subprocess
@@ -1214,6 +1777,67 @@ class NightTick(ForemanTestCase):
         with self.mock.patch.object(outcomes, "maintain", side_effect=RuntimeError("ledger gone")):
             self.assertIn("calibration: ledger gone", self.tick()["notes"])
 
+    def test_only_the_hourly_timer_can_resume_an_interrupted_land(self):
+        with self.mock.patch("sampo.recover.tick", return_value={"kind": "land", "pid": 42}) as restart:
+            self.tick(fetch_ci=False)
+            restart.assert_not_called()
+            self.assertEqual(self.tick()["restarted"]["pid"], 42)
+            restart.assert_called_once_with(self.p)
+
+    def asked(self, title, hours, **meta):
+        """A lane the pilot handed back `hours` ago and nothing took up since."""
+        tid = json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "a",
+                                 "--json").stdout)["id"]
+        b = c.find_brief(self.p, tid)
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+        b.meta.update({"lane": self.repo, "changes_asked": "lane-pilot", "changes_asked_at": at, **meta})
+        c.save_brief(self.p, b)
+        return tid
+
+    def test_T7895_the_hourly_timer_notes_the_lanes_that_wait_for_a_fix_round_and_starts_none(self):
+        from sampo import night, pilotsig, selfstate
+        new, old = self.asked("asked today", 2), self.asked("asked before yesterday", 30)
+        self.asked("answered", 40, changes_asked="")
+        self.asked("at work", 40, pilot_pid="77")
+        with contextlib.ExitStack() as held:
+            for name in ("_start", "resolve", "relay_asked", "start_queued", "tick"):
+                held.enter_context(self.mock.patch.object(pilotsig, name, side_effect=AssertionError("a paid start")))
+            held.enter_context(self.mock.patch.object(
+                pilotsig, "_claimed_alive", side_effect=lambda b, kind: b.meta.get("pilot_pid") == "77"))
+            self.tick(fetch_ci=False)
+            self.assertFalse(os.path.exists(os.path.join(self.p.dir, night.FIX_WAITS)), "the Stop sweep reads no lanes")
+            res = self.tick()
+        self.assertEqual(res["fix_waits"], sorted([new, old]))
+        self.assertEqual([n for n in res["notes"] if "fix round" in n], [f"waiting more than a day for a fix round: {old}"])
+        [row] = selfstate.compute({"fix_waits": selfstate._fix_waits(self.p, time.time())}, time.time())
+        self.assertEqual((row["red"], row["fix"]), (True, f"sampo lane recover {old}"))
+        self.assertIn(f"1 waiting over a day; {old} 30 h", row["value"])
+        self.assertEqual(night.late_fix_waits(self.p, after(4 * 3600)), [], "a note the timer left behind names nothing")
+
+    def test_T7895_a_run_takes_the_noted_lanes_at_its_pass_and_asks_again_only_after_a_while(self):
+        from sampo import night, pilotsig
+        tid, now = self.asked("asked", 2), time.time()
+        night.note_fix_waits(self.p)
+        with self.mock.patch.object(pilotsig, "relay_asked", side_effect=[41, None]) as ask, \
+                self.mock.patch.object(pilotsig, "_off", return_value=True) as off:
+            self.assertEqual(night.take_fix_waits(self.p, now), [], "the pilot is off")
+            off.return_value = False
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(night.take_fix_waits(self.p, now), [tid])
+            self.assertIn(f"fix round started for {tid} (paid", out.getvalue())
+            self.assertEqual(night.take_fix_waits(self.p, now + 60), [])
+            ask.assert_called_once_with(self.p, tid)
+            self.assertEqual(night.take_fix_waits(self.p, now + night.FIX_TAKE_S + 1), [], "asked again, nothing started")
+            self.assertEqual(ask.call_count, 2)
+
+    def test_T10416_the_night_lists_the_clean_export_unless_it_is_switched_off(self):
+        from sampo import night, release
+        with self.mock.patch.object(release, "clean_export_due", return_value=True):
+            self.assertIn("clean export", [name for name, *_ in night.jobs(self.p)])
+            c.update_meta(self.p, clean_export_enabled=False)
+            self.assertNotIn("clean export", [name for name, *_ in night.jobs(self.p)])
+
     def test_a_second_tick_while_one_runs_stops_at_once(self):
         import fcntl
         with open(os.path.join(self.p.dir, "tick.lock"), "w") as held:
@@ -1281,7 +1905,7 @@ class TimerLiveness(ForemanTestCase):  # T-2542: an installed timer that stopped
         self.env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.xdg})
         self.env.start()
         self.addCleanup(self.env.stop)
-        for kind in ("tick", "night"):
+        for kind in ("tick",):  # T-5265: no nightly clock is installed any more (a leftover one is named, test_night_trigger)
             with open(os.path.join(self.units, f"foreman-{kind}-proj-abc123.timer"), "w") as f:
                 f.write("[Timer]\n")
         self.now = 2_000_000_000.0
@@ -1293,6 +1917,19 @@ class TimerLiveness(ForemanTestCase):  # T-2542: an installed timer that stopped
         def fake(unit, *props):
             return dict(rec.get(unit, {}))
         return fake
+
+    def test_recent_success_is_not_a_schedule_for_an_inactive_timer(self):
+        from sampo import night as snight
+        tick, night = "foreman-tick-proj-abc123", "foreman-night-proj-abc123"
+        rec = {f"{unit}.timer": {"LastTriggerUSec": f"@{int(self.now - 60)}",
+                                  "ActiveState": "active", "SubState": "waiting"} for unit in (tick, night)}
+        rec[f"{tick}.timer"].update(ActiveState="inactive", UnitFileState="enabled", SubState="dead")
+        (row,) = snight.liveness(now=self.now, show=self.show(rec))
+        self.assertEqual(row[0], tick)
+        self.assertIn("inactive", row[1])
+        self.assertIn("enabled", row[1])
+        rec[f"{tick}.timer"].update(ActiveState="active", SubState="running")
+        self.assertEqual(snight.liveness(now=self.now, show=self.show(rec)), [])
 
     def test_stale_failed_fresh_and_unreadable(self):
         from sampo import night as snight
@@ -1308,12 +1945,12 @@ class TimerLiveness(ForemanTestCase):  # T-2542: an installed timer that stopped
         (row,) = snight.liveness(now=self.now, show=self.show(failed))
         self.assertIn("exit-code", row[1])
         self.assertIn("exit 1", row[1])
-        never = dict(fresh, **{f"{night}.timer": {"LastTriggerUSec": ""}})
+        never = dict(fresh, **{f"{tick}.timer": {"LastTriggerUSec": ""}})
         (row,) = snight.liveness(now=self.now, show=self.show(never))  # installed 10 days ago, never fired
-        self.assertEqual(row[0], night)
+        self.assertEqual(row[0], tick)
         new = self.now - 3600
-        os.utime(os.path.join(self.units, f"{night}.timer"), (new, new))
-        self.assertEqual(snight.liveness(now=self.now, show=self.show(never)), [], "a nightly installed an hour ago")
+        os.utime(os.path.join(self.units, f"{tick}.timer"), (new, new))
+        self.assertEqual(snight.liveness(now=self.now, show=self.show(never)), [], "a tick installed an hour ago")
 
         def gone(unit, *props):
             raise OSError("no systemctl")
@@ -1329,3 +1966,69 @@ class TimerLiveness(ForemanTestCase):  # T-2542: an installed timer that stopped
         self.assertEqual(r.status, "WARN")
         self.assertIn("foreman-tick-proj-abc123", r.detail)
         self.assertIn("journalctl --user -u foreman-tick-proj-abc123.service", r.detail)
+
+
+class CardsCanary(ForemanTestCase):  # T-5678: the night runs every card's tests; two failing nights quarantine a card
+    CARD = {"name": "shout", "kind": "py", "deterministic": False, "purpose": "shout: uppercase one text file",
+            "examples": ["shout the readme"], "files": ["$path"], "read": False,
+            "inputs": {"type": "object", "additionalProperties": False, "required": ["path"],
+                       "properties": {"path": {"type": "string", "format": "path"}}}}
+    GEN = ("import json, sys\ninp = json.load(sys.stdin)['inputs']\nwith open(inp['path']) as f:\n    t = f.read()\n"
+           "with open(inp['path'], 'w') as f:\n    f.write(t.upper())\n")
+    CHECK = ("import json, sys\ninp = json.load(sys.stdin)['inputs']\nt = open(inp['path']).read()\n"
+             "if t != t.upper():\n    print('lower-case letters'); sys.exit(1)\n")
+
+    def test_cards_canary_is_listed_in_plain_dry_run(self):
+        self.fm("init")
+        self.assertIn("cards canary", self.fm("night", "--dry-run", env={"MOONS_LOCAL": ""}).stdout)
+
+    def write_card(self, cards_dir, tests):
+        d = os.path.join(cards_dir, "shout")
+        os.makedirs(d)
+        for fn, text in (("card.json", json.dumps(self.CARD)), ("gen.py", self.GEN), ("check.py", self.CHECK),
+                         ("tests.json", json.dumps(tests))):
+            with open(os.path.join(d, fn), "w", encoding="utf-8") as f:
+                f.write(text)
+
+    @unittest.skipUnless(callcards.confinement()[0], "no confinement on this machine: the card's tests can't run")
+    def test_cards_canary_quarantine(self):
+        cards_dir = os.path.join(self.tmp, "cards")
+        self.write_card(cards_dir, [{"name": "wrong", "files": {"t.txt": "hi\n"}, "inputs": {"path": "t.txt"},
+                                     "expect": "applied", "after": {"t.txt": "NOPE\n"}}])
+        with mock.patch.dict(os.environ, {"SAMPO_CALLCARDS": cards_dir}):
+            first = callcards.canary(self.repo, day="2026-12-01", names=["shout"])
+            self.assertEqual(first["failed"], ["shout"], first)
+            self.assertFalse(os.path.exists(callcards.undo_path()), "canary fixtures leave no user undo record")
+            self.assertNotIn("shout", first["quarantined"], "one failing night is not two")
+            self.assertIn("shout", [cd["name"] for _, cd in callcards.rank("shout the readme", root=self.repo)])
+            second = callcards.canary(self.repo, day="2026-12-02", names=["shout"])
+            self.assertEqual(second["quarantined"], ["shout"], second)
+            self.assertNotIn("shout", [cd["name"] for _, cd in callcards.rank("shout the readme", root=self.repo)],
+                             "a quarantined card is absent from rank")
+
+    def test_no_canary_cases_cannot_clear_quarantine_or_count_as_a_failing_night(self):
+        folder = os.path.join(self.tmp, "cards")
+        self.write_card(folder, [])
+        path = os.path.join(folder, "shout", "tests.json")
+        with mock.patch.dict(os.environ, SAMPO_CALLCARDS=folder), mock.patch.object(callcards, "probe", return_value={}):
+            def run(day):
+                return callcards.canary(self.repo, day=day, names=["shout"])
+
+            first = run("2026-12-01")
+            self.assertEqual(first["ran"], [])
+            self.assertEqual(first["failed"], [])
+            self.assertEqual(first["skipped"], ["shout"])
+            with mock.patch.object(callcards, "run_tests", return_value=[("case", ["wrong output"])]):
+                self.assertEqual(run("2026-12-02")["quarantined"], [])
+                self.assertEqual(run("2026-12-02")["quarantined"], [])
+                self.assertEqual(run("2026-12-03")["quarantined"], ["shout"])
+            for cases in ([], {}):
+                c.write_atomic(path, json.dumps(cases))
+                self.assertEqual(run("2026-12-04")["skipped"], ["shout"])
+                self.assertIn("shout", callcards.quarantined())
+                self.assertNotIn("shout", [cd["name"] for _, cd in callcards.rank("shout the readme", root=self.repo)])
+                picks = callcards.pick("shout the readme", root=self.repo, file_miss=False)
+                self.assertNotIn("shout", [cd["name"] for cd in picks["cards"]])
+            with mock.patch.object(callcards, "run_tests", return_value=[("case", [])]):
+                self.assertEqual(run("2026-12-05")["quarantined"], [])
+            self.assertNotIn("shout", callcards.quarantined())

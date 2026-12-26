@@ -146,6 +146,32 @@ class FileOffer(LibCase):
         self.assertIn("pytest", run.lib_state()["offered"])
         self.assertIn("lib", first, "and the way to open one")
 
+    def test_stale_or_repeated_matches_leave_slots_for_useful_file_cards(self):
+        run = self.run_object()
+        project = run.lib_project()
+        # Two removed cards at the top of an old map and a duplicate FastAPI row.
+        names = ("removed-card-one", "removed-card-two", "fastapi", "fastapi")
+        rows = [{"name": name, "detect": ["dep:fastapi"], "score": 10 - i} for i, name in enumerate(names)]
+        rows.append({"name": "python", "area": "lang", "detect": ["ext:.py"]})
+        with open(os.path.join(project.dir, "map.json"), "w", encoding="utf-8") as f:
+            json.dump({"lib_cards": rows}, f)
+        with mock.patch.object(run, "lib_summary", wraps=run.lib_summary) as summary:
+            note = run.lib_file_note("api.py")
+        self.assertEqual([ln.split(":")[0].strip() for ln in note.splitlines() if ln.startswith("  ")],
+                         ["fastapi", "python"])
+        self.assertEqual(summary.call_count, 4)
+        self.assertNotIn("## Verify", note)
+        self.assertEqual(run.lib_file_note("api.py"), "")
+        self.assertEqual(run.lib_state()["opened"], [])
+
+    def test_damaged_cards_do_not_hide_valid_ones_or_unbound_the_search(self):
+        run = self.run_object()
+        with mock.patch.object(slib, "cards_for", return_value=[f"card-{i}" for i in range(100)]), \
+                mock.patch.object(run, "lib_summary", side_effect=[OSError(), "", "Useful"] + [None] * 97) as summary:
+            self.assertIn("card-2: Useful", run.lib_file_note("api.py"))
+        self.assertEqual(summary.call_count, 8)
+        self.assertEqual(list(run.lib_state()["offered"]), ["card-2"])
+
     def test_file_offer_is_off_for_a_file_outside_the_project(self):
         run = self.run_object()
         self.assertEqual(run.lib_file_note(os.path.join(self.tmp, "elsewhere.py")), "")
@@ -193,6 +219,56 @@ class LibTool(LibCase):
         res, fin = run.act("lib", {"name": "python"})
         self.assertIn("Python baseline", res)
         self.assertFalse(fin)
+
+
+class TaskCardReads(LibCase):
+    def focus(self):
+        return self.fm_json("task", "new", "Fix addition", "--type", "FIX", "--tier", "S",
+                            "--step", "s", "--ac", "x :: true", "--focus")["id"]
+
+    def test_a_successful_open_credits_each_focused_task_once_even_on_a_followup(self):
+        first = self.focus()
+        run = self.run_object(tid=first)
+        self.assertIn("python", run.lib_offer("plan"))
+        self.assertIn("error", run.act("lib", {"name": "removed-card"})[0])
+        self.assertEqual(self.fm_json("lib", "stats"), [])
+        for _ in range(2):
+            self.assertIn("Python baseline", run.act("lib", {"name": "python"})[0])
+        # A lookback can focus a new task while preserving this run's offered and opened cards.
+        run.tid = second = self.focus()
+        self.assertNotEqual(first, second)
+        self.assertIn("Python baseline", run.act("lib", {"name": "python"})[0])
+        self.assertEqual(run.lib_state()["opened"], ["python"])
+        self.assertEqual(len(self.libs(run.kept, "open")), 1)
+        rows = self.fm_json("lib", "stats")
+        self.assertEqual([(r["card"], r["reads"], r["injected"]) for r in rows], [("python", 2, 0)])
+        self.assertEqual(rows[0]["tasks"], {tid: {"reads": 1, "injected": 0} for tid in (first, second)})
+
+    def test_empty_card_does_not_count_as_a_read_in_either_log(self):
+        run = self.run_object(tid=self.focus())
+        with mock.patch.object(slib, "sections", return_value=""):
+            self.assertTrue(run.lib_open("python").startswith("error"))
+        self.assertEqual(run.lib_state()["opened"], [])
+        self.assertEqual(self.fm_json("lib", "stats"), [])
+
+    def test_unfocused_read_only_or_mismatched_opens_do_not_create_project_credit(self):
+        tid = self.focus()
+        for run in (self.run_object(), self.run_object(tid="T-9999"), self.run_object(tid=tid, read_only=True)):
+            self.assertIn("Python baseline", run.lib_open("python"))
+        with mock.patch.dict(os.environ, FOREMAN_DRIVE_TASK="T-9999"):
+            self.assertIn("Python baseline", self.run_object(tid=tid).lib_open("python"))
+        self.assertEqual(self.fm_json("lib", "stats"), [])
+
+    def test_failed_accounting_does_not_block_the_result_or_consume_the_task_credit(self):
+        run = self.run_object(tid=self.focus())
+        with mock.patch.object(smith.core, "log_event", side_effect=OSError()) as log:
+            self.assertIn("Python baseline", run.lib_open("python"))
+        log.assert_called_once()
+        self.assertFalse(log.call_args.kwargs["wait"])
+        self.assertEqual(log.call_args.kwargs["data"], {"cards": ["python"], "section": []})
+        self.assertEqual(self.fm_json("lib", "stats"), [])
+        self.assertIn("Python baseline", run.lib_open("python"))
+        self.assertEqual(self.fm_json("lib", "stats")[0]["reads"], 1)
 
 
 class Stats(LibCase):

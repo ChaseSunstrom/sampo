@@ -1,0 +1,73 @@
+{
+  "name": "rename-check",
+  "kind": "py",
+  "kinds": [
+    "exam:bug"
+  ],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Before or after renaming a name, count the old and the new name in each file, in each form (bare, UPPER_SNAKE, snake_case, kebab-case), list every leftover of the old name with its line and enclosing def, name the file names still holding it, flag the files holding both names, and give a verdict line: clean, or N left.",
+  "examples": [
+    "check the rename of fetch_user to load_user",
+    "what still says fetch_user after the rename",
+    "how many times does the old name occur in each file",
+    "is the rename clean",
+    "where is the old name left"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": [
+      "old",
+      "new"
+    ],
+    "properties": {
+      "old": {
+        "type": "string",
+        "pattern": "[A-Za-z_][A-Za-z0-9_]*",
+        "maxLength": 100,
+        "description": "the name being renamed away: a bare identifier, e.g. fetch_user"
+      },
+      "new": {
+        "type": "string",
+        "pattern": "[A-Za-z_][A-Za-z0-9_]*",
+        "maxLength": 100,
+        "description": "the name it becomes, e.g. load_user"
+      },
+      "forms": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "enum": [
+            "bare",
+            "upper",
+            "snake",
+            "kebab"
+          ]
+        },
+        "description": "the forms to count; all four by default"
+      },
+      "where": {
+        "type": "array",
+        "maxItems": 5,
+        "default": [
+          "**/*"
+        ],
+        "items": {
+          "type": "string",
+          "format": "glob"
+        },
+        "description": "the files to check as globs; a folder is src/**; the whole worktree by default"
+      }
+    }
+  },
+  "files": [
+    "$where"
+  ],
+  "hand_patterns": [
+    "(^|[;&|(] ?)(git grep|grep|rg|ag|ack)\\b[^|;&]*( --count| --files-with-matches| -[A-Za-z]{0,8}[cl][A-Za-z]{0,8}\\b)",
+    "(^|[;&|(] ?)(git grep|grep|rg|ag|ack)\\b[^|;&]*\\| ?(wc|sort|uniq)\\b",
+    "\\bgrep -[A-Za-z]{0,8}r[A-Za-z]{0,8}\\b[^|;&]*\\| ?xargs\\b[^|;&]*\\b(sed|perl)\\b",
+    "(^|[;&|(] ?)sed -i[^|;&]*\\b(s|g)/",
+    "(^|[;&|(] ?)find\\b[^|;&]*-name ?['\\\"]?\\*[^|;&]*\\b(grep|xargs|sed)\\b"
+  ]
+}

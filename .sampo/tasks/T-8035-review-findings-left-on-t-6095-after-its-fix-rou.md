@@ -11,7 +11,6 @@ created: 2026-11-29T13:55:14Z
 updated: 2026-11-29T23:28:23Z
 asked: derived
 deferred_from: T-6095
-batched_in: T-8445
 ---
 # Review findings left on T-6095 after its fix rounds
 ## Raw request
@@ -32,5 +31,4 @@ batched_in: T-8445
 ## Verification evidence
 ## Log
 - 2026-11-29T13:55:14Z created
-- 2026-11-29T23:28:23Z batched into T-8445
 ## Follow-ups captured

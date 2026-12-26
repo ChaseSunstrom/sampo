@@ -62,6 +62,114 @@ class Tried(Base):
         self.assertRegex(self.fm("resume", "--no-check").stdout, r"Tried on step 1: .*sh -c 'exit 1' ×3")
 
 
+class RepeatBoundary(Base):
+    def test_smith_recovers_a_saved_stop_without_issuing_another_receipt(self):
+        import json
+        from unittest import mock
+        from sampo import smith
+        tid = self.task()
+        cmd = "test -f parser.py"
+        args = ("task", "evidence", tid, "--ac", "1", "--run", cmd, "--smith-receipt")
+        for held in (False, False, True):
+            r = self.fm(*args, check=False)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIs(json.loads(r.stdout)["repeat_hold"], held)
+        before = c.find_brief(self.p, tid).evidence()
+        r = self.fm(*args, check=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout), dict(id=tid, ac=1, refused="repeat_hold"))
+        owner = mock.Mock(tid=tid, redact=lambda text: text)
+        owner.fm.return_value = r.returncode, r.stdout + r.stderr
+        with self.assertRaisesRegex(smith.Blocked, "No new check ran"):
+            smith.Run._criterion_evidence(owner, 1, cmd)
+        owner.log.assert_called_once_with(kind="verify_stalled", action="block", source="prior_evidence",
+                                          criterion=1, count=3)
+        self.assertEqual(c.find_brief(self.p, tid).evidence(), before)
+        self.write("parser.py", "ready = True\n")
+        fresh = json.loads(self.fm(*args).stdout)
+        self.assertEqual(fresh["exit"], 0)
+        self.assertIs(fresh["repeat_hold"], False)
+
+    def test_incomplete_attempts_cannot_lock_out_a_corrected_check(self):
+        from sampo import cli
+        self.task()
+        brief = c.find_brief(self.p, "T-0001")
+        tree, world = "123456789abc", "1122334455"
+        for index, result in enumerate((
+                "✗ exit 124 (timed out after 3s) · deadline",
+                "✗ exit 125 · unconfirmed failure",
+                "✗ exit 127 · missing command",
+                "✗ exit 1 (never ran: missing test module) · import failed",
+                "✗ exit 143 · stopped",
+                "✗ exit 1 · inconclusive"), 1):
+            with self.subTest(result=result):
+                for _ in range(3):
+                    brief.add_evidence("check", result, ran=True, tree=tree, world=world,
+                                       inconclusive=result.endswith("inconclusive"), ac=index)
+                self.assertIsNone(cli._evidence_repeat(brief, None, index, "check", (tree, world)))
+
+    def test_unchanged_fourth_attempt_stops_across_restarts_and_a_changed_tree_can_run(self):
+        self.task()
+        cmd = "test -f parser.py"
+        for _ in range(3):
+            self.evidence(cmd)
+        brief = c.find_brief(self.p, "T-0001")
+        self.assertEqual(len(brief.evidence()), 3)
+        self.assertIn("3 matching failures", brief.section("Log"))
+        self.assertTrue(any(cmd in row and "3 matching failures" in row for row in c.ruled_out(self.p, brief)))
+        for option in ([], ["--background"]):
+            result = self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd, *option, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("3 matching failures", result.stderr)
+            self.assertIn("probe", result.stderr)
+        self.assertEqual(c.find_brief(self.p, "T-0001").evidence(), brief.evidence())
+        self.write("parser.py", "ready = True\n")
+        self.assertIn("exit 0", self.evidence(cmd))
+
+    def test_script_criterion_cannot_restart_unchanged_failures_in_the_background(self):
+        self.task()
+        self.write("criterion.sh", "test -f parser.py\n")
+        args = ("task", "evidence", "T-0001", "--ac", "1", "--run-file", "criterion.sh")
+        for _ in range(3):
+            self.assertNotEqual(self.fm(*args, check=False).returncode, 0)
+        result = self.fm(*args, "--background", check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("criterion 1: 3 matching failures", result.stderr)
+        self.write("criterion.sh", "test -f criterion.sh\n")
+        self.assertIn("exit 0", self.fm(*args).stdout)
+
+    def test_same_command_different_outcomes_are_not_the_same_failure(self):
+        from sampo import cli
+        self.task("first", "next")
+        brief = c.find_brief(self.p, "T-0001")
+        tree, world = "123456789abc", "1122334455"
+        def record(result, **kw):
+            brief.add_evidence("check", result, ran=True, tree=tree, world=world, **kw)
+        def held(step=1, ac=None, launch=(tree, world)):
+            return cli._evidence_repeat(brief, step, ac, "check", launch)
+        def fail(seconds):
+            return f"✗ exit 1 · Ran 4 tests in {seconds}s (1 jobs, cpu {seconds} s) / FAILED (1 classes: test_x.Sample)"
+        for result in (fail(1), fail(2), "✗ exit 1 · missing card"):
+            record(result, step=1)
+        self.assertFalse(held())
+        for duration in (4, 8, 12):
+            record(fail(duration), step=1)
+        self.assertTrue(held())
+        self.assertFalse(held(step=2))
+        self.assertFalse(held(launch=("other", world)))
+        self.assertFalse(held(launch=(tree, "different")))
+        self.assertFalse(held(launch=(None, world)))
+        self.assertFalse(held(step=None, ac=1))
+        record("exit 0 · pass", step=1)
+        self.assertFalse(held())
+        for _ in range(3):
+            record("✗ exit 1 · red", ac=1)
+        self.assertTrue(held(step=None, ac=1))
+        self.assertFalse(held())
+        record("✗ exit 1 · different", ac=1)
+        self.assertFalse(held(step=None, ac=1))
+
+
 class Preflight(Base):
     def test_first_focus_reports_missing_scope_and_no_gate_baseline(self):
         self.task(scope="lib/missing.py", focus=False)
@@ -170,7 +278,8 @@ class BoardClose(Base):
         subprocess.run(["git", "-C", self.repo, "push", "-q", remote, "HEAD:refs/heads/main"], check=True)
         subprocess.run(["git", "-C", self.repo, "fetch", "-q", remote, "main:refs/remotes/origin/main"], check=True)
         from sampo import cli
-        self.assertEqual(cli._landed(self.p, c.find_brief(self.p, "T-0002")), f"Landed: committed {sha} · pushed")
+        # T-14283: the commit was made by the finish above, not by this process's close, so it reads as work already committed
+        self.assertEqual(cli._landed(self.p, c.find_brief(self.p, "T-0002")), f"Landed: nothing to commit; its work is {sha} · pushed")
 
     def test_landed_leaves_out_an_untracked_pyc_as_the_commit_does(self):  # T-4014: a check's bytecode isn't work
         self.committed("x.py", "A = 1\n")
@@ -193,7 +302,21 @@ class BoardClose(Base):
         sha = subprocess.run(["git", "-C", self.repo, "rev-parse", "--short", "HEAD"], capture_output=True,
                              text=True).stdout.strip()
         self.assertEqual(out.strip().splitlines()[-1], f"Landed: committed {sha} · not pushed")
-        self.assertIn("Landed: committed", self.fm("task", "finish", "T-0001", "--commit", "again").stdout)
+        self.assertIn("Landed: nothing to commit; its work is", self.fm("task", "finish", "T-0001", "--commit", "again").stdout)
+
+    def test_landed_names_the_repair_even_when_another_task_later_touched_the_same_file(self):
+        from sampo import cli
+
+        self.committed("x.py", "A = 1\n")
+        self.task()
+        for subject in ("T-0001 Correct the value", "T-0002 Add a second field"):
+            self.write("x.py", "A = 2\n" + ("B = 3\n" if "0002" in subject else ""))
+            subprocess.run(["git", "-C", self.repo, "commit", "-qam", subject], check=True)
+        sha = c._git(self.repo, "rev-parse", "--short", "HEAD^").strip()
+        b = c.find_brief(self.p, "T-0001")
+        self.assertEqual(cli._landed(self.p, b), f"Landed: nothing to commit; its work is {sha} · not pushed")  # T-14283: by hand, not this close
+        self.write("x.py", "A = 4\n")
+        self.assertIn("not committed", cli._landed(self.p, b))
 
     def test_landed_lists_files_an_open_task_holds(self):  # T-2260
         self.committed("x.py", "A = 1\n")
@@ -233,7 +356,24 @@ class BoardClose(Base):
         git("checkout", "-q", "-")
         git("merge", "-q", "--no-ff", "-m", "Merge T-0001: the work", "side")
         from sampo import cli
-        self.assertRegex(cli._landed(self.p, c.find_brief(self.p, "T-0001")), r"^Landed: committed [0-9a-f]+ · ")
+        self.assertRegex(cli._landed(self.p, c.find_brief(self.p, "T-0001")), r"^Landed: nothing to commit; its work is [0-9a-f]+ · ")
+
+    def test_a_merged_task_closed_after_another_task_commits_its_file_says_nothing_to_commit(self):  # T-14283
+        git = lambda *a: subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True, text=True).stdout
+        self.committed("x.py", "A = 1\n")
+        self.task()
+        git("checkout", "-qb", "side")
+        self.write("x.py", "A = 2\n")
+        git("commit", "-qam", "the work (T-0001)")
+        git("checkout", "-q", "-")
+        git("merge", "-q", "--no-ff", "-m", "Merge T-0001: the work", "side")
+        self.fm("task", "new", "Two", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        self.write("x.py", "A = 3\n")
+        self.fm("task", "finish", "T-0002", "--audit", "self", "--run", "true", "--commit", "Two", "--with", "x.py")
+        from sampo import cli
+        line = cli._landed(self.p, c.find_brief(self.p, "T-0001"))
+        shas = {git("rev-parse", "--short", r).strip() for r in ("side", "HEAD^")}  # its commit, or the merge that holds it
+        self.assertIn(line, {f"Landed: nothing to commit; its work is {s} · not pushed" for s in shas}, line)
 
     def test_a_close_in_its_own_lane_commits_what_it_wrote(self):
         # T-4049: four lane closes on 2026-11-09 left their CHANGELOG line uncommitted, each needing a hand commit
@@ -251,6 +391,22 @@ class BoardClose(Base):
         self.write("y.py", "B = 1\n")
         self.fm("task", "finish", "T-0002", "--audit", "self", "--run", "true")
         self.assertIn("y.py", git("status", "--porcelain"))
+
+    def test_a_line_that_says_nothing_changed_is_no_release_note(self):  # T-13726
+        from types import SimpleNamespace
+        from sampo import cli
+        path = os.path.join(self.repo, "CHANGELOG.md")
+        text = "# Log\n\n## Unreleased\n\n"
+
+        def after(tid, said):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            cli._changelog_line(self.p, SimpleNamespace(id=tid, meta={}), {"changelog": f"{said} ({tid})."})
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        for said in ("No user-visible change: the queue is already advanced (no code changed)", "no code change", "none: a check only"):
+            self.assertEqual(after("T-9001", said), text, said)
+        self.assertIn("No change of a lane is lost", after("T-9002", "No change of a lane is lost at a stop"))
 
     def test_a_lane_close_takes_its_changelog_line_or_is_refused(self):
         # T-4054: T-4037, T-4045 and T-4051 closed in their lanes with no CHANGELOG line; the land refused them later
@@ -281,6 +437,74 @@ class BoardClose(Base):
         self.assertRegex(out.strip().splitlines()[-1], r"^Landed: committed ")
         self.assertEqual(subprocess.run(["git", "-C", self.repo, "status", "--porcelain", "--", "CHANGELOG.md"],
                                         capture_output=True, text=True).stdout, "")
+
+    def test_proposed_docs_outside_scope_refuse_both_preview_and_finish_before_verifying(self):
+        # T-14639: the saved Docs impact first claimed these files after verification, in task done.
+        self.committed("docs/LANE_REVIEW.md", "old\n")
+        self.committed("REPORT.md", "old\n")
+        tid = self.task(scope="src/**")
+        for rel in ("docs/LANE_REVIEW.md", "REPORT.md"):
+            self.write(rel, "new\n")
+            c.log_event(self.p, "touched", task="T-0009", data={"file": os.path.join(self.repo, rel)})
+        marker = os.path.join(self.tmp, "ran")
+        cmd = ["task", "finish", tid, "--docs", "docs/LANE_REVIEW.md and REPORT.md", "--audit", "self",
+               "--run", f"touch {marker}"]
+        prior = read_text(c.find_brief(self.p, tid).path)
+        with self.subTest("preview"):
+            preview = self.fm(*cmd, "--dry", "--json", check=False)
+            self.assertEqual(preview.returncode, 1, preview.stdout + preview.stderr)
+            self.assertIn('"kind": "scope"', preview.stdout)
+            self.assertIn("docs/LANE_REVIEW.md", preview.stdout)
+            self.assertIn("REPORT.md", preview.stdout)
+            self.assertEqual(read_text(c.find_brief(self.p, tid).path), prior)
+        with self.subTest("finish"):
+            refused = self.fm(*cmd, check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("edited outside scope [src/**]", refused.stderr)
+            self.assertIn("nothing ran", refused.stderr)
+            self.assertFalse(os.path.exists(marker))
+            b = c.find_brief(self.p, tid)
+            self.assertEqual(b.meta["scope"], ["src/**"])
+            self.assertFalse(b.evidence())
+            self.assertFalse(b.section("Docs impact").strip())
+        self.fm("task", "set", tid, "scope+=docs/LANE_REVIEW.md,REPORT.md")
+        self.fm(*cmd)
+        self.assertTrue(os.path.isfile(marker))
+        self.assertEqual(c.find_brief(self.p, tid).status, "done")
+
+    def test_report_docs_on_a_landed_task_are_checked_in_the_preflight(self):
+        from sampo import cli, lanes
+        self.committed("REPORT.md", "old\n")
+        tid = self.task(scope="src/**")
+        self.write("src/app.py", "n = 1\n")
+        subprocess.run(["git", "-C", self.repo, "add", "src/app.py"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", f"Change app ({tid})"], check=True)
+        self.committed("REPORT.md", "new\n")  # separate from the task's named commit
+        cli.mutate(self.p, tid, lambda x: x.set_section(lanes.CLOSE_FIELDS, "DOCS: REPORT.md"), "test")
+        self.assertNotIn("REPORT.md", cli._task_view(self.p, c.find_brief(self.p, tid))[0])
+        result = self.fm("task", "finish", tid, "--dry", "--audit", "self", check=False)
+        self.assertIn("edited outside scope [src/**]: REPORT.md", result.stdout)
+        self.assertFalse(c.find_brief(self.p, tid).section("Docs impact").strip())
+
+    def test_proposed_none_cannot_hide_an_existing_docs_claim(self):
+        from sampo import cli
+        self.committed("REPORT.md", "old\n")
+        tid = self.task(scope="src/**")
+        self.write("REPORT.md", "new\n")
+        c.log_event(self.p, "touched", task="T-0009", data={"file": os.path.join(self.repo, "REPORT.md")})
+        cli.mutate(self.p, tid, lambda x: x.set_section("Docs impact", "REPORT.md"), "test")
+        preview = self.fm("task", "finish", tid, "--dry", "--docs", "none: internal", "--audit", "self", check=False)
+        self.assertIn("edited outside scope [src/**]: REPORT.md", preview.stdout)
+
+    def test_proposed_docs_leave_another_open_tasks_file_alone(self):
+        self.committed("REPORT.md", "old\n")
+        tid = self.task(scope="src/**")
+        self.fm("task", "new", "Other", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.write("REPORT.md", "another task's work\n")
+        c.log_event(self.p, "touched", task="T-0002", data={"file": os.path.join(self.repo, "REPORT.md")})
+        self.finish("--docs", "REPORT.md", "--dry")
+        self.finish("--docs", "REPORT.md")
+        self.assertEqual(c.find_brief(self.p, tid).status, "done")
 
     def named(self, docs, other_open=False, rel="CHANGELOG.md"):  # T-2251: what _claimed takes from a Docs impact
         from sampo import cli

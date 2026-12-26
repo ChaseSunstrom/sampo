@@ -113,7 +113,7 @@ class FillUnusableDissent(ForemanTestCase):
         from sampo import cli
         inter, appr = valid_m_plan()
         tid = self.fm_json("task", "new", "the widget parser drops its last row", "--type", "FIX", "--tier", "L",
-                           "--ac", "works :: true", "--step", "fix it")["id"]
+                           "--ac", "works :: true", "--step", "fix it in src/a.py")["id"]
         self.fm("task", "set", tid, "approved=true")
         risks = "a parser change drops the last row again: revert the commit, the parser is one function"
         ask, _ = self.filler([{"id": tid, "interpretation": inter, "approach": appr, "risks": risks}])
@@ -170,3 +170,25 @@ class FillUnusableDissent(ForemanTestCase):
         d = c.find_brief(self.p, tid).section("Dissent")
         self.assertEqual(d.count("- [ ] "), 2, "a partial reply writes nothing: it is not 'no usable answer'")
         self.assertIn("fill refused", c.find_brief(self.p, tid).section("Log"))
+
+
+class ResolveForce(ForemanTestCase):  # T-3801: --force replaces one answer; no other line of the section changes
+    def section(self, lines):
+        store = {"Dissent": "\n".join(lines)}
+        x = types.SimpleNamespace(id="T-0001", section=lambda name: store.get(name, ""),
+                                  set_section=lambda name, text: store.__setitem__(name, text))
+        return x, store
+
+    def test_force_replaces_an_answered_line_without_stacking_and_keeps_the_others(self):
+        x, store = self.section(["- [x] first point — answered: old reply", "- [x] second point — answered: kept",
+                                 "- [ ] third point"])
+        second.resolve_dissent(x, [1], "new reply", force=True)
+        self.assertEqual(store["Dissent"].split("\n"), ["- [x] first point — answered: new reply",
+                                                        "- [x] second point — answered: kept", "- [ ] third point"])
+
+    def test_without_force_an_answered_line_is_still_refused_and_unchanged(self):
+        from sampo import cli
+        x, store = self.section(["- [x] first point — answered: old reply"])
+        with self.assertRaises(cli.UsageError):
+            second.resolve_dissent(x, [1], "new reply")
+        self.assertEqual(store["Dissent"], "- [x] first point — answered: old reply")

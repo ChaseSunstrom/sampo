@@ -106,7 +106,9 @@ class RoundG(ForemanTestCase):
         self.commit()
         m = smap.load(self.p, rebuild=True)
         self.assertEqual(m["ci"], ["python -m pytest -q", "ruff check ."])
-        self.assertIn("CI runs: python -m pytest -q", smap.render(m))
+        self.assertIn("CI runs: python -m pytest -q; ruff check .", smap.render(m, commands=True))
+        for cmd in m["ci"]:
+            self.assertNotIn(cmd, smap.render(m), "model context must omit raw CI commands")
 
     def test_environment_failures_are_labelled(self):
         self.fm("check", "add", "python3 -c 'import no_such_module_xyz'")

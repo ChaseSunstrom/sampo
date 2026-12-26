@@ -4,6 +4,7 @@ On 2026-11-22 a test's Mock(pid=N) reached os.killpg through pilotsig._verb and 
 pid to be a child of this process (its /proc stat ppid is our pid) or a pid a real Popen of this process recorded when it was
 constructed, the one way a leader that was already reaped still reaches its group. Every real signal here goes to a child
 this test started; the pids that must be refused are only ever seen by a mock of os.kill and os.killpg."""
+import contextlib
 import os
 import signal
 import subprocess
@@ -42,6 +43,33 @@ def _alive(pid):
         return False
 
 
+@unittest.skipUnless(HAS_PROC, "reads /proc")
+class EndsWhileRead(unittest.TestCase):
+    """T-14722: a process can end after its /proc file is opened: the read then fails with ESRCH, not ENOENT. That process
+    is gone, as if the open had failed. A full check went red on 2026-12-20 on a test that knew only the second."""
+
+    def ended_while_read(self, call, **kw):
+        child, real = _sleeper(), open
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+
+        def ends(path, *a, **k):
+            f = real(path, *a, **k)
+            if str(path).startswith(f"/proc/{child.pid}/"):
+                child.kill()
+                child.wait()
+            return f
+        with mock.patch.dict(killsafe._STARTED, {child.pid: 5}), mock.patch("builtins.open", ends):
+            return call(child.pid, **kw)
+
+    def test_its_start_time_is_the_missing_one(self):
+        self.assertIsNone(self.ended_while_read(killsafe._start_ticks, missing=None))
+
+    def test_a_group_this_process_started_is_still_its_own_after_the_leader_ends(self):
+        self.assertIs(self.ended_while_read(killsafe._same_user, reaped_group=True), True)
+        self.assertIs(self.ended_while_read(killsafe._same_user), False)
+
+
 class OursAndKillpgOther(unittest.TestCase):  # T-6225: the direct tests ours, killpg_other and kill_tree's refusal lacked
     def test_ours_is_true_for_a_child_this_process_started_and_false_for_everything_else(self):
         child = _sleeper()
@@ -54,7 +82,8 @@ class OursAndKillpgOther(unittest.TestCase):  # T-6225: the direct tests ours, k
             with self.subTest(pid=pid):
                 self.assertIs(killsafe.ours(pid), False)
 
-    def test_killpg_other_signals_a_plain_int_and_nothing_else(self):
+    @mock.patch.object(killsafe, "_same_user", return_value=True)
+    def test_killpg_other_signals_a_plain_int_and_nothing_else(self, same_user):
         with mock.patch("os.killpg") as g:
             self.assertIs(killsafe.killpg_other(4243, signal.SIGTERM), True)
             g.assert_called_once_with(4243, signal.SIGTERM)
@@ -69,6 +98,21 @@ class OursAndKillpgOther(unittest.TestCase):  # T-6225: the direct tests ours, k
             self.assertIs(killsafe.kill_other(os.getpid(), signal.SIGKILL), False)
             g.assert_not_called()
             k.assert_not_called()
+
+    def test_killpg_self_signals_only_our_own_group(self):
+        """T-1821: fm pause --now stops its own session last, and that session's group is ours: the one named exemption.
+        Every other pid, our own pid included, stays refused (killpg_other keeps refusing our own group)."""
+        with mock.patch("os.killpg") as g, mock.patch("os.kill") as k:
+            self.assertIs(killsafe.killpg_self(os.getpgrp(), signal.SIGTERM), True)
+            g.assert_called_once_with(os.getpgrp(), signal.SIGTERM)
+            for pid in (4243, mock.Mock(pid=4242), "4243", True, 0, 1, -1, None):
+                with self.subTest(pid=pid):
+                    self.assertIs(killsafe.killpg_self(pid, signal.SIGKILL), False)
+            self.assertEqual(g.call_count, 1, "only our own group reached os.killpg")
+            k.assert_not_called()
+        with mock.patch("os.killpg") as g:
+            self.assertIs(killsafe.killpg_other(os.getpgrp(), signal.SIGKILL), False)
+            g.assert_not_called()
 
     @unittest.skipUnless(HAS_PROC, "kill_tree finds a tree by walking /proc")
     def test_kill_tree_refuses_a_pid_this_process_did_not_start(self):
@@ -155,6 +199,19 @@ class KillsafeChildOnly(unittest.TestCase):
                 child.kill()
                 child.wait()
 
+    def test_a_posix_spawned_group_is_signalled_where_there_is_no_proc(self):  # T-8023: shot's browser, on macOS
+        pid = os.posix_spawn(sys.executable, [sys.executable, "-c", SLEEP], os.environ, setpgroup=0)
+        try:
+            killsafe.started_pid(pid)
+            with mock.patch.object(killsafe.sys, "platform", "darwin"), \
+                    mock.patch.object(killsafe.os.path, "isdir", return_value=False):
+                self.assertIs(killsafe.killpg(pid, signal.SIGKILL), True)
+            self.assertEqual(os.waitpid(pid, 0)[1], signal.SIGKILL)
+        finally:
+            with contextlib.suppress(ChildProcessError, ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
     def test_a_real_child_is_signalled_by_kill(self):
         child = _sleeper()
         try:
@@ -203,7 +260,8 @@ class KillsafeChildOnly(unittest.TestCase):
             self.assertIs(killsafe.killpg(pid, signal.SIGKILL), False)
         g.assert_not_called()
 
-    def test_kill_other_keeps_the_plain_int_rule_for_a_recorded_pid(self):
+    @mock.patch.object(killsafe, "_same_user", return_value=True)
+    def test_kill_other_keeps_the_plain_int_rule_for_a_recorded_pid(self, same_user):
         """The records' pids (a pidfile, an env marker) are another process's: only a Mock, 0, 1 and negatives are refused."""
         with mock.patch("os.kill") as k:
             for pid in (mock.Mock(pid=4242), 0, 1, -1, "4243", None):
@@ -229,3 +287,120 @@ class KillsafeChildOnly(unittest.TestCase):
             core.kill_group(stub)
         g.assert_not_called()
         stub.kill.assert_called_once_with()
+
+
+def _orphan_sleeper():
+    """A sleeper whose parent shell has exited: it is no child of this process, and a pid this test can signal (its own)."""
+    out = subprocess.run(["sh", "-c", '"$0" -c "$1" </dev/null >/dev/null 2>&1 & echo $!', sys.executable, SLEEP],
+                         capture_output=True, text=True, timeout=30)
+    return int(out.stdout.strip())
+
+
+class OtherWithoutProc(unittest.TestCase):  # T-14605: macOS has no /proc, so kill_other reads the owner with ps
+    def _send(self, *, rc=0, out="", raises=None):
+        ps = mock.Mock(returncode=rc, stdout=out) if raises is None else None
+        with mock.patch.object(killsafe.sys, "platform", "darwin"), \
+                mock.patch.object(killsafe.os.path, "isdir", return_value=False), \
+                mock.patch.object(killsafe.subprocess, "run", return_value=ps, side_effect=raises), \
+                mock.patch("os.kill") as k, mock.patch("os.killpg") as g:
+            res = (killsafe.kill_other(4243, signal.SIGTERM), killsafe.killpg_other(4243, signal.SIGTERM))
+        return res, k, g
+
+    def test_own_uid_signals_through_kill_other_and_killpg_other(self):
+        uid = str(os.geteuid())
+        res, k, g = self._send(out=f"{uid} {uid}\n")
+        self.assertEqual(res, (True, True))
+        k.assert_called_once_with(4243, signal.SIGTERM)
+        g.assert_called_once_with(4243, signal.SIGTERM)
+
+    def test_a_foreign_uid_a_ps_failure_and_empty_output_send_nothing(self):
+        other = str(os.geteuid() + 1)
+        cases = [{"out": f"{other} {other}\n"}, {"rc": 1, "out": ""}, {"out": ""}, {"out": f"{os.geteuid()}\n"},
+                 {"raises": subprocess.TimeoutExpired(["ps"], 2)}, {"raises": FileNotFoundError("ps")}]
+        for case in cases:
+            with self.subTest(case=case):
+                res, k, g = self._send(**case)
+                self.assertEqual(res, (False, False))
+                k.assert_not_called()
+                g.assert_not_called()
+
+
+class RegisteredPidNeedsItsStartTime(unittest.TestCase):  # T-11849: the registry kept a reaped pid's number, so a later
+    # process that took it was signalled as ours (kill_tree and group kills read `pid in _STARTED` alone)
+    def setUp(self):
+        self.pid = _orphan_sleeper()
+        self.addCleanup(lambda: os.kill(self.pid, signal.SIGKILL) if _alive(self.pid) else None)
+
+    def test_a_pid_whose_start_time_moved_on_is_not_ours_and_nothing_is_sent(self):
+        ticks = killsafe._start_ticks(self.pid)
+        self.assertTrue(ticks, "the orphan must be running for this test to mean anything")
+        self.assertNotEqual(os.getppid(), self.pid)
+        with mock.patch.dict(killsafe._STARTED, {self.pid: ticks + 1}):  # the number was registered for an earlier process
+            self.assertIs(killsafe.ours(self.pid), False)
+            self.assertIs(killsafe.kill(self.pid, signal.SIGKILL), False)
+            self.assertIs(killsafe.killpg(self.pid, signal.SIGKILL), False)
+        self.assertTrue(_alive(self.pid))
+
+    def test_a_pid_registered_with_its_own_start_time_is_still_ours(self):
+        with mock.patch.dict(killsafe._STARTED, {self.pid: killsafe._start_ticks(self.pid)}):
+            self.assertIs(killsafe.ours(self.pid), True)
+
+    def test_a_crashed_model_calls_row_goes_at_once_when_its_pid_was_reused(self):  # T-12148: it held the GPU for an hour
+        import json
+        import tempfile
+        import time
+        from sampo import models
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {models.CALLS_ENV: os.path.join(d, "calls.jsonl")}):
+            mine = models._me()
+            self.assertEqual(mine, {"pid": os.getpid(), "start": killsafe._start_ticks(os.getpid())})
+            now = time.time()
+            rows = {"mine": dict(mine, model="a", since=now), "reused": dict(mine, model="b", since=now, start=mine["start"] + 1),
+                    "old": {"pid": os.getpid(), "model": "c", "since": now}}  # a row an older version wrote has no start
+            with open(models._gpu_file(), "w") as f:
+                json.dump({"calls": rows, "wait": dict(rows)}, f)
+            got = models._ledger(lambda st: ((sorted(st["calls"]), sorted(st["wait"])), False))
+        self.assertEqual(got, (["mine", "old"], ["mine", "old"]))
+
+    def test_a_wait_on_a_pid_ends_when_the_pid_is_reused(self):  # T-12148
+        from sampo import jobsreg
+        ticks = killsafe._start_ticks(self.pid)
+        self.assertIs(jobsreg._alive(self.pid, ticks), True)
+        self.assertIs(jobsreg._alive(self.pid, ticks + 1), False)
+        self.assertIs(jobsreg._alive(self.pid), True)
+
+    def test_a_session_whose_runners_pid_was_reused_is_not_running(self):  # T-12148: its command line may hold the id too
+        from sampo import session
+        with open(f"/proc/{self.pid}/cmdline", encoding="utf-8") as f:
+            sid = f.read().split("\0")[0]
+        ticks = killsafe._start_ticks(self.pid)
+        self.assertIs(session._alive(self.pid, sid, ticks), True)
+        self.assertIs(session._alive(self.pid, sid), True, "a record from before the start was kept")
+        self.assertIs(session._alive(self.pid, sid, ticks + 1), False)
+        self.assertIs(session._alive(None, sid, ticks), False)
+
+    def test_a_session_on_a_host_without_proc_is_running_and_a_reused_pid_is_told_by_ps(self):  # T-12148 review: two clocks
+        from sampo import session
+        real = open
+
+        def no_proc(path, *a, **k):
+            if str(path).startswith("/proc/"):
+                raise FileNotFoundError(path)
+            return real(path, *a, **k)
+        said = mock.Mock(stdout="python -m sampo.session SID\n")
+        with mock.patch("builtins.open", no_proc), mock.patch.object(session.c, "ps_start", return_value=1_700_000_000) as ps, \
+                mock.patch.object(session.subprocess, "run", return_value=said):
+            started = session.c.proc_ticks(self.pid)  # what _turn records
+            self.assertEqual(started, 1_700_000_000)
+            self.assertIs(session._alive(self.pid, "SID", started), True)
+            self.assertIs(session._alive(self.pid, "SID", started - 60), False, "another process took the pid")
+            ps.return_value = None  # ps can't say: the command line decides
+            self.assertIs(session._alive(self.pid, "SID", started), True)
+            self.assertIs(session._alive(self.pid, "OTHER", started), False)
+
+    def test_alive_is_true_for_the_live_pid_and_false_for_a_reused_or_dead_one(self):  # T-12148
+        self.assertIs(killsafe.alive(self.pid), True)
+        self.assertIs(killsafe.alive(self.pid, killsafe._start_ticks(self.pid)), True)
+        self.assertIs(killsafe.alive(self.pid, killsafe._start_ticks(self.pid) + 1), False, "a reused pid")
+        self.assertIs(killsafe.alive(0), False)
+        self.assertIs(killsafe.alive(1), True, "in a container pid 1 can be the run that wrote the record")
+        self.assertIs(killsafe.alive(True), False)

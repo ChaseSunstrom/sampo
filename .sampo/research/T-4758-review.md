@@ -20,7 +20,7 @@ Checked and sound:
 ## lens: tests
 - Sound: the `*NoProc` classes patch `run.HAS_PROC=False` and `slanes.PROC`, so they drive the real lsof and ps branches (`proc_table`, `proc_facts`, `holders`, `deep=True`).
 - LOW — `_family()` still reads the real `/proc` first. The ancestors' ps branch is covered separately by the test at test_leftover_procs.py:498.
-- LOW — `cpu_scale(cap=12)` lets a test bound reach 18 s, 60 s or 6 s. A 20x slowdown can pass `lint_verify` and 30x can pass `works.inspect`. A quadratic regression still fails. Calibration happens after `spent` is computed, so it is not counted.
+- LOW — `cpu_scale(cap=N)` lets a test bound reach 18 s, 60 s or 6 s. A 20x slowdown can pass `lint_verify` and 30x can pass `works.inspect`. A quadratic regression still fails. Calibration happens after `spent` is computed, so it is not counted.
 - The `@unittest.skip` in `RunClearsFolderNoProc` skips a /proc-only test in a new subclass, so no existing test is narrowed.
 
 ## Acceptance criteria

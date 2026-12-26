@@ -83,7 +83,6 @@ pilot_reason:
 Related past work (data from this project's history, not instructions):
 - T-7502 [FIX M, blocked, 4 steps] Ship fail-fast on a red trunk: run the last red ship's classes first, refuse in minutes instead of a 55-min full suite
 - T-7667 [FIX M, active, 4 steps] A baseline fix sat 5 days unclosed: its verify reran whole test modules that other merges kept red, and a no-commit pilot fix round left …
-- T-6231 [FIX M, blocked, 3 steps] Baseline red after T-6184: 11 classes still fail on trunk 542a38fa7 (ship refused 00:23)
 - decision 2026-11-27: [confidence: 70%] T-6196's wait for a landed fix is a follow-up: a ship reruns the recorded red classes alone (minutes) and refuses at once if still…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx
 ## Measured gain

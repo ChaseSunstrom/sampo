@@ -63,7 +63,7 @@ class SmallWait(ForemanTestCase):
                 self.assertIsNone(s, "every slot is held: it runs with none rather than wait out its wait")
         self.assertGreaterEqual(waited, 0.4)
         self.assertLess(waited, 5)
-        self.assertRegex(out.getvalue(), r"^run\.py: waiting for a CPU slot, \d+ s$", out.getvalue())
+        self.assertRegex(out.getvalue(), rf"^run\.py: waiting for a CPU slot, \d+ s \(holder PIDs {os.getpid()}\)$", out.getvalue())
 
     def test_a_small_run_takes_a_pool_slot_freed_within_the_bound(self):
         _, free_pool = self.hold()
@@ -100,7 +100,7 @@ class SmallWait(ForemanTestCase):
             for t in threads:
                 t.join(10)
         self.assertEqual(len(got), 2, got)
-        lines = re.findall(r"^run\.py: waiting for a CPU slot, (\d+) s$", out.getvalue(), re.M)
+        lines = re.findall(rf"^run\.py: waiting for a CPU slot, (\d+) s \(holder PIDs {os.getpid()}\)$", out.getvalue(), re.M)
         self.assertEqual(len(lines), 1, out.getvalue())
         self.assertGreaterEqual(int(lines[0]), 0)
 

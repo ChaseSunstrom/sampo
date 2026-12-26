@@ -14,7 +14,8 @@ ROOT = os.path.expanduser('~/.claude/foreman/state/projects/foreman-4a056f/exam'
 KINDS = ['read', 'run', 'done', 'edit', 'search', 'write', 'card', 'py-outline', 'unprovable', 'lib', 'bash', 'failing-frame']
 EXTS = ['.py', '.c', '.h', '.rb', '.rs', '.js', '.ts', '.go', '.md', '.json', '.txt']
 FAILED = ('refused', 'error')
-BAR_POINTS = 0.15        # criterion: +15 points over majority in balanced accuracy
+BAR_POINTS = 0.15        # criterion (T-2983): +15 points over the majority class, on plain accuracy (the literal bar)
+LOUHI_SET = 'louhi'      # T-8222: criterion 1 names the Louhi journals: only answer sets with this name are read
 USE_LIFT = 2.0           # the pre-call flag must be at least 2x the base failure rate (decision, see the note)
 MIN_FAILURES = 30        # held-out failures needed before a verdict counts (decision, see the note)
 
@@ -73,10 +74,13 @@ def run_units(run, lines):
     return units
 
 
-def load_units(root=ROOT):
+def load_units(root=ROOT, answer_set=LOUHI_SET):
+    """Units from the exam journals of one answer set (<run>/answers/<answer_set>/...). Other answer sets are not Louhi's."""
     units = []
     for f in sorted(glob.glob(root + '/**/*.events.jsonl', recursive=True)):
         run = os.path.relpath(f, root)
+        if '/answers/%s/' % answer_set not in '/' + run.replace(os.sep, '/'):
+            continue
         try:
             lines = open(f, errors='replace').read().splitlines()
         except OSError:
@@ -171,10 +175,11 @@ def pre_call_use(model, units, threshold):
             'lift': precision / base if precision is not None and base > 0 else None}
 
 
-def survivor_verdict(bacc, majority_bacc, use_lift, held_out_failures):
+def survivor_verdict(acc, majority_acc, use_lift, held_out_failures):
+    """The literal bar (T-2983): plain accuracy +15 points over the majority class, and a pre-call use that lifts."""
     if held_out_failures < MIN_FAILURES:
         return 'NOT-YET (underpowered)'
-    gap_ok = bacc - majority_bacc >= BAR_POINTS
+    gap_ok = acc - majority_acc >= BAR_POINTS
     use_ok = use_lift is not None and use_lift >= USE_LIFT
     return 'SURVIVES' if gap_ok and use_ok else 'NOT-YET'
 
@@ -183,18 +188,24 @@ def main():
     units = load_units()
     train = [u for u in units if not u['held']]
     held = [u for u in units if u['held']]
+    if not units or not train or not held:  # T-8222: no Louhi journal (or no split of it) is no verdict
+        print('WORLD MODEL SURVIVOR (T-8220 rehearsal kill test): not run, no %s exam event journals under %s '
+              '(answers/%s); no verdict' % (LOUHI_SET, ROOT, LOUHI_SET))
+        return
     model = fit(train)
     threshold = choose_threshold(model, train)
     res = evaluate(model, held, threshold)
     use = pre_call_use(model, held, threshold)
-    verdict = survivor_verdict(res['bacc'], res['majority_bacc'], use['lift'], use['failures'])
-    print('WORLD MODEL SURVIVOR (T-8220 rehearsal kill test): exam tool-call results, held-out runs')
+    verdict = survivor_verdict(res['acc'], res['majority_acc'], use['lift'], use['failures'])
+    print('WORLD MODEL SURVIVOR (T-8220 rehearsal kill test): Louhi exam tool-call results, held-out runs')
     print('  units: %d actions; train %d, held-out %d (a third of runs by hash); held-out failures %d (%.1f%%)' % (
         len(units), len(train), res['n'], res['failures'], 100 * res['failures'] / max(1, res['n'])))
-    print('  majority-class (predict ok): balanced accuracy %.3f' % res['majority_bacc'])
-    print('  model (threshold %.2f chosen on train): balanced accuracy %.3f, accuracy %.3f' % (threshold, res['bacc'], res['acc']))
-    print('  bar: balanced accuracy gap %+.1f points (needs +15) -> %s' % (
-        100 * (res['bacc'] - res['majority_bacc']), 'PASS' if res['bacc'] - res['majority_bacc'] >= BAR_POINTS else 'NOT-YET'))
+    print('  majority class (predict ok): plain accuracy %.3f' % res['majority_acc'])
+    print('  model (threshold %.2f chosen on train): plain accuracy %.3f, balanced accuracy %.3f' % (
+        threshold, res['acc'], res['bacc']))
+    print('  bar: plain accuracy gap %+.1f points (needs +15) -> %s (balanced accuracy gap %+.1f, diagnostic only)' % (
+        100 * (res['acc'] - res['majority_acc']), 'PASS' if res['acc'] - res['majority_acc'] >= BAR_POINTS else 'NOT-YET',
+        100 * (res['bacc'] - res['majority_bacc'])))
     print('  use before a call (flag at the threshold, held-out): flagged %d, failures caught %d, precision %s, recall %s, base %.3f, lift %s' % (
         use['flagged'], use['flagged_failures'],
         '%.3f' % use['precision'] if use['precision'] is not None else 'n/a',

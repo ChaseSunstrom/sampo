@@ -4,6 +4,7 @@ No such file or directory", naming no cause. Now the train sees the tree is gone
 reached and goes on; a second loss stops it, naming the cause, with nothing landed."""
 # map-links: plugin/lib/sampo/train.py
 import os
+from pathlib import Path
 
 import test_lane_train as tlt
 from test_lane_train import TrainCase
@@ -26,7 +27,7 @@ class WorktreeGone(TrainCase):
         return count
 
     def eaten(self, count):
-        return int(open(count).read())
+        return int(Path(count).read_text())
 
     def test_a_tree_lost_once_is_rebuilt_and_the_train_goes_on(self):
         count = self.eater(1)
@@ -84,7 +85,7 @@ class SideTrees(tlt.AffectedGate):
         return count
 
     def count_of(self, count):
-        return int(open(count).read()) if os.path.exists(count) else 0
+        return int(Path(count).read_text()) if os.path.exists(count) else 0
 
     def test_a_base_probe_tree_lost_once_is_rebuilt_and_the_base_is_not_called_red(self):
         count = self.eating("sampo-base", 1)

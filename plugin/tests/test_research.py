@@ -45,6 +45,10 @@ class Ask(ForemanTestCase):
                                  env=self.env).stdout)
         calls = self.calls()
         self.assertEqual(len(calls), 3, "one planner, then one researcher per sub-question")
+        from sampo import budget, core
+        p = core.find_project(self.repo)
+        rows = [r for r in budget.ledger(1) if r["feature"] == "research"]
+        self.assertEqual([r["project"] for r in rows], [p.slug] * 3)
         self.assertIn("--tools", calls[0]["args"])
         self.assertEqual(calls[0]["args"][calls[0]["args"].index("--tools") + 1], "", "the planner has no tools")
         for call in calls[1:]:
@@ -222,3 +226,34 @@ class Verify(ForemanTestCase):
                          [("claim", "X is 3x faster", "https://x.org/a", "three times", "primary"),
                           ("against", "no", "https://y.org", "nope", "community")])
         self.assertEqual(got["open"], ["what about Z?"])
+
+
+class Bounded(ForemanTestCase):  # T-14006: one bounded reader (research.read_bounded) for research.fetch and outside's _get
+    def test_a_body_stops_at_the_size_limit(self):
+        from unittest import mock
+        resp = mock.MagicMock()
+        resp.read1.side_effect = lambda n: b"x" * n
+        self.assertEqual(r.read_bounded(resp, 150_000, 30), (b"x" * 150_000, False))
+
+    def test_a_slow_body_stops_at_the_time_limit_not_per_read(self):
+        import itertools
+        import types
+        from unittest import mock
+        resp = mock.MagicMock()
+        resp.read1.return_value = b"x"
+        with mock.patch.object(r, "time", types.SimpleNamespace(monotonic=itertools.count().__next__)):
+            raw, late = r.read_bounded(resp, 10**9, 10)
+        self.assertTrue(late)
+        self.assertLess(resp.read1.call_count, 20)
+        self.assertEqual(len(raw), resp.read1.call_count)
+
+    def test_reddit_is_searched_with_a_descriptive_client_not_a_browser(self):
+        seen = []
+
+        def fake(url, headers=None):
+            seen.append((url, headers))
+            return None, "stub"
+
+        r.community_recent("coding agent", 7, fetch=fake)
+        reddit = [h for url, h in seen if "reddit.com" in url]
+        self.assertEqual(reddit, [{"User-Agent": "Sampo research (community search)"}])

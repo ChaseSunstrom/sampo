@@ -13,7 +13,6 @@ reaching for the network or the disk by path. The tree is only read; nothing is 
 import math
 import os
 import re
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -84,5 +83,6 @@ def import_ms(path, files):
                 if ms is None:
                     return None, len(lib), f"{rel} failed to import or ran out of time"
                 runs.append(ms)
+            import statistics  # T-11060: lazy, off SessionStart's path
             total += statistics.median(runs)
     return round(total), len(lib), ""

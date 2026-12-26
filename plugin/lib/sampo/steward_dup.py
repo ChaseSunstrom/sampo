@@ -29,12 +29,23 @@ TITLE_W = 2        # the title's words count this many times: it is the task's o
 MAX_CLIP = 4000    # characters of one criterion read (a pasted log is clipped before any regex runs)
 MAX_ROWS = 50      # rows one run returns, best first
 BUDGET_S = 3.0     # the pairing's wall clock
+LABEL_CAP = 200    # characters of one task title a row prints: a model reads the row later (T-6499)
 
+_DEFANG = str.maketrans({"<": "‹", ">": "›", "`": "´"})  # no tag or code fence survives into a prompt
 _WORD = re.compile(r"[a-z0-9]+(?:[._'-][a-z0-9]+)*")
 _CODE = re.compile(r"`[^`\n]*`")      # a verify command or a path in code quotes: its words are the test's, not the task's
 _TID = re.compile(r"\bt-\d{3,6}\b", re.I)  # a task id names a neighbour, not the subject
 STOP = frozenset("a an and are as at be by for from has have in is it its of on or that the this to with when "
                  "was were will not no do does should must can may if then than so but also into per via".split())
+
+
+def defang_label(text, cap=LABEL_CAP):
+    """A row's text, made safe for a model to read later (T-6499): a control or format character (a line break, an
+    escape, a right-to-left override) becomes a space, angle brackets and backticks become look-alikes so no tag or
+    code fence survives, runs of spaces collapse, and a text past cap characters is cut with an ellipsis."""
+    s = "".join(ch if ch.isprintable() else " " for ch in str(text or ""))
+    s = " ".join(s.translate(_DEFANG).split())
+    return s if len(s) <= cap else s[:cap - 1].rstrip() + "…"
 
 
 def _stem(w):
@@ -155,19 +166,20 @@ def containment(x, y):
     return sum(min(w, y[k]) for k, w in x.items() if k in y) / total if total else 0.0
 
 
-def find(briefs, dup=DUP, fold=FOLD, limit=MAX_ROWS, budget=BUDGET_S, info=None):
+def find(briefs, dup=DUP, fold=FOLD, limit=MAX_ROWS, budget=BUDGET_S, info=None, max_tasks=None):
     """Duplicate and fold rows over the open briefs among these, best first: {"kind": "duplicate"|"fold", "keep": the
     task that stays, "fold": the one that folds into it, "score", "keep_title", "fold_title"}. A duplicate keeps the
     older. A fold keeps the whole and folds the part: the task whose words sit inside the other's; when neither
     contains the other, the newer folds into the older.
     info: a dict that gets left_out (rows cut by limit), timed_out, skipped (buckets over MAX_POST) and clipped (open
-    tasks beyond MAX_TASKS), so a partial answer says so."""
+    tasks beyond max_tasks, default MAX_TASKS; T-13175: the backlog's tick reads every open task), so a partial answer says so."""
     info = info if info is not None else {}
     info.update(left_out=0, timed_out=False, skipped=0, clipped=0)
+    max_tasks = MAX_TASKS if max_tasks is None else max_tasks
     open_ = [b for b in briefs if b.status in c.OPEN and b.id]
     open_.sort(key=lambda b: _num(b.id), reverse=True)
-    info["clipped"] = max(0, len(open_) - MAX_TASKS)
-    open_ = sorted(open_[:MAX_TASKS], key=lambda b: _num(b.id))
+    info["clipped"] = max(0, len(open_) - max_tasks)
+    open_ = sorted(open_[:max_tasks], key=lambda b: _num(b.id))
     if len(open_) < 2:
         return []
     vecs = vectors([text_of(b) for b in open_])
@@ -182,7 +194,7 @@ def find(briefs, dup=DUP, fold=FOLD, limit=MAX_ROWS, budget=BUDGET_S, info=None)
         if kind == "fold" and containment(vecs[i], vecs[j]) > containment(vecs[j], vecs[i]):
             keep, part = b, a  # the older is the part: most of its words sit in the newer, the whole
         rows.append({"kind": kind, "keep": keep.id, "fold": part.id, "score": round(s, 3),
-                     "keep_title": keep.title, "fold_title": part.title})
+                     "keep_title": defang_label(keep.title), "fold_title": defang_label(part.title)})
     rows.sort(key=lambda r: (-r["score"], _num(r["keep"]), _num(r["fold"])))
     info["left_out"] = max(0, len(rows) - max(0, limit))
     return rows[:max(0, limit)]

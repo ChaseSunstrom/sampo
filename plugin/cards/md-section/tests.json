@@ -1,0 +1,255 @@
+[
+ {
+  "name": "a nested section with its subsections: numbered lines, span, parent and the subsection named",
+  "files": {
+   "CHANGES.md": "# Changes\n\n## Unreleased\n\n- Fixed a crash\n\n### Added\n\n- New cards\n\n## 1.0\n\n- First\n"
+  },
+  "inputs": {
+   "path": "CHANGES.md",
+   "heading": "Unreleased"
+  },
+  "expect": "facts",
+  "facts": {
+   "path": "CHANGES.md",
+   "lines": 13,
+   "heading": "Unreleased",
+   "level": 2,
+   "line": 3,
+   "end_line": 9,
+   "parents": [
+    {
+     "line": 1,
+     "level": 1,
+     "title": "Changes"
+    }
+   ],
+   "children": [
+    {
+     "line": 7,
+     "level": 3,
+     "title": "Added"
+    }
+   ],
+   "text": "3: ## Unreleased\n4: \n5: - Fixed a crash\n6: \n7: ### Added\n8: \n9: - New cards",
+   "truncated": false
+  }
+ },
+ {
+  "name": "subsections off: the section stops at its first subheading",
+  "files": {
+   "CHANGES.md": "# Changes\n\n## Unreleased\n\n- Fixed a crash\n\n### Added\n\n- New cards\n\n## 1.0\n\n- First\n"
+  },
+  "inputs": {
+   "path": "CHANGES.md",
+   "heading": "Unreleased",
+   "subsections": false
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"end_line\": 5",
+   "\"children\": []"
+  ],
+  "facts_lacks": [
+   "9: - New cards",
+   "7: ### Added"
+  ]
+ },
+ {
+  "name": "a '#' line inside a code fence is not a heading",
+  "files": {
+   "notes.md": "## Notes\n\n```\n# not a heading\n```\n\n- one\n"
+  },
+  "inputs": {
+   "path": "notes.md",
+   "heading": "Notes"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"end_line\": 7",
+   "\"children\": []",
+   "\"lines\": 7"
+  ]
+ },
+ {
+  "name": "a heading named twice is refused, naming both lines",
+  "files": {
+   "N.md": "## Notes\n\n- a\n\n## Notes\n\n- b\n"
+  },
+  "inputs": {
+   "path": "N.md",
+   "heading": "Notes"
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "2 headings 'Notes' at lines 1, 5"
+  ]
+ },
+ {
+  "name": "a duplicate heading is named by its line",
+  "files": {
+   "N.md": "## Notes\n\n- a\n\n## Notes\n\n- b\n"
+  },
+  "inputs": {
+   "path": "N.md",
+   "heading": "Notes",
+   "line": 5
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"line\": 5",
+   "\"end_line\": 7",
+   "\"parents\": []"
+  ]
+ },
+ {
+  "name": "a heading that is not there is named with the nearest one",
+  "files": {
+   "CHANGELOG.md": "## Changes\n\n- a\n"
+  },
+  "inputs": {
+   "path": "CHANGELOG.md",
+   "heading": "Unreleased"
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "has no heading 'Unreleased'",
+   "did you mean 'Changes'"
+  ]
+ },
+ {
+  "name": "no heading gives the whole tree with each span",
+  "files": {
+   "CHANGES.md": "# Changes\n\n## Unreleased\n\n- Fixed a crash\n\n### Added\n\n- New cards\n\n## 1.0\n\n- First\n"
+  },
+  "inputs": {
+   "path": "CHANGES.md"
+  },
+  "expect": "facts",
+  "facts": {
+   "path": "CHANGES.md",
+   "lines": 13,
+   "count": 4,
+   "tree": [
+    {
+     "line": 1,
+     "level": 1,
+     "title": "Changes",
+     "end_line": 13,
+     "children": [
+      {
+       "line": 3,
+       "level": 2,
+       "title": "Unreleased",
+       "end_line": 9,
+       "children": [
+        {
+         "line": 7,
+         "level": 3,
+         "title": "Added",
+         "end_line": 9,
+         "children": []
+        }
+       ]
+      },
+      {
+       "line": 11,
+       "level": 2,
+       "title": "1.0",
+       "end_line": 13,
+       "children": []
+      }
+     ]
+    }
+   ],
+   "truncated": false
+  }
+ },
+ {
+  "name": "a section past the cap shows its first lines and says it was cut",
+  "files": {
+   "BIG.md": "# Big\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n"
+  },
+  "inputs": {
+   "path": "BIG.md",
+   "heading": "Big"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"truncated\": true",
+   "\"end_line\": 306",
+   "300: - x"
+  ],
+  "facts_lacks": [
+   "301: - x"
+  ]
+ },
+ {
+  "name": "a tree past the cap lists the first headings and says it was cut",
+  "files": {
+   "H.md": "# h0\n# h1\n# h2\n# h3\n# h4\n# h5\n# h6\n# h7\n# h8\n# h9\n# h10\n# h11\n# h12\n# h13\n# h14\n# h15\n# h16\n# h17\n# h18\n# h19\n# h20\n# h21\n# h22\n# h23\n# h24\n# h25\n# h26\n# h27\n# h28\n# h29\n# h30\n# h31\n# h32\n# h33\n# h34\n# h35\n# h36\n# h37\n# h38\n# h39\n# h40\n# h41\n# h42\n# h43\n# h44\n# h45\n# h46\n# h47\n# h48\n# h49\n# h50\n# h51\n# h52\n# h53\n# h54\n# h55\n# h56\n# h57\n# h58\n# h59\n# h60\n# h61\n# h62\n# h63\n# h64\n# h65\n# h66\n# h67\n# h68\n# h69\n# h70\n# h71\n# h72\n# h73\n# h74\n# h75\n# h76\n# h77\n# h78\n# h79\n# h80\n# h81\n# h82\n# h83\n# h84\n# h85\n# h86\n# h87\n# h88\n# h89\n# h90\n# h91\n# h92\n# h93\n# h94\n# h95\n# h96\n# h97\n# h98\n# h99\n# h100\n# h101\n# h102\n# h103\n# h104\n# h105\n# h106\n# h107\n# h108\n# h109\n# h110\n# h111\n# h112\n# h113\n# h114\n# h115\n# h116\n# h117\n# h118\n# h119\n# h120\n# h121\n# h122\n# h123\n# h124\n# h125\n# h126\n# h127\n# h128\n# h129\n# h130\n# h131\n# h132\n# h133\n# h134\n# h135\n# h136\n# h137\n# h138\n# h139\n# h140\n# h141\n# h142\n# h143\n# h144\n# h145\n# h146\n# h147\n# h148\n# h149\n# h150\n# h151\n# h152\n# h153\n# h154\n# h155\n# h156\n# h157\n# h158\n# h159\n# h160\n# h161\n# h162\n# h163\n# h164\n# h165\n# h166\n# h167\n# h168\n# h169\n# h170\n# h171\n# h172\n# h173\n# h174\n# h175\n# h176\n# h177\n# h178\n# h179\n# h180\n# h181\n# h182\n# h183\n# h184\n# h185\n# h186\n# h187\n# h188\n# h189\n# h190\n# h191\n# h192\n# h193\n# h194\n# h195\n# h196\n# h197\n# h198\n# h199\n# h200\n# h201\n# h202\n# h203\n# h204\n# h205\n# h206\n# h207\n# h208\n# h209\n# h210\n# h211\n# h212\n# h213\n# h214\n# h215\n# h216\n# h217\n# h218\n# h219\n# h220\n# h221\n# h222\n# h223\n# h224\n# h225\n# h226\n# h227\n# h228\n# h229\n# h230\n# h231\n# h232\n# h233\n# h234\n# h235\n# h236\n# h237\n# h238\n# h239\n# h240\n# h241\n# h242\n# h243\n# h244\n# h245\n# h246\n# h247\n# h248\n# h249\n# h250\n# h251\n# h252\n# h253\n# h254\n# h255\n# h256\n# h257\n# h258\n# h259\n# h260\n# h261\n# h262\n# h263\n# h264\n# h265\n# h266\n# h267\n# h268\n# h269\n# h270\n# h271\n# h272\n# h273\n# h274\n# h275\n# h276\n# h277\n# h278\n# h279\n# h280\n# h281\n# h282\n# h283\n# h284\n# h285\n# h286\n# h287\n# h288\n# h289\n# h290\n# h291\n# h292\n# h293\n# h294\n# h295\n# h296\n# h297\n# h298\n# h299\n# h300\n"
+  },
+  "inputs": {
+   "path": "H.md"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"count\": 301",
+   "\"truncated\": true"
+  ],
+  "facts_lacks": [
+   "\"title\": \"h300\""
+  ]
+ },
+ {
+  "name": "CRLF endings keep the numbered text clean",
+  "files": {
+   "T.md": "## Todo\r\n\r\n- a\r\n"
+  },
+  "inputs": {
+   "path": "T.md",
+   "heading": "Todo"
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"end_line\": 3",
+   "\"text\": \"1: ## Todo\\n2: \\n3: - a\""
+  ]
+ },
+ {
+  "name": "known-bad input: a file that is not Markdown is refused before it runs",
+  "files": {
+   "a.txt": "# A\n"
+  },
+  "inputs": {
+   "path": "a.txt"
+  },
+  "expect": "bad_input"
+ },
+ {
+  "name": "plausible but wrong: a section that runs into the next heading of its level",
+  "files": {
+   "A.md": "## A\n\n- a\n\n## B\n\n- b\n"
+  },
+  "inputs": {
+   "path": "A.md",
+   "heading": "A"
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "said to end at line 5",
+   "ends at line 3"
+  ],
+  "inject_facts": {
+   "path": "A.md",
+   "lines": 7,
+   "heading": "A",
+   "level": 2,
+   "line": 1,
+   "end_line": 5,
+   "parents": [],
+   "children": [],
+   "text": "1: ## A\n2: \n3: - a\n4: \n5: ## B",
+   "truncated": false
+  }
+ }
+]

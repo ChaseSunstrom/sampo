@@ -25,7 +25,7 @@ A skill is a procedure the model loads at one moment instead of carrying always.
 ## Test it, then measure it
 
 - A trigger test: the words that must load it, and near-miss words that must not, in `plugin/tests/test_skill_route.py` (or the file beside it).
-- `plugin/tests/fixtures/skill_triggers.json`: three plain requests that should rank this skill's description first.
+- `plugin/tests/fixtures/skill_requests.json`: three plain requests that should rank this skill's description first.
 - A with/without scenario: the same task run once with the skill loaded and once without. The skill earns its place only if the run with it does something the other did not (asked the question, ran the probe, listed the cases). No difference: cut the skill or sharpen its one step, then run both again.
 - The size gate: `sampo check --affected` runs the docs test that counts characters.
 

@@ -60,7 +60,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/core.py, plugin/li
 - 2026-12-02T17:27:12Z focused
 - 2026-12-02T17:27:12Z predicted from its closes: 42 min, 1 attempt(s)
 - 2026-12-02T17:27:37Z focused
-- 2026-12-02T17:31:34Z blocked: Step 1 (wait for open lanes to drain) not met on 2026-12-02: 35 live lanes still touch plugin/lib/sampo/lanes.py, cli.py, tests/test_lanes.py or tests/test_cli.py (active, planned, built, reviewed or accepted; e.g. foreman/T-6633, T-6673, T-6720, T-6801, T-6843, T-8457, T-9627, T-9678, worktree-agent-a3cdee18c54ccf572), plus 54 blocked lanes holding branches on the same files. Splitting now would conflict with all of them, so no code was moved. Re-run: list lanes whose branch diff from d566f9daa9 touches those four files and whose task is active/planned or whose stage is built/reviewed/accepted; resume T-9080 when that set is empty.
 - 2026-12-02T17:31:50Z lane removed: ~/.claude/foreman.lanes/T-9080
 ## Follow-ups captured
 ## Rival plan

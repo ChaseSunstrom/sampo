@@ -44,6 +44,21 @@ db.execute("create index orders_customer_created on orders(customer_id, created_
 print(plan())  # ['SEARCH orders USING COVERING INDEX orders_customer_created (customer_id=?)']
 ```
 
+## Keyset paging with ties
+
+When two orders share a timestamp, include the unique ID in both the cursor and the sort.
+After order 3 at noon, the next page starts with order 2 at noon.
+
+```sql
+WITH orders(id, created_at) AS (
+  VALUES (1, '11:59'), (2, '12:00'), (3, '12:00')
+)
+SELECT id, created_at FROM orders
+WHERE (created_at, id) < ('12:00', 3)
+ORDER BY created_at DESC, id DESC
+LIMIT 2;
+```
+
 ## Review checks for any new query
 
 - Parameters are bound, never formatted into the SQL string.

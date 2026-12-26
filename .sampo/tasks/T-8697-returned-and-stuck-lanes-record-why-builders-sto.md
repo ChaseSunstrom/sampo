@@ -102,8 +102,6 @@ Reading 1: do T-8695, T-8696, T-8641 as one batch: one plan read, one gate run, 
 ## Approach (options → choice → why)
 1. use what exists: the result event already read in plugin/lib/sampo/session.py and the STOP_CAUSES table in lanes.py; fails if the stream drops the subtype before session.py reads it. 2. do less: record the result subtype only, with no new stop causes; likely outcome: the returned-and-stuck backlog still gets the generic recovery and T-8696 is not reached. 3. a new stop cause for every exit kind: fails if events from before the change lack the new fields and read differently from today. Choice 1 (65%): it reuses the existing event and table, and the old-event fallback keeps today's reading.
 ## Risks and rollback
-If the new causes misclassify a real git-state stall, a lane may resume when it should rebuild; undo by removing the four new causes from STOP_CAUSES, which restores today's generic recovery. Events without the new fields keep today's reading, so no stored data changes.
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/train.py, plugin/lib/sampo/core.py, plugin/tests/test_recover.py; past FIXes T-5906, T-5907, T-6332, T-6548, T-6745.
 ## Execution prompt
 ## Steps
 1. [x] T-8695: Builder exits record why the builder stopped: turn limit, API error, killed, timeout

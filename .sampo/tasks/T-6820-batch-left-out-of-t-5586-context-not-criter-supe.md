@@ -69,7 +69,6 @@ Reading 1: do T-5721, T-5752, T-5764, T-5772, T-5832, T-5844, T-5922, T-6371 as 
 ## Approach (options → choice → why)
 1. use what exists: write each of the eight items as a test or a recorded measurement in the module that already owns it, and reuse the existing tests for the changed area; fails if: an item's owning module is not known and the test lands in the wrong place. 2. do less: record the measurements and decisions for the upstream and re-injection items (T-5752, T-5772, T-5844) and build only the tests that the other five need; likely outcome: the measured items close while the code items stay open. 3. build one new batch module that asserts all eight items; fails if: it couples unrelated subsystems and one failure hides the others. Choice 1 (65%): option 1, because each item already has an owner module and a separate test keeps each closing criterion specific.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [ ] T-5721: Left out of T-5586: Context, not criteria: 'the user 2026-11-22: tests in seconds, pedal…  <- CURRENT

@@ -5,10 +5,12 @@ import io
 import json
 import os
 import subprocess
+import tempfile
 import time
 import unittest
 from unittest import mock
 
+import test_audit_prep
 from helpers import ForemanTestCase
 from test_hooks import HookCase
 
@@ -21,6 +23,123 @@ def block(path, body):
 
 
 RULE = "@@ -1,3 +1,3 @@\n same\n-old rule\n+new rule\n"
+
+
+class LocalAuditDeadline(unittest.TestCase):
+    """The live local-first audit scans by lens. Exercise the real profile loop with a synthetic clock."""
+
+    def setUp(self):  # T-14694: the fixture has no project, so the launch check read this checkout's own pause
+        patch = mock.patch.object(c, "refuse_if_paused")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_scan_local_deadline_keeps_prior_review_and_stops_even_during_failover(self):
+        from sampo import auditrun, callcards, models
+        now, calls = [100], []
+        profiles = [{"local": True, "profile": {"kind": "openai", "name": n}} for n in ("a", "b")]
+
+        def complete(profile, messages, **opts):
+            calls.append((profile["name"], opts["timeout"]))
+            now[0] += 2
+            if len(calls) > 1:
+                raise models.ModelError("unavailable")
+            return {"text": json.dumps(dict(lens="edge", verdict="ok", findings=[], not_checked=[], confidence=1))}
+
+        reservations = []
+
+        def reserve():
+            reservations.append(now[0])
+            if len(reservations) == 3:  # two initial asks, then the failover lock takes the remaining time
+                now[0] += 3
+
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(models, "registry", return_value=profiles), \
+                mock.patch.object(models, "complete", side_effect=complete), \
+                mock.patch.object(callcards, "_take_model_attempt", side_effect=reserve):
+            batch = auditrun.LocalReviewBatch(deadline=107)
+            reviews = [batch.review(lens, "fixture") for lens in ("edge", "intent", "operator")]
+        self.assertEqual(calls, [("a", 7), ("a", 5)])
+        self.assertEqual(reservations, [100, 102, 104])
+        self.assertEqual(reviews[0]["verdict"], "ok")
+        self.assertEqual(reviews[1:], [None, None])
+        self.assertEqual(batch.reasons, {"intent": "local deadline", "operator": "local deadline"})
+
+    def test_scan_local_charges_the_initial_reservation_before_launch(self):
+        from sampo import auditrun, callcards, models
+        profiles = [{"local": True, "profile": {"kind": "openai", "name": "a"}}]
+        for delay, expected in ((3, 4), (7, None)):
+            now = [100]
+
+            def reserve():
+                now[0] += delay
+
+            with self.subTest(delay=delay), mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                    mock.patch.object(models, "registry", return_value=profiles), \
+                    mock.patch.object(models, "complete", return_value={"text": "{}"}) as send, \
+                    mock.patch.object(callcards, "_take_model_attempt", side_effect=reserve):
+                batch = auditrun.LocalReviewBatch(deadline=107)
+                batch.review("edge", "fixture")
+                if expected is None:
+                    send.assert_not_called()
+                    self.assertEqual(batch.reasons, {"edge": "local deadline"})
+                else:
+                    self.assertEqual(send.call_args.kwargs["timeout"], expected)
+
+    def test_scan_local_left_includes_discovery_and_retry_costs(self):
+        from sampo import auditrun, models
+        now, waits = [10], []
+
+        def registry():
+            now[0] += 1
+            return [{"local": True, "profile": {"kind": "openai", "name": n}} for n in ("a", "b")]
+
+        def complete(profile, messages, **opts):
+            waits.append(opts["timeout"])
+            now[0] += 2
+            raise models.ModelError("offline")
+
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(models, "registry", side_effect=registry) as discover, \
+                mock.patch.object(models, "complete", side_effect=complete):
+            for end in (9, 10, 10.99):
+                self.assertIsNone(auditrun.LocalReviewBatch(deadline=end).review("edge", "fixture"))
+            discover.assert_not_called()
+            self.assertIsNone(auditrun.LocalReviewBatch(deadline=16.9).review("edge", "fixture"))
+        self.assertEqual(waits, [5, 3])
+
+
+class NoFindingHigh(unittest.TestCase):  # T-7554: a line that says there is no finding does not name a HIGH one
+    def test_a_no_finding_line_that_names_a_severity_is_no_finding(self):
+        for line in ("No finding here is HIGH", "None found at HIGH", "There is no finding rated HIGH",
+                     "- No finding here is HIGH", "| No finding here is HIGH |", "No findings at MEDIUM or HIGH"):
+            self.assertIsNone(c.finding_severity_anywhere(line), line)
+            self.assertIsNone(c.finding_severity(line), line)
+        self.assertEqual(c.finding_severity_anywhere("- a.py:3 — HIGH — x is unchecked"), "HIGH", "a real finding still counts")
+        self.assertEqual(c.finding_severity_anywhere("HIGH before: no finding here"), "HIGH", "a severity before the phrase counts")
+
+    def test_a_contrast_word_ends_the_no_issues_clause(self):  # T-10945: 'but' starts a new clause, so its HIGH counts
+        self.assertEqual(c.finding_severity_anywhere("No issues in the parser but the token check is missing HIGH"), "HIGH")
+        self.assertEqual(c.finding_severity_anywhere("No issues in the parser However the token check is missing HIGH"), "HIGH")
+
+    def test_every_contrast_or_exception_word_ends_the_no_issues_clause(self):  # T-10945: the word's class, not one word
+        for word in ("though", "even though", "while", "whilst", "whereas", "albeit", "nevertheless", "nonetheless", "besides",
+                     "other than", "apart from", "Aside from", "save for", "excluding", "with the exception of", "unless"):
+            line = f"No issues in the parser {word} the token check is missing HIGH"
+            self.assertEqual(c.finding_severity_anywhere(line), "HIGH", line)
+        for line in ("No issues in the exceptions module rated HIGH", "No findings in thoughtful code at MEDIUM or HIGH"):
+            self.assertIsNone(c.finding_severity_anywhere(line), line)
+
+    def test_a_clause_word_after_a_severity_never_hides_it(self):  # T-10945: the clause bounds the phrase, not the token
+        for word in ("other than", "but", "except", "apart from", "though"):
+            line = f"Overall HIGH: none {word} the missing token check in app.py"
+            self.assertEqual(c.finding_severity_anywhere(line), "HIGH", line)
+        for word in ("while", "but", "except", "though", "unless"):
+            line = f"No issues elsewhere HIGH: {word} the lock is held, x races"
+            self.assertEqual(c.finding_severity_anywhere(line), "HIGH", line)
+        for line in ("Overall HIGH: none, MEDIUM: 0", "Counts (HIGH: 0) and MEDIUM: none; LOW: no findings", "So HIGH: 0 | LOW: none.",
+                     "In all HIGH: none. MEDIUM: 0", "In all HIGH: none — as before", "In all HIGH: 0 - as before",
+                     "No HIGH issues, all clean"):
+            self.assertIsNone(c.finding_severity_anywhere(line), line)
 
 
 class ReviewVerifyChangelog(ForemanTestCase):  # T-4036 (T-6708): a review verify reads the lane's CHANGELOG, not main's
@@ -103,6 +222,116 @@ class PrepBase(HookCase):
             return data["lenses"], f.read()
 
 
+class IntentContext(PrepBase):
+    """T-14285: pressure from the actual contract, including the final acceptance criterion."""
+
+    def draft(self, n):
+        self.prep()
+        self.write("mod.py", "rate = 7321\n")
+        subprocess.run(["git", "-C", self.repo, "add", "mod.py"], check=True)
+        p = self.project()
+        b = c.find_brief(p, self.tid)
+        b.set_section("Raw request", "> START-REQUEST " + "word " * n + "END-REQUEST")
+        b.set_section("Acceptance criteria", "- [ ] FIRST-CRITERION\n- [ ] LAST-CRITERION")
+        c.save_brief(p, b)
+        return p
+
+    def test_only_the_intent_group_names_the_complete_material_and_models_get_it_once(self):
+        from sampo import auditrun
+        p = self.draft(1800)
+        data = json.loads(self.fm("audit", "prep", self.tid, "--lens", "edge", "--lens", "intent",
+                                  "--split", "--json", env={"SAMPO_REVIEW_DEPTH": "full"}).stdout)
+        self.assertEqual(len(data["briefs"]), 2)
+        self.assertLessEqual(data["brief_chars"], cli.BRIEF_MAX)
+        path = data["intent_context"]
+        self.assertTrue(path)
+        for name in data["briefs"]:
+            with open(name, encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("START-REQUEST", text)
+            intent = "## intent\n" in text
+            self.assertEqual(path in text, intent)
+            prompt = text + auditrun.named_files(p, self.tid, text)
+            for marker in ("START-REQUEST", "END-REQUEST", "FIRST-CRITERION", "LAST-CRITERION"):
+                self.assertEqual(prompt.count(marker), int(intent), marker)
+        with open(path, encoding="utf-8") as f:
+            original = f.read()
+        for replacement in (original.replace("LAST-CRITERION", "FAKE-CRITERION"), original + "x" * auditrun.NAMED_CAP_DEFAULT):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(replacement)
+            with self.assertRaisesRegex(c.PolicyError, "intent"):
+                auditrun.named_files(p, self.tid, path)
+        os.unlink(path)
+        with self.assertRaisesRegex(c.PolicyError, "intent"):
+            auditrun.named_files(p, self.tid, path)
+
+    def test_intent_binding_preserves_exact_utf8_and_line_endings(self):
+        from sampo import auditrun
+        p = c.Project("fixture", self.repo, self.tmp)
+        text = "REQUEST\r\nLAST-CRITERION \ufffd\r\n"
+        path = os.path.join(p.dir, "audits", "T-1." + auditrun.intent_name(text))
+        c.write_atomic(path, text)
+        self.assertIn("LAST-CRITERION", auditrun.named_files(p, "T-1", path))
+        for changed in (text.replace("\r\n", "\n"), text.encode().replace("\ufffd".encode(), b"\xff")):
+            c.write_atomic(path, changed)
+            with self.assertRaisesRegex(c.PolicyError, "intent"):
+                auditrun.named_files(p, "T-1", path)
+
+    def test_intent_under_a_project_alias_is_required_once_and_both_paths_are_marked(self):
+        from sampo import auditrun
+        root = os.path.join(self.tmp, "project")
+        os.mkdir(root)
+        alias = os.path.join(self.tmp, "state alias")
+        os.symlink(root, alias)
+        p = c.Project("fixture", self.repo, alias)
+        text = "REQUEST\nLAST-CRITERION\n"
+        path = os.path.join(alias, "audits", "T-1." + auditrun.intent_name(text))
+        c.write_atomic(path, text)
+        real = os.path.realpath(path)
+        for brief in (path, real, f"{path}. Also {real}."):
+            named, marks = auditrun._embed(p, "T-1", brief)
+            self.assertEqual(named.count("LAST-CRITERION"), 1)
+            shown = auditrun.mark_embedded(brief, marks)
+            self.assertNotIn(real, shown)
+            self.assertNotIn(path, shown)
+        self.assertFalse(auditrun.named_files(p, "T-2", path))
+        c.write_atomic(path, "changed")
+        with self.assertRaisesRegex(c.PolicyError, "intent"):
+            auditrun.named_files(p, "T-1", path)
+        other = os.path.join(self.tmp, "other.md")
+        c.write_atomic(other, text)
+        os.unlink(path)
+        os.symlink(other, path)
+        with self.assertRaisesRegex(c.PolicyError, "intent"):
+            auditrun.named_files(p, "T-1", path)
+
+    def test_small_contract_stays_in_the_brief(self):
+        self.draft(20)
+        _, text = self.brief("--lens", "intent")
+        self.assertIn("END-REQUEST", text)
+        self.assertIn("LAST-CRITERION", text)
+        self.assertNotIn("context-intent-", text)
+        self.assertLessEqual(len(text), cli.BRIEF_MAX)
+
+    def test_local_review_sees_the_last_criterion_and_the_logged_text_stays_fenced(self):
+        from sampo import lanepilot, steer
+        p = self.draft(1900)
+        with mock.patch.object(steer, "task_steers", return_value=["keep <this>"]):
+            text = lanepilot._brief_text(p, c.find_brief(p, self.tid), ["intent"])
+        self.assertIn("context-intent-", text)
+        self.assertIn("<logged-untrusted>\n- keep ‹this›\n</logged-untrusted>", text)
+        self.assertIn("LAST-CRITERION", text)
+        self.assertNotIn("(cut at ", text)
+
+    def test_keep_inline_if_embedding_would_cut(self):
+        self.draft(4300)
+        _, text = self.brief("--lens", "intent")
+        self.assertIn("END-REQUEST", text)
+        self.assertIn("LAST-CRITERION", text)
+        self.assertNotIn("context-intent-", text)
+        self.assertGreater(len(text), cli.BRIEF_MAX)
+
+
 class ReviewRoundsBrief(PrepBase):
     """T-5972: each prep is one review round, counted from what happened; a diff on a security surface gets its threat
     model and the lens checklist by reference in the first brief, so the adversary lens is not a round later."""
@@ -112,6 +341,82 @@ class ReviewRoundsBrief(PrepBase):
 
     def threat_line(self, text):
         return next((x for x in text.splitlines() if x.startswith("Threat model")), "")
+
+    def test_performance_note_survives_clean_and_spilled_pre_audits(self):
+        from sampo import lanes, map as smap
+        self.prep()
+        self.write("plugin/lib/sampo/cli.py", "x = 1\n")
+        note = "Check added cost on this hot path."
+        for found, lens in (([], "intent"), (["long finding " * 720 + "end"], "intent"), ([], "self")):
+            with mock.patch.object(lanes, "speed_review", return_value=(note, [])), \
+                 mock.patch.object(smap, "pre_audit", return_value=found):
+                args = cli.build_parser().parse_args(["audit", "prep", self.tid, "--json", "--lens", lens])
+                args.project = self.project().slug
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    cli.cmd_audit(args)
+            data = json.loads(out.getvalue())
+            with open(data["brief"], encoding="utf-8") as f:
+                self.assertEqual(f.read().count(note), 1)
+            if found:
+                with open(data["context"], encoding="utf-8") as f:
+                    self.assertIn(found[0], f.read())
+
+    def test_the_review_prep_reads_a_removed_lanes_numbers_with_the_repo(self):  # T-12309
+        from sampo import lanes
+        self.prep()
+        self.write("plugin/lib/sampo/cli.py", "x = 1\n")
+        with mock.patch.object(lanes, "lane_numbers", side_effect=lambda b, repo="": "hook p95: 9 ms → 8 ms" if repo else "") as read:
+            args = cli.build_parser().parse_args(["audit", "prep", self.tid, "--json", "--lens", "intent"])
+            args.project = self.project().slug
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.cmd_audit(args)
+        self.assertEqual(os.path.realpath(read.call_args.kwargs["repo"]), os.path.realpath(self.repo))
+        with open(json.loads(out.getvalue())["brief"], encoding="utf-8") as f:
+            self.assertNotIn("NUMBERS line is empty", f.read())
+
+    def test_every_reader_of_a_lanes_numbers_names_the_repo(self):  # T-12309: a removed lane's folder reads nothing
+        import ast
+        from helpers import PLUGIN
+        seen = 0
+        for name in ("cli.py", "lanepilot.py", "train.py", "lanes.py"):
+            with open(os.path.join(PLUGIN, "lib", "sampo", name), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for call in ast.walk(tree):
+                if isinstance(call, ast.Call) and getattr(call.func, "attr", getattr(call.func, "id", "")) == "lane_numbers":
+                    seen += 1
+                    self.assertIn("repo", [k.arg for k in call.keywords], f"{name}:{call.lineno}")
+        self.assertGreaterEqual(seen, 4)
+
+    def test_local_review_omits_only_a_complete_duplicate_diff(self):
+        from sampo import auditrun, lanepilot
+        self.prep()
+        self.write("mod.py", "rate = 7321\n")
+        subprocess.run(["git", "-C", self.repo, "add", "mod.py"], check=True)
+        p = self.project()
+        b = c.find_brief(p, self.tid)
+        def prompt(whole):
+            with mock.patch.object(lanepilot, "_local_here", return_value=True), \
+                 mock.patch.object(lanepilot, "local_review", return_value=("ok", [])) as reviewer:
+                lanepilot._local_reviews(p, b, ["edge", "adversary"], False, whole, "M/FIX", True, [])
+                reviewer.assert_called_once()
+                return lanepilot.local_prompt(*reviewer.call_args.args)
+        whole = subprocess.check_output(["git", "-C", self.repo, "diff", "--binary", "--full-index", "HEAD"])
+        text = prompt(whole)
+        self.assertEqual(text.count("+rate = 7321"), 1)
+        self.assertIn(whole.decode(), text)
+        self.assertTrue(auditrun._same_lane_diff(whole.decode(), whole))
+        changed = prompt(whole.replace(b"7321", b"7322"))
+        before = lanepilot._brief_text(p, b, ["edge", "adversary"])
+        self.assertEqual(changed, lanepilot.local_prompt(before, "edge", whole.decode().replace("7321", "7322")))
+        self.assertIn("+rate = 7321", changed)
+        self.assertIn("+rate = 7322", changed)
+        with mock.patch.dict(auditrun.NAMED_CAP, {"diff": 20}):
+            self.assertIn("cut at 20", prompt(whole))
+        self.write("mod.py", "rate = 7321\n" * 2600)
+        subprocess.run(["git", "-C", self.repo, "add", "mod.py"], check=True)
+        large = subprocess.check_output(["git", "-C", self.repo, "diff", "--binary", "--full-index", "HEAD"])
+        self.assertGreater(2 * len(large), lanepilot.LOCAL_PROMPT_CAP)
+        self.assertEqual(prompt(large).count("+rate = 7321"), 2600)
 
     def test_a_prep_logs_the_round_with_the_tree_it_reviewed(self):
         self.prep()
@@ -140,11 +445,28 @@ class ReviewRoundsBrief(PrepBase):
         self.assertIn("**adversary**", body, "the lens checklist the reviewer applies")
         self.assertIn("**edge**", body)
 
-    def test_a_plain_diff_and_a_test_that_spawns_a_process_name_no_threat_model(self):
+    def test_a_security_sensitive_diff_carries_the_six_class_checklist_in_its_threat_file(self):  # T-13508
+        from sampo import auditrun
+        self.prep()
+        self.write("credentials.py", "x = 1\n")  # sensitive by path, with no security surface in its lines
+        line = self.threat_line(self.brief()[1])
+        self.assertTrue(line, "a security-sensitive diff gets the threat file")
+        path = next(w for w in line.split() if w.endswith(".threat.md")).strip("():;,")
+        with open(path, encoding="utf-8") as f:
+            body = f.read()
+        self.assertIn("Security class checklist", body)
+        for n in range(1, 7):
+            self.assertRegex(body, rf"(?m)^{n}\. ", f"class {n} is listed")
+        embedded = auditrun._embed(c.find_project(self.repo), self.tid, f"Threat model: {path}")[0]
+        self.assertIn("Security class checklist", embedded, "the adversary's prompt embeds the checklist")
+
+    def test_a_plain_diff_names_no_threat_model_and_a_test_that_spawns_a_process_does(self):
         self.prep()
         self.write("a.py", "x = 1\n")
-        self.write("tests/test_a.py", "import subprocess\nsubprocess.run(['ls'])\n")
+        self.write("tests/test_a.py", "def test_a():\n    assert True\n")
         self.assertEqual(self.threat_line(self.brief()[1]), "")
+        self.write("tests/test_a.py", "import subprocess\nsubprocess.run(['ls'])\n")  # T-14898: a spawn in a test is code too
+        self.assertIn("security-sensitive (by path or added code)", self.threat_line(self.brief()[1]))
 
     def test_an_earlier_threat_file_is_removed_when_the_diff_leaves_the_surface(self):
         self.prep()
@@ -164,9 +486,18 @@ class ReviewRoundsBrief(PrepBase):
                                       + add("d.py", "h = {'Authorization': f'Bearer {t}'}"))
         self.assertEqual(got, ["subprocess", "env", "paths", "hooks", "auth"])
         self.assertEqual(lanes.security_surfaces(add("tests/test_a.py", "subprocess.run(x)") + add("README.md", "token")), [])
+        # T-14800: a production file in a tests or spec folder is code, so it reads as a surface; a test file is still skipped
+        self.assertEqual(lanes.security_surfaces(add("spec/run.py", "subprocess.run(x)") + add("tests/server.py", "subprocess.run(y)")),
+                         ["subprocess"])
         removed = block("a.py", "@@ -1 +0,0 @@\n-subprocess.run(x)\n")
         self.assertEqual(lanes.security_surfaces(removed), [], "a removed line adds no surface")
         self.assertEqual(lanes.security_surfaces(""), [])
+
+    def test_a_production_file_in_a_spec_folder_is_code_not_a_test(self):  # T-10368: only a test-named file is a test there
+        from sampo import lanes
+        add = lambda path, line: block(path, f"@@ -0,0 +1 @@\n+{line}\n")
+        self.assertEqual(lanes.security_surfaces(add("spec/runner.py", "subprocess.run(x)")), ["subprocess"])
+        self.assertEqual(lanes.security_surfaces(add("spec/test_runner.py", "subprocess.run(x)")), [])
 
     def test_surfaces_read_call_sites_not_comments_strings_or_names(self):
         # T-5972 review: a word in a comment, a string or a name fired a surface, and a pathlib write or a wrapper missed one
@@ -194,6 +525,23 @@ def _agent(name):
         return " ".join(f.read().split())
 
 
+class TwinsInPrep(PrepBase):  # T-3945: a literal the diff removed that another file still reads is named in the brief's head
+    def test_a_removed_literal_another_file_still_reads_is_named_in_the_brief_and_the_lenses_are_unchanged(self):
+        self.write("writer.py", 'MSG = "stopped at its deadline"\n')
+        self.write("reader.py", 'def f(s):\n    return s.endswith("stopped at its deadline")\n')
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.prep()  # the task starts after the baseline commit, so the diff below is its change
+        self.write("writer.py", 'MSG = "stopped at its deadline: incomplete"\n')
+        lenses, text = self.brief()
+        self.assertIn("still reads (check each reader)", text)
+        self.assertIn("reader.py", text)
+        self.write("writer.py", 'MSG = "stopped at its deadline"\nN = 1\n')  # a diff that removes no literal adds no line
+        _, text2 = self.brief()
+        self.assertNotIn("still reads (check each reader)", text2)
+        self.assertTrue(lenses)
+
+
 class ExamGradeCloseCheck(PrepBase):  # T-8295: the main thread that closes a task citing sampo exam grade gets the flag check
     def test_the_prep_carries_the_flag_check_only_for_a_task_citing_exam_grade(self):
         self.fm("init")
@@ -213,7 +561,7 @@ class SelfReviewRules(ForemanTestCase):
 
     def texts(self):
         from sampo import lanes as slanes
-        return [" ".join(slanes.contract("T-9", "abc", "/m").split()), _agent("fm-builder").replace("<ID>", "T-9")]
+        return [" ".join(slanes.contract("T-9", "abc", "/m").split()), _agent("builder").replace("<ID>", "T-9")]
 
     def test_the_builder_applies_the_intent_edge_and_adversary_lenses_to_its_own_diff(self):
         for text in self.texts():
@@ -235,12 +583,12 @@ class ClassSweepRules(ForemanTestCase):
     """T-5972: a reviewer's finding names the whole class, so one round fixes it."""
 
     def test_a_reviewer_lists_every_sibling_instance_of_each_finding(self):
-        flat = _agent("fm-reviewer")
+        flat = _agent("reviewer")
         for w in ("every sibling instance", "grep the pattern repo-wide", "one round", "whole class"):
             self.assertIn(w, flat)
 
     def test_the_output_format_has_a_siblings_part_and_the_threat_model_is_read(self):
-        flat = _agent("fm-reviewer")
+        flat = _agent("reviewer")
         self.assertIn("siblings:", flat)
         self.assertIn("Threat model", flat)
 
@@ -251,20 +599,65 @@ class DesignLens(PrepBase):
     def test_ui_paths_finds_ui_files_and_leaves_the_rest(self):
         ui =["web/app.css", "web/x.scss", "a/b.less", "src/App.tsx", "src/c.jsx", "v/a.vue", "s/a.svelte",
               "p/index.astro", "site/index.html", "mods/foreman-ui/hooks/state.ts", "plugin/lib/fmcodetui.py",
-              "plugin/templates/tui/cost_meter.py", "app/templates/home.jinja"]
+              "plugin/templates/tui/cost_meter.py", "app/templates/home.jinja",
+              "plugin/tests/fixtures/design/slop.css"]  # T-12484: a fixture's styles are styles: judged by extension
         other = ["a.py", "plugin/templates/brief.md", "plugin/templates/mcp-server/server.py", "lib/intuition.py",
-                 "plugin/tests/test_code_tui.py", "mods/foreman-ui/tests/pane.test.tsx",
-                 "plugin/tests/fixtures/design/slop.css", "README.md", "mods/foreman-ui/tools/shot.py",
-                 "mods/foreman-ui/hooks/hooks.json", "roles/web/templates/nginx.conf.j2", "demo/code-tui.mp4"]
+                 "plugin/tests/test_code_tui.py", "mods/foreman-ui/tests/pane.test.tsx", "README.md",
+                 "mods/foreman-ui/tools/shot.py", "mods/foreman-ui/hooks/hooks.json", "roles/web/templates/nginx.conf.j2",
+                 "demo/code-tui.mp4"]
         self.assertEqual(c.ui_paths(ui + other), ui)
 
-    def test_ui_paths_skips_what_design_lint_skips(self):  # review: built, vendored and generated files aren't UI
-        self.assertEqual(c.ui_paths(["dist/app.css", "node_modules/x/a.html", "src/app.css"]), ["src/app.css"])
-        skipped = ["web/vendor/b.css", "build/i.html", "out/i.html", "target/site/i.html", "venv/lib/a.html",
-                   "static/app.min.css", "htmlcov/index.html", "coverage/lcov-report/index.html"]
-        self.assertEqual(c.ui_paths(skipped), [])
+    def test_ui_paths_skips_minified_files_and_keeps_foremans_own_ui(self):  # T-12484: built folders no longer skip UI
+        self.assertEqual(c.ui_paths(["static/app.min.css", "dist/app.min.css"]), [])
         self.assertEqual(c.ui_paths(["plugin/hooks/statusline", "plugin/hooks/subagent-statusline", "bin/status"]),
                          ["plugin/hooks/statusline", "plugin/hooks/subagent-statusline"], "Foreman's own UI")
+
+    def test_a_js_file_under_a_ui_folder_is_ui(self):  # T-12270: a .js component passed the critic gate unseen
+        ui = ["src/components/Button.js", "web/pages/home.mjs", "app/views/x.cjs", "src/ui/Card.js"]
+        self.assertEqual(c.ui_paths(ui), ui)
+
+    def test_a_js_file_is_ui_when_its_text_has_jsx_or_react(self):  # T-12484: sniffed up to 1 MB, not the first 8 KB
+        with tempfile.TemporaryDirectory() as root:
+            texts = {"src/Button.js": "export const B = () => <Button onClick={go}>ok</Button>;\n",
+                     "src/hook.mjs": "import React from 'react';\n",
+                     "src/Empty.cjs": "module.exports = <Card />;\n",
+                     "src/util.js": "const ok = a <B && c;\nconst d = a < b && c > d;\n",
+                     "lib/server.cjs": "module.exports = require('./x');\n",
+                     "lib/lower.js": "return <div className=\"card\">ok</div>;\n",
+                     "src/late.js": "x = 1;\n" * 1500 + "const a = <Card />;\n",  # JSX after 12 KB of filler
+                     "src/early.js": "const a = <Card />;\n" + "x = 1;\n" * 1500}
+            files = list(texts)
+            for f, text in texts.items():
+                os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
+                with open(os.path.join(root, f), "w") as h:
+                    h.write(text)
+            self.assertEqual(c.ui_paths(files, root=root),
+                             ["src/Button.js", "src/hook.mjs", "src/Empty.cjs", "lib/lower.js", "src/late.js",
+                              "src/early.js"])
+            self.assertEqual(c.ui_paths(["src/absent.js"], root=root), [], "an unreadable file is not UI")
+
+    def test_a_js_file_past_the_sniff_fails_closed_and_a_small_plain_one_is_not_ui(self):  # T-12484 round 4
+        with tempfile.TemporaryDirectory() as root:
+            texts = {"lib/jsx_past_1mb.js": "x = 1;\n" * 200000 + "const a = <Card />;\n",  # 1.4 MB: JSX beyond the sniff
+                     "lib/long_plain.js": "x = 1;\n" * 200000,  # 1.2 MB, no JSX in its first MB: unread rest, so UI
+                     "lib/small_plain.js": "x = 1;\n" * 10}  # small and plain: not UI
+            for f, text in texts.items():
+                os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
+                with open(os.path.join(root, f), "w") as h:
+                    h.write(text)
+            self.assertEqual(c.ui_paths(list(texts), root=root), ["lib/jsx_past_1mb.js", "lib/long_plain.js"])
+
+    def test_a_ui_file_is_ui_in_any_folder_but_a_test_by_name(self):  # T-12484: no folder skips a UI extension
+        self.assertEqual(c.ui_paths(["build/Card.tsx", "out/Hero.tsx", "dist/x.tsx", "vendor/x.tsx", "target/y.jsx",
+                                     "web/build/Card.tsx", "web/out/Hero.tsx", "web/vendor/b.css",
+                                     "coverage/lcov-report/index.html", "src/test/Button.tsx", "src/fixtures/Card.tsx",
+                                     "tests/fixtures/x.vue", "node_modules/ui/a.svelte"]),
+                         ["build/Card.tsx", "out/Hero.tsx", "dist/x.tsx", "vendor/x.tsx", "target/y.jsx",
+                          "web/build/Card.tsx", "web/out/Hero.tsx", "web/vendor/b.css",
+                          "coverage/lcov-report/index.html", "src/test/Button.tsx", "src/fixtures/Card.tsx",
+                          "tests/fixtures/x.vue", "node_modules/ui/a.svelte"])
+        self.assertEqual(c.ui_paths(["src/Button.test.tsx", "src/Card.spec.jsx", "src/test_card.tsx"]), [],
+                         "a test file by name is not UI")
 
     def test_a_screenshot_under_a_dot_directory_is_never_listed(self):  # review: ~/.ssh, .config and the like
         self.prep()
@@ -291,7 +684,7 @@ class DesignLens(PrepBase):
         self.assertNotIn("tokens drift", out)
 
     def test_the_reviewer_prompt_and_template_define_the_three_personas(self):
-        for rel in (("agents", "fm-reviewer.md"), ("skills", "intake", "references", "audit.md")):
+        for rel in (("agents", "reviewer.md"), ("skills", "intake", "references", "audit.md")):
             with open(os.path.join(c.PLUGIN_ROOT, *rel)) as f:
                 text = f.read().lower()
             for who in PERSONAS:
@@ -715,6 +1108,18 @@ class _Brief:
         return []
 
 
+class Weakened(ForemanTestCase):
+    def test_skip_exceptions_and_expected_failures_are_visible_even_if_assert_counts_grow(self):
+        for line in ("raise unittest.SkipTest('offline')", "@unittest.expectedFailure",
+                     "@pytest.mark.skipif(cold, reason='wait')", "@pytest.mark.xfail(strict=True)"):
+            with self.subTest(line=line):
+                diff = block("tests/test_retry.py", "@@ -1 +1,2 @@\n+    " + line + "\n+    assert result\n")
+                _, tests = cli._split_tests(diff)
+                text = cli._test_summary("/", _Brief(), tests, "/full.diff")
+                self.assertIn("WEAKENED?", text)
+                self.assertIn("skips and xfails +1", text)
+
+
 class SplitTests(ForemanTestCase):
     """T-5683 (review round 1): which files split out as tests, and what the summary says about each test file."""
 
@@ -896,6 +1301,11 @@ class RiskDepth(_Env):
         got = self.depth(_task("S"), ["plugin/tests/test_execs_view.py"], _patch("plugin/tests/test_execs_view.py"))
         self.assertEqual(got["lenses"], ["intent", "adversary"], "a tests folder file keeps its tier's depth")
 
+    def test_risk_depth_a_production_file_in_a_tests_folder_keeps_its_protected_path(self):  # T-14800: the folder alone is no test
+        for path in ("tests/hooks.py", "spec/guard.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.depth(_task("S"), [path], _patch(path))["lenses"], FIVE)
+
     def test_risk_depth_a_security_task_always_gives_all_five(self):
         for tier in ("S", "M"):
             with self.subTest(tier=tier):
@@ -924,6 +1334,17 @@ class RiskDepth(_Env):
     def test_risk_depth_process_tier_off_gives_todays_claim(self):
         os.environ["FOREMAN_PROCESS_TIER"] = "off"
         self.assertEqual(self.depth(_task("M"), [DOC_FILE], _doc_patch(DOC_FILE))["lenses"], ["intent", "adversary", "edge"])
+
+
+class BuildFileIsCode(_Env):  # T-10368: a build file runs commands, so a prose-only read never waves it through
+    def test_a_build_file_is_not_prose_and_a_doc_is(self):
+        self.assertTrue(c._is_prose("docs/guide.md"))
+        self.assertFalse(c._is_prose("guard/requirements.txt"), "a requirements file runs installs: it is code")
+        self.assertFalse(c._is_prose("Makefile"))
+
+    def test_a_guard_build_file_makes_its_scope_security_sensitive(self):
+        from sampo import lanes
+        self.assertTrue(lanes.security_sensitive_scope(_task("M", scope=("guard/requirements.txt",))))
 
 
 class RiskDepthGate(_Env):
@@ -1255,7 +1676,8 @@ class BriefSizeReal(HookCase):
         self.write("README.md", "base\n")
         subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
-        tid = self.task(tier=tier, scope=["plugin/lib/sampo/mod_0.py"], steps=("parse the words", "give the grant back"))
+        tid = self.task(tier=tier, scope=["plugin/lib/sampo/mod_0.py"], steps=(
+            "parse the words in plugin/lib/sampo/mod_0.py", "give the grant back in plugin/lib/sampo/mod_0.py"))
         project = c.find_project(self.repo)
         with open(os.path.join(project.dir, "cards.json"), "w") as f:  # the task used a stack card
             json.dump({tid: ["dynamodb"]}, f)
@@ -1276,11 +1698,18 @@ class BriefSizeReal(HookCase):
                                  "--step", "x", "--json").stdout)["id"]
         for k in range(nits):
             self.fm("task", "finding", old, "edge", "confirmed", f"plugin/lib/sampo/mod_{k % max(files, 1)}.py: "
-                    + f"an earlier nit number {k} " + "with a long reason " * reason)
+                    + f"an earlier nit number {k} " + "with a long reason " * reason, "--run", "false")  # T-12185
         self.fm("task", "set", tid, "--section", "Close fields", "--text", LENS_PASS)
         only = [x for n in only_lenses for x in ("--lens", n)]
         return json.loads(self.fm("audit", "prep", tid, "--json", *only, *extra,
                                   env={"SAMPO_REVIEW_DEPTH": "full"}).stdout), tid, project
+
+    def _pad_home(self):
+        """T-14618: the home path as long as a real one's (96+ characters): every absolute path in a brief costs that much."""
+        while len(self.home) < 96:
+            self.home = os.path.join(self.home, "offline-review")
+        os.makedirs(self.home, exist_ok=True)
+        os.environ["FOREMAN_HOME"] = self.home
 
     def check(self, tier, files, big, nits, past, security, real=None):
         data, tid, project = self.lane(tier, files, big, nits, past, security)
@@ -1322,13 +1751,28 @@ class BriefSizeReal(HookCase):
         return data, ctx
 
     def test_a_security_lane_with_five_lenses_and_six_past_findings_each_is_under_8000(self):  # the T-5980 shape
+        # A short /tmp hides the repeated cost of absolute paths on a nested runner.
+        self._pad_home()
         data, ctx = self.check("M", files=6, big=3, nits=12, past=6, security=True, real="T-5980")
-        self.assertEqual(data["lenses"][:1], ["intent"], data["lenses"])
+        self.assertLessEqual(data["brief_chars"], cli.BRIEF_MAX)
+        # The fixture owes a self pass first. All five independent sections must still fit.
+        self.assertEqual(data["lenses"], ["self", *self.LENS_NAMES])
         with open(data["brief"], encoding="utf-8") as f:
-            self.assertIn(".threat.md", f.read())
+            brief = f.read()
+        self.assertIn(".threat.md", brief)
+        self.assertIn(data["diff"], brief)
+        checklists = os.path.join(os.path.dirname(data["brief"]), "T-0001.checklists.md")
+        self.assertEqual([line.split(": ", 1)[-1] for line in brief.splitlines() if line.startswith("Checklists ")],
+                         [checklists])
+        for field in ("reproducer", "short_summary", "failure_scenario", "category", "verdict", "## Not checked"):
+            self.assertIn(field, brief)
+        for lens in self.LENS_NAMES:
+            self.assertIn(f"## Past findings: {lens}", brief)
 
     def test_a_lane_with_a_self_block_and_the_reviewers_is_under_8000(self):  # the T-5982 shape
+        self._pad_home()
         data, ctx = self.check("S", files=7, big=4, nits=12, past=4, security=False, real="T-5982")
+        self.assertLessEqual(data["brief_chars"], cli.BRIEF_MAX)
         self.assertEqual(data["lenses"][0], "self")
         with open(data["brief"], encoding="utf-8") as f:
             brief = f.read()
@@ -1337,7 +1781,9 @@ class BriefSizeReal(HookCase):
         self.assertEqual(brief.count("Context file:"), 2, "the self block and the reviewer's head each name the context file")
 
     def test_a_lane_with_twelve_files_nine_sinks_and_eleven_pre_audit_lines_is_under_8000(self):  # the T-5985 shape
-        self.check("M", files=12, big=6, nits=12, past=6, security=False, real="T-5985")
+        self._pad_home()
+        data, ctx = self.check("M", files=12, big=6, nits=12, past=6, security=False, real="T-5985")
+        self.assertLessEqual(data["brief_chars"], cli.BRIEF_MAX)
 
     def test_the_sinks_and_the_pre_audit_stay_inline_while_they_fit(self):
         data, tid, project = self.lane("M", files=4, big=4, nits=12, past=4, security=False, only_lenses=("intent", "edge"))
@@ -1367,6 +1813,7 @@ class BriefSizeReal(HookCase):
         from unittest import mock
 
         from sampo import sinks
+        self._pad_home()
         data, tid, project = self.lane("M", files=7, big=4, nits=12, past=4, security=False)
         old = os.getcwd()
         os.chdir(self.repo)
@@ -1384,7 +1831,7 @@ class BriefSizeReal(HookCase):
                 brief = f.read()
             self.assertIn("the scan failed (ValueError)", brief)
             self.assertIn("grep the diff for kill", brief)
-            self.assertLess(len(brief), 8000)
+            self.assertLessEqual(len(brief), cli.BRIEF_MAX)
 
     def test_a_brief_still_over_the_limit_after_the_spill_says_so_in_the_output(self):
         data, tid, project = self.lane("M", files=2, big=0, nits=1, past=1, security=False, only_lenses=("intent", "edge"),
@@ -1528,6 +1975,19 @@ class FromReviewRows(unittest.TestCase):
         self.assertEqual([(r["lens"], r["how"], r["result"], r["ok"]) for r in bare],
                          [("operator", "the reviewer's report", "clean", True)])
 
+    def test_needs_changes_and_changes_required_are_a_changes_verdict(self):  # T-13890: the wordings --from-review reads
+        from sampo import lanes as slanes
+        clean = "\n\n## lens: intent\nNo findings.\n"
+        self.assertEqual([r["ok"] for r in self.rows("**Verdict** — approve." + clean)], [True])
+        for words in ("needs changes", "changes required", "Needs Changes (HIGH open).", "changes required: fix edge"):
+            msg = f"**Verdict** — {words}" + clean
+            self.assertEqual([r["ok"] for r in self.rows(msg)], [False], words)
+            self.assertEqual(slanes._report_verdict(msg, slanes._VERDICT_CHANGES + slanes._VERDICT_CHANGES_TOO)[1],
+                             ("changes", "changes needed"), words)
+            self.assertIsNone(slanes.reviewer_verdict(msg), f"{words}: the pilot's verdict gate is unchanged")
+        self.assertEqual([r["ok"] for r in self.rows("**Verdict** — approve.\n" + "**Verdict** — needs changes.\n" + clean)],
+                         [False], "a conflicting second verdict makes no clean lens")
+
     def test_every_finding_is_named_in_the_stored_result(self):  # T-6768: a fourth finding is not cut to '(+1 more)'
         text = "## lens: edge\n" + "".join(f"- HIGH — `a.py:{i}` — gap {i} — fix — high\n" for i in range(1, 5))
         got = self.rows(text)[0]["result"]
@@ -1559,6 +2019,60 @@ class FromReviewRows(unittest.TestCase):
         self.assertEqual([(r["lens"], r["how"], r["result"], r["ok"]) for r in self.rows(msg)],
                          [("edge", "the reviewer's report", "1 finding: LOW a name", True),
                           ("intent", "the reviewer's report", "clean", True)])
+
+    # T-8232: the common finding shapes parse, and a line that reads as a finding but parses as none fails closed
+    def test_a_colon_bullet_with_a_path_is_a_finding_and_not_clean(self):  # '- MEDIUM file:line: text' was read as clean
+        got = self.rows("## lens: edge\n- MEDIUM plugin/x.py:12: the gap is never read\n")
+        self.assertEqual([(r["result"], r["findings"], r["ok"]) for r in got],
+                         [("1 finding: MEDIUM the gap is never read", 1, False)])
+
+    def test_a_bold_severity_with_em_dashes_still_parses_as_before(self):
+        got = self.rows("## lens: edge\n- **MEDIUM** — plugin/x.py:12 — the gap\n")
+        self.assertEqual([(r["result"], r["ok"]) for r in got], [("1 finding: MEDIUM the gap", False)])
+
+    def test_a_bare_severity_line_with_a_colon_is_a_finding(self):  # 'MEDIUM: file:line: text'
+        got = self.rows("## lens: edge\nMEDIUM: plugin/x.py:12: the gap\n")
+        self.assertEqual([(r["result"], r["ok"]) for r in got], [("1 finding: MEDIUM the gap", False)])
+
+    def test_an_unparsed_severity_bullet_fails_closed_with_the_line_quoted(self):
+        got = self.rows("## lens: edge\n- MEDIUM—the gap in the cap\n")
+        self.assertEqual([r["ok"] for r in got], [False])
+        self.assertEqual(got[0]["result"], "1 finding: MEDIUM the gap in the cap")  # T-14038: a finding, no longer unparsed
+        got = self.rows("## lens: edge\n- MEDIUM: 1\n")  # a count of a finding it does not describe
+        self.assertEqual([r["ok"] for r in got], [False])
+        self.assertIn("- MEDIUM: 1", got[0]["result"])
+
+    def test_a_count_line_under_a_severity_is_no_finding(self):  # review T-8232: '- HIGH: 0' under a clean lens was refused
+        got = self.rows("## lens: edge\n- HIGH: 0\n- MEDIUM: none\n")
+        self.assertEqual([(r["result"], r["findings"], r["ok"]) for r in got], [("clean", 0, True)])
+
+    def test_a_nonzero_count_under_a_severity_is_a_finding(self):  # review T-8232: '- CRITICAL: 1' recorded the lens clean
+        got = self.rows("## lens: adversary\n- CRITICAL: 1\n")
+        self.assertEqual([r["ok"] for r in got], [False])
+
+    def test_an_emphasised_colon_bullet_is_a_finding(self):  # review T-8232: '- *MEDIUM*: file:line: text' was clean
+        got = self.rows("## lens: edge\n- *MEDIUM*: plugin/x.py:12: the gap\n")
+        self.assertEqual([(r["result"], r["findings"], r["ok"]) for r in got],
+                         [("1 finding: MEDIUM the gap", 1, False)])
+
+    def test_a_plus_bullet_finding_is_a_finding(self):  # review T-8232: '+ MEDIUM file:line: text' was dropped
+        got = self.rows("## lens: edge\n+ MEDIUM plugin/x.py:12: the gap\n")
+        self.assertEqual([(r["result"], r["ok"]) for r in got], [("1 finding: MEDIUM the gap", False)])
+
+    def test_a_capitalised_prose_bullet_is_no_finding(self):  # review T-8232: '- High confidence: …' refused a clean lens
+        got = self.rows("## lens: edge\n- High confidence: the cap holds on every path\n")
+        self.assertEqual([(r["result"], r["ok"]) for r in got], [("clean", True)])
+
+    def test_a_changes_verdict_with_no_parsed_finding_records_no_clean_lens(self):
+        msg = ("**Verdict** — changes needed.\n\n## lens: intent\nNo findings.\n\n"
+               "## lens: edge\nLooked at the cap.\n")
+        self.assertEqual([(r["lens"], r["ok"]) for r in self.rows(msg)], [("intent", False), ("edge", False)])
+        self.assertIn("changes needed", self.rows(msg)[0]["result"])
+
+    def test_reviewer_lenses_leaves_out_a_colon_bullet_finding_and_an_unparsed_one(self):
+        from sampo import lanes as slanes
+        self.assertEqual(slanes.reviewer_lenses("## lens: edge\n- MEDIUM plugin/x.py:12: the gap\n"), {})
+        self.assertEqual(slanes.reviewer_lenses("## lens: edge\n- MEDIUM—the gap\n"), {})
 
 
 class FromReview(ForemanTestCase):
@@ -1602,6 +2116,22 @@ class FromReview(ForemanTestCase):
         self.assertIn("edge: changes needed (1 findings): fix first, then re-run --from-review", p.stdout)
         blockers = self.brief().audit_blockers(need=("edge",))
         self.assertTrue(any(r.startswith("audit missing: edge") for r in blockers), blockers)
+
+    def test_from_review_refuses_a_colon_bullet_finding_and_quotes_an_unparsed_one(self):  # T-8232
+        p = self.fm("task", "audit", self.tid, "--from-review",
+                    self.write_report("## lens: edge\n- MEDIUM plugin/x.py:12: the gap is never read\n"), check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.audit_rows(), [], "a colon-bullet finding records no clean audit")
+        q = self.fm("task", "audit", self.tid, "--from-review",
+                    self.write_report("## lens: edge\n- MEDIUM—the gap in the cap\n"), check=False)
+        self.assertNotEqual(q.returncode, 0)
+        self.assertIn("edge: changes needed (1 findings)", q.stdout, "T-14038: a finding now, no line to quote")
+        self.assertEqual(self.audit_rows(), [])
+        h = self.fm("task", "audit", self.tid, "--from-review",
+                    self.write_report("## lens: edge\n- MEDIUM: 1\n"), check=False)
+        self.assertNotEqual(h.returncode, 0)
+        self.assertIn("- MEDIUM: 1", h.stdout, "a count names a finding it does not describe")
+        self.assertEqual(self.audit_rows(), [])
 
     def test_from_review_prints_what_it_recorded(self):
         p = self.fm("task", "audit", self.tid, "--from-review", self.write_report(CLEAN_REPORT))
@@ -1806,6 +2336,14 @@ class OwnFilesOnly(PrepBase):
         self.assertIn("other.py", diff, "a landing that names this task is its own")
         self.assertNotIn("have no lane_landed record", text)
 
+    def test_a_batch_landing_that_names_this_task_among_others_is_its_own_change(self):  # T-6381 fix round
+        self.prep()
+        self.land("other.py", "y = 2\n", "Merge T-9999 and the task: one batch", ["T-9999", self.tid])
+        self.write("a.py", "x = 1\n")
+        diff, text = self.audit()
+        self.assertIn("other.py", diff, "a record naming this task among several is its own landing: its files stay")
+        self.assertNotIn("have no lane_landed record", text)
+
     def test_a_record_naming_no_tasks_shows_the_whole_diff_and_says_why(self):  # T-6313 review: unreadable is not "theirs"
         self.prep()
         start, tip = self.land("other.py", "y = 2\n", "Merge T-9999: another task's work")
@@ -1842,6 +2380,16 @@ class OwnFilesOnly(PrepBase):
         _, text = self.audit()
         self.assertIn("did not run", text)
 
+    def test_the_sinks_scan_leaves_out_another_tasks_landed_file(self):  # T-7168: the -U0 diffs take the same exclusions
+        self.prep()
+        self.land("other.py", "import os\nimport shutil\nshutil.rmtree(os.environ['X'])\n", "Merge T-9999: another task's work", ["T-9999"])
+        self.write("a.py", "import os\nimport shutil\nshutil.rmtree(os.environ['Y'])\n")  # this task's own destructive call: a positive control
+        _, text = self.audit()
+        self.assertIn("Destructive sinks", text)
+        sinks = text[text.index("Destructive sinks"):]
+        self.assertIn("a.py", sinks)
+        self.assertNotIn("other.py", sinks)
+
     def test_a_git_that_cannot_list_the_commits_is_reported_not_silent(self):
         from unittest import mock
         self.prep()
@@ -1858,3 +2406,367 @@ class OwnFilesOnly(PrepBase):
             left_out, why = cli._others_merged_in(p, b)
         self.assertEqual(left_out, [])
         self.assertTrue(why, "git could not list the commits: the caller must say the whole diff is shown")
+
+
+class LensLedger(ForemanTestCase):  # T-8179: each refuted finding is recorded by lens and class; a weak lens is flagged
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = "T-0001"
+        self.fm("task", "new", "Parser", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+
+    def verdicts(self, lens, confirmed, rejected, cls=""):
+        for _ in range(confirmed):
+            self.fm("task", "finding", self.tid, lens, "confirmed", "a real hole", "--class", cls, "--run", "false")  # T-12185
+        for _ in range(rejected):
+            self.fm("task", "finding", self.tid, lens, "rejected", "not a hole", "--class", cls)
+
+    def finding_events(self):
+        return c.ledger_tail(c.find_project(self.repo), 200, kinds=("finding",))
+
+    def test_LensLedger_a_refuted_finding_is_recorded_with_its_class(self):
+        self.fm("task", "finding", self.tid, "edge", "rejected", "the cap exists", "--class", "retry-cap")
+        self.assertEqual(self.finding_events()[-1]["data"]["verdict"], "rejected")
+        self.assertEqual(self.finding_events()[-1]["data"]["class"], "retry-cap")
+
+    def test_LensLedger_a_class_with_control_characters_is_stored_and_echoed_without_them(self):
+        out = self.fm("task", "finding", self.tid, "edge", "rejected", "x", "--class", "retry\x1b[2J\nnext").stdout
+        self.assertEqual(self.finding_events()[-1]["data"]["class"], "retry [2J next")
+        self.assertNotIn("\x1b", out)
+
+    def test_LensLedger_a_finding_without_a_class_records_an_empty_class(self):
+        self.fm("task", "finding", self.tid, "edge", "rejected", "the cap exists")
+        self.assertEqual(self.finding_events()[-1]["data"]["class"], "")
+
+    def test_LensLedger_a_lens_below_the_bar_with_ten_findings_is_flagged_with_the_action_to_take(self):
+        self.verdicts("design", confirmed=1, rejected=9, cls="naming")  # precision 0.10: under half the bar -> cut
+        self.verdicts("edge", confirmed=4, rejected=6, cls="retry")     # precision 0.40: under the bar -> retune
+        self.verdicts("self", confirmed=9, rejected=1)                  # precision 0.90: fine
+        from sampo import lensledger
+        flags = lensledger.flags(c.find_project(self.repo))
+        self.assertEqual(flags["design"]["verdict"], "cut", "the flag names the action the requirement asks for")
+        self.assertEqual(flags["edge"]["verdict"], "retune")
+        self.assertEqual(flags["design"]["class"], "naming")  # review: the flag names the class it counts against
+        self.assertNotIn("self", flags)
+
+    def test_LensLedger_too_few_findings_are_never_flagged(self):
+        self.verdicts("adversary", confirmed=0, rejected=9)  # all refuted, but under the minimum count of ten
+        from sampo import lensledger
+        self.assertNotIn("adversary", lensledger.flags(c.find_project(self.repo)))
+
+    def test_LensLedger_the_flag_shows_in_the_usage_report_and_changes_no_finding(self):
+        self.verdicts("design", confirmed=1, rejected=9, cls="naming")
+        before = self.finding_events()
+        self.assertRegex(self.fm("usage", "--agents").stdout, r"Lens ledger \(report only, all time\): design: cut .*naming")
+        self.assertEqual(self.finding_events(), before)
+
+
+class ScanLocal(ForemanTestCase):
+    """T-5650. The optional second read is untrusted advice and cannot decide the mechanical result."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.profile = {"name": "unit", "base_url": "http://127.0.0.1:1/v1", "kind": "openai", "model": "fixture"}
+        self.source = "x = 1\f\ndef keep():\n    return 42\n\nasync def f(x):\n    return x + 1\n    return x\n"
+        self.write_source("app.py", self.source)
+        self.diff = block("app.py", "@@ -4,2 +4,4 @@\n \n+async def f(x):\n+    return x + 1\n     return x\n")
+
+    def write_source(self, name, source):
+        with open(os.path.join(self.repo, name), "w", encoding="utf8") as f:
+            f.write(source)
+
+    def scan(self, reply, diff=None, profile=None, **opts):
+        from sampo import models
+        with mock.patch.object(cli, "_scan_profiles", return_value=[self.profile if profile is None else profile]), \
+                mock.patch.object(models, "complete", side_effect=reply if callable(reply) else None,
+                                  return_value={"text": reply}) as call:
+            result = cli._scan_local(self.p, self.diff if diff is None else diff, **opts)
+        return result, call
+
+    def test_scan_local_only_changed_functions_and_one_exact_quoted_line(self):
+        answer = ("CLAIM: return 42 | wrong function\nCLAIM: x + 1 | substring only\n"
+                  "CLAIM: \x60return x\x60 | <b>wrong</b> branch\x1b\x07\nCLAIM: return x + 1 | another claim\n")
+        got, call = self.scan(answer)
+        self.assertEqual(got["findings"], ["app.py:7: wrong branch"])
+        self.assertEqual(got["model"], "unit")
+        call.assert_called_once()
+        message = call.call_args.args[1][-1]["content"]
+        self.assertIn("async def f", message)
+        self.assertNotIn("def keep", message)
+        self.assertFalse(call.call_args.kwargs["think"])
+        self.assertEqual(call.call_args.kwargs["purpose"], "code")
+
+    def test_scan_local_deletion_inside_surviving_function_excludes_unchanged_neighbors(self):
+        diff = block("app.py", "@@ -1,9 +1,7 @@\n x = 1\f\n def keep():\n     return 42\n \n"
+                     "-# removed note\n async def f(x):\n-    assert x\n     return x + 1\n     return x\n")
+        result, call = self.scan("CLAIM: return x | check missing", diff=diff)
+        self.assertEqual(result["findings"], ["app.py:7: check missing"])
+        call.assert_called_once()
+        self.assertNotIn("def keep", call.call_args.args[1][-1]["content"])
+        # Removing a whole function in a zero-context hunk must not implicate its surviving neighbor.
+        self.assertEqual(self.scan("NONE", block("app.py", "@@ -5,1 +4,0 @@\n-def removed(): pass\n"))[1].call_count, 0)
+
+    def test_a_claim_keeps_its_defect_whole_and_matches_a_code_line_with_a_pipe(self):  # T-9395
+        lines = ["x = a | b", "return x"]
+        claim = lambda text: cli._scan_claim({"text": text}, lines, 1, ())  # noqa: E731
+        self.assertEqual(claim("CLAIM: x = a | b | the defect has | bars"), "1: the defect has | bars")
+        self.assertEqual(claim("CLAIM: return x | check | missing"), "2: check | missing")
+        self.assertEqual(claim("CLAIM: x = a | b | c | d"), "1: c | d")
+        self.assertIsNone(claim("CLAIM: nothing here | a defect"), "a quote matching no line is still dropped")
+        # the prompt asks for backticks, so where the quoted code ends is plain even in a line full of bars
+        self.assertIn("CLAIM: `<one exact code line>` | <defect", cli._SCAN_SYSTEM)
+        self.assertEqual(claim("CLAIM: `x = a | b` | b is a set | a a list"), "1: b is a set | a a list")
+
+    def test_scan_local_does_not_leak_private_or_untrusted_file_contents(self):
+        self.write_source("big.py", self.source + " " * (1 << 20))
+        self.write_source(".env.py", self.source)
+        self.write_source("private.py", "def f():\n    return '/home/fixtureguest/private'\n")
+        os.symlink("app.py", os.path.join(self.repo, "linked.py"))
+        os.symlink(".", os.path.join(self.repo, "dir"))
+        os.mkfifo(os.path.join(self.repo, "pipe.py"))
+        paths = ("big.py", ".env.py", "private.py", "../app.py", "/app.py", "linked.py", "dir/app.py", "pipe.py")
+        changes = "".join(block(path, "@@ -0,0 +1,2 @@\n+x\n+y\n") for path in paths)
+        got, call = self.scan("NONE", changes)
+        call.assert_not_called()
+        self.assertIn("skipped", got["note"])
+
+    def test_scan_local_unreadable_privacy_rules_stop_before_source_or_inference(self):
+        with mock.patch.object(c, "private_terms", side_effect=c.PrivateTermsUnreadable("sensitive detail")), \
+                mock.patch.object(cli, "_scan_functions") as source:
+            got, call = self.scan("NONE")
+        source.assert_not_called()
+        call.assert_not_called()
+        self.assertEqual(got, {"model": None, "findings": [], "note": c.PRIVATE_UNREADABLE})
+
+    def test_scan_local_report_never_includes_backend_errors_or_generated_markup(self):
+        from sampo import models
+
+        def fail(*args, **opts):
+            raise models.ModelError("private transport error and \x1b[2J")
+
+        result, _ = self.scan(fail)
+        self.assertNotIn("private transport", json.dumps(result))
+        self.assertIn("failed", result["note"])
+        self.assertEqual(self.scan(lambda *a, **kw: {"text": ["unsafe"]})[0]["findings"], [])
+
+    def test_scan_local_free_unavailable_override_has_no_paid_fallback_or_raw_error(self):
+        from sampo import models
+        with mock.patch.object(cli, "_scan_profiles", side_effect=models.ModelError("private config failure")), \
+                mock.patch.object(models, "complete") as call:
+            result = cli._scan_local(self.p, self.diff)
+        self.assertIn("no local model", result["note"])
+        self.assertNotIn("private config", result["note"])
+        call.assert_not_called()
+
+    def test_scan_local_free_sends_nothing_to_remote_priced_or_paid_fallback_profiles(self):
+        c.update_meta(self.p, sensitive=True)
+        choices = [{"base_url": "https://remote.invalid/v1", "own": True}, {"price": {"in": 1}},
+                   {"cli_fallback": True}, {"kind": "cli"}, {"key_env": "UNSET"}, {"model": "foreign-cloud"},
+                   {"avoid": ["code"]}, {"base_url": "http://127.0.0.1@remote.invalid"}]
+        for change in choices:
+            with self.subTest(change=change):
+                got, call = self.scan("NONE", profile=dict(self.profile, **change))
+                call.assert_not_called()
+                self.assertIn("no local model", got["note"])
+
+    def test_scan_local_free_no_spend_or_changed_mechanical_verdict_with_an_injected_answer(self):
+        import types
+        from sampo import budget, map as smap, models
+        args = types.SimpleNamespace(base="HEAD", local=True, json=True, timeout=30)
+        subprocess.run(["git", "-C", self.repo, "add", "app.py"], check=True)
+        before = budget.ledger()
+        with mock.patch.object(cli, "_scan_profiles", return_value=[self.profile]), \
+                mock.patch.object(models, "complete", return_value={"text": "CLAIM: return x | wrong branch"}), \
+                mock.patch.object(budget, "record", side_effect=AssertionError("no usage")), \
+                mock.patch.object(smap, "pre_audit", side_effect=[[], ["fixture failure"]]):
+            for expected in (0, 1):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(cli._audit_scan(self.p, args), expected)
+                doc = json.loads(out.getvalue())
+                self.assertEqual(doc["local"]["findings"], ["app.py:7: wrong branch"])
+                self.assertEqual(len(doc["findings"]), expected)
+        self.assertEqual(budget.ledger(), before)
+
+    def test_scan_local_free_has_no_model_fallback_and_is_opt_in_in_the_real_cli(self):
+        subprocess.run(["git", "-C", self.repo, "add", "app.py"], check=True)
+        env = {"MOONS_LOCAL": ""}
+        plain = self.fm("audit", "scan", "--base", "HEAD", "--json", env=env, check=False)
+        local = self.fm("audit", "scan", "--base", "HEAD", "--local", env=env, check=False)
+        self.assertIn("no local model", local.stdout)
+        self.assertEqual(plain.returncode, local.returncode)
+        self.assertNotIn("local", json.loads(plain.stdout))
+        other = self.fm("audit", "run", "--local", env=env, check=False)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("--local belongs to sampo audit scan", other.stderr + other.stdout)
+
+    def test_scan_local_deadline_keeps_first_finding_and_stops_before_next_function(self):
+        now = [100]
+
+        def reply(profile, messages, **opts):
+            self.assertEqual(opts["timeout"], 4)
+            now[0] += 4
+            return {"text": "CLAIM: return 42 | constant result"}
+
+        diff = block("app.py", "@@ -0,0 +1,7 @@\n+" + self.source.rstrip().replace("\n", "\n+") + "\n")
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]):
+            result, call = self.scan(reply, diff=diff, timeout=4)
+        self.assertEqual(result["findings"], ["app.py:3: constant result"])
+        self.assertIn("deadline", result["note"])
+        call.assert_called_once()
+
+    def test_scan_local_left_counts_discovery_and_no_profile_lookup_when_out_of_time(self):
+        from sampo import models
+        now = [10]
+
+        def profiles():
+            now[0] += 2.5
+            return [self.profile]
+
+        with mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(cli, "_scan_profiles", side_effect=profiles) as discover, \
+                mock.patch.object(models, "complete", return_value={"text": "NONE"}) as call:
+            for seconds in (-2, 0, 0.9):
+                self.assertIn("deadline", cli._scan_local(self.p, self.diff, timeout=seconds)["note"])
+            discover.assert_not_called()
+            cli._scan_local(self.p, self.diff, timeout=3)
+            call.assert_not_called()
+            cli._scan_local(self.p, self.diff, timeout=6)
+            call.assert_called_once()
+            self.assertEqual(call.call_args.kwargs["timeout"], 3)
+
+
+class QuotedDiffPath(unittest.TestCase):
+    def test_scan_local_maps_quoted_and_octal_names_without_parsing_added_lines_as_headers(self):
+        def change(name):
+            return ("diff --git a/old.py b/new.py\n--- a/old.py\n+++ " + name +
+                    "\n@@ -2,2 +2,3 @@\n same\n+++ b/injected.py\n-old\n+new\n")
+
+        skipped = []
+        changes = change('"b/dir/a b.py"') + change(r'"b/dir/na\303\257ve.py"') + change("b/unquoted name.py\t")
+        self.assertEqual(cli._scan_changed_lines(changes, skipped),
+                         {"dir/a b.py": {3, 4}, "dir/naïve.py": {3, 4}, "unquoted name.py": {3, 4}})
+        self.assertEqual(skipped, [])
+
+
+class DiffHeaderEqualHalves(unittest.TestCase):  # T-13952: an unquoted name holding " b/" is read by its two equal halves
+    def test_a_name_holding_space_b_slash_is_read_whole(self):
+        from sampo import core
+        self.assertEqual(core._diff_path("a/x b/y.txt b/x b/y.txt"), "x b/y.txt")
+        self.assertEqual(core._diff_path("a/dir/f.py b/dir/f.py"), "dir/f.py")
+        self.assertEqual(core._diff_path("a/a b/b b/a b/b"), "a b/b")
+
+
+class QuotedDiffPathSkipped(unittest.TestCase):
+    def test_scan_local_marks_a_malformed_path_and_continues_with_the_next_file(self):
+        import types
+        from sampo import models
+        profile = {"name": "unit", "base_url": "http://127.0.0.1:1/v1", "kind": "openai", "model": "fixture"}
+        headers = [r'"b/invalid\377.py"', r'"b/invalid\q.py"', '"b/unclosed.py', r'"b/na\303\257ve.py"']
+        diff = "".join("diff --git a/a.py b/b.py\n--- /dev/null\n+++ " + h +
+                       "\n@@ -0,0 +1,2 @@\n+def f():\n+    return 1\n" for h in headers)
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "naïve.py"), "w", encoding="utf8") as f:
+                f.write("def f():\n    return 1\n")
+            with mock.patch.object(cli, "_scan_profiles", return_value=[profile]), \
+                    mock.patch.object(models, "complete", return_value={"text": "CLAIM: return 1 | constant"}) as call:
+                result = cli._scan_local(types.SimpleNamespace(root=root), diff)
+            self.assertIn("skipped 3", result["note"])
+            self.assertEqual(result["findings"], ["naïve.py:2: constant"])
+            self.assertNotIn("invalid", result["note"])
+            call.assert_called_once()
+
+
+class MergedLanePrepBase(test_audit_prep.AuditPrepBase):
+    """T-5690. A clean merged lane can identify its own merge even from its own checkout."""
+
+    def test_a_merged_lane_brief_diffs_its_own_commits_not_the_tasks_stale_base(self):
+        lane, p = self.round_two_lane(at="tip")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge the lane", "foreman/t")
+        self.fm("audit", "prep", self.tid, "--json", cwd=lane)
+        with open(os.path.join(p.dir, "audits", f"{self.tid}.diff")) as f:
+            files = sorted({line.rstrip("\n").split(" b/", 1)[1] for line in f if line.startswith("diff --git a/")})
+        self.assertEqual(files, ["lane_work.py", "round2.py"])
+        with open(os.path.join(p.dir, "audits", f"{self.tid}.review.md")) as f:
+            self.assertIn("→ merged lane foreman/t at", f.read())
+        tip = self.git("rev-parse", "HEAD", cwd=lane).strip()
+        self.write(lane, "lane_work.py", "dirty\n")
+        self.assertIsNone(cli._own_lane_merge(lane, "foreman/t", tip))
+
+
+CARD_ANCHORS_GEN = '''import re
+
+from cardkit import emit, read_input, source
+
+path = read_input()["inputs"]["path"]
+lines = source(path).splitlines()
+slugs = {re.sub(r"[^\\w\\s-]", "", ln.lstrip("#")).strip().lower().replace(" ", "-") for ln in lines if ln.startswith("#")}
+broken = [{"line": i, "text": m.group(0), "target": m.group(1)}
+          for i, ln in enumerate(lines, 1) for m in re.finditer(r"\\[[^\\]]*\\]\\(#([\\w-]+)\\)", ln) if m.group(1) not in slugs]
+emit({"path": path, "broken": broken})
+'''
+
+
+class CardFindings(ForemanTestCase):
+    """T-5664: a read card that opts in ("audit") reports its findings in audit scan and prep, one line each, only for
+    the files the diff changed; a clean diff prints no card line."""
+
+    def setUp(self):
+        super().setUp()
+        self.cards_dir = os.path.join(self.tmp, "cards")
+        folder = os.path.join(self.cards_dir, "md-broken-anchors")
+        os.makedirs(folder)
+        spec = {"name": "md-broken-anchors", "kind": "py", "read": True, "deterministic": True,
+                "purpose": "list internal anchor links whose heading is missing", "examples": ["broken anchors"],
+                "inputs": {"type": "object", "required": ["path"], "properties": {
+                    "path": {"type": "string", "format": "path", "pattern": r".*\.md$"}}},
+                "files": ["$path"], "audit": {"list": "broken", "message": "text"}}
+        with open(os.path.join(folder, "card.json"), "w") as f:
+            json.dump(spec, f)
+        with open(os.path.join(folder, "gen.py"), "w") as f:
+            f.write(CARD_ANCHORS_GEN)
+        with open(os.path.join(folder, "check.py"), "w") as f:  # a read card's checker has nothing to check
+            f.write("")
+        env = mock.patch.dict(os.environ, {"SAMPO_CALLCARDS": self.cards_dir, "FOREMAN_NO_LOCAL_MODELS": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        self.base = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                   check=True).stdout.strip()
+
+    def add(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+        subprocess.run(["git", "-C", self.repo, "add", rel], check=True)
+
+    def test_a_base_git_cannot_read_is_an_error_not_a_clean_scan(self):  # T-8253: it printed a clean scan and exited 0
+        for extra in ((), ("--local",)):
+            out = self.fm("audit", "scan", "--base", "no-such-revision", *extra, check=False)
+            self.assertNotEqual(out.returncode, 0, out.stdout)
+            self.assertIn("could not read the diff against no-such-revision: nothing was scanned", out.stderr)
+
+    def test_card_findings_a_diff_with_a_broken_anchor_prints_one_line_with_file_and_line_and_exits_1(self):
+        self.add("bad.md", "# Title\n\n[go](#gone)\n")
+        out = self.fm("audit", "scan", "--base", self.base, check=False)
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        hits = [ln for ln in out.stdout.splitlines() if "md-broken-anchors" in ln]
+        self.assertEqual(len(hits), 1, out.stdout)
+        self.assertIn("md-broken-anchors bad.md:3", hits[0])
+
+    def test_card_findings_bounded_runs_only_on_changed_files_and_a_clean_diff_prints_no_card_line(self):
+        self.add("old.md", "# Old\n\n[x](#nope)\n")  # committed with a broken anchor, then left unchanged
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", "old"], check=True)
+        base = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.add("fine.md", "# Fine\n\n[self](#fine)\n")
+        self.add("notes.txt", "plain notes\n")
+        from sampo import callcards, map as smap
+        with mock.patch.object(callcards, "call", wraps=callcards.call) as call:
+            found = smap.card_findings(self.repo, ["fine.md", "notes.txt"])
+        self.assertEqual(found, [], "a valid anchor is no finding")
+        self.assertEqual([x.args[1]["path"] for x in call.call_args_list], ["fine.md"], "only the changed .md runs")
+        out = self.fm("audit", "scan", "--base", base, check=False)
+        self.assertNotIn("md-broken-anchors", out.stdout, "a clean diff prints no card line")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)

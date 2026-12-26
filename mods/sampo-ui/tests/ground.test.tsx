@@ -1,7 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { BOARD } from '../hooks/board-palette'
 import { setPalette } from '../hooks/kit'
 import type { FmView } from '../types'
 import BUSY from './fixtures/board-busy'
@@ -16,7 +15,8 @@ const hexOf = (c: number) => `#${c.toString(16).padStart(6, '0')}`
 
 type Opts = Record<string, unknown>
 const PALETTES: { name: string; options: Opts; ground: number }[] = [
-  { name: 'default (the Board)', options: {}, ground: BOARD.bg },
+  { name: 'default (the Board)', options: {}, ground: HOST_GROUND }, // T-12916: the host's ground in every palette
+  { name: 'light', options: { look: 'light' }, ground: 0xf6f7f9 }, // T-13718: it names a ground of its own
   { name: 'forge', options: { look: 'forge' }, ground: HOST_GROUND },
   { name: 'cb', options: { palette: 'cb' }, ground: HOST_GROUND },
   { name: 'riso', options: { palette: 'riso' }, ground: HOST_GROUND },
@@ -65,6 +65,12 @@ const decode = (b64: string) => {
   return out
 }
 
+const lum = (c: number) => [16, 8, 0].reduce((sum, shift, i) => {
+  const v = ((c >> shift) & 0xff) / 255
+  return sum + [0.2126, 0.7152, 0.0722][i]! * (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+}, 0)
+const contrast = (a: number, b: number) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+
 const PANE = {
   plugin: 'sampo-ui', surface: 'terminal', component: 'Pane', requestId: 'foreman',
   props: { title: 'Sampo', isFocused: true, bodyColumns: 120, placement: 'dock', scroll: { offset: 0, bodyRows: 90 }, view: {} },
@@ -73,6 +79,39 @@ const BAND = {
   plugin: 'sampo-ui', surface: 'terminal', component: 'AbovePrompt', requestId: 'band-1',
   props: { hasSurvey: false, isWorking: true, maxRows: 14, bodyColumns: 140, scroll: { offset: 0, bodyRows: 14 }, view: {} },
 } as never
+
+// T-13718: in the light look every word reads as small text on its own ground, in the pane's cells and in its Text rows
+for (const page of ['board', 'details'])
+  test(`light look, ${page} page: every word passes AA on its ground (T-13718)`, { timeoutMs: 60000, options: { look: 'light' } }, async ($, on) => {
+    const { clock } = world(on, page)
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await clock.advance(100)
+    const ui = await $.ui.mount(PANE)
+    await clock.advance(500)
+    const weak = new Set<string>()
+    let words = 0
+    for (const r of await ui.findAll({ type: 'Raster' })) {
+      const bin = atob(String(r.props.cells))
+      const view = new DataView(new Uint8Array([...bin].map(c => c.charCodeAt(0))).buffer)
+      for (let i = 0; i < bin.length; i += 12) {
+        const ch = String.fromCodePoint(view.getUint32(i, true)), fg = view.getUint32(i + 4, true), bg = view.getUint32(i + 8, true)
+        if (!/[\p{L}\p{N}]/u.test(ch)) continue
+        words++
+        if (contrast(fg, bg) < 4.5) weak.add(`cell ${ch} ${hexOf(fg)} on ${hexOf(bg)}`)
+      }
+    }
+    for (const t of await ui.findAll({ type: 'Text', text: /[\p{L}\p{N}]/u })) { // words: a line that joins two rows is no text
+      if (typeof t.props.color !== 'string') continue
+      words++
+      const ground = typeof t.props.backgroundColor === 'string' ? t.props.backgroundColor : '#f6f7f9'
+      if (contrast(parseInt(t.props.color.slice(1), 16), parseInt(ground.slice(1), 16)) < 4.5) weak.add(`text ${t.props.color} on ${ground}`)
+    }
+    expect(words).toBeGreaterThan(20)
+    expect([...weak]).toEqual([])
+    await ui.unmount()
+    setPalette('default')
+  })
 
 for (const { name, options, ground } of PALETTES)
   for (const page of ['board', 'details']) {
@@ -108,16 +147,18 @@ for (const { name, options, ground } of PALETTES)
     })
   }
 
-test('the pane ground does not leak: a band drawn while the pane draws keeps the terminal default (T-1217)', { timeoutMs: 60000 }, async ($, on) => {
-  const { clock } = world(on, 'details')
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await $.turn.start({ text: 'go', turnId: 't1' })
-  await clock.advance(100)
-  const [pane, band] = await Promise.all([$.ui.mount(PANE), $.ui.mount(BAND)]) // the draws interleave at their awaits
-  const inBand = (await band.findAll({ type: 'Raster' })).flatMap(r => decode(String(r.props.cells)))
-  const inPane = (await pane.findAll({ type: 'Raster' })).flatMap(r => decode(String(r.props.cells)))
-  expect(inBand.some(bg => bg === DEFAULT_BG)).toBe(true)
-  expect(inPane.filter(bg => bg === DEFAULT_BG).length).toBe(0)
-  await pane.unmount()
-  await band.unmount()
-})
+for (const page of ['details', 'map']) {
+  test(`the pane ground does not leak: a band drawn while ${page} draws keeps the terminal default (T-1217)`, { timeoutMs: 60000 }, async ($, on) => {
+    const { clock } = world(on, page)
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await clock.advance(100)
+    const [pane, band] = await Promise.all([$.ui.mount(PANE), $.ui.mount(BAND)]) // the draws interleave at their awaits
+    const inBand = (await band.findAll({ type: 'Raster' })).flatMap(r => decode(String(r.props.cells)))
+    const inPane = (await pane.findAll({ type: 'Raster' })).flatMap(r => decode(String(r.props.cells)))
+    expect(inBand.some(bg => bg === DEFAULT_BG)).toBe(true)
+    expect(inPane.filter(bg => bg === DEFAULT_BG).length).toBe(0)
+    await pane.unmount()
+    await band.unmount()
+  })
+}

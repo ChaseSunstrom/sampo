@@ -103,6 +103,11 @@ class LlamaCppProps(unittest.TestCase):
         self.assertIsNone(m.served_context(o.profile(context=24576, base_url="https://api.example.com/v1")))
         self.assertEqual(o.ps_hits, 0)
 
+    def test_sampo_code_prompt_budget_a_base_url_with_a_trailing_slash_reads_the_props(self):  # T-7692
+        o = Ollama(ps=False, props={"default_generation_settings": {"n_ctx": 8192}, "n_ctx": 8192})
+        self.addCleanup(o.close)
+        self.assertEqual(m.served_context(o.profile(context=24576, base_url=o.root + "/v1/")), 8192)
+
 
 class Smith(CodeCase):
     def run_code(self, o):

@@ -1,0 +1,39 @@
+{
+  "source": "Three programmes of one plan script (its Design, Breakdown and Integration sections), with the roadmap wording, task ids and project names replaced by generic text. They are shapes for test_sampo_big_plan_equivalence, not real plans.",
+  "programmes": [
+    {
+      "name": "land-cycle",
+      "tier": "GIANT",
+      "kids": 2,
+      "kid_tier": "XL",
+      "sections": {
+        "Design": "decision: one owner per kind of work, and each milestone lands as its own merges\ninterface: the land path owns merges, the ship path owns pushes; a ship runs behind the merges at the commit it tested\ninterface: ledger events for each land and ship, with their seconds: the clock every milestone moves\ndecision: a red head found behind is traced from the recorded results and reverted by code\ndecision: performance and safety fixes ride the first merge by rule\n",
+        "Breakdown": "[m1] The land never waits for a ship\ntier: XL\noutcome: merges run back to back with one coalesced ship behind them; every land line carries its time\ncovers: 1\n\n[m2] Live at once, proved behind\ntier: HUGE\noutcome: a lane whose own affected tests pass is on the build branch within minutes; the full gate runs behind on the merged head\nafter: m1\n\n[m3] Tests cost what changed\ntier: HUGE\noutcome: results are cached by content hash across lanes and merges\nafter: m1\n\n[m4] Other machines within a minute\ntier: XL\noutcome: a landed change reaches the other sessions within a minute of the merge\nafter: m2\n\n[m5] The express lane\ntier: XL\noutcome: a performance or safety fix takes the first merge by rule and is live before its batch closes\nafter: m1\n",
+        "Integration": "criterion: over a day of landings the median time from accept to live is under 15 minutes :: sampo measure accept-to-live --max 15 --window 1\ncovers: 1, 2, 3\n"
+      }
+    },
+    {
+      "name": "generation-loop",
+      "tier": "GIANT",
+      "kids": 2,
+      "kid_tier": "XL",
+      "adopt_spec": "plan17: sampo big adopt PARENT CHILD, each child keeps its own id and text",
+      "sections": {
+        "Design": "decision: a generation's output is one GIANT task with milestones, not loose tasks\ninterface: the loop's inputs are measures from the other programmes\ndecision: each generation ends by rewriting its own prompts from its misses\ndecision: bulk idea work runs on local models; each idea is grounded against the code before any is built\n",
+        "Breakdown": "[m1] The inputs\ntier: XL\noutcome: the scorecard and the long-horizon exam run on a schedule and feed the next generation\ncovers: 1\n\n[m2] A generation is a GIANT task\ntier: XL\noutcome: a generation writes a GIANT task: plan, check, expand, run, review; its close records what landed and its measured effect\nafter: m1\n\n[m3] Ideas at scale\ntier: HUGE\noutcome: thousands of grounded ideas, exported and used by the generations\nafter: m2\n\n[m4] Depth\ntier: XL\noutcome: a generation can improve the generation process itself to a chosen depth\nafter: m2\n",
+        "Integration": "criterion: each generation records what landed and its measured effect, and its landed share is at least 60 percent :: sampo measure landed-share --min 60 --window 7\ncovers: 1, 2, 3\n"
+      }
+    },
+    {
+      "name": "single-chain",
+      "tier": "HUGE",
+      "kids": 1,
+      "kid_tier": "S",
+      "sections": {
+        "Design": "decision: one surface is one kit of panels, checked the way a designer would check it before it is shown\ninterface: every panel has a rendered snapshot test at three sizes and both themes\ndecision: a kit change is released with the surfaces that pin its version\n",
+        "Breakdown": "[m1] The panel kit\ntier: XL\noutcome: one kit of panels with the shared tokens, and a QA gate that renders each panel\ncovers: 1\n\n[m2] The surfaces move onto the kit\ntier: HUGE\noutcome: every surface the user looks at is built from the kit, with no hand-styled copy left\nafter: m1\n",
+        "Integration": "criterion: every surface renders from the kit with no cut text or overlap at any size :: sampo shot --all-sizes\ncovers: 1, 2\n"
+      }
+    }
+  ]
+}

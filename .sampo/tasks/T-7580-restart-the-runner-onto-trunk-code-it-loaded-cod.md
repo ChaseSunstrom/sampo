@@ -55,6 +55,5 @@ verified: strong
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7060 [FEATURE M, blocked, 4 steps] Sentinel: the lead knows of a pipeline breakage within seconds, at no token cost while healthy — lesson: Test fixtures must name the…
-- T-6231 [FIX M, active, 3 steps] Baseline red after T-6184: 11 classes still fail on trunk 542a38fa7 (ship refused 00:23)
 - T-6620 [FIX M, active, 8 steps] Batch: A builder edited a file whose lease ano…; A lane's edits are credited to the sess…; A whole-file lease on cli.py…
 - decision 2026-11-28: Merged-open tasks are never resumed or picked by the runner: they go to the land's close retry

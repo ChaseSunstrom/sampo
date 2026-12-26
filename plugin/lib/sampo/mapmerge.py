@@ -30,7 +30,7 @@ import subprocess
 import sys
 
 NAME = "sampo-map"
-LINE_CHARS = 2000  # T-6103: doctor.MAP_LINE_CHARS (the Read cuts a longer line; test_docs.MapShards pins it)
+LINE_CHARS = 2000  # T-9254: the standalone driver owns this limit. Doctor and the on-write hook use it too.
 _KEY = re.compile(r"- `([^`]+)`")
 _TOKEN = re.compile(r"\w+|\s+|[^\w\s]")
 _GROUP = re.compile(r"^### (.+?)\s*$")

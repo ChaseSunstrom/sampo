@@ -52,7 +52,6 @@ Reading 1: do T-6192, T-6201, T-6569, T-7136, T-7298, T-7477, T-7670, T-7862 as 
 6. [ ] T-6569: fix the cache miss with a test; tighten the builder brief's test wording
 7. [ ] T-7136: Sampo lane pilot --all --dry took over 300 s; a dry plan of every returned lane should…
 8. [ ] T-7298: read ~/.cache/claude-ops/patches/T-5732-leftover.patch against trunk (cli.py, lanes.py, test_land_settle.py); keep the hunks trunk lacks, test-first; then remove the old lane .claude/worktrees/agent-a500d9e1db1ab0cf1
-9. [ ] T-7477: measure: batchsim on live state (lanes.py 34, lanepilot.py 38, hooks.py 27, train.py 22, cli.py 21 queued; T-6231/T-6309 hold 77 each, T-4845 71)
 10. [ ] T-7477: choose: symbol/hunk footprints via sampo sym, or N concurrent lanes per big file with a merge-tree check, or module splits
 11. [ ] T-7477: build test-first, measure starts per pick before/after
 12. [ ] T-7670: Sampo lane brief took over 120 s for one M task (T-7665, 2026-11-28); measure where the…

@@ -29,25 +29,43 @@
 ],
 1
 ],
-"fmguard.py::_script_verdict": [
-[
-"expanduser"
-],
-5
-],
 "fmguard.py::_writes_unrun_draft": [
 [
 "expanduser"
 ],
 1
 ],
-"fmguard.py::check_bash": [
+"sampo/agents.py::_config_dirs": [
+[
+"expanduser"
+],
+1
+],
+"sampo/annals.py::catalogue": [
+[
+"expanduser"
+],
+1
+],
+"sampo/examhard.py::_transcript_events": [
+[
+"expanduser"
+],
+1
+],
+"sampo/factory/serve.py::_run_env": [
 [
 "expanduser"
 ],
 2
 ],
-"sampo/agents.py::_config_dirs": [
+"sampo/ideas.py::_cloud_models": [
+[
+"expanduser"
+],
+1
+],
+"sampo/sandbox.py::run_hidden": [
 [
 "expanduser"
 ],
@@ -107,9 +125,27 @@
 ],
 1
 ],
+"sampo/callcards.py::_call_cwd": [
+[
+"expanduser"
+],
+1
+],
 "sampo/callcards.py::_system_reads": [
 [
 "expanduser"
+],
+1
+],
+"sampo/checkwriter.py::_unfit": [
+[
+"expanduser"
+],
+1
+],
+"sampo/checkrun.py::_run": [
+[
+"getpwuid"
 ],
 1
 ],
@@ -137,6 +173,12 @@
 ],
 1
 ],
+"sampo/cli.py::_missing_plugin_runner": [
+[
+"HOME"
+],
+1
+],
 "sampo/cli.py::_queue_preview": [
 [
 "expanduser"
@@ -149,7 +191,7 @@
 ],
 1
 ],
-"sampo/core.py::_account": [
+"sampo/base/paths.py::_account": [
 [
 "getpwuid"
 ],
@@ -161,7 +203,13 @@
 ],
 1
 ],
-"sampo/core.py::_default_home": [
+"sampo/core.py::cargo_lanes_home": [
+[
+"expanduser"
+],
+1
+],
+"sampo/base/paths.py::_default_home": [
 [
 "expanduser"
 ],
@@ -173,7 +221,7 @@
 ],
 2
 ],
-"sampo/core.py::claude_path": [
+"sampo/base/paths.py::claude_path": [
 [
 "HOME",
 "expanduser"
@@ -198,7 +246,13 @@
 ],
 1
 ],
-"sampo/core.py::redact_local": [
+"sampo/core.py::_home_names": [
+[
+"expanduser"
+],
+1
+],
+"sampo/core.py::commit_goes_without": [
 [
 "expanduser"
 ],
@@ -409,7 +463,43 @@
 ],
 1
 ],
+"sampo/gatereach.py::_cache_path": [
+[
+"expanduser"
+],
+1
+],
 "sampo/homemove.py::_parent": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::temp_append": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_shell_places": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_builder_from_main": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_read_target": [
+[
+"expanduser"
+],
+1
+],
+"sampo/session.py::share_page": [
 [
 "expanduser"
 ],
@@ -427,7 +517,13 @@
 ],
 1
 ],
-"sampo/hooks.py::_big_read_rewrite": [
+"sampo/hooks.py::_mcp_paths": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_shell_scope": [
 [
 "expanduser"
 ],
@@ -535,6 +631,12 @@
 ],
 1
 ],
+"sampo/lanes.py::_pm_tool_homes": [
+[
+"HOME"
+],
+1
+],
 "sampo/lanes.py::is_credential": [
 [
 "expanduser"
@@ -630,7 +732,7 @@
 [
 "expanduser"
 ],
-2
+3
 ],
 "sampo/readme.py::private_hits": [
 [
@@ -710,6 +812,12 @@
 ],
 1
 ],
+"sampo/rune.py::_sealed_dir": [
+[
+"expanduser"
+],
+1
+],
 "sampo/rune.py::card": [
 [
 "expanduser"
@@ -762,9 +870,10 @@
 ],
 "sampo/serve.py::unit_dir": [
 [
+"HOME",
 "expanduser"
 ],
-1
+2
 ],
 "sampo/settings.py::_guard_block": [
 [
@@ -779,6 +888,18 @@
 1
 ],
 "sampo/settings.py::rows": [
+[
+"expanduser"
+],
+1
+],
+"sampo/setup.py::_block": [
+[
+"expanduser"
+],
+1
+],
+"sampo/setup.py::_moved_bin": [
 [
 "expanduser"
 ],
@@ -910,12 +1031,6 @@
 ],
 1
 ],
-"sampo/auditrun.py::_harmless_path": [
-[
-"expanduser"
-],
-1
-],
 "sampo/ideas.py::_pilot_prefixes": [
 [
 "expanduser"
@@ -946,19 +1061,25 @@
 ],
 1
 ],
-"fmguard.py::_draft_run": [
-[
-"expanduser"
-],
-4
-],
-"fmguard.py::_trusted_tree": [
+"sampo/accounts.py::accounts": [
 [
 "expanduser"
 ],
 1
 ],
-"fmguard.py::_lone_cd": [
+"sampo/accounts.py::fail_over_dir": [
+[
+"expanduser"
+],
+1
+],
+"sampo/accounts.py::add": [
+[
+"expanduser"
+],
+2
+],
+"sampo/accounts.py::_seed": [
 [
 "expanduser"
 ],
@@ -970,13 +1091,49 @@
 ],
 1
 ],
+"sampo/watch.py::_check_mod": [
+[
+"HOME"
+],
+1
+],
+"sampo/watch.py::_router_rows": [
+[
+"expanduser"
+],
+1
+],
 "sampo/watchdog.py::overnight": [
 [
 "expanduser"
 ],
 1
 ],
+"fmguard.py::_lone_cd": [
+[
+"expanduser"
+],
+1
+],
 "sampo/cli.py::design_shots": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_draft_read": [
+[
+"expanduser"
+],
+5
+],
+"fmguard.py::_loads_a_guard": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_trusted_tree": [
 [
 "expanduser"
 ],
@@ -1012,7 +1169,314 @@
 ],
 1
 ],
+"sampo/workers.py::ssh_dir": [
+[
+"expanduser"
+],
+1
+],
 "sampo/tidy.py::run_cache_dir": [
+[
+"expanduser"
+],
+1
+],
+"sampo/core.py::home_inputs": [
+[
+"expanduser"
+],
+1
+],
+"sampo/core.py::_config_sig": [
+[
+"expanduser"
+],
+1
+],
+"sampo/cost.py::_home": [
+[
+"expanduser"
+],
+1
+],
+"sampo/critic.py::_keyfile": [
+[
+"expanduser",
+"getpwuid"
+],
+2
+],
+"sampo/modelup.py::_record_error": [
+[
+"expanduser"
+],
+1
+],
+"sampo/prof.py::<module>": [
+[
+"expanduser"
+],
+1
+],
+"sampo/py.py::_profile": [
+[
+"expanduser"
+],
+1
+],
+"sampo/sandbox.py::_state_reads": [
+[
+"expanduser"
+],
+1
+],
+"sampo/sandbox.py::job_env": [
+[
+"expanduser"
+],
+1
+],
+"sampo/secfind.py::state_dir": [
+[
+"expanduser"
+],
+1
+],
+"sampo/secscan.py::_git": [
+[
+"HOME"
+],
+1
+],
+"sampo/serve.py::_sandbox_denied": [
+[
+"expanduser"
+],
+1
+],
+"sampo/serve.py::_worker_tree": [
+[
+"expanduser"
+],
+1
+],
+"sampo/specexpand.py::_spec_text": [
+[
+"expanduser"
+],
+1
+],
+"sampo/auditrun.py::_credential_paths": [
+[
+"expanduser"
+],
+1
+],
+"sampo/accounts.py::here_name": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_cmd_file": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_copy_lands": [
+[
+"expanduser"
+],
+2
+],
+"fmguard.py::_path_gains_tools": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_far_text": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_home_tool": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_settings_asked": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_made_program": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_tmux_check": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_verify_texts": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_git_history_credential": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_user_name": [
+[
+"getpwuid"
+],
+1
+],
+"sampo/accounts.py::_in_a_repo": [
+[
+"expanduser"
+],
+1
+],
+"sampo/accounts.py::_seed_state": [
+[
+"expanduser"
+],
+1
+],
+"sampo/accounts.py::reset_passed": [
+[
+"expanduser"
+],
+1
+],
+"sampo/modelup.py::drive_blocked": [
+[
+"expanduser"
+],
+1
+],
+"sampo/automations.py::_command_files": [
+[
+"expanduser"
+],
+1
+],
+"sampo/automations.py::config_dir": [
+[
+"expanduser"
+],
+1
+],
+"sampo/doctor.py::check_card_jail": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_ls_path_missing": [
+[
+"expanduser"
+],
+2
+],
+"sampo/hooks.py::_snapshot_note": [
+[
+"expanduser"
+],
+1
+],
+"sampo/instructions.py::stack": [
+[
+"expanduser"
+],
+1
+],
+"sampo/mine.py::sweep": [
+[
+"expanduser"
+],
+1
+],
+"sampo/profile.py::machine_names": [
+[
+"expanduser"
+],
+1
+],
+"sampo/profile.py::host_memories": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_check_once": [
+[
+"expanduser"
+],
+9
+],
+"fmguard.py::_own_bench": [
+[
+"expanduser"
+],
+2
+],
+"fmguard.py::_script_read": [
+[
+"expanduser"
+],
+5
+],
+"fmguard.py::_state_follow": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_state_walk": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_Words.named": [
+[
+"expanduser"
+],
+1
+],
+"fmguard.py::_names_state": [
+[
+"expanduser"
+],
+1
+],
+"sampo/hooks.py::_hidden_move": [
+[
+"expanduser"
+],
+1
+],
+"sampo/sandbox.py::check_box": [
+[
+"HOME"
+],
+1
+],
+"sampo/cli.py::guard_named_writes": [
 [
 "expanduser"
 ],

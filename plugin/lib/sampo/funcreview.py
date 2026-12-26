@@ -54,6 +54,16 @@ def _clean(run, text, n):
     return run.redact(text)[:n]
 
 
+def untested_rows(root, code=None):
+    """T-4392: the functions no test names, as find's reader gives them ({file, symbol, ...} dicts). The one helper for
+    both readers of the tree's untested functions: the per-function review (FuncTree.leads, which passes its own code)
+    and the closing look (smith._untested_list, which reads the tree). `code` is read from root when not given."""
+    if code is None:
+        files, _, _ = find._files(root)
+        code = [find.Src(r, t) for r, t in files if os.path.splitext(r)[1].lower() in find.LANG]
+    return find._untested(code)
+
+
 class FuncTree:
     """What the tree holds that the review reads: the functions (file, name, line, text with its comment above), the
     README and the test files' text; leads() adds find's two deterministic leads when the review is made."""
@@ -73,7 +83,7 @@ class FuncTree:
     def leads(self):
         """The functions no test names and the names the docs have that no code has: find's own readers."""
         if self.untested is None:
-            self.untested = find._untested(self.code)
+            self.untested = untested_rows(self.root, self.code)
             self.undefined = [f for f in find._docs(self.files, self.code, self.root) if "which no code has" in f["says"]]
         return self.untested, self.undefined
 

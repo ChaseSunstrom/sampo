@@ -140,18 +140,20 @@ class ClauseUnproven(CodeCase):
         return f, self.code(request, "--model", "fake", *args, check=False)
 
     def test_clause_refusal_starts_unproven_with_the_clause_named_and_said_at_the_end(self):
-        f, r = self.go(plan(M_PLAN), *HMM, plan(M_PLAN), *HMM, FIX_EDIT, DONE, CLOSE)
+        # plan; the mapping question; the re-plan; T-4398: the mapping question again, for the re-plan; then the gate
+        # refuses that task too and asks it a third time: three questions of two replies each, and then the way out
+        f, r = self.go(plan(M_PLAN), *HMM, plan(M_PLAN), *HMM, *HMM, FIX_EDIT, DONE, CLOSE)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual([self.task(t)["status"] for t in ("T-0001", "T-0002", "T-0003")], ["dropped", "dropped", "done"])
         with open(self.task("T-0003")["path"], encoding="utf-8") as fh:
             brief = fh.read()
         self.assertIn(f"- {smith._unproven_line(CLAUSE)}", brief, "the Non-goals line the gate reads")
         self.assertNotIn("none of this is to be made", brief, "the part is to be done, only unproven")
-        self.assertEqual(len(f.seen), 6 + 3, "no model call for the way out")
+        self.assertEqual(len(f.seen), 8 + 3, "no model call for the way out")
         got = records(self, "unproven", "T-0003")
         self.assertEqual([x["text"] for x in got[0]["items"]], [CLAUSE])
         self.assertIn("plan gate", got[0]["items"][0]["why"])
-        sent = json.dumps(f.seen[6:])
+        sent = json.dumps(f.seen[8:])
         self.assertIn(CLAUSE, sent)
         self.assertIn("nothing verifies it", sent, "the worker is told")
         evs = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
@@ -167,7 +169,10 @@ class ClauseUnproven(CodeCase):
                                   "verify": "! grep -q 'a - b' calc.py"},
                                  {"text": "Every helper in app.py has a passing test in test_app.py",
                                   "verify": "python3 test_calc.py"}])
-        f, r = self.go(plan(helpers), *HMM, plan(helpers), *HMM, FIX_EDIT, DONE, CLOSE, request=two)
+        # the third question carries the planner's whole conversation, about 2000 tokens here: the fake server reports a
+        # size, as a real one does, so the truncation check (T-1404) sees a prompt that was read whole
+        long = [dict(x, **{"in": 9000}) for x in HMM]
+        f, r = self.go(plan(helpers), *HMM, plan(helpers), *HMM, *long, FIX_EDIT, DONE, CLOSE, request=two)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         got = [x["text"] for x in records(self, "unproven", "T-0003")[0]["items"]]
         self.assertEqual(len(got), 2, got)

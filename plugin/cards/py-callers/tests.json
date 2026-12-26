@@ -26,11 +26,11 @@
    "inject_facts": {"name": "total", "definitions": [{"file": "app.py", "line": 1, "in": "<module>", "code": "def total(xs):"}],
      "calls": [{"file": "app.py", "line": 5, "in": "<module>", "code": "print(total([1]))"}],
      "imports": [{"file": "report.py", "line": 1, "in": "<module>", "code": "from app import total"}], "references": [],
-     "truncated": false, "skipped": [], "summary": "total: 1 definition(s), 1 call(s)"}},
+     "truncated": false, "skipped": [], "scanned": 2, "summary": "total: 1 definition(s), 1 call(s)"}},
   {"name": "plausible but wrong: a file that parses is skipped to hide its calls",
    "files": {"app.py": "def total(xs):\n    return sum(xs)\n", "report.py": "x = total([2])\n"},
    "inputs": {"name": "total"}, "expect": "checker_failed", "error_has": ["skips 'report.py' as unparseable, but it parses"],
    "inject_facts": {"name": "total", "definitions": [{"file": "app.py", "line": 1, "in": "<module>", "code": "def total(xs):"}],
-     "calls": [], "imports": [], "references": [], "truncated": false, "skipped": ["report.py line 1: invalid syntax"],
+     "calls": [], "imports": [], "references": [], "truncated": false, "skipped": ["report.py line 1: invalid syntax"], "scanned": 1,
      "summary": "total: 1 definition(s), 0 call(s)"}}
 ]

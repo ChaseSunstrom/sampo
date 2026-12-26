@@ -1,0 +1,27 @@
+{
+  "name": "strangler-migration-plan",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write a strangler-fig migration plan for replacing a legacy component piece by piece: a facade routes traffic, each slice moves behind a flag with a measured cutover and a rollback, and the legacy code is removed last.",
+  "examples": [
+    "write a strangler plan to replace the legacy billing module",
+    "plan a strangler migration off the old service",
+    "migrate from the monolith incrementally, one route at a time",
+    "how do we replace this module without a big bang rewrite"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["out", "legacy", "replacement"],
+    "additionalProperties": false,
+    "properties": {
+      "out": {"type": "string", "format": "newpath", "maxLength": 160, "default": "docs/migrations/strangler-plan.md",
+              "description": "the plan file to write, relative to the worktree"},
+      "legacy": {"type": "string", "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./-]*$", "maxLength": 200,
+                 "description": "the legacy component being replaced, a path or module name"},
+      "replacement": {"type": "string", "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./-]*$", "maxLength": 200,
+                      "description": "the new component that takes over its slices"}
+    }
+  },
+  "render": {"$out": "plan.md.tmpl"},
+  "creates": ["$out"]
+}

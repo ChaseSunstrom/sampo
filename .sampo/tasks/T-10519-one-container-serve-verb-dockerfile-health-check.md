@@ -5,7 +5,7 @@ tier: M
 status: planned
 priority: normal
 scope: [plugin/lib/sampo/factory/serve.py, plugin/lib/sampo/cli.py, docker/factory/Dockerfile, docker/factory/entrypoint.sh, plugin/tests/test_factory_container.py]
-depends_on: [T-10509, T-10517, T-10518]
+depends_on: [T-10517, T-10518]
 source: user
 created: 2026-12-03T19:04:10Z
 updated: 2026-12-03T19:04:10Z

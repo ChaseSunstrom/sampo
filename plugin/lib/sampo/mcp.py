@@ -1,7 +1,7 @@
 """fm mcp (T-0245): Sampo's memory and state as read-only MCP tools over stdio — JSON-RPC 2.0, one message a line,
 stdlib only — so other agents and clients can read the project's state, next action, recall, research notes and
 briefs. Each tool runs the matching read-only fm command (the CLI stays the one implementation), except do (T-3923),
-which runs a registered one-call routine's verbs, and card_find and card_call (T-5603), which serve read cards only; everything sent is
+which runs a registered one-call routine's verbs, card_find and card_call (T-5603), which serve read cards only, and card_show (T-5132), which reads one card's definition by name without running it; everything sent is
 redacted; a sensitive project serves nothing. T-5885: the plugin manifest (plugin/.claude-plugin/plugin.json,
 mcpServers.sampo) registers it, so a Claude Code session and its builders get the tools (deferred: only the names
 cost context) with no step from the user; `sensitive on` makes it serve nothing for a project, and
@@ -9,7 +9,9 @@ cost context) with no step from the user; `sensitive on` makes it serve nothing 
 T-0946: plus the stack library (lib_suggest, lib_search, lib_show) and the read-only instruments (outline, sym,
 impact, why, fail on given text, logs, data, trace), whose path inputs must resolve inside the project; every value
 is length-capped and never starts with '-'; each call has a timeout. `fm mcp new` scaffolds a server for any CLI;
-`fm mcp register` prints the line that adds one to a harness."""
+`fm mcp register` prints the line that adds one to a harness.
+T-13168 (K-395506): batch runs up to 8 of these read calls in one call, each answered under its own label, in order.
+T-13192: the lead's write verbs (WRITES) are written and switched off (HOOK_MARKS): nothing here writes."""
 import json
 import os
 import re
@@ -17,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 from sampo import core as c
 from sampo import instr
@@ -28,10 +31,22 @@ META_VERSION = "io.modelcontextprotocol/protocolVersion"
 _TEXT = {"type": "object", "properties": {}, "additionalProperties": False}
 PATH_CAP, QUERY_CAP, TEXT_CAP = 1000, 500, 200_000
 SECTIONS = ["verify", "test", "do", "avoid", "review"]
+BATCH_MAX, BATCH_SECTION, BATCH_TOTAL = 8, 12_000, 24_000  # K-395506: entries per batch; characters kept per entry, at most in all
+BATCH_REFUSED = ("do", "decide", "batch", "connector_call")  # a connector's call leaves the machine; do runs routines that change state, decide books a ledger event, batch never nests
+# a routine runs the checkout's own code (a mod's tests), and this server stands outside the sandbox a worker's Bash is in
+DO_IN_BASH = "an unattended worker runs a routine with the Bash tool (sampo do NAME), where it stays in the worker's sandbox"
 
 
 def _obj(required=(), **props):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
+
+
+def _around(args):
+    """The --around count of out (T-6128): a whole number from 0 to 20, as the verb's argument."""
+    v = args.get("around")
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 20:
+        raise _Bad("around: a whole number from 0 to 20")
+    return str(v)
 
 
 def _str(desc, cap=PATH_CAP, **more):
@@ -99,6 +114,15 @@ TOOLS = [
     ("data", _say("data"), _instr("data"), lambda a, p: ["data", _inside(p, a, "file")]),
     ("trace", _say("trace"), dict(_instr("trace"), required=["file"]),  # no stdin here: the file is required
      lambda a, p: ["trace", _inside(p, a, "file")]),
+    # T-6128: a saved Bash output's part, by the ID its compact note names (sampo out); read-only, this session's only
+    ("out", "A part of a saved full output by its compact ID (the note names it): grep hits with context, or a line "
+     "range (sampo out). Reads only; this session's saved outputs.",
+     _obj(["id"], id=_str("the compact output's ID, 12 hex digits, from its note", 12),
+          grep=_str("a regex: its matching lines, with context", 200), lines=_str("an inclusive line range, A-B", 17),
+          around={"type": "integer", "minimum": 0, "maximum": 20, "description": "context lines per side with grep (default 2)"}),
+     lambda a, p: ["out", _need(a, "id", r"[0-9a-f]{12}")] + (["--grep", _val(a, "grep", 200)] if "grep" in a else [])
+     + (["--lines", _need(a, "lines", r"[0-9]{1,8}-[0-9]{1,8}")] if "lines" in a else [])
+     + (["--around", _around(a)] if "around" in a else [])),
     ("exam_scorecard", "Genesis' done gate for the user (fm exam scorecard): each gen-0 §2 capability's state on its "
      "held-out exam, the top gaps, and how many Haiku smoke lines it left out.", _TEXT,
      lambda a, p: ["exam", "scorecard"]),
@@ -136,13 +160,198 @@ TOOLS = [
     ("card_find", "The calling cards that fit a task in words, read cards only: at most 3 lines, 'name: purpose' each. "
      "A look: nothing is filed. Ask it first when a task may have a card, before a shell-out to sampo card list.",
      _obj(["text"], text=_str("the task in words, e.g. who calls parse", QUERY_CAP)), None),
-    ("card_call", "Run a read card (card_find names them) by name, its inputs as one object, and answer what fm card call "
-     "prints. Refuses a card that writes files. py-callers takes 21 to 23 s (py-outline is quick): one call here, but "
-     "3 or more calls, or big output, belong in a shell.",
-     _obj(["name"], name=_str("a read card's name, e.g. py-outline", 40),
+    # T-5132: a client reads one card's definition by name (write cards too: reading runs nothing)
+    ("card_show", "One calling card's definition by name (card_find names them): its purpose, inputs, and whether it "
+     "reads or writes files. Shows a write card too; runs nothing.",
+     _obj(["name"], name=_str("a card's name, e.g. py-outline", 41)), None),
+    # T-14484: the one tool loaded upfront (ALWAYS_LOAD), so its text names the cards that replace a multi-call search,
+    # each with its input keys, as Smith's cards_note teaches a local model; card_find names the rest by task
+    ("card_call", "Run a read calling card by name, its inputs as one object; answers what sampo card call prints. One "
+     "call replaces a multi-step search: tests-for files=[paths] or symbols=[names] (the tests and exact run commands "
+     "that cover a file or name); def-body path= name= (a whole function, method or class by name); py-callers name= "
+     "(every definition, call, import and reference of a Python name; 21 to 23 s); py-outline path= (a file's imports, "
+     "classes and functions with signatures and lines); read-ranges files=[paths] ranges=[path:from-to] (numbered "
+     "ranges of several files at once). card_find names more by task. Refuses a card that writes files.",
+     _obj(["name"], name=_str("a read card's name, e.g. py-outline", 41),
           inputs={"type": "object", "description": "the card's inputs, by its schema (key: value)"}), None),
+    ("batch", "Several read calls in one call (K-395506): calls is 1 to 8 {name, arguments} objects, each run as its own "
+     "tool would run and answered under its own label, in order; a failing entry doesn't stop the rest. Refuses do, "
+     "decide and batch itself, and writes nothing. Each entry keeps its own timeout, within a budget for the whole call.",
+     _obj(["calls"], calls={"type": "array", "minItems": 1, "maxItems": BATCH_MAX, "items": {
+         "type": "object", "properties": {"name": _str("a tool's name", 40), "arguments": {"type": "object"}},
+         "required": ["name"], "additionalProperties": False}}), None),
+    # T-10541: a task's connector. The caller names no task: it is the active task of the checkout this server serves
+    ("connector_call", "Run one action of a connector for the active task of the checkout this server serves, whoever calls: a "
+     "subagent that shares the lead's server uses the lead's task and its rights, so one that builds in a lane does not call "
+     "this. That task's brief must name the connector and the action on its connectors line (sampo connect use), and the "
+     "connector's own rules still apply: a call may be held until a person says yes. Answers the result as JSON.",
+     _obj(["connector", "action"], connector=_str("the connector's name (sampo connect list)", 64),
+          action=_str("one of its actions", 64), args={"type": "object", "description": "the action's arguments"}), None),
 ]
 MAX_LINE = 1_000_000
+
+# T-13192: the lead's write verbs. Each is a row: its name, what it does, its schema and the argv its CLI verb takes.
+# THEY ARE OFF, whatever the switch says. The hook knows who calls (the lead, a builder, a model) and what the user allowed,
+# this process does not; and hook_sees reads only that the plugin's hook covers their names, not that a hook judged this very
+# call. This server can be registered under another name, in a harness without the hook, or started from a shell. So first the
+# hook has to leave a mark for each call it let through, good once, which _write_verb takes; then HOOK_MARKS may say so.
+# With it: SAMPO_MCP_WRITES=1 and hook_sees; the hook judges the call as the shell command it stands for (shell_form), and
+# this server asks the guard once more (_write_verb).
+HOOK_MARKS = False
+WRITES_ENV = "SAMPO_MCP_WRITES"
+WRITE_TIMEOUT = 3600  # seconds: a finish or an evidence run holds a test suite, and one cut halfway leaves a half-run check
+TOOL_PREFIX = "mcp__plugin_sampo_sampo__"  # how Claude Code names this server's tools to a hook
+_LINE, _TID = r"[^\x00\n-][^\x00\n]{0,3999}", r"T-[0-9]{4,}"  # a free argument never starts with -, so it is never a flag
+
+
+def _opt(args, key, flag, pattern=r"[^\x00]{1,4000}"):
+    """["--flag=value"] for an argument given, [] for one left out: one word, so its value is never read as a flag."""
+    return [f"{flag}={_need(args, key, pattern)}"] if args.get(key) is not None else []
+
+
+def _opts(args, key, flag, most=20):
+    v = args.get(key)
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > most or any(not isinstance(x, str) or not x or "\x00" in x or len(x) > 4000 for x in v):
+        raise _Bad(f"{key}: a list of up to {most} texts")
+    return [f"{flag}={x}" for x in v]
+
+
+def _num(args, key, flag):
+    v = args.get(key)
+    if v is None:
+        return []
+    if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 999:
+        raise _Bad(f"{key}: a whole number from 1 to 999")
+    return [f"{flag}={v}"]
+
+
+def _set_argv(a, p):
+    """task set: plain keys only. A grant and an approval are the user's to give, never a tool argument."""
+    pairs = a.get("values")
+    if not isinstance(pairs, dict) or not 1 <= len(pairs) <= 20:
+        raise _Bad("values: an object of 1 to 20 key: text pairs")
+    out = ["task", "set", _need(a, "id", _TID)]
+    for k, v in pairs.items():
+        if not re.fullmatch(r"[a-z][a-z_]{0,39}[+-]?", k) or not isinstance(v, str) or "\x00" in v or len(v) > 4000:
+            raise _Bad("values: each key is a brief's field, each value a text")
+        if k.rstrip("+-") in ("allow", "approved"):
+            raise _Bad(f"{k.rstrip('+-')} is the user's to give: sampo ask {a['id']} CATEGORY")
+        out.append(f"{k}={v}")
+    return out + _opt(a, "log", "--log")
+
+
+def _ac_argv(a, p):
+    act = _need(a, "action", r"add|check|edit")
+    out = ["task", "ac", _need(a, "id", _TID), act]
+    if act == "add":
+        out.append(_need(a, "text", _LINE))
+    elif not _num(a, "n", "n"):
+        raise _Bad("n: the criterion's number, needed to check or edit one")
+    else:
+        out += [str(a["n"]), *(_opt(a, "text", "--text") if act == "edit" else [])]
+    return out + _opt(a, "verify", "--verify") + _opt(a, "why", "--why")
+
+
+_ID = _str("the task, e.g. T-0123", 12)
+_LIST = {"type": "array", "items": {"type": "string", "maxLength": 4000}, "maxItems": 20}
+WRITES = [
+    ("task_new", "Write: a new task with its criteria and steps (sampo task new).",
+     _obj(["title", "type", "tier"], title=_str("what to do", 4000), type=_str("FIX, FEATURE, CLEAN, …", 20),
+          tier=_str("S, M or L", 2), ac=dict(_LIST, description="criteria, each 'TEXT :: CMD'"),
+          step=dict(_LIST, description="steps, in order"), scope=dict(_LIST, description="the files it may change"),
+          focus={"type": "boolean", "description": "work on it now"}),
+     lambda a, p: ["task", "new", _need(a, "title", _LINE), *_opt(a, "type", "--type", r"[A-Za-z]{2,20}"), *_opt(a, "tier", "--tier", r"[SMLsml]"),
+                   *_opts(a, "ac", "--ac"), *_opts(a, "step", "--step"), *_opts(a, "scope", "--scope"),
+                   *(["--focus"] if a.get("focus") is True else [])]),
+    ("task_log", "Write: a note, steer or decision into a task's log (sampo task log).",
+     _obj(["id", "text"], id=_ID, text=_str("the note, one line", 4000)),
+     lambda a, p: ["task", "log", _need(a, "id", _TID), _need(a, "text", _LINE)]),
+    ("task_set", "Write: a task's fields (sampo task set). Not allow or approved: those are the user's to give.",
+     _obj(["id", "values"], id=_ID, values={"type": "object", "description": "field: text, e.g. {\"priority\": \"urgent\"}"},
+          log=_str("why, kept in the log", 4000)), _set_argv),
+    ("task_ac", "Write: add, check or edit one acceptance criterion (sampo task ac).",
+     _obj(["id", "action"], id=_ID, action={"type": "string", "enum": ["add", "check", "edit"]},
+          n={"type": "integer", "description": "check, edit: the criterion's number"}, text=_str("add, edit: its text", 4000),
+          verify=_str("the command that checks it", 4000), why=_str("edit: why the plan changes", 4000)), _ac_argv),
+    ("task_evidence", "Write: run a check and record its result on a step or a criterion (sampo task evidence --run).",
+     _obj(["id", "run"], id=_ID, run=_str("the command to run", 4000), step={"type": "integer"}, ac={"type": "integer"}),
+     lambda a, p: ["task", "evidence", _need(a, "id", _TID), *_num(a, "step", "--step"), *_num(a, "ac", "--ac"), *_opt(a, "run", "--run")]),
+    ("task_finish", "Write: the one-call close: checks, audits, docs, done (sampo task finish).",
+     _obj(["id", "audit"], id=_ID, audit=_str("how the audits were done", 4000), run=_str("the check for steps without one", 4000),
+          lens=dict(_LIST, description="M or L: '<lens>: <result>' per audit lens"), dry={"type": "boolean", "description": "only list what it would refuse"}),
+     lambda a, p: ["task", "finish", _need(a, "id", _TID), *_opt(a, "audit", "--audit"), *_opt(a, "run", "--run"), *_opts(a, "lens", "--lens"),
+                   *(["--dry"] if a.get("dry") is True else [])]),
+    ("capture", "Write: a request or finding into the inbox (sampo capture).",
+     _obj(["text"], text=_str("the request, in its own words", 4000), type=_str("FIX, FEATURE, …", 20),
+          source={"type": "string", "enum": ["user", "discovered", "followup"]}),
+     lambda a, p: ["capture", _need(a, "text", r"[^\x00-][^\x00]{0,3999}"), *_opt(a, "type", "--type", r"[A-Za-z]{2,20}"),
+                   *_opt(a, "source", "--source", r"user|discovered|followup")]),
+    ("intake", "Write: a block of tagged requests (FIX: …, FEATURE: …) into tasks (sampo intake).",
+     _obj(["text"], text=_str("the block", TEXT_CAP)), lambda a, p: ["intake", _need(a, "text", r"[^\x00-][^\x00]{0,199999}")]),
+    ("lane", "Write: one lane action on a task: brief, pilot, merge, recover or fixes (sampo lane ACTION ID).",
+     _obj(["action", "id"], action={"type": "string", "enum": ["brief", "pilot", "merge", "recover", "fixes"]}, id=_ID),
+     lambda a, p: ["lane", _need(a, "action", r"brief|pilot|merge|recover|fixes"), _need(a, "id", _TID)]),
+]
+
+
+def shell_form(name, args):
+    """The shell command a write tool's call stands for, for the hook to judge as it judges a typed one: None for a tool
+    that is no write. A call this server would refuse for its arguments stands for the bare verb."""
+    row = next((t for t in WRITES if t[0] == name), None)
+    if row is None:
+        return None
+    try:
+        return shlex.join(["sampo", *_write_argv(row, args, None)])
+    except _Bad:
+        return shlex.join(["sampo", *name.split("_")])
+
+
+def _write_argv(row, args, p):
+    if not isinstance(args, dict) or set(args) - set(row[2]["properties"]):
+        raise _Bad(f"arguments: an object with only {', '.join(row[2]['properties'])}")
+    return row[3](args, p)
+
+
+def hook_sees(path=None):
+    """Whether the plugin's PreToolUse hook is asked about every write tool and reads it as its shell form
+    (hooks.mcp_write_as_bash): without that no caller is known, so no write is served."""
+    from sampo import hooks
+    try:
+        with open(path or os.path.join(c.PLUGIN_ROOT, "hooks", "hooks.json"), encoding="utf-8") as f:
+            rows = [str(m.get("matcher") or "") for m in json.load(f)["hooks"]["PreToolUse"]]
+        return callable(getattr(hooks, "mcp_write_as_bash", None)) and all(
+            any(re.fullmatch(m, TOOL_PREFIX + t[0]) for m in rows if m) for t in WRITES)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error):
+        return False
+
+
+def writes():
+    """The write tools served now. None yet: see HOOK_MARKS. After it, none unless the switch is on and the hook covers them."""
+    return WRITES if HOOK_MARKS and c.env_get(WRITES_ENV) == "1" and hook_sees() else []
+
+
+def _write_verb(p, row, args):
+    """(text, is_error) of a write tool: the guard's own check on the command it stands for, then the CLI verb, whose whole
+    answer and exit come back."""
+    from sampo import cli
+    argv = _write_argv(row, args, p)
+    try:
+        cli.guard_stored(p, c.active_brief(c.load_briefs(p), p.lane), shlex.join(["sampo", *argv]))
+    except c.PolicyError as e:
+        return str(e), True
+    r = subprocess.run([sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "sampo"), *argv], cwd=p.root, input="",
+                       capture_output=True, text=True, errors="replace", timeout=WRITE_TIMEOUT)
+    text = "\n".join(x.rstrip() for x in (r.stdout, r.stderr) if x.strip())
+    return (text or "(no output)") + (f"\n[exit {r.returncode}]" if r.returncode else ""), bool(r.returncode)
+
+
+# T-14484: Claude Code defers an MCP tool (its name only, the schema on a ToolSearch) unless its tools/list entry
+# carries this _meta key (v2.1.285+). card_call alone is loaded upfront, so a session and its subagents hold the card
+# tool as Smith hands a local model its own; every other tool stays deferred, costing no context until asked for.
+ALWAYS_LOAD_KEY = "anthropic/alwaysLoad"
+ALWAYS_LOAD = frozenset({"card_call"})
 
 
 class _Bad(Exception):
@@ -196,9 +405,15 @@ def _timeout():
         return 120.0
 
 
-def _fm(p, argv, stdin="", ok=(0,), out_first=False):
+def _fm(p, argv, stdin="", ok=(0,), out_first=False, origin=None):
     # T-0946: stdin is given (empty by default), so a tool never reads the server's own message stream
     env = dict(os.environ, FOREMAN_NO_BACKGROUND="1")
+    if origin:
+        # T-14509: the child's call rows say who made the call; a process that already names a valid origin (a bench arm)
+        # keeps its own name, since callcards.origin_of reads that first; an invalid name is ignored there, so not here
+        from sampo import callcards
+        if not any(os.environ.get(k, "").strip() in callcards.ORIGINS for k in ("SAMPO_CARD_ORIGIN", "FOREMAN_CARD_ORIGIN")):
+            env["SAMPO_CARD_ORIGIN"] = origin
     if argv[:1] == ["do"]:  # T-3923: a routine's `lane land --bg` starts its land, as it does by hand
         env.pop("FOREMAN_NO_BACKGROUND", None)
     r = subprocess.run([sys.executable, os.path.join(c.PLUGIN_ROOT, "bin", "fm"), *argv], cwd=p.root, input=stdin,
@@ -209,27 +424,94 @@ def _fm(p, argv, stdin="", ok=(0,), out_first=False):
     return (((r.stdout or r.stderr) if out_first else (r.stderr or r.stdout)) if bad else r.stdout), bad
 
 
+def _clean(v):
+    """T-5132: card text shown as card_find shows it: no control or bidi characters, each string capped."""
+    if isinstance(v, str):
+        return c.fit(c.plain(v), 2000)
+    if isinstance(v, dict):
+        return {k: _clean(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_clean(x) for x in v]
+    return v
+
+
+def _no_card(name, found):
+    """T-5132: an unknown card name is refused naming the nearest card (the CLI's did-you-mean)."""
+    from sampo import callcards
+    near = callcards._near(name, found)
+    return (f"no card is named {name}" + (f": did you mean {near}?" if near else "") +
+            ": card_find names the cards that fit a task")
+
+
 def _read_card(p, name, found=None):
     """(card, None) for a read card, else (None, why): the check card_find and card_call share (T-5603)."""
     from sampo import callcards
     found = callcards.cards(p.root)[0] if found is None else found
     cd = found.get(name)
     if cd is None:
-        return None, f"no card is named {name}: card_find names the cards that fit a task"
+        return None, _no_card(name, found)
     if not cd["read"]:
         return None, f"{name} writes files: card_call runs read cards only (fm card call runs it in a shell)"
     return cd, None
+
+
+def _batch(p, args):
+    """(text, is_error) for batch (K-395506): every entry is checked before any runs; then each runs through _call,
+    in order, under its own label; no entry starts after twice one call's timeout; each answer is cut to its share of
+    BATCH_TOTAL; the call errs only if every entry did."""
+    calls = args.get("calls")
+    if not isinstance(calls, list) or not 1 <= len(calls) <= BATCH_MAX:
+        return f"calls: 1 to {BATCH_MAX} entries, each {{name, arguments}}", True
+    names = {t[0] for t in TOOLS}
+    for i, e in enumerate(calls, 1):
+        if not isinstance(e, dict) or set(e) - {"name", "arguments"} or not isinstance(e.get("name"), str) \
+                or not isinstance(e.get("arguments", {}), dict):
+            return f"calls[{i}]: an object with a name and optional arguments (an object)", True
+        if e["name"] in BATCH_REFUSED:
+            return f"calls[{i}]: {e['name']} is not served in batch (it changes state, or nests)", True
+        if e["name"] not in names:
+            return f"calls[{i}]: no such tool: {c.fit(c.plain(e['name']), 60)}", True
+    start, sections, failed = time.monotonic(), [], 0
+    for i, e in enumerate(calls, 1):
+        if time.monotonic() - start > 2 * _timeout():
+            text, err = "not run: the batch passed its time budget; call it alone", True
+        else:
+            text, err = _call(p, e["name"], e.get("arguments", {}))
+        cap = min(BATCH_SECTION, BATCH_TOTAL // len(calls))
+        if len(text) > cap:
+            text = text[:cap] + f"\n… cut at {cap} characters: call {e['name']} alone for all of it"
+        sections.append(f"[{i}] {e['name']}{' (error)' if err else ''}\n{text}")
+        failed += bool(err)
+    return "\n\n".join(sections), failed == len(calls)
 
 
 def _call(p, name, args):
     """(text, is_error) for one tool call."""
     if c.read_meta(p).get("sensitive"):
         return "sensitive project: fm mcp serves nothing from it", True
+    if row := next((t for t in writes() if t[0] == name), None):  # T-13192
+        try:
+            return _write_verb(p, row, args)
+        except _Bad as e:
+            return str(e), True
+        except subprocess.TimeoutExpired as e:
+            return f"timed out after {e.timeout:g} s", True
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"{type(e).__name__}: {e}", True
     tool = next((t for t in TOOLS if t[0] == name), None)
     if not tool:
         return f"no such tool: {c.fit(c.plain(str(name)), 60)}", True
     if not isinstance(args, dict) or set(args) - set(tool[2]["properties"]):
         return f"arguments: an object with only {', '.join(tool[2]['properties']) or 'no keys'}", True
+    if name == "do" and c.unattended_worker():
+        return DO_IN_BASH, True
+    if name == "connector_call":  # T-10541
+        from sampo.connectors import taskuse
+        given = args.get("args", {})
+        if not isinstance(given, dict) or len(json.dumps(given)) > TEXT_CAP:
+            return "args: an object of the action's arguments", True
+        res = taskuse.call(p, None, str(args.get("connector")), str(args.get("action")), given)
+        return json.dumps(res.to_json(), ensure_ascii=False), res.status in ("failed", "denied")
     try:
         folder = os.path.join(p.dir, "research")
         if name == "research_list":
@@ -305,6 +587,14 @@ def _call(p, name, args):
                 return "no read card fits this: carry on with plain tools", False
             joined = "\n".join(f"{cd['name']}: {c.fit(c.plain(cd.get('purpose', '')), 80)}" for cd in fit)
             return joined.encode()[:600].decode("utf-8", "ignore"), False  # T-5603 review: 600 bytes, not characters
+        if name == "card_show":  # T-5132: the definition as fm card show prints it, minus the digest; nothing runs
+            from sampo import callcards
+            card = _need(args, "name", callcards.NAME.pattern)
+            found = callcards.cards(p.root)[0]
+            cd = found.get(card)
+            if cd is None:
+                return _no_card(card, found), True
+            return json.dumps(_clean({k: v for k, v in cd.items() if k != "digest"}), ensure_ascii=False, default=str), False
         if name == "card_call":  # T-5603: mcp is read-only, so only a read card runs here, checked again by the child (--read-only)
             from sampo import callcards
             card = _need(args, "name", callcards.NAME.pattern)
@@ -315,7 +605,10 @@ def _call(p, name, args):
             payload = json.dumps(inputs, ensure_ascii=False) if isinstance(inputs, dict) else ""
             if not payload or len(payload) > 4000:
                 return "inputs: an object of the card's inputs, at most 4000 characters", True
-            return _fm(p, ["card", "call", card, "--inputs", payload, "--root", p.root, "--read-only"], out_first=True)
+            return _fm(p, ["card", "call", card, "--inputs", payload, "--root", p.root, "--read-only"], out_first=True,
+                       origin="mcp")
+        if name == "batch":  # K-395506: its entries run through this same function, after every entry is checked
+            return _batch(p, args)
         if name == "fail":
             text = args.get("text")
             if not isinstance(text, str) or not text.strip() or len(text) > TEXT_CAP:
@@ -381,7 +674,9 @@ def _answer(p, msg):
             result = {"contents": [{"uri": PROFILE_URI, "mimeType": "text/markdown", "text": c.redact(text)}]}
     elif method == "tools/list":
         sensitive = c.read_meta(p).get("sensitive")
-        result = {"tools": [] if sensitive else [{"name": n, "description": d, "inputSchema": s} for n, d, s, _ in TOOLS]}
+        result = {"tools": [] if sensitive else [{"name": n, "description": d, "inputSchema": s,
+                                                  **({"_meta": {ALWAYS_LOAD_KEY: True}} if n in ALWAYS_LOAD else {})}
+                                                 for n, d, s, _ in [*TOOLS, *writes()]]}
     elif method == "tools/call":
         text, err = _call(p, params.get("name"), params.get("arguments") or {})
         result = {"content": [{"type": "text", "text": c.redact(text)}], "isError": err}

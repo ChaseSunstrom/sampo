@@ -12,7 +12,6 @@ updated: 2026-12-01T04:13:35Z
 asked: derived
 inferred_deps: [T-6678]
 inferred_why: T-6678: named in its request
-done_in: T-8305
 ---
 # Sampo capture --new still folds: the lane-fold refusal says '--new files a task…
 ## Raw request
@@ -30,6 +29,4 @@ done_in: T-8305
 ## Verification evidence
 ## Log
 - 2026-11-28T03:14:56Z created
-- 2026-11-29T23:25:37Z batched into T-8305
-- 2026-12-01T04:13:35Z done in T-8305 (batch)
 ## Follow-ups captured

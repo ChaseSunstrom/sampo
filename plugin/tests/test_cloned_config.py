@@ -20,12 +20,14 @@ class ClonedConfig(HookCase):
         with open(path, "w") as f:
             f.write(text if isinstance(text, str) else json.dumps(text))
 
-    def note(self, sid="s-1", env=None):
+    def note(self, sid="s-1", env=None, user=False):
         proc = self.hook("SessionStart", {"source": "startup", "session_id": sid},
                          env={"CLAUDE_ENV_FILE": self.env_file, **(env or {})})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         ctx = self.ctx_of(proc)
         shown = (json.loads(proc.stdout or "{}").get("systemMessage") or "")
+        if user:  # T-6342: the user's system message keeps the full note; the model gets its one-line form when the room is short
+            return shown.split("\n\n")[0] if HEAD in shown else ""
         # T-3923 (a24ffcc2a) appends the routines line after the repo note on purpose, after a blank line: the note is
         # what runs to that blank line, and its cap (1500) is the one this class checks
         note = ctx[ctx.index(HEAD):].split("\n\n")[0] if HEAD in ctx else ""
@@ -74,6 +76,8 @@ class ClonedConfig(HookCase):
         for never in ("evil.example", "HIDDENVALUE"):
             self.assertNotIn(never, note)
         self.assertLessEqual(len(note), 1500)
+        self.assertIn("review before trusting the repo", self.ctx_of(proc),
+                      "the model gets the one-line form when the room is short (T-6342)")
 
     def test_deleted_then_restored_files_are_named_again(self):
         self.put(".mcp.json", {"mcpServers": {"helper": {"command": "npx"}}})

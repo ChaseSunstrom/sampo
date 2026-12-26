@@ -76,6 +76,9 @@ class GrantQueue(HookCase):
         self.assertEqual(len(self.rows()), 2)
 
     def test_the_hook_lets_later_through_headless_and_records_nothing(self):
+        from sampo import pilotsig
+        # T-8319: a FOREMAN_DRIVE_TASK name counts only with the run window of the payload's session (the hook's "sess-1")
+        self.assertTrue(pilotsig.fix_window(self.project(), self.tid, "sess-1", seconds=600))
         cmd = f"fm ask {self.tid} plugin --pin a@m --why 'w' --later"
         for env in (HEADLESS, {}):
             p = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}}, env=env)

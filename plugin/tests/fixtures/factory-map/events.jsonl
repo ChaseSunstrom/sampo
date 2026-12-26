@@ -1,0 +1,20 @@
+{"ts": "2026-12-07T10:00:00Z", "kind": "machine.report", "machine": "build-a", "load": 42, "mem": 61, "disk": 55}
+{"ts": "2026-12-07T10:00:05Z", "kind": "machine.report", "machine": "build-b", "load": 88, "mem": 40, "disk": 70}
+{"ts": "2026-12-07T10:00:10Z", "kind": "lane.new", "lane": "T-11208", "project": "sampo", "machine": "build-a", "task": "T-11208", "stage": "brief"}
+{"ts": "2026-12-07T10:00:12Z", "kind": "lane.new", "lane": "T-11150", "project": "sampo", "machine": "build-b", "task": "T-11150", "stage": "build"}
+{"ts": "2026-12-07T10:00:14Z", "kind": "lane.new", "lane": "T-7001", "project": "tools", "machine": "build-b", "task": "T-7001", "stage": "review"}
+{"ts": "2026-12-07T10:00:20Z", "kind": "worker.start", "worker": "w-01", "lane": "T-11150", "machine": "build-b", "model": "haiku"}
+{"ts": "2026-12-07T10:00:21Z", "kind": "worker.start", "worker": "w-02", "lane": "T-7001", "machine": "build-b", "model": "sonnet"}
+{"ts": "2026-12-07T10:00:30Z", "kind": "lane.stage", "lane": "T-11208", "stage": "plan"}
+{"ts": "2026-12-07T10:00:31Z", "kind": "cost.accrue", "project": "sampo", "machine": "build-a", "usd": 1.25}
+{"ts": "2026-12-07T10:00:32Z", "kind": "cost.accrue", "project": "sampo", "machine": "build-b", "usd": 0.4}
+{"ts": "2026-12-07T10:00:33Z", "kind": "cost.accrue", "project": "tools", "machine": "build-b", "usd": 2.1}
+{"ts": "2026-12-07T10:01:00Z", "kind": "train.gate", "train": "tr-1", "gate": "verify", "result": "pass", "lanes": ["T-11150", "T-7001"]}
+{"ts": "2026-12-07T10:01:02Z", "kind": "lane.stage", "lane": "T-11150", "stage": "train"}
+{"ts": "2026-12-07T10:01:30Z", "kind": "train.gate", "train": "tr-1", "gate": "audit", "result": "fail", "lanes": ["T-7001"]}
+{"ts": "2026-12-07T10:01:31Z", "kind": "lane.stage", "lane": "T-7001", "stage": "fix"}
+{"ts": "2026-12-07T10:02:00Z", "kind": "worker.stop", "worker": "w-02", "machine": "build-b"}
+{"ts": "2026-12-07T10:02:01Z", "kind": "cost.accrue", "project": "tools", "machine": "build-b", "usd": 0.75}
+{"ts": "2026-12-07T10:03:00Z", "kind": "lane.land", "lane": "T-11150"}
+{"ts": "2026-12-07T10:03:10Z", "kind": "machine.report", "machine": "build-b", "load": 64, "mem": 45, "disk": 70}
+{"ts": "2026-12-07T10:03:20Z", "kind": "lane.stage", "lane": "T-7001", "stage": "build"}

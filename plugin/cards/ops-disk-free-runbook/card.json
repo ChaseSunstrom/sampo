@@ -1,0 +1,27 @@
+{
+  "name": "ops-disk-free-runbook",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write a disk-free runbook for a mount: how to see its usage, find the big directories without deleting, free space only with the owner's word, and verify it is under a threshold, with a dry run first.",
+  "examples": [
+    "write a runbook for when the disk is full",
+    "disk free runbook for /var",
+    "the root filesystem is nearly full, what do we do",
+    "runbook: free disk space on the data mount"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["out"],
+    "additionalProperties": false,
+    "properties": {
+      "out": {"type": "string", "format": "newpath", "maxLength": 160, "default": "docs/runbooks/disk-free.md",
+              "description": "the runbook file to write, relative to the worktree"},
+      "path": {"type": "string", "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./-]*$", "maxLength": 200, "default": "/",
+               "description": "the mount point to check"},
+      "threshold_pct": {"type": "integer", "minimum": 1, "maximum": 99, "default": 90,
+                        "description": "the usage percentage the runbook must get back under"}
+    }
+  },
+  "render": {"$out": "runbook.md.tmpl"},
+  "creates": ["$out"]
+}

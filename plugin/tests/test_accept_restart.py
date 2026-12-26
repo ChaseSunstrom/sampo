@@ -260,6 +260,8 @@ class ShapeRed(Restart):
 
     def setUp(self):
         super().setUp()
+        # Only the candidate failed. A trunk rerun returning the same failure would hide this red.
+        self.enterContext(mock.patch.object(train, "_base_shape_red", return_value=[]))
         for name, kw in (("_shape_run", {"return_value": ("red", "test_docs.PluginFiles, test_run.EnvClassified")}),
                          ("_shape_tree", {"return_value": True})):
             patch = mock.patch.object(train, name, **kw)

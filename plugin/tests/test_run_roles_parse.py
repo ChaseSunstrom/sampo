@@ -102,11 +102,21 @@ class RunRoles(ForemanTestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(word, r.stdout + r.stderr)
 
-    def test_a_chores_cap_is_kept_and_said_to_have_no_pool_yet(self):
+    def test_a_queued_chore_runs_only_when_the_run_has_a_chores_cap(self):  # T-10522: the pool T-10521 had no place for
+        from sampo import core as c
+        self.fm("init")
+        p = c.find_project(self.repo)
+        self.fm("chores", "add", "--", "status")
+        self.fm("chores", "add", "--", "status", "--no-such-option")
+        r = self.run_roles("--roles", "build=1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([x["status"] for x in roles.load_chores(p)], ["queued", "queued"], "no chores=K, no chore")
         r = self.run_roles("--roles", "build=1,chores=2")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("no chores pool runs yet", r.stdout)
-        self.assertNotIn("no chores pool", self.run_roles("--roles", "build=1").stdout)
+        good, bad = roles.load_chores(p)
+        self.assertEqual((good["status"], good["exit"]), ("done", 0), good)
+        self.assertEqual(bad["status"], "failed", bad)
+        self.assertNotIn(bad["exit"], (0, None), "it ran and its own exit code is on record")
 
     def test_the_cli_parser_accepts_roles_and_the_caps_reach_the_run(self):
         # the user-visible path: argparse must know --roles (the unit tests above call apply_roles on a Namespace)

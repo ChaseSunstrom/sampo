@@ -22,6 +22,8 @@ STEPS = re.compile(r"^Close steps \((\d+(?:\.\d)?) s\): (.+)$", re.M)
 
 
 class CloseStepTimes(ForemanTestCase):
+    RUNS_TEST_RUNNER = True
+
     def setUp(self):
         super().setUp()
         self.fixture()
@@ -83,6 +85,7 @@ class CloseStepTimes(ForemanTestCase):
         ev = c.ledger_events(self.p, ("close_steps",))[-1]
         self.assertGreaterEqual(ev["data"]["s"], 0)
         self.assertEqual(set(ev["data"]["steps"]), set(steps))
+        self.assertNotIn("proof", steps, "a small close without an ablation incurred no hunk proof")
         self.assertAlmostEqual(sum(v for v, _ in steps.values()), total, delta=0.6 + 0.1 * len(steps))
 
     def test_the_linked_tests_ran_once_here_and_the_step_says_ran(self):
@@ -122,7 +125,8 @@ class CloseStepTimes(ForemanTestCase):
         self.assertIn("covered by the gates' pass", out)
 
     def test_this_repo_ignores_the_index_files_a_test_leaked_and_tracks_none(self):
-        for f in ("plugin/tests/briefs-closed.json", "plugin/tests/briefs-index.json", "plugin/tests/briefs-open.json"):
+        for name in (c.BRIEF_CLOSED, c.BRIEF_INDEX, c.BRIEF_OPEN, c.BRIEF_ACTIVE, "briefs-index.json", "briefs-open.json"):
+            f = "plugin/tests/" + name
             self.assertEqual(subprocess.run(["git", "-C", ROOT, "check-ignore", "-q", f]).returncode, 0, f)
         tracked = subprocess.run(["git", "-C", ROOT, "ls-files", "plugin/tests"], capture_output=True, text=True).stdout
         self.assertFalse([f for f in tracked.split() if os.path.basename(f).startswith("briefs-")], tracked)

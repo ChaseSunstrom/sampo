@@ -1,5 +1,7 @@
 """T-1059: a self-change is a pre-registered trial: the metric it should move and by when; the digest grades it."""
 import datetime
+import json
+import os
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -67,6 +69,114 @@ class Trials(ForemanTestCase):
         self.fm("rule", "add", "rm -rf", "--why", "no")
         self.assertEqual(tr.load(self.p), [])
         self.assertNotIn("Trials", self.fm("digest").stdout)
+
+
+class ShippedTrials(ForemanTestCase):
+    """A part of Sampo that shipped with its bar written beforehand is graded on its own ledger rows, and says when it must go."""
+    ROW = {"id": "X-1", "what": "the search for a red trunk", "event": "search_ran", "good": "named", "need": 2, "of": 3, "by": 14,
+           "undo": "delete find_it"}
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"))
+        with open(os.path.join(self.repo, "plugin", "lib", "sampo", "trials.py"), "w"):
+            pass
+        self.table = os.path.join(self.tmp, "shipped.json")
+        self.start = os.path.join(self.p.dir, "shipped-trials.start.json")
+        for patch in (mock.patch.object(tr, "SHIPPED", self.table), mock.patch.object(tr, "_lane_copy", return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ship(self, age, named, **row):
+        """The part in the table, its count started `age` days ago (None: not yet), and one row of its event per name."""
+        with open(self.table, "w") as f:
+            json.dump([dict(self.ROW, **row)], f)
+        if age is not None:
+            c.write_atomic(self.start, json.dumps({"X-1": ago(age)}))
+        for x in named:
+            c.log_event(self.p, "search_ran", data={"named": x})
+
+    def verdict(self):
+        return tr.grade_shipped(self.p, tr.shipped(self.p)[0])[0]
+
+    def test_enough_good_rows_keep_it(self):
+        self.ship(1, ["a", None])
+        self.assertEqual(self.verdict(), "pending")
+        c.log_event(self.p, "search_ran", data={"named": "b"})
+        self.assertEqual(self.verdict(), "kept")
+        self.assertIn("- the search for a red trunk: kept (2 of 3 good, bar 2 of 3)", tr.lines(self.p))
+
+    def test_a_missed_bar_files_one_fix_that_says_how_it_goes(self):
+        self.ship(1, ["a", None, None])
+        tr.lines(self.p)
+        self.assertEqual(c.load_briefs(self.p), [], "a read files nothing")
+        for _ in range(2):
+            self.assertIn("take out (1 of 3 good, bar 2 of 3): delete find_it", "\n".join(tr.lines(self.p, act=True)))
+        self.assertEqual([b.meta["type"] for b in c.load_briefs(self.p)], ["FIX"])
+
+    def test_the_first_digest_of_a_merged_version_starts_the_count(self):
+        with mock.patch.object(c, "now", lambda: ago(0.1)):  # the old code's rows, enough to miss the bar
+            self.ship(None, [None, None, None])
+        with mock.patch.object(tr, "_lane_copy", return_value=True):
+            tr.lines(self.p, act=True)
+        self.assertIn("counts from the first digest", "\n".join(tr.lines(self.p)))
+        self.assertFalse(os.path.exists(self.start), "a lane's copy or a read starts nothing")
+        self.assertIn("pending, 14 days left (0 of 0 good", "\n".join(tr.lines(self.p, act=True)))
+        with open(self.start) as f:
+            began = f.read()
+        with mock.patch.object(c, "now", lambda: ago(-1)):
+            tr.lines(self.p, act=True)
+        with open(self.start) as f:
+            self.assertEqual(f.read(), began, "it starts once")
+        self.assertEqual(c.load_briefs(self.p), [], "no false Take out")
+
+    def test_a_row_without_the_field_counts_as_nothing(self):
+        self.ship(1, ["a", "b"])
+        for _ in range(3):
+            c.log_event(self.p, "search_ran", data={"tries": 9})
+        self.assertEqual(self.verdict(), "pending")
+        c.log_event(self.p, "search_ran", data={"named": None})
+        self.assertEqual(self.verdict(), "kept")
+
+    def test_too_few_rows_by_its_day_are_no_verdict(self):
+        self.ship(15, ["a", "b"])
+        self.assertEqual(self.verdict(), "unmeasured")
+
+    def test_rows_from_before_it_shipped_do_not_count_and_no_other_project_sees_it(self):
+        with mock.patch.object(c, "now", lambda: ago(3)):
+            c.log_event(self.p, "search_ran", data={"named": None})
+        self.ship(1, ["a", "b", "c"])
+        self.assertEqual(self.verdict(), "kept")
+        os.remove(os.path.join(self.repo, "plugin", "lib", "sampo", "trials.py"))
+        self.assertEqual(tr.shipped(self.p), [])
+
+    def test_a_finding_is_good_once_its_task_is_done_in_whichever_project(self):
+        from sampo import cli
+        self.ship(1, [], only={"area": "links"}, everywhere=True, **{"good": "task done", "need": 1, "of": 2})
+        other = c.find_project(self.other(), create=False)
+        for p, status, area in ((self.p, "done", "links"), (other, "dropped", "links"), (other, "planned", "links"), (self.p, "done", "ci")):
+            b = cli._create(p, f"finding {status} {area}", "FIX", "S", status, raw="x", net=False)
+            c.log_event(p, "search_ran", task=b.id, data={"area": area})
+        self.assertEqual(tr._shipped_rows(self.p, tr.shipped(self.p)[0], ago(1)), [True, False], "an open task is no answer yet")
+        self.assertEqual(self.verdict(), "kept")
+
+    def other(self):
+        import subprocess
+        root = os.path.join(self.tmp, "other")
+        subprocess.run(["git", "init", "-q", root], check=True)
+        self.fm("init", cwd=root)
+        return root
+
+    def test_the_shipped_table_itself_can_be_read(self):
+        with open(os.path.join(c.PLUGIN_ROOT, "data", "shipped-trials.json"), encoding="utf-8") as f:
+            table = json.load(f)
+        self.assertEqual(len({row["id"] for row in table}), len(table))
+        for row in table:
+            with self.subTest(row=row["id"]):
+                self.assertEqual(set(row) - {"only", "everywhere"}, {"id", "what", "by", "event", "good", "need", "of", "undo"})
+                self.assertLessEqual(row["need"], row["of"])
 
 
 class SelfFixTrials(ForemanTestCase):
@@ -138,6 +248,39 @@ class SelfFixTrials(ForemanTestCase):
         self.assertIsNone(tr.register_fix(self.p, fixes()[0]))  # the trial's own FIX never trials itself (no loop)
         self.assertEqual([t.get("verdict") for t in tr.load(self.p)], ["didn't hold"])
 
+    def test_two_fixes_for_one_key_that_did_not_hold_leave_one_open_fix_which_names_both(self):  # T-14179
+        from sampo import eco
+        first = self.fixed(3)
+        self.fm("task", "drop", first.id, "fixed in fixture")
+        with mock.patch.object(c, "now", lambda: ago(19)):  # the key's next task, and its fix landed the same day
+            second = eco.capture_once(self.p, f"FIX: CI red on main\n{self.KEY}", "FIX", "ci", key=self.KEY,
+                                      open_only=True)[0]
+            tr.register_fix(self.p, second)
+        self.assertNotEqual(first.id, second.id)
+        self.capture(10)
+        tr.lines(self.p, act=True)
+        self.assertEqual([t.get("verdict") for t in tr.load(self.p)], ["didn't hold", "didn't hold"])
+        fixes = [x for x in c.load_briefs(self.p) if x.meta.get("trigger") == "trial"]
+        self.assertEqual(len(fixes), 1, [x.title for x in fixes])
+        self.assertIn(first.id, fixes[0].title)
+        self.assertIn(f"Self-fix {second.id} didn't hold either", fixes[0].section("Log"))
+
+    def test_an_existing_concern_trial_cannot_file_or_earn_credit_from_a_repeat(self):
+        """T-14657: an old pending trial can outlive the exemption added at registration."""
+        from sampo import outcomes
+        t = {"kind": "self-fix", "task": "T-9999", "trigger": "concern", "key": "report",
+             "focus": ago(25), "at": ago(20), "by": 14, "what": "Old concern trial"}
+        with mock.patch.object(c, "now", lambda: ago(17)):
+            c.log_event(self.p, "trigger_seen", data={"key": t["key"], "trigger": "concern"})
+        c.write_atomic(tr._path(self.p), json.dumps([t]))
+        self.assertEqual(tr.grade(self.p, t)[0], "unmeasured")
+        tr.lines(self.p, act=True)
+        self.assertEqual(tr.load(self.p)[0]["verdict"], "unmeasured")
+        self.assertEqual(list(c.load_briefs(self.p)), [], "a repeat is no failure report")
+        c.write_atomic(tr._path(self.p), json.dumps([dict(t, verdict="held")]))
+        with mock.patch.object(outcomes, "outcomes", return_value={t["task"]: {"survival": "survived", "fate": "held"}}):
+            self.assertEqual(tr.held_fixes(self.p), {})
+
     def test_a_signal_filed_as_discovered_registers_by_its_trigger(self):  # T-2351 review: ci-red, did-not-hold, …
         from sampo import eco
         b = eco.capture_once(self.p, "FIX: CI on main is red at abc1234 (test)\nCI-red: abc1234", "FIX", "discovered",
@@ -145,6 +288,25 @@ class SelfFixTrials(ForemanTestCase):
         self.assertEqual(b.meta.get("trigger"), "ci-red")
         mine = eco.capture_once(self.p, "FIX: something I noticed", "FIX", "discovered")[0]
         self.assertIsNone(mine.meta.get("trigger_key"))  # the session's own capture: no signal fired
+
+    def test_a_ci_red_fix_registers_no_trial_and_an_old_one_files_nothing(self):  # T-5573
+        from sampo import eco
+        reds = [eco.capture_once(self.p, f"FIX: CI on main is red at {sha} (test)\nCI-red: {sha}", "FIX", "discovered",
+                                 key=f"CI-red: {sha}", trigger="ci-red")[0] for sha in ("abc1234", "def5678")]
+        for b in reds:
+            self.assertIsNone(b.meta.get("trigger_key"))
+            self.assertIsNone(tr.register_fix(self.p, b))
+        self.assertEqual([t for t in tr.load(self.p) if t.get("kind") == "self-fix"], [])
+        old = {"kind": "self-fix", "task": "T-9998", "trigger": "ci-red", "key": "CI-red: abc1234", "focus": ago(25),
+               "at": ago(20), "by": 14, "what": "Old ci-red trial"}
+        c.write_atomic(tr._path(self.p), json.dumps([old]))
+        self.assertEqual(tr.grade(self.p, old)[0], "unmeasured")
+        tr.lines(self.p, act=True)
+        self.assertEqual(tr.load(self.p)[0]["verdict"], "unmeasured")
+        self.assertEqual([b for b in c.load_briefs(self.p) if b.title.startswith("Self-fix")], [])
+        ci = eco.capture_once(self.p, "FIX: CI failed on main: run 7\nCONTEXT: https://ci/7, ", "FIX", "ci",
+                              key="CONTEXT: https://ci/7, ", trial_key="ci:main:test")[0]
+        self.assertIsNotNone(tr.register_fix(self.p, ci))  # the cause-keyed ci trigger still trials
 
     def test_a_ci_failure_on_a_new_run_is_the_same_key(self):  # T-2351 review: the run URL changes every run
         from sampo import eco
@@ -164,3 +326,79 @@ class SelfFixTrials(ForemanTestCase):
     def test_pending_until_due(self):
         self.fixed(3, finished=3)
         self.assertIn("pending", self.verdict())
+
+
+class MinedFactTrials(ForemanTestCase):
+    """T-10440: a cardmine pass that files card requests also files the top three as pre-registered trials, tagged
+    mined (unverified); a rerun files none again."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        from sampo import cardmine, repeats
+        self.cardmine = cardmine
+        cands = [{"source": "pick_miss", "title": f"Card request {i}", "subject": f"subject {i}", "why": "why",
+                  "count": count, "examples": [], "key": f"key-{i}"} for i, count in enumerate((9, 8, 7, 6, 5))]
+        for name, val in (("_pick_misses", lambda rows: list(cands)), ("_covered", lambda cand, root: False)):
+            patch = mock.patch.object(cardmine, name, val)
+            patch.start()
+            self.addCleanup(patch.stop)
+        seq = mock.patch.object(repeats, "sequences", lambda p, days=30: {"sequences": [], "days": days,
+                                                                         "truncated": False})
+        seq.start()
+        self.addCleanup(seq.stop)
+
+    def mined(self):
+        return [t for t in tr.load(self.p) if isinstance(t, dict) and t.get("kind") == "mined"]
+
+    def test_a_mining_pass_files_the_top_three_as_mined_trials(self):
+        r = self.cardmine.mine(self.p, bench=None)
+        self.assertEqual(len(r["added"]), 5)
+        trials = self.mined()
+        self.assertEqual(len(trials), 3, trials)
+        self.assertEqual({t["key"] for t in trials}, {"key-0", "key-1", "key-2"})  # the three most repeated
+        for t in trials:
+            self.assertTrue(t["what"].startswith("mined (unverified)"), t["what"])
+            self.assertTrue(t["moves"], t)
+            self.assertGreaterEqual(int(t["by"]), 1)
+            self.assertTrue(t["at"], t)
+
+    def test_a_rerun_files_no_duplicate_trials(self):
+        self.cardmine.mine(self.p, bench=None)
+        before = self.mined()
+        self.assertEqual(self.cardmine.mine(self.p, bench=None)["added"], [])
+        self.assertEqual(self.mined(), before)
+
+    def test_a_busy_trials_lock_files_no_request_so_the_next_run_files_both(self):
+        with mock.patch.object(tr, "add_mined", side_effect=c.LockTimeout("busy")):
+            r = self.cardmine.mine(self.p, bench=None)
+        self.assertEqual(r["added"], [])
+        self.assertEqual(self.mined(), [])
+        r = self.cardmine.mine(self.p, bench=None)
+        self.assertEqual(len(r["added"]), 5)
+        self.assertEqual({t["key"] for t in self.mined()}, {"key-0", "key-1", "key-2"})
+
+    def test_a_corrupt_trials_file_is_not_overwritten(self):
+        path = os.path.join(self.p.dir, "trials.json")
+        with open(path, "w") as f:
+            f.write("[{not json")
+        self.assertEqual(self.cardmine.mine(self.p, bench=None)["added"], [])
+        with open(path) as f:
+            self.assertEqual(f.read(), "[{not json")
+
+    def test_a_trials_file_that_is_not_a_list_is_not_overwritten(self):
+        path = os.path.join(self.p.dir, "trials.json")
+        for text in ("{}", "null", "3"):
+            with open(path, "w") as f:
+                f.write(text)
+            with self.assertRaises(ValueError):
+                tr.add_mined(self.p, {"key": "k", "title": "t", "source": "pick_miss", "count": 1})
+            with open(path) as f:
+                self.assertEqual(f.read(), text)
+
+    def test_a_mined_title_is_printable(self):
+        tr.add_mined(self.p, {"key": "esc", "title": "card\x1b[2J\nrequest", "source": "pick_miss", "count": 1})
+        what = self.mined()[-1]["what"]
+        self.assertNotRegex(what, r"[\x00-\x1f\x7f-\x9f]")
+        self.assertIn("card", what)

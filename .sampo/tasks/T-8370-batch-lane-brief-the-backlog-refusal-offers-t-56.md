@@ -10,9 +10,8 @@ source: discovered
 created: 2026-11-29T23:26:54Z
 updated: 2026-12-04T00:40:53Z
 asked: derived
-batch: [T-6999, T-7217, T-7614, T-7780, T-8038, T-8222]
-inferred_deps: [T-7570, T-7594]
-inferred_why: T-7570: named in its request; T-7594: named in its request
+batch: [T-6999, T-7217, T-7614, T-8038, T-8222]
+inferred_deps: [T-7570]
 planned_by: run-plan
 plan_verify: [python3 -m unittest plugin.tests.test_lanepilot_trigger]
 rival_at: 2026-12-02T11:18:03Z
@@ -64,23 +63,11 @@ resolve_sides: plugin/lib/sampo/serve.py (main L338-341, L407-545, L1157 +10 mor
 ---
 # Batch: Lane brief: the backlog refusal offers …; T-5691 cause unpinned: T-6617's StaleRe…; TEST: T-7592's 'killed outri…
 ## Raw request
-> T-6999: lane brief: the backlog refusal offers --why REASON, but with 20+ waiting lanes the unmerged cap then refuses the same brief with no override (lanes.py ~6244: --why passes the 16 bar, not UNMERGED_MAX); the hint is a dead end. Either --why passes both or the first refusal names the real bar
-> (a follow-up captured on T-6355)
-> T-7217: T-5691 cause unpinned: T-6617's StaleRetryAfterCap red passes on base, so the cap-held lane re-poll bug is not reproduced; write a reproduction with a live count that drops after STALE_WAIT_S through the real _land_trains callers, then fix
-> (a follow-up captured on T-6617)
-> T-7614: TEST: T-7592's 'killed outright' criterion is tested by injecting run_live, not by SIGKILLing a real runner: add a test that kills a real stub session's group and asserts the next pool resumes its lane. DONE-WHEN: the test kills a live stub session and passes
-> (a follow-up captured on T-7592)
-> T-7780: The prompt hook says T-7570/T-7594 are active in lanes whose folders are gone and names sampo lane rm, but both are planned and lane rm says 'isn't in a lane': the active index (core.stranded via the fresh-index cache) keeps stale entries, and the hint names a verb that refuses
-> T-8038: test: T-8029 follow-ups: a pool run where a kept lane lands mid-run and its dependent is then picked (end to end through _run_pool), and the serial _next_runnable path with an unlanded dep; and _still_unlanded releases a kept lane that leaves finished_lanes for a dirty tree or a live fix session, harmless unless its task was closed inside the lane (T-3907): release only when its tip is on trunk or its lane is gone
-> T-8222: T-2983 follow-up: rerun the world-model kill test on real Louhi journals (criterion 1 names them; this run used Smith exam events), with the verdict on the literal plain-accuracy bar
-> (a follow-up captured on T-2983)
 ## Interpretation
-Six lane and pool members, each a separate fault. (a) T-6999: the backlog refusal (lanes.py ~7811-7814) offers --why, but --why passes only the 16 bar; with 20+ waiting lanes the UNMERGED_MAX cap refuses the same brief again, so the hint is a dead end. (b) T-7217: T-6617's StaleRetryAfterCap (test_lane_land.py:2303) passes on base, so the cap-held lane re-poll bug is unreproduced; a live count that drops after STALE_WAIT_S through the real _land_trains callers must fail first. (c) T-7614: the 'killed outright' criterion of T-7592 is tested by injecting run_live (test_bench_hooks), not by killing a real stub session; a test must SIGKILL a live stub session group and see the next pool resume its lane (smith.py:8790 is the path). (d) T-7780: core.stranded (core.py:10292) keeps stale active-index entries, so the prompt hook names T-7570/T-7594 as active in lanes whose folders are gone and points at sampo lane rm, which refuses. (e) T-8038: serve._still_unlanded (serve.py:697) has no end-to-end case through _run_pool for a kept lane that lands mid-run, nor for the serial _next_runnable path with an unlanded dependency; a kept lane whose tip is not on trunk must stay held. (f) T-8222: the world-model kill test (test_world_model_survivor.WorldModelRehearsal) must be rerun on real Louhi journals, not Smith exam events; the verdict is the plain-accuracy bar. Reading 1 (chosen): one batch, one gate run, one review; each member has its own test in the module that owns its path. Reading 2 (ruled out): close (f) by a rerun report and skip the code; ruled out because the rerun needs a reader for the Louhi journal format that the test must pin.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] T-6999 and T-7217: the backlog refusal names a bar the --why reason clears, and a live count that drops after STALE_WAIT_S lets the cap-held lane re-poll — verify with `python3 plugin/tests/run.py test_lanes -k UnmergedWhy && python3 plugin/tests/run.py test_lane_land -k StaleRetry`
 - [x] T-7614 and T-8038: a SIGKILLed real stub session's lane is resumed by the next pool, and a kept lane that lands mid-run releases its dependent through _run_pool — verify with `python3 plugin/tests/run.py test_serve -k KilledSessionResume && python3 plugin/tests/run.py test_serve -k StillUnlanded`
-- [x] T-7780: a stranded lane with a missing folder leaves the active index and sampo lane rm is no longer named for it — verify with `python3 plugin/tests/run.py test_lanes -k Stranded`
 - [x] T-8222: the world-model rehearsal reads the real Louhi journals and states the plain-accuracy verdict, or reports not run when the journals are absent — verify with `python3 plugin/tests/run.py test_world_model_survivor -k Louhi`
 ## Non-goals
 ## Approach (options → choice → why)
@@ -93,7 +80,6 @@ Blast radius (sampo graph blast): co-changes CHANGELOG.md, plugin/lib/sampo/hook
 1. [x] T-6999/T-7217 red-first: a UnmergedWhy case in plugin/tests/test_lanes.py for the refusal text with 20+ lanes, and a live-count re-poll case in plugin/tests/test_lane_land.py StaleRetryAfterCap; fix plugin/lib/sampo/lanes.py refusal (~7811) so --why clears both bars or the first refusal names the real one.
 2. [x] T-7614 red-first: a real-session kill case in plugin/tests/test_killsafe.py KillsafeChildOnly that spawns a stub session group, SIGKILLs that group and asserts the next pool resumes the lane; fix plugin/lib/sampo/smith.py only if it is red.
 3. [x] T-8038 red-first: a mid-run land case and a serial unlanded-dependency case in plugin/tests/test_serve.py for _still_unlanded (serve.py:697) through _run_pool; fix plugin/lib/sampo/serve.py only if red.
-4. [x] T-7780 red-first: a Stranded case in plugin/tests/test_lanes.py for a missing lane folder; fix plugin/lib/sampo/core.py stranded (10292) to drop stale active-index entries and name a verb that works.
 5. [x] T-8222 red-first: a Louhi-journal case in plugin/tests/test_world_model_survivor.py that skips with a stated reason when the journals are absent and otherwise reports the verdict on the plain-accuracy bar.
 6. [x] Run each new case by -k per step; the full gates and the review run once at close.
 ## Resume here
@@ -119,9 +105,6 @@ none: internal test and rehearsal wording; no user doc names these
 - (ac 1) `python3 plugin/tests/run.py test_lanes -k UnmergedWhy && python3 plugin/tests/run.py test_lane_land -k StaleRetry` → exit 0 · Ran 2 tests in 9.7s (2 jobs, 14 at a time; slowest: StaleRetryAfterDeadline 4s, StaleRetryAfterCap 3s; cpu 4.6 s) / OK [ran] [tree 584f05a2a1e8] [world c30dcdb9a4] (2026-12-02T18:36:17Z)
 - (ac 2) `python3 plugin/tests/run.py test_serve -k KilledSessionResume && python3 plugin/tests/run.py test_serve -k StillUnlanded` → exit 0 · Ran 3 tests in 16.5s (2 jobs, 14 at a time; slowest: StillUnlandedPool 11s, StillUnlandedSerial 1s; cpu 8.0 s) / OK [ran] [tree 584f05a2a1e8] [world c30dcdb9a4] (2026-12-02T18:36:17Z)
 - `python3 plugin/tests/run.py test_serve -k StillUnlanded` → exit 0 · reused: the same command passed on this tree and world at 2026-12-02T18:35:09Z [ran] [tree 584f05a2a1e8] [world c30dcdb9a4] (2026-12-02T18:36:17Z)
-- (audit intent) `one sampo:fm-reviewer pass (intent, adversary, edge); HIGH/MEDIUM findings fixed test-first (Louhi-only journals, plain-accuracy bar, kept lane held while its tip is not on trunk), LOW edge fixed (empty split → not run); KilledSessionResume and the T-7780 planned-task case left as noted; step 6 evidence = each new case by -k` → fixed: verdict on the literal plain-accuracy bar and Louhi journals only; _still_unlanded releases only when the tip is on trunk or the lane is gone; KilledSessionResume tests the kept-lane read, not the pool start (noted); T-7780 reported planned-task case not reproduced (noted) [tree 584f05a2a1e8] (2026-12-02T18:36:17Z)
-- (audit adversary) `one sampo:fm-reviewer pass (intent, adversary, edge); HIGH/MEDIUM findings fixed test-first (Louhi-only journals, plain-accuracy bar, kept lane held while its tip is not on trunk), LOW edge fixed (empty split → not run); KilledSessionResume and the T-7780 planned-task case left as noted; step 6 evidence = each new case by -k` → ok: killsafe, pilotsig and lanepilot sinks checked by the reviewer; no destructive path added [tree 584f05a2a1e8] (2026-12-02T18:36:17Z)
-- (audit edge) `one sampo:fm-reviewer pass (intent, adversary, edge); HIGH/MEDIUM findings fixed test-first (Louhi-only journals, plain-accuracy bar, kept lane held while its tip is not on trunk), LOW edge fixed (empty split → not run); KilledSessionResume and the T-7780 planned-task case left as noted; step 6 evidence = each new case by -k` → fixed: no train or no held split → not run (was ValueError); the held-out-only split test covers it [tree 584f05a2a1e8] (2026-12-02T18:36:17Z)
 - (ac 1) `python3 plugin/tests/run.py test_lanes -k UnmergedWhy && python3 plugin/tests/run.py test_lane_land -k StaleRetry` → exit 0 · Ran 2 tests in 24.4s (2 jobs, 14 at a time; slowest: StaleRetryAfterDeadline 5s, StaleRetryAfterCap 3s; cpu 4.8 s; waited 13 s of 24 s wall for a slot (53%), 22 s summed over jobs) / OK [ran] [tree f77344635a8b1aae1eb3e9a37ed308fae8fa862c] [world c30dcdb9a4] (2026-12-02T18:48:39Z)
 - (ac 2) `python3 plugin/tests/run.py test_serve -k KilledSessionResume && python3 plugin/tests/run.py test_serve -k StillUnlanded` → exit 0 · Ran 3 tests in 19.6s (2 jobs, 14 at a time; slowest: StillUnlandedPool 13s, StillUnlandedSerial 2s; cpu 8.2 s) / OK [ran] [tree f77344635a8b1aae1eb3e9a37ed308fae8fa862c] [world c30dcdb9a4] (2026-12-02T18:48:39Z)
 - (ac 3) `python3 plugin/tests/run.py test_lanes -k Stranded` → exit 0 · Ran 1 tests in 30.9s (1 jobs, 14 at a time; slowest: Lanes 3s; cpu 3.7 s; waited 20 s of 31 s wall for a slot (65%), 20 s summed over jobs) / OK [ran] [tree f77344635a8b1aae1eb3e9a37ed308fae8fa862c] [world c30dcdb9a4] (2026-12-02T18:48:39Z)
@@ -162,7 +145,6 @@ none: internal test and rehearsal wording; no user doc names these
 - 2026-12-02T17:54:08Z scope: train.py added for T-7217 (the cap-held wait's deadline lives in wait_checks, train.py)
 - 2026-12-02T17:57:34Z T-7614: real-session kill case placed in test_serve KilledSessionResume (not test_killsafe KillsafeChildOnly): it needs the project repo and _kept_lanes; passes on base, so smith.py unchanged
 - 2026-12-02T18:03:53Z T-8038: StillUnlandedSerial and StillUnlandedPool pass on base (T-8029 release already works); no serve.py change. Pool case lands T-0001 by a land of its own mid-run and checks T-0002 starts after it.
-- 2026-12-02T18:07:03Z T-7780: Stranded case passes on base: a stranded lane's index entry and hint clear once lane rm frees it; the stale planned-but-indexed state did not reproduce through state/next/hook/lane rm, so core.py is unchanged. Reported as not reproduced.
 - 2026-12-02T18:11:38Z set scope=['plugin/lib/sampo/lanes.py', 'plugin/lib/sampo/core.py', 'plugin/lib/sampo/serve.py', 'plugin/lib/sampo/smith.py', 'plugin/tests/test_lanes.py', 'plugin/tests/test_lane_land.py', 'plugin/tests/test_serve.py', 'plugin/tests/test_killsafe.py', 'plugin/tests/test_world_model_survivor.py', 'plugin/lib/sampo/train.py', 'research/models/survivor_lib.py']
 - 2026-12-02T18:11:39Z T-8222: scope widened to research/models/survivor_lib.py: main() reports 'not run' when no exam journal exists (the step's absent-journal branch; it fit an empty train set before)
 - 2026-12-02T18:26:34Z scope: plugin/tests/_probe_t8370.py was a throwaway probe made and deleted during this task (absent from the tree, not committed); no scope widened for it
@@ -186,13 +168,9 @@ none: internal test and rehearsal wording; no user doc names these
 ## Rival plan
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
 Readings:
-- **Six independent changes, each its own lane/commit.** Two fixes (T-6999 in `lanes.py` ~6244, T-7780 in `core.stranded` and the prompt hook in `hooks.py`), one repro-then-fix (T-7217, `StaleRetryAfterCap`, `_land_trains`), two test additions (T-7614 and T-8038, which also changes `_still_unlanded`)…
 - **A triage request:** sort the six by what's actionable and do only the ones that are. T-8222 depends on real Louhi journals that may not exist in this checkout, and T-7217 may turn out to be unreproducible.
 - **T-6999 has two valid outcomes, and the ticket says "either".** One is `--why` passing both the 16 bar and `UNMERGED_MAX`. The other is the first refusal naming the real bar. The request leaves the choice open.
-- **T-7780 may be one bug or two.** The stale `core.stranded` index (via the fresh-index cache) and the hint naming `sampo lane rm`, which refuses, could be fixed separately or together.
-Approaches:
 - **T-6999:** compute both bars (backlog 16 and `UNMERGED_MAX`) before the first refusal and print whichever binds, so the hint never offers `--why` when it can't pass. Leave `UNMERGED_MAX` non-overridable. Letting `--why` bypass the cap would remove a safety limit.
-- **T-7780:** make `core.stranded` drop entries whose lane folder is gone or whose task is not active, and invalidate the fresh-index cache when a lane is removed or planned. In `hooks.py`, only name `sampo lane rm` when that verb would accept the lane.
 - **T-7217:** write the test first. Use a fake clock and a live-count source that drops after `STALE_WAIT_S`, drive it through the real `_land_trains` callers, and confirm it is red on base before touching the cap. If it still passes on base, report T-5691 as unreproduced rather than guess at a fix.
 - **T-7614 / T-8038:** for T-7614, spawn a real stub session in its own process group (`start_new_session`), `os.killpg` it, then run the next pool and assert the lane resumes. For T-8038, add an end-to-end `_run_pool` test with a kept lane landing mid-run, plus a serial `_next_runnable` test with an…
 Failure modes:
@@ -203,7 +181,6 @@ Failure modes:
 ## Dissent
 - [x] rival reading: **A triage request:** sort the six by what's actionable and do only the ones that are. T-8222 depends on real Louhi journals that may not exist in this checkout, and T-7217 may turn out to be unreproducible. — answered: rejected: the batch was asked as one piece and the gate runs once, so splitting it would cost a second review. The Louhi risk is already covered because the T-8222 criterion accepts a not-run verdict…
 - [x] rival reading: **T-6999 has two valid outcomes, and the ticket says "either".** One is `--why` passing both the 16 bar and `UNMERGED_MAX`. The other is the first refusal naming the real bar. The request leaves the choice open. — answered: adopted: the ticket allows either outcome, so the T-6999 criterion accepts both a --why that clears both bars and a first refusal that names the binding bar.
-- [x] rival reading: **T-7780 may be one bug or two.** The stale `core.stranded` index (via the fresh-index cache) and the hint naming `sampo lane rm`, which refuses, could be fixed separately or together. — answered: rejected: the hint text is built from core.stranded's output, so the stale index and the wrong verb share one code path and one test.
 - [x] rival approach: **T-6999:** compute both bars (backlog 16 and `UNMERGED_MAX`) before the first refusal and print whichever binds, so the hint never offers `--why` when it can't pass. Leave `UNMERGED_MAX` non-overridable. Letting `--why` bypass the cap would remove a safety limit. — answered: adopted: UNMERGED_MAX stays non-overridable. The refusal computes both bars first and names whichever binds, so --why is never offered when it cannot pass.
 - [x] rival approach: **T-7217:** write the test first. Use a fake clock and a live-count source that drops after `STALE_WAIT_S`, drive it through the real `_land_trains` callers, and confirm it is red on base before touching the cap. If it still passes on base, report T-5691 as unreproduced rather than guess at a fix. — answered: adopted: the T-7217 case is written and run red on base first. If it still passes on base, the batch reports T-5691 as unreproduced instead of guessing at a fix.
 ## Related

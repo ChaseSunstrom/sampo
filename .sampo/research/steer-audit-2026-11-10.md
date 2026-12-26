@@ -63,7 +63,7 @@ Four independent pattern sets read every user prompt: `_CORRECTION` (hooks.py:17
 - Steers: #153, #179, #182, #185, #187, #188, #194, #219
 - Earliest catch point: 2026-11-03 (load 47 reported in the assistant's own reply); user's first CPU steer #153 came 11-06, 3 days later
 - Signal Sampo had: Load average is in Sampo's own replies: 47 (#103, 11-03), 29 (#129), 31 on 16 CPUs (#143), 62 recorded in T-3252 on 11-05; cgroup cpu.stat; the PC freezing (#150)
-- Why it did not catch it: Before 2026-11-06 the only load logic was a gate that makes Sampo's own gates wait (core.py:783 load_scaled / wait_for_load) so tests do not time out; nothing protected the user's desktop. cpu.py (added 2026-11-06 after #153) measures only the session's own cgroup scope (cpu.py:39 scope, 233 goal_line) and returns a text line to the model; it does not sum background units, other sessions or lanes, which is why #194 ('something else is eating it') and #219 followed. The cap is advisory ('Sampo never sets it', cpu.py:11) and was flipped three times by the user (T-3591 cap 25%, T-3595 lift, T-3997 lift).
+- Why it did not catch it: Before 2026-11-06 the only load logic was a gate that makes Sampo's own gates wait (core.py:783 load_scaled / wait_for_load) so tests do not time out; nothing protected the user's desktop. cpu.py (added 2026-11-06 after #153) measures only the session's own cgroup scope (cpu.py:39 scope, 233 goal_line) and returns a text line to the model; it does not sum background units, other sessions or lanes, which is why #194 ('something else is eating it') and #219 followed. The cap is advisory ('Sampo never sets it', cpu.py:11) and was flipped three times by the user (T-3591 cap N%, T-3595 lift, T-3997 lift).
 - Evidence: cpu.py:7-14, 39, 233-247; selfcheck.py:236-242 cpu_goal; core.py:783; git add date cpu.py 2026-11-06; T-3252 dropped after split. cpu_goal appears only in `sampo next` text.
 - Detector that would have caught it: Machine-wide (not per-scope) 1-min loadavg/cores sampled by the hourly tick and by the Stop hook; above 1.0 per core for 10 min: pause new lanes, renice running ones, and file one `perf` task naming the top 3 consumers by cgroup. Sample opposite case (below 30% with ready work) feeds R1.
 - Status: **partial**. Running: cpu_goal line runs; machine-wide actuator absent.
@@ -170,7 +170,7 @@ Every shipped self-check ends as a string appended to `sampo next` (core.py:5231
 
 - Idle/standing-still: #72 -> T-3482 wait_turns (11-06 12:50) -> #178 nine hours later; T-3540 still active.
 - Ship lag: #167 -> selfcheck.unshipped (T-3127) -> #173 and #225; T-4096 then showed a ship refused on a private term.
-- CPU: #153 -> T-3591 cap 25% -> T-3595 lift -> #179 -> #187/#188 -> #194 -> #219 ('fixed 600 tasks ago') -> #249 cap again -> T-3997 lift.
+- CPU: #153 -> T-3591 cap N% -> T-3595 lift -> #179 -> #187/#188 -> #194 -> #219 ('fixed 600 tasks ago') -> #249 cap again -> T-3997 lift.
 - Risk budget: #176 (this project) then #215 (all projects): T-3752 shipped after the second.
 - UI: #15 -> #16 -> #191 -> #203 -> #205 -> #217 -> #218: seven steers about density, filled panels, empty slots; T-3755 (self-check) still captured.
 - Disk on the GitLab box: T-3992 fix, refilled in 2.5 h (T-4012), then #250 'full again'.

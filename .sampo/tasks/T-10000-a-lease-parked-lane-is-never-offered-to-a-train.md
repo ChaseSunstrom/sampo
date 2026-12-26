@@ -35,7 +35,6 @@ lane_stop: merged 2026-12-02T12:57:40Z
 ---
 # A lease-parked lane is never offered to a train again (awaiting_merge drops it while HEAD is the park tip) and the runner spends a worker on the wait (resume_cause)
 ## Raw request
-> Lead finding 2026-12-02: T-9691 (accepted, the runner's scoped-head hold fix) has sat parked since 2026-12-01 18:05 on a lease T-9685 held; that lease is gone but parked(b) stays true while HEAD == lane_stop_tip, and awaiting_merge drops every parked lane, so no train ever offers it again. Meanwhile resume_cause hands the lease park to a runner worker ('Fix that in this lane, commit…'), wasting a claude -p session on a wait (workers for T-5378 and T-8459 are doing this now).
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

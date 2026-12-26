@@ -33,7 +33,7 @@ class FinishCheapFirst(ForemanTestCase):
         recorded audit predates the last change (the T-4576 state)."""
         interpretation, approach = valid_m_plan()
         tid = first(self.fm("task", "new", "Mine", "--type", type_, "--tier", "M", "--interpretation", interpretation,
-                            "--approach", approach, "--ac", "ok :: true", "--step", "s", "--scope", "src/**",
+                            "--approach", approach, "--ac", "ok :: true", "--step", "work in src/a.py", "--scope", "src/**",
                             *extra, "--json", "--focus").stdout)["id"]
         self.write("src/a.py")
         self.fm("task", "evidence", tid, "--ac", "1", "pytest", "ok")
@@ -61,8 +61,11 @@ class FinishCheapFirst(ForemanTestCase):
 
     def test_the_calls_own_lens_lines_count_at_the_tip_and_the_gate_goes_on(self):
         tid = self.m_task()
+        self.fm("check", "affected", "python3 -B {tests}")
+        self.write("src/test_a.py", "import a\nassert a.x == 2\n")
         r = self.finish(tid, "--lens", "intent: it fixes the stated defect", "--lens", "edge: empty and repeated input held")
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("1/1 hunks proven", r.stdout + r.stderr)
         self.assertTrue(os.path.exists(self.marker), "with the lenses given the close goes on to its gate")
         self.assertEqual(c.find_brief(c.find_project(self.repo), tid).status, "done")
 
@@ -121,16 +124,17 @@ class FinishCheapFirst(ForemanTestCase):
         # the affected-tests run (or anything after the first record) can leave other files: the call's lenses are
         # judged at the tip the close ends on, not at the one before that run
         tid = self.m_task()
-        late = os.path.join(self.repo, "src", "late.py")
-        self.fm("check", "affected", f"python3 -c \"open({late!r}, 'w').write('y = 1')\" {{tests}}")
-        self.write("src/test_a.py", "import unittest\n")
+        self.fm("check", "affected", "python3 -B {tests}")
+        # The linked check adds a file on the original run only. Recreating a
+        # reverted file inside the proof checkout would conceal a missing hunk.
+        self.write("src/test_a.py", "from pathlib import Path\n"
+                   f"if Path.cwd() == Path({self.repo!r}):\n"
+                   "    Path('src/late.py').write_text('y = 1')\n"
+                   "import a, late\nassert a.x == 2 and late.y == 1\n")
         r = self.finish(tid, "--lens", "intent: ok", "--lens", "edge: ok")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("2/2 hunks proven", r.stdout + r.stderr)
         self.assertEqual(c.find_brief(c.find_project(self.repo), tid).status, "done")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SensitiveCloseAsksAdversaryOnce(FinishCheapFirst):
@@ -148,3 +152,7 @@ class SensitiveCloseAsksAdversaryOnce(FinishCheapFirst):
         adversary = [ln for ln in r.stderr.splitlines() if "adversary" in ln and "audit missing" in ln]
         self.assertEqual(len(adversary), 1, r.stderr)
         self.assertIn("security-sensitive", adversary[0], r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

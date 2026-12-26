@@ -35,10 +35,11 @@ import sys
 import tempfile
 import time
 
-try:
-    from sampo import killsafe
-except ImportError:  # run as a script (install.sh: python3 -I fastbuild.py): this folder is the path
-    import killsafe
+# install.sh invokes the file with -I. Only package imports already have plugin/lib on the path.
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from sampo import killsafe
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 BIN, SUM, SRC = "sampo-fast", "sampo-fast.sha256", "sampo-fast.src"
@@ -278,10 +279,10 @@ def _marker_dirs(home, environ=None):
     return out
 
 
-def marker_in_effect(home=None, environ=None):
+def marker_in_effect(home=None, environ=None, default=None):
     """The state-fallback marker (core.state_fallbacks writes it) that makes the binary hand every call to Python, as a
-    path; "" when none. Read only: lstat, never a create or a write. The binary defers on the file's existence alone,
-    whatever it says."""
+    path; "" when none. Read only: never a create or a write. The binary leaves aside only a marker that surely names
+    another home's state folder than `default` (main.rs another_homes); without `default`, any marker counts."""
     for d in _marker_dirs(home or account_home(), environ):
         path = os.path.join(d, ".foreman-state.json")
         try:
@@ -290,8 +291,27 @@ def marker_in_effect(home=None, environ=None):
             continue
         except OSError:
             pass
-        return path
+        if not (default and _another_homes(d, path, default)):
+            return path
     return ""
+
+
+def _another_homes(folder, path, default):
+    """main.rs another_homes, the same tests in the same order: False when in doubt."""
+    try:
+        if not (_own_plain(folder, file=False) and _own_plain(path)) or os.path.getsize(path) > 65536:
+            return False
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+        named = rec.get("default") if isinstance(rec, dict) else None
+        if not isinstance(named, str) or not named.startswith("/") or os.path.abspath(named) == os.path.abspath(default):
+            return False
+        try:
+            return os.path.realpath(named, strict=True) != os.path.realpath(default, strict=True)
+        except (FileNotFoundError, NotADirectoryError):
+            return not os.path.exists(named)
+    except (OSError, ValueError, RecursionError):
+        return False
 
 
 def _fixed_marker(shared=("/tmp", "/var/tmp", "/usr/tmp")):
@@ -509,12 +529,12 @@ def _fixture_commands(plugin):
 # fails when they differ.
 AGENT_PROBE = (
     ("an Agent call, typed with a model, no snapshot", "Agent",
-     {"prompt": "look", "description": "x", "subagent_type": "sampo:fm-scout", "model": "haiku"}, True),
-    ("a Task call, typed with a model, no snapshot", "Task", {"prompt": "look", "subagent_type": "sampo:fm-scout", "model": "haiku"}, True),
+     {"prompt": "look", "description": "x", "subagent_type": "sampo:scout", "model": "haiku"}, True),
+    ("a Task call, typed with a model, no snapshot", "Task", {"prompt": "look", "subagent_type": "sampo:scout", "model": "haiku"}, True),
     ("an Agent call, no model: the table fills it", "Agent", {"prompt": "look", "description": "x"}, False),
     ("an Agent call, typed with no model", "Agent", {"prompt": "look", "subagent_type": "Explore"}, False),
     ("an Agent call, general-purpose with a model", "Agent", {"prompt": "look", "subagent_type": "general-purpose", "model": "opus"}, False),
-    ("an Agent call, a Sampo type on Opus: a fit note", "Agent", {"prompt": "look", "subagent_type": "sampo:fm-scout", "model": "opus"}, False),
+    ("an Agent call, a Sampo type on Opus: a fit note", "Agent", {"prompt": "look", "subagent_type": "sampo:scout", "model": "opus"}, False),
     # T-5497 / T-5774 / T-6101: the fit note's calls and the spawn rule's are Python's; a named type is native unless the model is sonnet or opus
     ("an Agent call, untyped with a model: a fit note", "Agent", {"prompt": "look", "description": "x", "model": "haiku"}, False),
     ("an Agent call, general-purpose with a model: a fit note", "Agent", {"prompt": "look", "subagent_type": "general-purpose", "model": "haiku"}, False),
@@ -524,7 +544,7 @@ AGENT_PROBE = (
     ("an Agent call, another plugin's type: native", "Agent", {"prompt": "look", "subagent_type": "other:thing", "model": "haiku"}, True),
     ("T-6101: a sonnet launch of a named type is Python's", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "sonnet"}, False),
     ("T-6101: an opus launch of a named type is Python's", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": "claude-opus-4-1"}, False),
-    ("T-5774: a fixer launch without isolation is Python's to refuse", "Agent", {"prompt": "fix", "subagent_type": "sampo:fm-fixer", "model": "sonnet"}, False),
+    ("T-5774: a fixer launch without isolation is Python's to refuse", "Agent", {"prompt": "fix", "subagent_type": "sampo:fixer", "model": "sonnet"}, False),
     ("an Agent call, a typed launch with an empty model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": ""}, False),
     ("an Agent call, a typed launch with a null model", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": None}, False),
     ("an Agent call, a typed launch with a model that is no string", "Agent", {"prompt": "look", "subagent_type": "Explore", "model": 7}, False),
@@ -544,6 +564,13 @@ AGENT_PROBE = (
     ("T-6308: a control-character type is blank", "Agent", {"prompt": "look", "subagent_type": "\x1c", "model": "haiku"}, False),
     ("T-6308: a byte-order-marked type is blank", "Agent", {"prompt": "look", "subagent_type": "﻿", "model": "haiku"}, False),
     ("a Task call, typed sampo:scout with a model, no snapshot", "Task", {"prompt": "look", "subagent_type": "sampo:scout", "model": "haiku"}, True),
+    # T-5501: a session from before the rename has the builder by its old name only; its launches are Python's to refuse (another lane, a lane in use, a low disk)
+    ("T-5501: sampo:fm-builder, sampo:builder by its old name, on Haiku", "Agent", {"prompt": "look", "subagent_type": "sampo:fm-builder", "model": "haiku"}, False),
+    ("T-5501: the builder by the plugin's oldest name, on Haiku", "Agent", {"prompt": "look", "subagent_type": "foreman:fm-builder", "model": "haiku"}, False),
+    ("T-5501: a builder launch by the new name, on Haiku", "Agent", {"prompt": "look", "subagent_type": "sampo:builder", "model": "haiku"}, False),
+    ("T-5501: sampo:fm-fixer, sampo:fixer by its old name, on Haiku", "Agent", {"prompt": "look", "subagent_type": "sampo:fm-fixer", "model": "haiku"}, False),
+    ("T-5501: sampo:fm-resolver, sampo:resolver by its old name, on Haiku", "Agent", {"prompt": "look", "subagent_type": "sampo:fm-resolver", "model": "haiku"}, False),
+    ("T-5501: sampo:fm-scout, sampo:scout by its old name, on Haiku", "Agent", {"prompt": "look", "subagent_type": "sampo:fm-scout", "model": "haiku"}, True),
 )
 
 
@@ -626,6 +653,27 @@ def _what_differs(py, built):
     return "; ".join(parts) or "an unnamed part"
 
 
+# Python measures these PreToolUse stages. Native reads have no interpreter timings.
+_PRE_TOOL_PHASES = frozenset("start imports state parse check rules asks snapshot said after".split())
+
+
+def comparable_event(row):
+    """Keep decision fields and field order. Only Python's optional phase durations may be absent."""
+    # T-5106: both implementations must emit CPU milliseconds in the same position.
+    # Normalize only a valid duration so missing or malformed counters still fail parity.
+    cpu = row.get("cpu")
+    if (row.get("kind") == "hook_ms" and row.get("event") == "PreToolUse"
+            and type(cpu) in (int, float) and 0 <= cpu < float("inf")):
+        row = dict(row, cpu=("duration",))
+    phases = row.get("phases")
+    if (row.get("kind") == "hook_ms" and row.get("event") == "PreToolUse"
+            and isinstance(phases, dict) and phases
+            and all(k in _PRE_TOOL_PHASES or re.fullmatch(r"note\.[a-z][a-z0-9-]*", k) for k in phases)
+            and all(type(ms) in (int, float) and 0 <= ms < float("inf") for ms in phases.values())):
+        row = {k: v for k, v in row.items() if k != "phases"}
+    return row
+
+
 def _tree(home):
     """{relative path: events rows without the volatile values, else None} of what a run wrote under home, and whether a
     row is marked fast."""
@@ -640,7 +688,7 @@ def _tree(home):
                 with open(path, encoding="utf-8", errors="replace") as f:
                     for line in f:
                         with contextlib.suppress(ValueError):
-                            row = json.loads(line)
+                            row = comparable_event(json.loads(line))
                             fast = fast or row.get("fast") is True
                             rows.append(([k for k in row if k != "fast"], {k: v for k, v in row.items() if k not in VOLATILE}))
                 out[rel] = rows
@@ -654,6 +702,26 @@ def _probe_env(home, work):
     env.update(FOREMAN_HOME=home, HOME=os.path.join(work, "user"), XDG_STATE_HOME=os.path.join(work, "xdg"),
                TMPDIR=os.path.join(work, "tmp"))
     return env
+
+
+def _admission_defer(name, python_output):
+    """K37: the native hook falls back to Python without a readable memory measurement or on
+    a capacity denial. Output and state must still match exactly."""
+    if not any(name == case and native for case, _, _, native in AGENT_PROBE):
+        return False
+    # The standalone installer runs under python -I, so it cannot import core here.
+    # A restricted host can stat this file and still be unable to read it.
+    try:
+        with open("/proc/meminfo", encoding="ascii") as mem:
+            float(next(row for row in mem if row.startswith("MemAvailable:")).split()[1])
+    except (OSError, ValueError, StopIteration, IndexError):
+        return True
+    try:
+        answer = json.loads(python_output)["hookSpecificOutput"]
+        return answer["permissionDecision"] == "deny" and any(
+            key in answer["permissionDecisionReason"] for key in ("(SAMPO_SPAWN_MEM_GB)", "(SAMPO_SPAWN_LOAD_PER_CPU)"))
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def probe(binary, plugin=None):
@@ -694,6 +762,8 @@ def probe(binary, plugin=None):
             if (pc, po, pe) != (nc, no, ne) or pt != nt:
                 return False, (f"the built file differs from the Python hook on the probe '{name}': "
                                + _what_differs(((pc, po, pe, pt)), (nc, no, ne, nt)))
+            if native and _admission_defer(name, po):
+                native = False
             if native and not nf:
                 return False, (f"the built file deferred '{name}', which it decides itself (its sources may differ "
                                "from the tree's: it decided none of what it should)" if not native_n else
@@ -747,16 +817,29 @@ def _run(cmd, env, cwd, seconds):
     return p.returncode, out.decode("utf-8", "replace"), " ".join(err.decode("utf-8", "replace").split())[-300:]
 
 
-def _rm_tree(path):
-    """A build folder removed, read-only files and folders included (cargo extracts crates with their own modes)."""
+def _rm_tree(path, parent):
+    """T-12366: only remove our own direct build folders. Unlinking a file never needs chmod on its inode."""
+    path, parent = os.path.abspath(path), os.path.abspath(parent)
+    if (os.path.dirname(path) != parent or not os.path.basename(path).startswith("build-")
+            or not _own_plain(parent, file=False)):
+        return
     with contextlib.suppress(OSError):
-        os.chmod(path, 0o700)
-    for d, dirs, files in os.walk(path):
-        for n in dirs + files:
-            with contextlib.suppress(OSError):
-                if not os.path.islink(os.path.join(d, n)):
-                    os.chmod(os.path.join(d, n), 0o700)
-    shutil.rmtree(path, ignore_errors=True)
+        root = os.lstat(path)
+        if root.st_uid != os.getuid():
+            return
+        if stat.S_ISLNK(root.st_mode):
+            os.unlink(path)
+            return
+        if not stat.S_ISDIR(root.st_mode):
+            return
+        # Cargo may leave read-only directories. Change only opened directories, never links or shared files.
+        for _, _, _, fd in os.fwalk(path, follow_symlinks=False):
+            info = os.fstat(fd)
+            if info.st_uid != root.st_uid or info.st_dev != root.st_dev:
+                return
+            if info.st_mode & 0o700 != 0o700:
+                os.fchmod(fd, 0o700)
+        shutil.rmtree(path)
 
 
 def _fsync_dir(folder):
@@ -789,12 +872,12 @@ def _write_beside(dest, data, mode):
 def _sweep(native, workdir):
     """What an earlier, stopped run left: its .sampo-fast-* files beside the binary and its build folders."""
     for n in os.listdir(native):
-        if n.startswith(".sampo-fast-") and os.path.isfile(os.path.join(native, n)):
+        if n.startswith(".sampo-fast-") and _own_plain(os.path.join(native, n)):
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(native, n))
     for n in os.listdir(workdir):
         if n.startswith("build-"):
-            _rm_tree(os.path.join(workdir, n))
+            _rm_tree(os.path.join(workdir, n), workdir)
 
 
 def build_fast(plugin=None, workdir=None, home=None, cargo=None, say=None):
@@ -849,7 +932,8 @@ def build_fast(plugin=None, workdir=None, home=None, cargo=None, say=None):
         os.makedirs(workdir, mode=0o700, exist_ok=True)
         if not _own_plain(workdir, file=False) or os.path.islink(workdir):
             return no(f"the build folder {workdir} is a link, or not this user's own, or writable by others")
-        with open(os.path.join(workdir, ".sampo-fast.lock"), "a") as lock:
+        with open(os.path.join(workdir, ".sampo-fast.lock"), "a",
+                  opener=lambda f, flags: os.open(f, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
@@ -859,7 +943,7 @@ def build_fast(plugin=None, workdir=None, home=None, cargo=None, say=None):
             try:
                 return _build_in(work, plugin, native, home, (cargo, rustc, cc), crates, want, before, head, say, no)
             finally:
-                _rm_tree(work)
+                _rm_tree(work, workdir)
     except (OSError, subprocess.SubprocessError, ValueError) as e:
         return no(f"{type(e).__name__}: {e}")
 

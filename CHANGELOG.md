@@ -1,9 +1,442 @@
 # Changelog
 
 ## Unreleased
+
+## 1.2.52 — 2026-12-26
+
+### Factory and everyday use
+
+- Factory starts with current projects, live sessions and the task in focus. Open **More views** to find specialist tools, or press Ctrl+K or ⌘K to search loaded reports by project, task number and title.
+- The Projects page lists activity reported by machines even when the organization has no registered repositories. A project link keeps its identity when two tasks share a number.
+- The Glass overview groups older blockers, shows how long it has been since a lane was edited, and keeps the last report visible when a refresh fails.
+- The queue preview shares twelve places across projects while preserving each project's order. Task counts and preview sizes are shown separately.
+- Hook routing, worktree guidance and automatic issue filing handle more of the cases that interrupted active work.
+
+### Defaults for new installations
+
+- Default changed: app.colors.accent {"fg": "#86A8FF", "bold": true} → {"fg": "#4cc9f0", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.accent2 {"fg": "#C792FF"} → {"fg": "#9d8cff"} (if you never set it, this changes what you see)
+- Default changed: app.colors.bad {"fg": "#FF6B6B", "bold": true} → {"fg": "#ff5d6c", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.bad2 {"fg": "#FFA26B"} → {"fg": "#ff9f43"} (if you never set it, this changes what you see)
+- Default changed: app.colors.bar {"fg": "#C9D3E3", "bg": "#1B2638"} → {"fg": "#d6deeb", "bg": "#141b28"} (if you never set it, this changes what you see)
+- Default changed: app.colors.bar_dim {"fg": "#8A98AE", "bg": "#1B2638"} → {"fg": "#717e97", "bg": "#141b28"} (if you never set it, this changes what you see)
+- Default changed: app.colors.border {"fg": "#33445F"} → {"fg": "#1c2433"} (if you never set it, this changes what you see)
+- Default changed: app.colors.brand {"fg": "#0D1420", "bg": "#86A8FF", "bold": true} → {"fg": "#0a0e16", "bg": "#4cc9f0", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.chart {"fg": "#86A8FF"} → {"fg": "#4cc9f0"} (if you never set it, this changes what you see)
+- Default changed: app.colors.chip_accent {"fg": "#0D1420", "bg": "#86A8FF", "bold": true} → {"fg": "#0a0e16", "bg": "#4cc9f0", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.chip_bad {"fg": "#0D1420", "bg": "#FF6B6B", "bold": true} → {"fg": "#0a0e16", "bg": "#ff5d6c", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.chip_ok {"fg": "#0D1420", "bg": "#47C98B", "bold": true} → {"fg": "#0a0e16", "bg": "#5ee6a0", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.chip_todo {"fg": "#8A98AE", "bg": "#1B2638"} → {"fg": "#717e97", "bg": "#141b28"} (if you never set it, this changes what you see)
+- Default changed: app.colors.chip_warn {"fg": "#0D1420", "bg": "#FFC83D", "bold": true} → {"fg": "#0a0e16", "bg": "#f5c84c", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.dim {"fg": "#8A98AE"} → {"fg": "#717e97"} (if you never set it, this changes what you see)
+- Default changed: app.colors.header {"fg": "#E7ECF4", "bg": "#131C2B"} → {"fg": "#d6deeb", "bg": "#0e1420"} (if you never set it, this changes what you see)
+- Default changed: app.colors.header_dim {"fg": "#8A98AE", "bg": "#131C2B"} → {"fg": "#717e97", "bg": "#0e1420"} (if you never set it, this changes what you see)
+- Default changed: app.colors.input {"fg": "#E7ECF4", "bg": "#1B2638", "bold": true} → {"fg": "#d6deeb", "bg": "#141b28", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.key {"fg": "#FFC83D", "bg": "#1B2638", "bold": true} → {"fg": "#f5c84c", "bg": "#141b28", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.ok {"fg": "#47C98B"} → {"fg": "#5ee6a0"} (if you never set it, this changes what you see)
+- Default changed: app.colors.ok2 {"fg": "#B8F26B"} → {"fg": "#5ee6a0"} (if you never set it, this changes what you see)
+- Default changed: app.colors.panel {"bg": "#111B2B"} → {"bg": "#0e1420"} (if you never set it, this changes what you see)
+- Default changed: app.colors.said {"fg": "#9AA8BC", "italic": true} → {"fg": "#98a4ba", "italic": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.screen {"fg": "#E7ECF4", "bg": "#0D1420"} → {"fg": "#d6deeb", "bg": "#0a0e16"} (if you never set it, this changes what you see)
+- Default changed: app.colors.select {"fg": "#0D1420", "bg": "#86A8FF"} → {"fg": "#0a0e16", "bg": "#4cc9f0"} (if you never set it, this changes what you see)
+- Default changed: app.colors.shade {"fg": "#2A3650"} → {"fg": "#141b28"} (if you never set it, this changes what you see)
+- Default changed: app.colors.strong {"fg": "#E7ECF4", "bold": true} → {"fg": "#d6deeb", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.title {"fg": "#86A8FF", "bold": true} → {"fg": "#4cc9f0", "bold": true} (if you never set it, this changes what you see)
+- Default changed: app.colors.track {"fg": "#2E3D58"} → {"fg": "#1c2433"} (if you never set it, this changes what you see)
+- Default changed: app.colors.warn {"fg": "#FFC83D"} → {"fg": "#f5c84c"} (if you never set it, this changes what you see)
+- Default changed: app.theme "night" → "board" (if you never set it, this changes what you see)
+- Default changed: plugin.mascot "blue" → "sampo" (if you never set it, this changes what you see)
+
+### Fleet merge — 2026-12-22
+
+**Speed**
+
+- **Checks skip work they already did.** A green class is not rerun on the same tree (T-8203), a `-k` run reuses a green record of the same tree (T-6569), and the cargo trim time comes off the command timeout (T-13933, T-8405).
+- **Waiting lanes are ordered by review size, and held lanes past six hours come first (T-8895).** A batch land backs off its wait, 5 s doubling (T-5442), and the run loop backs off to five minutes when a pass filled nothing (T-11357).
+- **Hook-path lines match in linear time.** A line of separators with 10,000 characters now takes under 50 ms, where 75 characters took 11 s (T-7317). Loopback server width is probed once (T-4251), and the over-budget hook is re-measured once (T-9449).
+- **Large substitutions are spans, not copies.** A 60,000-item case went from 5.12 s and 3.6 GB to 0.25 s (T-14207).
+- **Caches for repeated reads.** Tracked file lists for card suggest and list are cached per repo state (T-14047), claims refresh at half their TTL (T-14052), and the done log loads lazily (T-13007). Task spend reads only newly appended bytes (T-14048), and the tree-stamp check reads git once per process (T-14209).
+- **Lock and wait times are shorter.** Stop and save take one lock wait (T-7237), queue calls wait within the hook budget (T-7187), and worker stop sends TERM before KILL (T-14935). Lock waits in hooks are capped by the hook time (T-14070, T-14325).
+- **Lens review time follows the host.** Lens wall time stretches with host load, capped at 1.5 times the base (T-13922), and a builder's stuck deadline scales with machine load (T-14058).
+- **Short commands get a 600 s Bash timeout (T-13825), and background sleep waits are refused (T-4346).**
+- **Live pages and smoke tests scale their waits to load (T-14228, T-10064).**
+- **Expired boards rebuild inline when background work is off, and a kept UI view stands 15 s (T-14487, T-13836).**
+- **A run's `--plain` output prints one line per task event (T-13935), and `sampo lane pilot --stats` shows the landing median (T-6463).**
+
+**Cost**
+
+- **Costs price each model at its own rates.** Model prices are keyed by model id (T-14079), a model's one-hour cache writes are billed at twice the input rate, and timed-out fix rounds are ledgered at their cap (T-13499). Bare model aliases price as Claude (T-8421).
+- **Usage reads the statusline snapshots only (T-7313), and the context percentage uses the fresh statusline (T-14206).** The budget carries all-in spend into the UI (T-14232).
+- **`sampo limits` is a new read-only command.** It lists every limit in force with its value and reason (T-10502).
+- **Limits are matched only from the last line of stderr or an error result (T-14059), so a drive resumes after a reset.**
+- **Review and ideas fan-outs run under a spend envelope (T-10463), and ideas budget-check each round (T-8099).** A lens with no new idea sits out the next round, and cut-short children are recorded in the budget (T-0829, T-0831).
+- **The runner starts check-group, project and period spend budgets (T-6504).** Each by-effort row carries dollars per landed task (T-7573).
+- **Claude children get the 1M-context disable flag when the base URL is not Anthropic's (T-14151).** A budget recognises the Fable family and refuses other families for a child (T-2544).
+- **Trivial, small and normal lanes run depth lenses in one reviewer per tip (T-9654).** Risky, security, L and full lanes keep one reviewer per lens.
+- **A medium task starts on sonnet when haiku's record allows it (T-6465), and a medium lane with a light scope launches at medium effort (T-8664).**
+- **Context targets are set from the window.** The compact point is 750K, 1M times 75 percent (T-12650), and the lead context target is half the window (T-14634).
+- **Cost reports:** `cost --local-parity` leads with outcome recall (T-6136), `cost --tool-price` ranks Read files by digest (T-6153), and `cost --by-cards` compares arms (T-8268). Cost digests leave out replies with no valid time instead of dating them 1970 (T-14105).
+- **Guard refusals show their rule and their lane in waste rows (T-8831, T-7440).**
+- **Local models get shrunk tool results and a retrieve tool (T-8268).**
+- **Sonnet or opus builders keep their model only with a model-grant ledger row (T-6147).**
+- **The first 100% token-budget hold writes an escalation row with the partial diff (T-6151).**
+
+**Safety**
+
+- **A plain grant is now one explicit field.** Only the one plain affirmative steer `grant: push main` grants a push to main (T-6590, T-4918). A question, a condition, a negation or a quote does not, and a push prohibition never reads as a grant (T-4918, T-9838).
+- **A full-auto grant is refused when it carries a condition, a negation, a question or a quote (T-6590).** A later steer settles a rule only with its own quoted words (T-4917).
+- **Trust stays on until it is turned off.** The trust text and the date it counts from are stored together (T-13145).
+- **Supervisor and idle capture start only when switched on.** The supervisor's install is attempted once per machine (T-11389), and idle-slot capture is off unless `SAMPO_CAPTURE_IDLE` is set (T-7427).
+- **Ward refuses tmux kills of the lead's server or session, and kills of an ancestor process (T-6925).**
+- **Shell aliases and builtins are read where they are used.** An alias defined by `eval` text is read (T-8944), every alias value is checked (T-13988), and `builtin` and `command` aliases define aliases (T-13988, T-8272).
+- **File writes through Python are judged by real path.** Pathlib `mkdir`, `rmdir`, `chmod`, `symlink_to` and `hardlink_to` on protected paths are refused (T-7231), and `shutil` writers are read (T-7353).
+- **Copy, move, install and link commands read every `--target-directory` prefix (T-14400, T-13250).** A `stash` other than list or show is refused in linked worktrees.
+- **Interpreter signals to ancestors or computed process ids are refused (T-13885), and a `/proc` secret path is refused when split (T-9816).**
+- **Uninstall and off remove service units only when named for the unit (T-12681).**
+- **Lock files open without following symlinks (T-14814), and process-alive checks compare start time (T-12148).**
+- **Land refuses a secret on a line the lane adds (T-12190).** Gitleaks at the lane tip is the check.
+- **Hook accepts only the installed `claude` process (T-14278).**
+- **Git writes after `GIT_DIR` or `core.worktree` are refused (T-6665, T-14142), and the control git runs without inherited `GIT_*` variables (T-8415).**
+- **Cards: file reads are bounded and oversize writes refused (T-13894, T-14820).** Card writes are judged by their real path, so `--root` cannot hide a plugin write (T-14930).
+- **Network and identity:** API errors come back as JSON with security headers (T-13982), unreadable 2xx hub replies count as taken (T-14195), and an agent proves enrolment before it sends its token (T-13545). Bootstrap checks are limited to 10 per 900 s, then 429 (T-11297), and a refused identity challenge sends no bearer token (T-12748). Machine reports are capped at 10 a minute (T-14049).
+- **Unarmed bootstrap answers like a wrong token (T-14049).** Refused bootstrap keeps its token unused (T-14014), and an older tokens table is refused with a plain message (T-13552).
+- **Bootstrap arm, rotate and revoke commands are new (T-11175), and machine revoke and rotate are in the machines verb (T-11170).**
+- **Hub collab routes check the org, and `sampo factory link` refuses a folder that is no repository's root, and another org's project or repository (T-14163).**
+- **Tower sessions run `dontAsk` with Bash limited to the genesis command (T-4949).** A same-machine session's live claim fences a tower (T-3320).
+- **Code tool commands run in a job and are refused with exit 126 when the sandbox or Landlock is missing (T-6630).**
+- **Bypass fix sessions write only their lane's top-level entries and their own folders (T-6237).**
+- **Pause checks refuse on machine stop (T-8337), and a ship's child dies with its parent (T-6657).** Ship pause also holds the genesis publish push (T-11028).
+- **Unfenced Bash shapes are denied in bypass mode (T-13450), and the write-fence shim ignores empty, dot and relative PATH entries (T-14018, T-14282).**
+- **The guard reads bun `package.json` scripts and refuses bunfig files that preload code (T-13695).** A python run whose `cd` word is quoted, globbed or behind `CDPATH` is refused (T-7994).
+- **Python checks also catch `python3.13t` and `python3-dbg` (T-14137).**
+- **The reaper kills ended-session wait loops that lead their own group (T-13147).** Stop reports kill only a runner they started (T-13899).
+- **Audit refuses a lane whose diff fails the pre-check, before reviewers start (T-7438).** Headless audit reviewers read their scratch folder (T-7368).
+- **Pull-request reviews read the head through `git diff` and `show` only, and its files are data, never run (T-14837).**
+- **Ask: an open ask card, `sampo gate pending`, and typed yes or no answers (T-10494).** Unattended asks queue (T-6697), and an unreadable guard blocks tagged gaps (T-6697).
+- **Council-risky commands are refused with no council, and the refusal says how to seat one (T-5210).**
+- **A lane resolve prints the resolver launch (T-10848), and a fix session cannot edit `conftest.py` or `sitecustomize.py` at any depth (T-8427).**
+
+**Screens and the Factory**
+
+- **A Factory deploy waits for the target label and a 5 s settle before the old container stops (T-14211).** `sampo factory open` gives a one-time 60 s sign-in link, local machine only (T-14776).
+- **The Factory's live map is served to members who can read the org (T-11208).**
+- **The board's Agents panel lists sessions and workers, up to nine (T-12917), and every extra kit entry gets its own panel (T-5170).**
+- **The panel shows the finish forecast and the GPU's other and free gauges (T-5169), and the moons deck shows kept and target counts by date (T-5169).**
+- **Guard refusals show by rule on the Board guard panel (T-6665), and lanes at work come first with idle lanes folded (T-14063).**
+- **Phone labels are tested at 360 and 390 px (T-12790), and the background judge keeps 6 px runs (T-14199).**
+- **Design checks:** the design lint flags emoji icons and identical card grids (T-12161), the design critic skips count-only UI edits (T-14628), and `sampo design lint --sarif` and `--annotations` run in CI (T-13048). Visual proof shoots the UI through its mapped page (T-14042).
+- **Glass panels are solid by default, with blur only under `@supports` (T-8426).** The paper accent is darkened to pass 3:1 contrast (T-11543).
+- **`sampo shot --click` is new, and the critic refuses stale screenshots (T-13897).** Shot servers are tracked and ended (T-14599).
+- **The Factory's 503 with no runner shows as a note, not an alert (T-13537).** The pane says "Reading the queue" while next is null (T-14312).
+
+**Builders and merging**
+
+- **A changes-asked review keeps the lane held (T-14831, T-11483).** "Needs changes" counts as a changes verdict (T-13890).
+- **The hand-back starts the resolver at once (T-14054), and a conflict's red check reruns before the conflict settles (T-14699).**
+- **Lanes:** `lane sync --all` is new and backs out failures (T-13905, T-13910). `lane prune` lists and removes clean lanes with `--apply` (T-14826). A lane's start takes a non-blocking lock (T-8163).
+- **The runner skips a task while its live session runs (T-11387), and it takes no queued task while the run lock is held (T-13818).**
+- **Lane merges and trains hold unchecked lanes unless `--unverified` is given (T-14658, T-6422).** `land --wait` queues up to 30 min behind a land or trunk lock (T-14056).
+- **A refused train close becomes a follow-up, and the lane is marked merged once (T-12609).**
+- **A refused close logs the gates that passed (T-11652).**
+- **`decide --file` records up to 16 decisions (T-14323).** `batch --plan-lanes --apply` opens lanes for unshared members (T-8689).
+- **A close fills the reached set and names the modules it did not run (T-13860, T-13861).**
+- **A brief names up to three open tasks in a FIX (T-6422). Builder briefs carry past lessons, the top three recall hits (T-12186).**
+- **Builder return refused when it has no Claims block (T-8683), and a FIX return without a class, edge or sibling line is refused (T-8667).**
+- **A stamped builder silent for six hours with no process is named stalled (T-8968).**
+- **Task verbs refuse an edited or planned step (T-5108), and `task set -p` is refused from a lane (T-13992).**
+- **Lane resume keeps the lane folder and prints a working launch command (T-13921).**
+- **A killed stub session's lane resumes (T-7614), and a recovered lane's waits are refused before resume resets it (T-6701).**
+- **Lane intake width follows AIMD: it widens per landed lane and halves after three parked or red in six (T-8897).**
+- **Lane briefs warn when an open lane edits the scope's files (T-8268).**
+- **Lens control: `sampo lens act cut|retune` and `sampo lens revert` are new, a lens lapses after 14 days, and the adversary is never cut (T-12188).**
+- **A driver names a queued task that never starts, once (T-12262).**
+- **Ship counts as covered only with the same picks and test command (T-14147, T-11038).**
+- **Merged work keeps its plan: a plan takes unapproved started tasks (T-8304).**
+- **Bisect timeouts kill the whole tree (T-7460).**
+- **Small plans: `tidy --queue` turns small unstarted M plans into S (T-6921).**
+- **Brief-to-merge times are read from the first brief (T-6234), and the stage and lane views report landed tasks by median (T-6463).**
+- **Dead claimed pilots are logged once as aborted (T-8633), and the runner's watchdog names its bar (T-7121).**
+- **Reviewer diffs run against the brief's base (T-3353).**
+- **One reviewer per depth is built, and its tally is not yet measured (T-9654).**
+- **Speculative gate shadow runs only when opted in and logs rows (T-12194).**
+
+**Languages**
+
+- **Rust sources link their own inline tests (T-14744).** `task finish` links the changed sources of a crate when its named test runs, and `task prove` runs a new inline test on the start tree first.
+- **Bench SWE uses a pytest parser and runs grouped, with its baseline in its own container (T-14103, T-14152, T-14215, T-9051).**
+- **Map gates read nested package and build files (T-6010), and the pytest gate runs only with no repo runner (T-8613).**
+- **pyenv 3.12 and later interpreters are found (T-7315).**
+- **Def-body reads Rust `Type::fn` names and arrows (T-13943), and code outline handles brace languages (T-8157).**
+- **Cargo throwaway names need a prefix plus eight characters (T-4776).**
+
+**Repairs**
+
+- **Doctor fixes:** stale shot proofs are flagged after a page commit (T-2920), the sign-in expiry check is a single check (T-10930), undone merges are not counted as landings (T-7779), the stuck-merge level is its process id (T-14057), and visual proofs continue past an unmapped stylesheet (T-14042).
+- **Doctor and disk checks:** the disk check's keeper flag matches its level and names what each removal deletes (T-13538), the queue sweep re-judges briefs under the lock (T-6921, T-6857), and the post-merge prune keeps tasks whose lane folder is on disk (T-14177).
+- **Tidy and prune:** tidy treats an unknown busy state as in use (T-13908), and the post-merge prune deletes nothing when a git read fails (T-14829, T-14185). Tidy prunes stale temporary merge files (T-14829).
+- **Resolver and review:** the resolver prompt drops Monitor (T-13925), verb interrupts kill the child's process group (T-13928), and `--retry` clears the resolver's report fields (T-13912). Review parser fails closed on an odd severity (T-14038), and review rows print whole (T-8446).
+- **Lane verbs:** `cd <main> && sampo` is printed from inside a lane (T-14360), a `check --affected --evidence` ends on its verdict line (T-14086), and a reverted landing is no proof of a step until reapplied (T-14361).
+- **Errors and status:** errors under "Exit code N" read the real line, and a bare exit code files no task (T-14189). A failed status read refuses a close (T-7877, T-8253).
+- **Outputs:** the release gate no longer calls a tree without `run.py` clean (T-14120), and `--version` names an unreadable `plugin.json` (T-3616).
+- **Hooks:** malformed payloads end typed calls and log timing, and a closed stdin no longer tracebacks (T-14068). Outward tools never count as reads (T-10547).
+- **Guard repairs:** `builtin` beside a path maker is allowed unless it replaces the path (T-6925), `npm`, `yarn`, `pnpm` and `bun` runs of a written script are refused (T-13695), and `pkill` and `pgrep` are judged by their own names (T-6925, T-13885).
+- **Card and index repairs:** a detached index build stops at 90 s and records its cause (T-14050, T-13999), and card paths match from their working directory (T-8802).
+- **Moons:** writers never judge their own moon, a local profile is refused, and holds last 60 s (T-14154, T-13926).
+- **Night and usage:** night rechecks usage after a land wait before heavy jobs (T-7692), and a serial queue group stops at the user's ask (T-11356).
+- **Other repairs:** blocked lists tolerate bad values (T-13958), `dockershim` round-trips non-UTF-8 text (T-14180), and a failed MCP listing is kept for 60 s (T-13960).
+- **Remaining smaller repairs:** `plugins --sync` removes orphan commands (T-14184), an edit with a repeated text is refused (T-8591), and an unreadable run record no longer stops the run (T-12358).
+
+**Other**
+
+- **Recall and lessons:** a file's lesson reaches tasks that touch it (T-8917), and advice lines and refusals no longer file as recurring failures (T-14191, T-7588, T-9129).
+- **Thoughts and steers:** `sampo thoughts [--json]` shows the agent's questions at request, finish, idle stop and decision (T-4169). A steer root maps to concern hold (T-6866).
+- **Mining:** a finished session is mined for its guard refusals, retries, steers, repeated routines and stuck lanes (T-11388). A finished session is recorded in its project's ledger and opens no task; the explicit sweep still files its findings as tasks.
+- **Queue and find:** `queue --prune` dry-runs by default and Haiku only suggests closes (T-6857), and `find --proven` lists only proven leads (T-5122, T-3887).
+- **Connectors:** `sampo connect test` runs a connector's safe probe, and `sampo connect history` lists its recent calls (T-10536).
+- **Plans and verbs:** `sampo plan4` runs the plan calls for one task in order (T-7288), `sampo panes` shows each pane's state (T-14201), and `sampo out` is served through MCP (T-6128).
+- **Machines and orgs:** orgs gain team membership and project and repo routes (T-11173), and machine revoke and rotate commands are new (T-11170).
+- **Card and design:** eleven calling cards for architecture and operations (T-6440), and `models tag --cards` tags profiles by purpose (T-3750).
+- **Night runs skip heavy jobs after a land timeout (T-14932).**
+
+**Later batches: safety**
+
+- Python files that import Sampo's modules are drafts wherever they sit, unless they are Sampo's own code (T-4400, T-9200).
+- Curl sends of local system files are refused; socket connects in php and node join the socket rule (T-4850).
+- Python's `-c` and `-m` count only before the script (T-14989).
+- A runner that imports Sampo or runs it in a subprocess is refused as a plain runner (T-14986, partly done).
+- The kill-site check sees `os` reached through `importlib`, `__import__`, `sys.modules` and star imports (T-14990).
+- Writes above file descriptor 2 are judged as system writes (T-14029).
+- An "always" answer on an ask is refused, and the card stays open (T-10557).
+- A confined lane's interpreter writes through `expanduser` and similar forms are refused (T-8351).
+- Heal refuses an index path that leaves the repo (T-14165).
+- The pilot passes its deny rules to the headless tool as separate arguments (T-14170).
+- Environment ids ignore the fence folder when it leads PATH (T-14716).
+- A refused lease take writes a ledger event naming the holder (T-14585).
+- Machine names are matched only in account forms, and scans report path and line only (T-12259).
+- Factory owner commands (bootstrap, token new, token recover) are user-only (T-11175).
+- Under the sandbox, missing trust stores read as empty, so a worker cannot create them (T-14022).
+- The repeats counter ignores the write fence's own refusals (T-13887).
+- A ship stage set to ask holds the push before the publish grant is spent; the default is unchanged (T-10554).
+- A user-only switch (posture lite, approve-reads on, claude-bench on) can be set in the user's own words, and each refusal names the exact sentence (T-11810). A grant is refused when the command line carries the prompt.
+- A reviewed function holds only the unrouted writes it was reviewed for (T-14853).
+
+**Later batches: builders and merging**
+
+- A criterion-named test already on trunk is in scope only through its lane link (T-12244, T-6299).
+- A builder's refused task command prints the runnable form from the main checkout (T-14683).
+- Refusal counts include every refusal built by a helper; the builder cap, usage cutoff, land backlog and land-busy refusals name their clearing command (T-12265).
+- A done task whose lane holds commits trunk lacks goes back to verifying (T-13909).
+- At accept, a stacked lane merges its moved dependency's tip in when no process is in the lane (T-10616).
+- A lane out of fix rounds says changes are still needed and waits for a new commit (T-10410).
+- A cut repo-shape run names its cause in the land refusal (T-14833).
+- A third done fix of one failure class is refused unless its diff changes the class's contract (T-12263).
+- A session can drop its own lease on an open task with no lane; builder leases are never dropped (T-6384).
+- A pilot sweep start refused while the lock is held keeps its code-changed request (T-14970).
+- A land's trunk check reuses a green full verify of the same code for the suite (T-8470).
+- The post-merge behind-check probe takes the capped load allowance (T-14980).
+- A builder's session-start Next line names no close verb (T-6172).
+- A done lane's surface comes from its own first-parent commits (T-14998).
+- `task ac add` takes `--verify-file PATH`, one verify command read from a file (T-14318).
+- Brief lookup uses an index; a cold scan of 11,417 briefs took 33 to 87 ms (T-8178).
+- Fix rounds carry the blast set and the same-shape sites of each finding's file; a file name that is not a plain repo path is left out of every brief (T-8636).
+- Fix rounds: one fix round, then one extra round on the second model, then the lane goes to the lead (T-8884).
+- The pipeline canary runs a planning pass over a disposable clone and takes back orphaned lanes (T-7160).
+- An ops close judges a scoped document file that its own verify command names (T-14827).
+
+**Later batches: repairs**
+
+- Git file-name listings are read whole and fail closed when unreadable (T-14145).
+- A killed lane start waits a bounded grace for its pipes, so a grandchild cannot hang it (T-15002).
+- Unreadable lane tips count under their own key, so retries cool down (T-7004).
+- `nice -n N` with a separate value counts as a test run (T-14988).
+- Outline brace matching carries comment and template-literal state across lines (T-14983).
+- Job overrun rows record the command the stopped job was running (T-14564).
+- A helper finds and replaces raw machine host names in tracked state records, and writes only when told to apply (T-12596).
+- A card draft's staged folder is removed on stop and on interrupts (T-13946).
+- A prove run that never started is refused, not counted red (T-12394).
+- The no-verdict alarm names each lens failure's cause (T-7687).
+- A send whose output room falls under the floor is refused before any call (T-13889).
+- A memory note with a trigger line is raised once per symptom per session (T-14453).
+- The one-source copy sweep holds today's copies (T-10739).
+- Known-flake blame ignores entries marked as load runs (T-11586).
+- A missing cargo root falls back to the cache and says so once (T-13938).
+- The Elo backtest stops with a named message when no model is rated, instead of an IndexError (T-8223).
+
+**Later batches: cost, speed and screens**
+
+- Each review's cost reports its cache-write share (T-6127).
+- Prompt-cache misses are recorded by role and reason, kept apart from spend totals and caps (T-10936).
+- `cost --turns` ranks the lead's repeated sampo sequences by count (T-6312).
+- `cost --per-lane` shows each subagent role's tool calls (T-6015).
+- Projects whose metadata file cannot be read leave the spend rows (T-12452).
+- The night tick mines hazard cards once a UTC day (T-14225).
+- `cost --route-share` prints the MCP server's share of served reads (T-13185).
+- The live page's rail gets a "Your asks" list with each user ask and its status (T-12266).
+- The Factory model list no longer polls the decider service (T-10597).
+- Lane tips reach the Factory hub in each lane report (T-10619).
+- `sampo task finish` on a UI change reads the design critic, as the train's close does (T-12270).
+- The live map sheet answers unchanged polls with not-modified, and touch zoom links are larger (T-13893).
+- A new `sampo instructions` verb; applying changes is owner-only (T-14456).
+
+**Later batches: other**
+
+- `sampo kalevala undo --level N` restores a level's parent setup (T-4339).
+- `sampo next` names a brainstorm that is one to 24 hours old with no newer research note (T-6004).
+- Look cards skip looks with a negative taste score (T-12269).
+- The pool logs its starts, ends and skips (T-14714).
+- The lease listing says "until HH:MM" like the denial does (T-14944).
+
+### Further changes since 1.2.51
+
+- A public repository can keep records out of its task mirror: `.sampo-leave-out` names task ids, mirrored files, or `open-security` for each weakness that is not repaired yet, and `sampo sync` takes them out everywhere they are named (T-10738). `scripts/sampo_publish_check.py` checks a commit before it is pushed to a public repo.
+- **The Factory's final looks round 7: the hour labels name the day across midnight, the roster and queue titles get three lines, the braid strip says when no lane landed, and the orrery's leaders are dashed hairlines (T-13761).** The signal board's spend note reads "06:00 yesterday to 05:00 today" where the 24 hourly bars cross midnight (it said "06:00 to 05:00 today"), and the pneumatic spend axis starts "yesterday 14:00". Night-floor roster rows hold a three-line title (ROW_H 64), pneumatic's queue shows three items with three-line titles, and the braid strip shows "no lane landed in the last 8 h · last landing HH:MM UTC" instead of a row of empty hour ticks (its `F` reference was undefined there, so the round's first try blanked the river: caught by the shot). Concentric rings mean an inner leader still crosses the outer rings; they are only fainter now.
+
+- `sampo roles` lists, for each role that runs the Claude CLI, which backends it supports and which still need Claude; a test keeps every Claude command site registered in that table (T-14500, T-14531). A missing Claude CLI is named at UI review and in Doctor (T-14498).
+- `sampo edit --series` previews and applies a pinned, reviewed set of local Git bundles as exact edits, checks every group's tree before the first commit, and resumes after a scope stop without replaying what landed (T-14745).
+- Closes and proofs: an external stop never credits a first failure; reversal witnesses get a bounded local start; a criterion that selects a test likely to skip locally warns; singular criterion lists stay protected; inline Rust tests show in the map and impact without proof credit (T-14728, T-6673, T-14741, T-14742, T-14746, T-14744).
+- Lanes and trains: land-batch stops on typed lane holds; a third repeated direct merge failure escalates; a train reads its branch tips together; review sweeps refill within a bound, hold after three empty stalls and stop a stalled owner under its own lock (T-13768, T-13533, T-12532).
+- Costs price each model's tokens at its own rates, one-hour cache writes at twice the input rate, and a repeated reply by its largest complete usage; lead context reads the final block (T-9657, T-14762, T-7353).
+- Test runs: retired split jobs leave full-suite sizing; split job counts are reported apart from incomplete classes; the output hook's history is isolated per test run; trunk shot evidence uses the reported viewport pair (T-14276, T-4497, T-14761, T-14764).
+- Local pilot roles use unmetered loopback calls only, and a local fix stops when the private-term list cannot be read (T-14496, T-14497).
+
+- A close's proof keeps its focused hunk verdicts when a linked supplement expires, skips work or fails a Git lookup, confirms linked reversal credit in a second clean checkout, records the first linked refusal without claiming a repeated proof, and sees direct imports from helper paths outside plugin/lib (T-12707). Asset supplements reach only test classes that read the file or copy its folder, quoted map links parse, and an old map is dropped at the same project head (T-10830).
+- Proof discovery finds larger exact selections in one walk, keeps custom loaders, filters file names only in the outer discovery, and reuses parsed function hashes within one cache generation without rewriting the shared index for temporary inputs (T-6673, T-14741).
+- Under an app CPU quota, the full Sampo suite and a capped big close wait until the quota lifts; a full run with job or deadline options still counts as full, and suite timeouts name the watcher's quota once (T-13226, T-14734).
+- Batches pin complete, disjoint sources, recheck every member before a train, stop credit when a member has an owner or the host reopens, bind one reviewed batch to the project gate and the final publication, and need explicit positive ancestry for union inputs (T-8680). Sweep site leases are serialized, receipts need scoped ownership and current bytes, and sweep briefs are bounded by shape (T-8681, T-8682).
+- Test workers: the earliest projected finish wins a job, Kith refusal retries stay inside the class budget, and exclusions survive rescheduling (T-11383, T-12429). A remote deadline kill is told apart from a red test (T-14703), and check jobs tell skips and unconfirmed inputs apart from failures (T-4267).
+- Plan checks drop duplicates and check numbering at creation and when counting step coverage, and every criterion in a numbered step range stays protected through planning and lane evidence (T-12856). Mistyped verbs stay out of the event log and the lost-turn ledger, and friction counts them per session with the nearest real command (T-11650).
+- Clean exports run one at a time, keep named clean-tree failures for seven days, retry refused ship tests once, lint direct home reads, and offer an opt-in nightly probe (T-10416). Release checkpoints and private ship phases survive an abandon or an interruption (T-8215, T-14192).
+- Closes run both stages in the landed checkout and try audited quick closes after unlocking, keeping each refusal (T-12609). Quick merges keep recording follow-ups after a busy project lock, keep their reasons out of the output and the brief, and say plainly when no verification ran. Automatic merges refuse a missing insertion when distinct anchors survive (T-12183).
+- `sampo wired --dead` shows whole unreachable chains and cycles, explains its listing, sees inline commands after prose and negation through a clause, and fails an explicit request for a skipped module (T-14738, T-14739).
+- Settlement skips Git history for unscoped closes, batches its log updates and leaves an unchanged brief alone; resume notes skip inactive briefs. Test records keep hunk-proof and whole-suite costs apart from selected checks, and wide local runs count usable slots and expected duration. Nested runner tests separate cold startup from injected CPU spikes, and flake notes keep the exact failure (T-14736).
+- An exact big-plan replay no longer rewrites its parent brief, and a lane's check note is saved with its queued metadata in one brief write. A path proof judges notes, plans, memory and night folders only inside the project, so a checkout kept under such a folder is no longer refused (T-14759).
+- Smaller fixes: one reserved resource probe after a clock rollback (T-4120), the real account pause guard in the maintenance fixture (T-14732), the card-root fallback outside a Git checkout (T-14514), a UTF-8 byte-order mark in test discovery (T-14515), the launch balance resampled before locking (T-14705), child timeout diagnostics without a gate deadline (T-3174), CPU slot waits in builder reminders (T-10601), evaluation costs by role (T-10885), negated action calls off the default path (T-12332), and the remeasured pipeline reference (T-9172).
+- Lane review sweeps record progress, stop refilling after 30 minutes and release the lock on a stalled scan. After three consecutive timeouts without a completed review, automatic sweeps wait for a manual pass. Check pilot-sweep.log before retrying (T-12532).
+
+- Conflict resolution needs the reviewed version of the file, refuses edits under plugin/ for every caller (a symlinked parent included), and checks the file's bytes again after its lease lookup (T-14514, T-10431).
+- Call cards: read-ranges keeps snapped reads to live definitions and refuses lines outside the asked range; the Python outline accepts a byte-order mark and checks names against real statements; tests-for checks each symbol against the test that owns it, finds wrapped calls and keeps long answers readable with true case counts (T-14512, T-14513, T-14515).
+- A close's proof retries one missed reversal with a bounded set of linked caller classes on the pinned tree, keeps the focused proof when that retry fails, and runs precise acceptance checks first (T-12707, T-14728, T-10830, T-6673). Close timings, the ledger and gate reports show what the proof cost (T-4600).
+- A task whose idle launch fails three times the same way waits until its inputs change; a passing resource error (EAGAIN, ENOMEM, EMFILE, ENFILE) gets one more try after an hour, and the flow report shows these holds (T-4120).
+- Affected checks, including held, range and evidence runs, name the test files the hub cap left out (T-14431); incomplete linked checks report skipped and expected-failure counts (T-14716).
+- Sweep closers are bounded and refill free slots at once, parallel closers share one history walk, held tasks stay out of sweep slots, and stale leases of finished tasks no longer block a merge (T-11609, T-13663, T-13538, T-9706, T-14704). The board shows inbox flow and the next review (T-13175).
+- Routing scans share one parsed test tree across gates and pause cyclic garbage collection only while single-threaded: a cold 5,803-class scan went from about 32.3 to 24.7 CPU seconds (T-14731).
+
+- A close's proof reverses a task's edits in one file together when one alone would leave broken Python, and keeps edits that reverse cleanly on their own runs (T-14725). It judges a failing test by the exception that ended it, following chained causes, so a newer helper missing from a kept file no longer counts as the task's red (T-14729).
+- Queue-runner detection ignores preview and service flags, including shortened ones. A launch reads spend and tokens before it takes the project lock, then rechecks the contract and balances under it, and a balance refusal on a one-at-a-time run is a clean refusal (T-14705).
+- The worker-pool tests wait for all four starts, close their readers and judge one snapshot of the events (T-14714). Budget and queue tests keep their reservations and restarts inside the test fixture, not Sampo's own state or test runner (T-14732). The routing speed test repeats once, cold, only when wall time alone misses its 30 s limit (T-14731).
+- Genesis recognizes both command spellings. Capture limits each backend to one attempt. Shadow runs use a separate project and report comparable usage and reviews. Lane costs include headless roles. Recovery skips vanished or reassigned lanes, and a landed train never reruns on a late failure (T-8289).
+- Trains group lanes whose files frequently change together. `sampo doctor` reports silent lane pilots. `sampo recover` hands a dead pilot's lane to a sweep and leaves a live pilot running (T-8999).
+- Pilot reviews retain a budget or contract hold on an unanswered format repair and stop after the permission retry fails. Other reviewers can still finish (T-9059).
+- Task commitments and inbox captures preserve whole task numbers near text limits (T-12810).
+- Advisory close checks use actual event times and withhold invalid model scores. Read-only verdicts reject damaged weights and invalid decision bands (T-10428).
+- The runner source check recognizes renamed imports of environment setters (T-7678).
+- A close proves its code changes with the tests it edited first, and asks every linked test only about a change those missed, so a tier M close of a widely used file no longer runs out of time (T-14701).
+- Lane and pilot prompts no longer get the build, architect, why and skill notes meant for a person's request (T-14419).
+- A close from the main checkout proves only the task's own changes, not what later tasks changed in the same files, and it names the change its tests missed (T-14704).
+- A test run names each remote box it starts without, and takes the box back once its time out is over (T-14703).
+- The review of a merge-conflict task still reads only its own resolution after the host lane takes the trunk again (T-9589).
+- The review of a merge-conflict task no longer leaves out its resolution when a later merge names the task, or work it did before the merge (T-9589).
+- A close no longer asks for a test that notices a changed comment or docstring (T-14707).
+- A hook that was already over its time budget no longer gets a later merge blamed or reverted, unless that merge makes it much slower (T-14702).
+- A close no longer refuses its task because the fence around its tests looked like a lane to one of them (T-14713).
+- A close no longer asks an old task to prove unnamed commits that others made after its work had landed (T-14721).
+- `sampo page atlas` writes a visual dictionary of what Sampo can be asked for: every look, backdrop and effect card with a picture, a name and a sentence to copy. `--find "dots that dodge the mouse"` searches it from the command line (T-14708).
+- A close's proof counts a run that names a failing test even when the run then hits its time limit (T-14728).
+- When two tasks added lines next to each other, a close takes back only its own task's lines, and says so when they can't be told apart (T-14725).
+- A close leaves a merge's conflict resolution to the task whose lane made it (T-9589).
+- A file that already had an unsaved edit when the task began no longer makes its close prove every later change by others (T-6710).
+- A close recognizes an older landing whose title names the task's worktree (T-6673).
+- A test class on another box reads no outdated compiled files, as here (T-14723).
+- Tasks that landed together in one merge each prove only their own deleted lines at their close (T-14677), and an edit made in a lane before its landing no longer counts as an edit of the trunk (T-10279, T-10830).
+- A close leaves changed docstrings out of its proof also in a file that only mentions the word for reading them (T-14707).
+- `sampo factory install` retires the old live page only when the Factory's stored report matches in every type, and for a hub on another machine it says where to get the enrollment token (T-14680).
+- A wiring check that can't read its files names the task it was for (T-14679).
+- `sampo task prove` no longer takes a failure of an older test helper for proof that a fix was needed (T-14729).
+- `sampo run` refuses the shadow timing flags without `--shadow`, and `--shadow` with `--save`, before it starts anything. It also checks a task's contract once more just before it launches a worker.
+- A slower tail of a hook in one row of the benchmark is no longer hidden by another row's larger median (T-14710).
+- A close's proof counts a change as tested when taking it back breaks a test's set-up or import (T-14724).
+- `sampo check` treats a flaky run as a failure when the same test failed first three times, no longer when any three tests did (T-14727).
+- A process that ends while Sampo reads its record counts as gone, so the group it led is still cleaned up (T-14722).
+- Tests run in a fresh copy of Sampo (a close's proof, a new lane) about as fast as in the project: the commands they start share one folder of compiled files for each run (T-14719).
+
+- `sampo run --task` keeps the chosen scope on late arrivals. Shadow previews honor the selection, avoid writing cost holds, accept zero ticks for continuous monitoring and validate wait intervals.
+- New builders can see up to three prior commit IDs for the same task. Existing checks still decide whether the work is complete.
+- `sampo sandbox learn` withdraws host suggestions on a late private answer even when the job filled the endpoint list (T-6630).
+
+- `sampo cost --all-in` reports missing usage with null totals and exit 1. Cost-task measurements require a numeric pair and its reader. A pending line expires after verified landing (T-9657).
+
+- `sampo lane throughput` counts each lane once in the time window, including the members of a train. The count excludes future records. A landing still needs verification before it can count as delivered work (T-7817).
+
+- Candidate comparisons use declared examples without a model call. For a race with examples, run `sampo lane race ID --score` on clean branches before picking. A changed command or tip requires a fresh score. Incomplete checks cannot win a comparison (T-8991).
+- Sampo confines each side's added Python tests to a read-only copy of the candidate and private scratch. Without confinement, cross-examination contributes no evidence (T-2339).
+- Mutation tests with `--since` now include changed module constants and class decisions, even when the diff contains no changed function (T-5630).
+- If Sampo cannot read the tool retirement registry, it withholds the tools until the registry is readable again (T-5636).
+- Sampo rechecks saved notification targets before each send. It refuses invalid actions or arguments without echoing their values. Replacing a target retires old notification grants, including those on duplicate entries, and preserves unrelated rules (T-12661).
+- The guard checks deletion targets reached through symbolic links. Removing the link itself remains distinct from removing files inside its target. A worker confined to a lane cannot delete files in the main checkout (T-14399).
+- Conflict workers reserve incoming paths. Resumed lanes use the same backlog count as new work. Batch verification rechecks each task before issuing credit and can recover a matching suite and extra checks after an interruption.
+- The optional scripts/sampo_warm.py command precompiles changed Python modules after integration. Each import checks the source hash.
+
+- **The pane shows recorded station history (T-14295).** `sampo ui --json` includes `station_history`. MODELS shows router calls per minute over 30 minutes. TESTS shows each check run’s pass (1), fail (0) or incomplete (-1) over 24 hours. SESSIONS averages context percentages by the minute of each session reading. MERGE TRAIN and YOU show the waiting lane and approval counts saved by earlier pane refreshes. These charts retain up to 30 minutes of readings and stay empty until a measurement exists.
+
+- **Test routing by reach (T-14595).** A test class that builds with cargo or drives a headless browser, directly or through a helper module of any depth (a helper that runs `cargo` as argv, a path or a shell string counts), runs on the lead's box, not a pod. The lib's answer is solved once and kept in `~/.cache/sampo/gate-reach.json`; the whole folder routes cold in seconds.
+- **Lessons are scored (T-8640).** Each focus records the lesson ids it showed, and an edit tripwire records its viewing task. `sampo lessons score` sets each lesson's one-shot rate with it shown against without, flags the ones with no measurable effect (under 5 points, at least 8 views), and lists the bottom ones for a rewrite or retirement. `--retire-flagged` retires only those, and `sampo lessons unretire ID` undoes it. Playbook steps are scored from the step marks each close records: a step followed in under a fifth of 20 or more loads is a candidate for a mechanical check or removal.
+
+- Sampo status now separates time from acceptance to local merge from time to successful publication. Each merged lane records its own `lane_live` event (T-5004).
+
+- Small test runs share one slot wait limit across workers and local admission. A full queue reports incomplete work and memory checks retain their full wait (T-3913).
+
+- **Background shipping (T-5661).** Use `sampo ship --bg` to start a registered job. Add `--check` for a read-only comparison. `sampo ship --status` shows progress and the recorded result.
+- **CPU intake evaluation (T-4109).** Run `sampo exam models --cpu-intake --json` to compare predictions of task type and size with rules and majority guesses. The comparison leaves model selection unchanged.
+- **Lead reporting (T-5223, T-8142).** The Stop hook records concern holds in the project ledger when available. An unchanged blocking note inherited from the recorded base no longer appears as an open question.
+
+- **Stalled work (T-5015).** Use `sampo steward stall [--top N] [--json]` to compare the time since each task or live session last reported progress with its usual interval. The read-only command uses the most recent 5,000 project events and 20,000 global events, with a 30-minute threshold for sparse history.
+- **Merge verification and waiting (T-9056, T-12471).** The live gate compares failing methods and their messages. Incomplete evidence cannot excuse a new failure. An explicit quick merge waits up to an hour for the trunk lock and rechecks its permissions before it starts.
+- **Sampo dashboard refresh (T-14265).** The status pane shows when a read is pending or failed. Cached polls can serve the last snapshot of five slow sections while one worker refreshes them. The cache is tied to the checkout, lane, HEAD and operator controls. With background work disabled, missing or expired sections are rebuilt on demand. Setting `FOREMAN_UI_CACHE_S=0` requests a fresh view.
+- **A script path that starts with `~+` or `~-` is a finding, as a variable path is, for `--run-file` and for typed commands (T-14277).** The guard now refuses such a path (`bash ~+/x.sh`, `source ~-/x.sh`, a bare `~+/x.sh`, and `sampo task evidence --run-file`) instead of judging the literal file. `test_guard_evasions.TildePlusRunFile` holds the forms.
+
+- **Security-guidance findings are recorded, not filed one task each, and a bulk drop rebuilds the views once (T-13858).** Each commit-review finding goes to the state folder's `security-findings.jsonl` (file, category, commit, task) and one open SECURITY roll-up task names the record; 188 such per-finding tasks were open and none had ever closed. `SAMPO_SECFIND_AS_TASK=1` files them one by one again. `sampo task drop T-1,T-2,…` rebuilds STATE/INBOX once for the batch and runs the task boundary once (it rebuilt them per id, ~3 s each: 322 drops an hour).
+- **Review findings left after a lane's fix rounds are recorded, not filed as new tasks (T-13850).** The pilot appends each left finding to `state/findings-deferred.jsonl` (time, task, tree, finding) and logs it on the task's own brief, so the inbox no longer grows by one MEDIUM/LOW review leftover per lane (486 of the 3,012 self-filed tasks were these). `SAMPO_DEFER_AS_TASK=1` files them as tasks again.
+- **The wave-2 lanes land as one batch: the Factory's machine routes check their own token and the hub answers only to its allowed Host names, project roles and team and repo routes arrive in the Factory API, secret scanning gets engines, a report and an autofix, non-code work gets its history and workspace, deferral conditions get their kinds, and the harness-neutral audit is recorded with its unbuilt gaps as follow-up tasks.**
+- **`sampo scan` runs security engines, fixes what it can prove, files the rest and writes a report (T-10525, T-10527, T-10528).** `sampo scan --full` and `--changed` run the installed ones of opengrep or semgrep, osv-scanner, gitleaks, trivy, bandit, gosec and brakeman (pinned, optional: a missing one is one note) over the tree or the files that differ from HEAD, only in a tree you said yes to (`sampo prove --yes-run`), in a minimal environment, into the findings ledger; a finding a whole run no longer reports is marked fixed. `--fix` tries each engine's own fix (a SARIF patch or an OSV fixed version) on a throwaway copy, rescans it and runs the repo's tests there; a fix that leaves the finding or breaks the tests is discarded and the tree is never touched (`--apply` writes one that held); every other finding becomes one SECURITY task, once, whose criterion is `sampo scan --gone FINGERPRINT`. `--report [PATH]` writes one script-free page of findings by severity, the trend over past scans and the fix rate, dark and light, finding text escaped.
+- **The inbox near-duplicate check runs the hybrid retrieval arm in shadow (T-10503).** Beside the lexical test, each capture logs one `dedupe-hybrid` shadow row (the lexical pick and the BM25-plus-embedder hits over the open tasks of its type) so the replay eval can tell whether the hybrid arm would catch duplicates the words miss. It decides nothing, waits at most 5 s for a model and never fails a capture.
+- **`sampo work history` lists the work that is not a code change (T-10550).** One row per DOCUMENT, ANALYSIS, OPS or MESSAGE task and per run of a standing order that made one, newest first: its status, the reason it is there, the files and runs it left as evidence, and, for a run waiting on a person, the draft file or the ask it waits on.
+- **A lane brief for a DOCUMENT, ANALYSIS, OPS or MESSAGE task opens in the task's folder with the worker role, not a code worktree (T-10549).** `sampo lane brief` makes `state/work/T-N`, writes BRIEF.md there and names `sampo:fm-worker` (no isolation, no lane). A kind that asks first (OPS and MESSAGE always do, whatever `kind_policy` says) stops with a pending approval on the task, one `noncode_approval` event, and a brief that says draft and send nothing.
+- **A task that is not a code change has its own folder and a worker role (T-10544).** `sampo/work.py` makes `state/work/T-N` once (private, and refused when the folder is itself a link); `inside(tid, path)` answers yes only for a path under it once `..` and every symlink are resolved; `produced(tid)` lists the files made. `agents/fm-worker.md` reads, searches and writes files and has no tool that edits code or runs a shell, and `templates/brief-kind.md` is the per-kind brief it reads.
+- **Test classes can start from a warm worker (T-12435).** `SAMPO_TEST_WARM=1 python3 plugin/tests/run.py ...` forks each class from one long-lived worker that already holds the stdlib modules classes import (`plugin/tests/warmpool.py`), instead of a fresh interpreter: 122 ms before, 21 ms after to start a class, one worker for the whole run, and a class that cannot be forked starts the plain way. Off by default; repo modules are not preloaded yet (a follow-up).
+- **The runner and the pilot can run in shadow (T-10623).** `sampo run --shadow` (with `--shadow-ticks N` and `--shadow-every S`) and `sampo lane pilot --shadow` run the real pick and the pilot's real plan each tick and start nothing: no agent, no lease, no lane. What they would have started is written as `shadow_start` ledger rows (task, model, lane, lenses, land or none); a task a live agent holds is a `would_double_start`, except a local-model comparison, which is marked. `sampo shadow-report` diffs those rows against the real starts and names pick, model, double-start, stall and sooner-land divergences; `--file` files one task per class, once. The replay's own decision kinds are unchanged.
+- **Work that is not a code change has a page (T-10551).** `docs/beyond-code.md` names each kind in the kinds table (DOCUMENT, ANALYSIS, OPS, MESSAGE) with its tag, policy, done-when and lens, one worked example each and the two policy settings; a test fails when the page and the table disagree.
+- **The default land has a way back, a hook lane trains, and its rate is measured (T-10630).** `SAMPO_FAST_LAND=0` (or `sampo` meta `fast_land` false) sends every land to the gated train again. A lane that changes `plugin/settings.json` or the guard replay now trains with the hook bench like the other hook files. Lanes the quick land refuses because no lane alone turns the class red go to the train alone, so prefix halving runs only on them. Each `land_train` row says `fast`, and `sampo measure lanes-per-train-hour` (also `-fast` and `-train`) reads lanes per train-hour by path.
+- **Panels from live numbers (T-6411).** `sampo panels live [queue,lanes,cost]` prints a panel spec drawn from this machine's live report (the task queue as tanks, the lanes in flight on their rails, today's spend by project), ready for `sampo panels render`; `--stats` prints the matching feed (each panel's number in spec order) that `render --html --feed URL` polls, so the page's numbers stay fresh. A source with nothing to draw says why instead of printing an empty panel. The Factory hub's Machines, Tasks, Lanes and Sessions pages now show the machine's system and Sampo version, only the lanes at work as active, tasks done today, an idle ready lane as idle (not 1,271 h running) and "not briefed" for a lane with no builder model (T-12776, the T-13537 audit).
+- **The Factory's first security batch (T-13551, from the 2026-12-13 audit).** A lost owner token has a way back: `sampo factory token recover --org NAME --member NAME` prints a new one for an existing owner (B1). A machine report no longer writes an `authz.denied` row (B10), and a hub answers 421 to a Host name it was not given (B14; `sampo factory serve --allow-host NAME`, which `install --hub https://NAME` passes). The agent challenges the hub before it sends its machine token each tick (T-12748: the hub must be upgraded before its agents), `install` mints its own enrollment token for a hub on this machine (T-12719), and the token verbs exit 2 on a factory.db that is not a SQLite file (T-12771). The record of the Factory security review can only move with a new re-stamp entry and a code owner (T-11290, T-12254, `.github/CODEOWNERS`), `_on` reads only a bool, an int or a string (T-11301), and a provider URL carrying an IPv4 address in `::/96` is judged by that address (T-11364).
+
+- **Accept reads trunk that came in through another branch as trunk, not the lane's (T-12105).** A lane cut off trunk that took trunk in through a merge of another branch (no direct merge of trunk on its first-parent line) had its own diff start at its off-trunk start, so trunk's hook-path code read as its change and refused the speed gate. The trunk point is now the newest trunk commit the lane holds. A spawn the lane's own commit adds is still refused.
+- **Test classes sent to the kith workers stop coming back red for pod reasons (T-12134).** Four causes were left in the pod's environment: no runtime dir (hook and lane classes read their folders under a `/tmp` HOME and were refused), no git identity (a commit with none exits 128), cargo's rustup default toolchain (the cargo classes now run here), and three factory design-token files the name filter left out. A class that is red only on a worker still reruns here.
+
+- **The pane draws a picture on supported terminals (T-13024).** The station map runs at up to 5 fps on kitty, Ghostty and iTerm2 3.5+. Under tmux 3.3+ the pane checks for a kitty or Ghostty client with passthrough and focus events enabled. It refreshes that check after 30 seconds and falls back to a cell map when needed. Press `g` to cycle through station cards.
 ### Highlights
 
-- `lane pilot --all` reviews independent lanes side by side (up to 8 at once, the T-6331 sweep), bounded by the host's load gate: a sweep holds its next lane while the host is strained, and never its only one. A lane whose diff shares a file with a running lane waits its turn, and a lane many tasks wait on starts first (T-9677).
+- **Unattended runs are sandboxed by default (T-12934).** The `claude -p` workers of an unattended run (a run unit from `sampo run --service`, and the queue) run under Claude Code's sandbox with no flag needed: writes reach the worker's own worktree (a lane's, or the checkout's for a queue run), the caches, Sampo's state and the git dir, and not the other lanes (never the instruction and config files a later session or agent loads, `.claude/settings*.json`, hooks, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.mcp.json`, `.envrc`, `.vscode`, agents, commands or skills, nor the consent files, nor the other worktrees' git admin folders), and the network reaches the git host and the package registries. A local router named by `ANTHROPIC_BASE_URL` joins the allowed network by host, not port, when the host is local: loopback, a private or link-local address, a Tailscale or CGNAT (100.64/10) address, a dotless LAN name, or a `.local`, `.lan` or `.home.arpa` name (a public endpoint never joins, a `.ts.net` name included, since Tailscale Funnel publishes those): Claude Code's allowlist names no port, so every port on that host is reachable through the sandbox proxy. A command inside the sandbox still can't reach the router on loopback yet (T-13160). `sampo sandbox off` turns it off for a project and takes effect at the next run start (a run already going keeps the setting it read); `--no-sandbox` turns it off for one run and is logged in the ledger. A worker on a host that can't run the sandbox (bubblewrap that starts, plus socat, or sandbox-exec) is refused with the reason (`sandbox_unavailable` in the ledger), not run bare; installing a run unit refuses there too, and a unit installed before this stops at its first start (exit 75) instead of running bare. Sampo's own state folders (`FOREMAN_HOME`, `FOREMAN_STATE`) under `/tmp` or `/run` are bound read-only into a job, so a write to them is refused rather than thrown away in the job's tmpfs. Interactive runs are unchanged.
+
+- **The chat the Sampo mod draws is calm.** A finished tool row is one line (mark, verb, what, time) with no kind chip or rule; a command's output and an edit's changed lines wait behind `ctrl+o` (a failure still shows), a cut result says how many lines wait, and with a ui mod on the status line is the session line alone and the band shows context only from 60% on a terminal (T-12891).
+- **A UI change closes only after a design critic passes it.** A lane whose diff touches UI files is scored by a fresh strong-model reviewer (`opus`, or a model from a different family when the builder ran opus) on its screenshots: first impression, hierarchy, type, colour, motion, data-viz, density and "would the user call it generic". Every score must reach 8; a refusal names the weakest three, up to five refused rounds, and the scores go in the ledger (`design_critic`). A pass is cached per screenshot set; a critic that cannot run refuses and names the command to rerun (T-12270).
+- **A held connector call needs your own yes (T-12619, security).** `sampo connect answer ID yes` used to run a held call for any caller outside a lane, so an agent in the main checkout could approve its own call. A yes now runs only when your own chat prompt, signed by the prompt hook, names the call's id in a plain sentence (for example `yes 3f9c01ab22de`). Any other yes, or no signed prompt, leaves the call held with a named refusal. A no is unchanged. Limit: a process that can read the signing key can still forge the signed line.
+- **Promises are kept, not just captured.** A reply's closing `Next:` line and its "I'll / I will / I'm going to" sentences become commitments, each bound to the task (with acceptance criteria) it names; a promise with none holds the stop once (a job name is refused until a job_exit writer exists, T-12239), a broken one comes first in `sampo next`, and `sampo commitments` and `sampo status` shows kept, broken and open. A FIX or PERF with a `metric` has its before value read when the metric is set (or on its base tree), and the close is measured again a day later and reopened when the number did not move.
+- **The builder cap can follow your quota.** `sampo lane max auto` makes the cap follow the 5-hour and weekly usage windows: 16 while neither is projected past 60% at its reset, narrowing in a straight line to 1 as the worse one reaches 100%, and back to 16 when the quota frees. `sampo lane max N` returns to a fixed N, and `sampo lane max` prints the effective cap, the base and the window that narrows it (T-3343).
+
+- **Lead-drive mode for the merge stage.** `sampo lane mode lead` takes finished lanes out of the lane pilot's sweep; `sampo lane drive` prints the next batch (up to 10, grouped by area, diffs cut to a shared budget) and `sampo lane drive --land IDS --why READ` records one lead audit per lane and lands them in one quick land. `sampo lane mode pilot` restores the default (T-11954).
+
+- **A done task's lost work comes back.** A removal keeps a done task's `foreman/T-N` branch when its work never reached trunk, and a lost land could leave that work only there. `sampo recover --done` reads each such branch against trunk: a no-op branch (its work is in trunk) is deleted; a branch that merges cleanly, or stops on a conflict, is re-attached as its lane and queued for the land (a conflict is named for a resolver). `--dry` says what it would do. A task whose lane folder is still on disk is left alone (T-9679).
+- **"Wired" means reached from a default path (T-12261).** `sampo wired` seeds its reachability from the default path (cli.main, the run verb, `lane` accept/land/train/brief/start, the hooks, monitors, bin scripts, mods' hooks) instead of every verb, so a function only another verb or a prompt line reaches reads `opt-in`, not wired. A FEATURE accept refuses a new public function that is opt-in unless the brief marks it `opt-in: name — reason`. `lanes.preflight`, which `train.accept` never calls, now reads opt-in.
+- **A session stopped by an API error resumes.** A session whose last turn ended in a transient API error (a timeout, a refused connection, an overload) used to sit idle with drive on, since the Stop hook never runs after that stop. The hourly tick now types one short `continue` into its tmux pane once the error is 10 minutes old and the session has been quiet as long: one continue per error, at most three until the API answers, never into a busy pane or a permanent error.
+- `sampo agents install codex|gemini|opencode` also writes every skill and command in the host's own form: Codex skills (`~/.codex/skills/NAME/SKILL.md`) and prompts (`~/.codex/prompts`), Gemini and opencode commands. Each form points at the plugin's source rather than copying it. Install and uninstall take only files that carry Sampo's marker line, so your own file of the same name is left alone (T-10611).
+- Prompt outline: its budget (PROMPT_OUTLINE_BUDGET) drops from 2500 to 1200 characters, a named file is parsed once a session, and an `agent-sdk-demo` folder gets the outline (T-8030, T-8043). Measured per prompt on a generated fixture: with wide ~100-character rows and two big files named, the outline text falls from 2462 to 1149 characters; a 150-def file's note stays 727. `sampo cost --sessions` listed only the working session, so it could not attribute a before/after difference to this change (T-8449).
+- The Ward export redacts its manifest value by value, so a private term equal to a key no longer renames the key; private IPs, home folders and private terms stay redacted (T-8014). The shots.json home-path check runs in the readme tests; its headless-Chromium screenshot test is skipped where no Chromium is installed.
+- `sampo task finish --lens` and `sampo task audit` refuse the usage example's placeholder results, so a copied example cannot pass an audit (T-8047).
+- Lane-train unions count the names bound by `match` captures, walrus targets and `type` aliases (T-8056).
+- **Custom commands from TOML files.** A repo's `commands/*.toml` (`name`, `description`, `prompt`; Gemini CLI's format) are listed as commands in the plugin profile. `sampo plugins commands` lists them and names each skipped file with its reason (bad TOML, no prompt, unsafe name, over 256 KB); `sampo plugins commands --sync` writes each as `.claude/commands/NAME.md`, so Claude Code shows it as `/NAME`, with `{{args}}` as `$ARGUMENTS`. A hand-written command of the same name is never overwritten (T-8912).
+- **Share a session as a private page.** `sampo session share TASK-ID [--out PATH]` writes one task's story (request, interpretation, criteria, steps, evidence, log and its diffstat) as one escaped, read-only HTML page on this machine, with paths redacted and nothing uploaded. It first scans the task text for your private terms and refuses, naming only the hit count and writing nothing, on a hit or an unreadable term list (T-8909).
+
+- `lane pilot --all` reviews independent lanes side by side (up to 24 at once by default, the T-6331 sweep; `FOREMAN_PILOT_SWEEP_MAX` sets it within 1 to 32, was 8 — T-11955), bounded by the host's load gate: a sweep holds its next lane while the host is strained, and never its only one. A lane whose diff shares a file with a running lane waits its turn, and a lane many tasks wait on starts first (T-9677). A lane whose worktree folder is gone is left out of the sweep, and `lane pilot ID ID …` answers it at once, without a pilot slot or a hold line (T-11955).
 
 - **Sandboxing and container isolation.** `sampo sandbox run -- CMD` runs a command in its own user, mount, pid, ipc and uts namespaces through bubblewrap. The system is read-only, and only the project and `--write` folders are writable. Credential folders and files (SSH and GPG keys, cloud and GitHub logins, Sampo's secrets, browser profiles) read as empty, secret-looking variables are dropped, and there is no session bus or docker socket. The network is off, on, or `--net allow`: only listed hosts, through a filtering proxy, never cloud metadata addresses, and loopback only by name with its port. `sampo sandbox status` and `sampo doctor` name each layer and whether it is live. `sampo sandbox on --session` turns on Claude Code's own sandbox for your sessions, with ssh-based git and `sampo ship` left outside it, and `off --session` puts settings.json back. `run.py --sandbox` runs each test class with the repo read-only and no network. Nothing is installed, and without bubblewrap everything runs as before (T-3222). A test class whose temp folder can't be made (a /tmp out of space or inodes) now fails by name instead of crashing the whole test run (T-3236).
 - **Foreman is now Sampo.** The CLI is `sampo`, and its parts carry their Kalevala names: Smith (the task loop), Rune (the tower), Moons (the idea works), Louhi (the exam), Underworld (what isn't possible yet) and Ward (the guard). Nothing you have breaks. `fm`, every old verb, `foreman@foreman`, `/foreman:` commands, `foreman:` agents, `FOREMAN_*` variables and `Foreman-Task` trailers keep working as aliases. `~/.claude/foreman` moves once, with a backup and a symlink at the old path, and `sampo migrate --undo` restores it byte for byte.
@@ -12,6 +445,458 @@
 - **Moons at scale.** `sampo moons grow` fills a grid of 10,000 candidate moons, and a cheap-first funnel (dedupe, kill test, tier, novelty) and families cut them down to the few worth a moon page.
 
 ### Everything else
+- The user's force merge, `sampo lane merge --now --skip-judge`, no longer runs a union proof per lane: a 41-lane merge spent 2 h 24 min in them and landed nothing. The train's land and the judged quick merge keep their proofs (T-12669).
+- Every page of the website is glass now: a floating bar, a side rail and panes for each section over a night field, with the same tokens as the Factory. A bar chart has a drawing of its own on a phone (T-7530, T-8426).
+- The README is a third of its length. Its depth is in short guides under `docs/`, one subject each. Each command that needs a step first on a new machine says so (T-7531).
+- The README and the site show the Factory where they still showed the retired live page, and say that trust stays on until you turn it off (T-4331).
+- `sampo connect` knows three more kinds of service: docs, storage and CI pipelines. Reads run at once; a write, or a trigger of a pipeline, waits for a rule of yours (T-10540).
+- `sampo connect notify-to NAME` sends each message of a run to a connector (chat, mail, an issue) beside the notify command; `--off` stops it (T-10537).
+- A concern said again while its only linked task is still captured a day after its creation now files an urgent linked FIX and logs it on the idle task, instead of a bare raise on a task nobody started (T-10279).
+- The guard now checks computed commands and shell input when the same command moves a state root. Literal substitutions keep every earlier refusal and can add one for the command they form (T-8359, T-8600).
+- Sampo creates both findings logs before workers start, denies worker writes and refuses to append through symlinks (T-13954).
+- Browser tests find the installed Chromium and Playwright under a private test home (T-14608).
+- Merge trains check the machine's load before the shared gate instead of pausing for each lane. Standalone merges keep their own load check (T-3924).
+- The Ward's planted-bytecode check reads only the default cache tag: a planted… (T-11359).
+- Batch 5 refuses plans and briefs whose checks can only pass after their own land, pins read-only agent tools, adds a builder pre-mortem line, and tags late security findings with their owning lane and branch (T-14455).
+- Carried land runs no longer hang in a yield-bound test, and a named run whose starter died while queued ends (T-14535).
+- Calling cards that match `grep -rn NAME plugin/tests` (a tests folder named without a trailing slash) now get offered, and card_call loads upfront with its text naming the key inputs of tests-for, def-body, py-callers, py-outline, and read-ranges (T-14484).
+- A lane land no longer runs past its watchdog on a child that survived its kill: the ship loop's post-SIGKILL reap — and the four other post-kill waits on the land path (the prefetch, a criterion run, the lane's grep walk and its local runs) — is bounded by REAP_GRACE_S (10 s), and a child still unwaited after the kill is recorded as killed (137) with the land going on without it (T-12482).
+- A red class a train parked lanes for moves the fix to the front: an open task (captured or planned) whose title names a class that a train park of the last 6 h named goes first in the runner's pick and in the planning workers' heads, ahead of other urgent work (the fix of the class every train parked its lanes for waited 6.5 h, T-11356).
+- Pin the automatic local shadow profile to the selected loopback server and its advertised model in the child's temporary home. Refuse missing or cloud model IDs (T-14493).
+- Understanding Smith's general utility (concern K-42802D) (T-10346).
+- Why Smith is not used by Claude (concern K-EA50EA) (T-10345).
+- Brief caps refuse every new lane while built lanes wait to land: make UNMERGED_MAX and the land backlog bar tunable and count only lanes the land can train now (T-10336).
+- Runner yield: in 78 min (run 4130929, 18:31-19:49 2026-12-01) it started 71 sessions (61 resumes, 57 Haiku), 1 ended accepted, 8 pilot exceptions, 31 unfinished (16 timed out, 15 exited wit… (T-9840).
+- Calling card module-peek: signature, docstring, constant value or body of named Python names read by ast, no import (T-10326).
+- lane brief takes an L task (a Sonnet or Opus builder) instead of keeping it in the main thread (T-10304).
+- Trunk red: test_close_one_view.Guard, test_claude_gate.ClaudeGate, test_verify_check.VerifyCheck (T-10301).
+- Trunk red: test_exam.LanesKind, test_split.ParentAllPartsClosed, test_macros.Accept (T-10300).
+- Trunk red: test_ship_waits_for_ship (ShipWaits, Phases, Liveness, DeadWait) (T-10299).
+- test_serve.HeldStartWaits fails on trunk: a fresh start whose lane a pilot round holds… (T-10292).
+- FIX: bench_swe review round 2 (T-8312 lane): fail loudly on null git codes, unreadable baseline recorded, build files and root probes (T-9005).
+- fm cost (plain, no flag) crashes: retry_windows (cost.py:1024) uses an evidence step that is a list as a dict key: TypeError unhashable type list (T-9652).
+- Repo automation profile written at session start, like /init: for each extension point… (T-6438).
+- Sampo now uses the same verification parser for task scope and test ownership. It follows a leading `cd` or `./` and resolves bare test modules in the runner’s folder even when a second Python path follows (T-6349).
+- The lead edits a plan before approving it (T-8910).
+- Batch: Sampo doctor's steer checks fail on tru…; FIX: fm doctor exits 1 on the steer che… (T-8424).
+- Batch: Review findings left on T-7060 after it…; Review findings left on T-7053 after it…; Review findings left on T-70… (T-8387).
+- Batch: Build a graph / neural-net-style visual…; **Target:** With 100 active subagents a…; Treat roughly 10% CPU as the… (T-6604).
+- Orchestration and organization features from coder.com (workspaces, templates, Tasks for… (T-6501).
+- Add a LICENSE: the repo has none today (all rights reserved by default, so no business… (T-6488).
+- Less context per turn for the lead and every subagent, and fewer compactions (T-5962).
+- `sampo lane brief ID --model local` runs an S lane's builder as a headless `sampo code --lane` run on a JARVIS profile, committing with trailers and returning to the usual review and land, falling back to sonnet with a logged reason when the endpoint is down (T-5884).
+- Subagent reports are capped at 1500 characters, and a builder or reproducer writes the rest of its report to .fm-scratch/report.md, not into the parent's context (T-5598).
+- Kalevala levels: one generic level selects the best of its units by closed scenarios, answers "not enough signal" below a floor, and stacks N levels through one function (T-5041).
+- A land of several lanes runs each landed lane's criteria three at a time before the serial closes, and each close reuses its pass instead of running the criteria again (T-5743).
+- Added `sampo steward classify` and `train`, a millisecond CPU classifier for a task's type and tier that answers a new project from keyword priors at once and sharpens on its finished tasks (T-5012).
+- Resolve the trunk merge of T-8401 (test_fast_equiv.py, test_recover.py) (T-11555).
+- Builders and review fix rounds read their brief from a copy in their own worktree (.fm-brief.md, or .fm-scratch/brief.md when the repo tracks that file), so a fix round no longer stops on a brief it may not open; the intent reviewer reads the audit context from its prompt instead of a path it is refused (T-7668, T-7875) (T-8437).
+- Blast and focus print the rules and shape classes a change reaches (T-10641).
+- The guard's friction test now skips its `/usr/bin/python3` allowed-case row with a visible reason when that interpreter isn't root-owned as seen by the test process, instead of failing it (T-14293).
+- Hand closes are done by Sampo: a lane the land merged but could not close gets its missing parts filled without the lead (64 of the last 200 hand closes: no audit; 8: why-not-caught; 11: a … (T-6187).
+- `fm task evidence --run` reuses a test run the hook saw pass at the same tree and world, instead of running it again (T-5686).
+- Exam gen's Claude author children (louhi.py near 2470, 2577 and 2770, via… (T-5737).
+- Bypass-mode whole-file Reads are answered with the first 250 lines and a `sampo outline` trailer instead of a refusal (T-5597).
+- Hunk proof now distinguishes a failed scratch check from a missing, empty or interrupted run. An interrupted control or reversal cannot prove a hunk, even if a wrapper reports success (T-14309).
+- orchestrator: a layer on top of vLLM, SGLang, llama.cpp and Basalt that gets the most speed, context and concurrent agents from the hardware and model without lowering quality: profiler, e… (T-12981).
+- Mine every failure that kept the local-model run (2026-12-10 21:03 CST to the switch) from doing good work: planner timeouts (48) and plan-less replies (63), review/adversary audits timing… (T-12964).
+- Ward reads build-tool recipes (T-12933): `make clean` (or `make -f`, `gmake`) reads the named target's recipe from the Makefile, GNUmakefile or makefile in the folder, and `npm test` (and `npm run X`, `pnpm`, `yarn`) reads the package.json script as shell text, one level deep. A `rm -rf` of a folder outside the repo in either is refused as rm-outside; a recipe file that is unreadable or too long is refused with the reason; a missing Makefile or package.json, or a target or script with no rule, runs nothing (the tool stops with an error) and is allowed. An in-repo clean target and an in-repo `npm test` still pass. Checks: `test_guard_evasions -k Recipe` 20 OK, `test_guard_evasions` 126 OK with home outside a repo, the full guard suite EXIT 0 (1095 tests).
+- A script path that starts with ~+ or ~- is refused as a variable path is, for typed commands and sampo task evidence --run-file, instead of judged as a literal file (T-14277).
+- Affected-test selection: a package's tests/<pkg>/__init__.py no longer runs as a module that tests nothing; its folder's test modules run instead (T-14287).
+- A ticked change step is no longer refused at close when its named file changed in a trunk commit that names the task: the trunk commits credited to a task (`T-N:` or `(T-N)` in the subject, or a `Sampo-Task` trailer, no other task named) count from the task's creation, not its base, so a lane sync that moved the base past its own commit keeps the credit; the lane-merged close reads them too (T-14286, after T-13502).
+- Trunk reds from fixtures that lagged the code: RecoverApplies (the relaunch logs on the task and makes its lane, T-11851), the load-gate wording (T-9085), a silent live pilot named as left running (T-8999), HoldAtAccept's stand-in brief (T-12616); test-side only (T-14270).
+- test_serve's seven planning tests skip, naming why, only where the real safe_root refuses under their fm subprocess's environment (an unmapped root in a user namespace, or a scratch folder others can write above): that refusal is the security design (T-5706, T-11547); everywhere else they run (T-14244).
+- Verification now recognizes tests imported by modules such as test_canary, including PipelineCanary. The lint follows the runner’s discovery rules from T-14269 (T-13852).
+- `sampo lane sync ID [--onto ID2] [--dry-run]` merges main, or an accepted sibling's tip, into a finished lane, keeping both sides' added lines of docs/map, MASTER.md and CHANGELOG.md, stopping with nothing half-merged on a code conflict, and the land syncs a lane before it would park it (T-4349).
+- Linked-test evidence now counts only a real test-runner run of that module (shlex-parsed `run.py` arguments), not an echo, grep or comment that names it (T-5862).
+- The pilot now refuses a captured task that never had a lane with a clear never-had-a-lane reason, without starting a child process or tripping the exception cooldown (T-7179).
+- A requeued post-merge record keeps HEAD cover, so one green run at a descendant settles the pending merges behind it instead of one full suite each (T-9594).
+- A land or fast-merge run takes freed CPU slots and the suite lock ahead of builders' runs, whatever SAMPO_SLOT_PRIORITY it inherited; ordinary suite waiters stand off briefly for a waiting land suite (T-10676).
+- The drained-queue check ages a background job from its own start, so a dev server with no dated record no longer holds the drain forever (T-9130).
+- A small-model-brief skill teaches how to write a calling card's model step or a prompt for a 7-30B local model (one job, a JSON schema, two worked examples, a verifier message for one retry, then escalate), with a worked card that its own test loads and runs (T-4915).
+- A show-it skill makes the agent drive the real surface, capture it, check it like a designer and attach the proof before a user-visible change closes, loaded by routing.json's show_words (T-4913).
+- a refusal fallback's way back is sent at the first Stop, and an API error (a suspended model, a usage limit or a credit balance) moves the session or the account instead of re-prompting into it (T-12984).
+- The hook benchmark judges each hook's CPU time against a reference loop recorded on a quiet machine, with the load-aware inflation clamp at 1.5; a relative XDG_CACHE_HOME is ignored; the secfind sweep loads its modules only when it files a finding (T-12999).
+- Public URL proofs reuse the checked address across connections and same-host redirects. HTTPS still verifies the original host name (T-11518).
+- Sampo drafts skills from its own history, unasked: sampo repeats grows from repeated… (T-3859).
+- Classifier pipeline beside Louhi's decider (C19, C20, C21, C22, C35) (T-3778).
+- Train the reasoning style into a small model: the 27B solves exam scenarios with the… (T-3008).
+- The public Models section shows each local backend's accuracy per Rune generation (a "By generation" chart and a "first X% to latest Y%" line from two generations up). `site/stats.py` commits the bench history to `site/data/stats.json`, so the CI Pages build, which has no `bench.jsonl`, shows the numbers instead of "No model bench run yet"; live rows still win when present (T-10347).
+- sampo bigmodel fit: opt-in --nvme GB / --nvme-bw GB/S tier streams the RAM overflow from NVMe as a nvme-stream verdict; off by default, existing verdicts unchanged (T-10489).
+- sampo bigmodel route LOG --model NAME --target GB: a routing log (layer and chosen experts per token) into per-expert hit shares, hot, cold and near-zero marks and a precision plan (hot 4 to 8 bit, cold 2 to 3, near-zero pruned) that meets the footprint or says how many GB short (T-10496).
+- sampo bigmodel squeeze PLAN --runner CMD: walks a precision plan down through your held-out scenarios, one row per step in research/models/bigsqueeze.jsonl (pass rate, paired wins and losses, sign-test p, Wilson bound), stops at the first step more than the margin (5 points) under the base and reports the last kept step and whether it fits the GPU; the new how-to docs/bigmodel.md covers fit, route and squeeze (T-10497).
+- `SAMPO_START_WORKERS` sets the run's lane-start pool size again; loading core had renamed the variable before it was read, so the pool always ran 6 (T-12728).
+- The T-12764 KnownVars bullet is dropped from Unreleased: it was off-scope for that task; the exemption's reason text now says where the guard judges stored criteria (T-12907).
+- Editing a UI file (HTML, CSS, JSX, Vue, Svelte) now returns its design lint findings to the agent in the same hook output, one line each, as a nudge (T-13049).
+- The Sampo MCP server gains a batch tool (K-395506): up to 8 read calls in one call, each answered under its own label in order, a failing entry not stopping the rest; do, decide and batch itself are refused; total output capped at 24,000 characters (T-13168).
+- Security: the FIFO-blocking reads in lib admit, selfgate key and smith hold/journal now open non-blocking and only read regular files (T-8481).
+- **Always-loaded context budget gate.** `fm doctor` now measures the bytes every session loads before its first prompt (the rule files, both CLAUDE.md files, the MEMORY.md index, SessionStart's text) and fails a part that grows past its recorded bar in plugin/data/lead-context-budget.json; a part whose file is absent is named as not judged, never silently passed (T-8291). The batch's lead-token cut (one third) remains open as T-9635; its baseline is recorded in the same file.
+- Ward's rm-outside rule sees an interpreter's own recursive deletes: `shutil.rmtree`, `os.removedirs`, `Path.rmdir`, Node `fs.rm*` with `recursive`, Perl `File::Path` and Ruby `FileUtils.rm_rf`/`rm_r` on a folder outside the repo and scratch are refused as `rm -r` is, and a target the guard can't read is refused too (T-12931).
+- T-11326: the runner worker's edits discarded by the stray-edit cleanup needed no restore — they are held at lane T-10512's HEAD, byte-identical to the hook snapshot 70a64d0e9469 in ancestor commit 39b9d9e8ba, and readable in this tree: breaker.py's `runs`, `limit_s` and `stage` carry the T-10512 limit-field backoff (a replay cut by its split windows backs off from the limit the run ran under, not its elapsed half, up to four defaults), and test_breaker.py holds `test_Deadline_a_run_stopped_at_half_its_limit_backs_off_from_the_limit`; the selfgate.py delta is the deliberate triage revert b57c7cf033 (its half-split of the replay deadline at `_judge_replay`) and was not re-applied; no trunk code change (T-11326).
+- The test run cache now reruns, for a flag on one command, only the test classes that parsed that command, not all of them (T-5098). Still shared, so they rerun every class that builds the parser: code before the first command is registered, the help table, the commands registered in the `_reg_` functions and the `verbs/` package, and the four `lane land` flags (`--keep`, `--until`, `--then-train`, `--at`) in their own helper (T-6801).
+- `sampo lane merge --now --skip-judge`: the force merge. No test runs before the merge; holds, conflicts and the compile smoke still refuse a lane, and the post-merge verify runs the wide set and files a fix for a red (T-11620).
+- Workers first now sends small test runs to the kith workers too: a run of 1-7 classes used to run here whatever the switch said (T-11618).
+- Quick land: when the lanes in one batch share more than 40 test classes, those run in the post-merge verify instead of the up-front judge, so a batch of lanes on the same hub files lands in minutes (T-11614).
+- Pilot builder: verify whether --disable-slash-commands also blocks --agent/--plugin-dir… (T-5979).
+- `sampo big review ID` prints one audit brief, in `sampo audit prep`'s format, for everything a big task's integration branch gained, so a wave gets one reviewer pass instead of one per child (T-5008).
+- sampo control promote --reviewed refuses a pty when any ancestor process is a sampo worker or agent session, not only the child's own environment; on Linux a detached process (a direct child of init), an unreadable chain or a hidden /proc refuses too, while macOS and BSD (no procfs to walk) keep the child's own environment check (T-11128).
+- A re-exec of the run no longer forgets the planning backoff: each unplanned task keeps its failed-round count and last failure time, so the next worker waits the doubled wait instead of being planned again at once (T-12735).
+- README's License section now shows its figure like every other table (light/dark SVG under a collapsible text copy); the trunk test_readme_figures reds (Tables, BoardLook, Check) are fixed (T-12685).
+- Resolved the trunk merge of T-5098 in cli.py: the factory agent, install and enroll verbs and the backlog verb all stay, and the duplicate run-cache changelog line is removed (T-11536).
+- FIX: two test_lanepilot classes are red on trunk abc220393b: AwaitingMergeNotRepeated (its WHY text 'its last merge failed' is one T-8328's core._expected_exception counts as unexpected, so the streak raises an andon) and FindingTestWriter.test_finding_test_no_test_for_the_findings_file_makes_no_model_call (run_with's inner _tracked patch overrides the test's outer one) (T-12453).
+- Scope gate: a lane's own map lines for files its scope names are never out of scope (T-12180).
+- the awesome-claude-plugins picks move behind setup-plugins.sh --picks (community marketplaces are opt-in, like --security and --docs), per the security review (T-12153).
+- Lane reviews on a local model now get time to answer: when the run's claude goes to a local model router, each review lens gets 45 minutes instead of 10, and the review stage 90 minutes. Before, every local review was cut at 10 minutes and no local lane could be accepted (T-12830).
+- Urgent and user-filed captures now reach a planning worker even when no queued task depends on them — ten user-filed fixes, several of them urgent, had sat captured for hours. Urgent captures plan first, then the user's; ordinary discovered captures still wait for triage (T-12287).
+- UI lanes touching design-system token files (design/tokens.css, tokens.json and friends) are no longer classified as security lanes — no fresh adversary audit at every tip; credential-named files (auth/tokens.json, credentials.json) still are (T-11331).
+- Architect routing: 'weighing a rewrite' and 'weigh a rewrite' now open the architect skill, on their own Architect request line (T-11901).
+- A guard rule that refuses three calls in 7 days that were then rewritten and passed now files one FIX in the Sampo project, marked for your confirmation (T-5287).
+- Sampo now refuses symlink files planted at three write paths — the rival-mark hand-off, the sealed-ledger file, and the provider-key tmp — instead of truncating and writing through the link's target (O_NOFOLLOW at each open, pinned by a planted-symlink test per site) (T-12890).
+- A skill's or command's inline shell command (!`cmd`) now goes through the guard before it runs (Claude Code 2.1.332+): what a Bash call would be refused is refused at load (T-10928).
+- MASTER.md:374's sampo/backlog.py map line was 173 bytes, over the doctor's 170-byte module-line limit: now the one-line form (module, T-12737, a 6-word gist), detail already in docs/map/files-lib-3.md (T-12838).
+- A regressed rework_rounds capture's title now carries its breakdown — preps vs delta asks and the worst lane — instead of the bare number (T-6286).
+- Compared the gstack, astack, pstack and mstack skill stacks (219 skills) with Sampo skill by skill: none worth installing, five gaps filed (T-12823 arena-graft, T-12824 test audit, T-12825 no-prose pass, T-12826 preregistered evals, T-12827 stale lane verdict); trimmed the MASTER.md backlog module line under the 170-byte cap, clearing the trunk doctor self-docs red (T-12820).
+- The unattended-retry cap is unverified against Claude Code's source, so night runs set CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS to 30 minutes (an exported value wins) and `sampo doctor` lists the feature: Claude Code 2.1.336 ends a subagent's model-usage-limit wait after the cap instead of sleeping until the reset, so the wave's slots free up for fm run's own retry and failover. Below 2.1.336 the variable is ignored; fm run's usage-limit wait, handoff and backoff are unchanged (T-10933).
+- The Factory replaces the live page (T-12236): `sampo factory install` writes and starts the hub and this machine's agent as user services and retires `sampo-live.service` once the Factory's store holds this machine's live rows; `sampo factory agent` posts the machine's live report every 15 seconds; `sampo watch --web` prints the Factory's address.
+- Kith pods: a repeat tree put sends only the files that changed (size, mtime and mode against the pod's last copy), the copy's leftovers are removed, and a failed or refused delta falls back to the whole tree (T-12342).
+- Fixed: a dated 'as of' in a capture (e.g. 'the cap as of T-0001') no longer reads as an example cue, so the capture folds into the open lane instead of becoming a new task (T-6961).
+- A failed planning worker now names its error (subtype and result text) from claude's result JSON, so the run log gives a reason instead of an empty stderr (T-12732).
+- A record that finds its file's lock busy waits, then writes anyway, instead of failing (T-12730).
+- Durable record of the moon grow budget decision: docs/moons-grow-budget.md - moons-grow capped at $0.00/day until the 2026-12-16 weekly reset, then re-decided with a per-day number from the measured yield (T-12729).
+- Recorded the rewrite decision in MASTER.md: incremental Rust slices behind Python parity oracles, not a one-shot rewrite (T-10997).
+- Calling card tests-for: the test files, test names and run commands that cover a source file or symbol (T-10327).
+
+- A merge Sampo runs in a lane (a sync, the land's sync, a lane recover) no longer drops trunk's side of a Python or map file both sides changed: a merge driver the lane's config names now runs git's own text merge, and Sampo's own drivers run from Sampo's install, where before a no-op kept the lane's copy with no conflict shown (T-12707).
+- The run's planning worker is told the plan gate's two rules (name the functions a code change edits; at M and L, one criterion per change step), and a worker plan on code that names no function claims each scoped code file whole, so a plan is no longer refused (and re-run on a bigger model) for that field alone: about 87 an hour were (T-12618).
+- Every PreToolUse deny (lease conflicts, intent conflicts, isolation, spawn-table, focus-failed, held-usage, rule denies) now logs one guard_block event and turn_waste row through a single helper; guard self-probe rows are filtered out of the friction digests and cost totals; test_docs no longer writes a stray turn_waste row to the real ledger (T-10423).
+- A local builder's sampo code child is now registered in state/children while it runs, so a SessionStart sweep can find it after a killed wrapper (T-10938).
+- Resume prompts name a builder's ANDON.md by path with a data-not-instructions marker instead of inlining its text (T-9243).
+- Holdout manifest: focus no longer fails with a lock error when it recalls; a failed save or an unreadable manifest now prints a warning (T-12593).
+- A merged UI task with no run on the real surface is now shot by the hand closer on trunk (light and dark), and the design reviewer reads those shots; a page that cannot be shot files one FIX (T-11475).
+- Hook stdin decodes as bytes with replace, so a non-UTF-8 event no longer crashes the dispatcher or drops compaction, status rows or wake-ups (T-6758, merged into the lane as T-11545) (T-11545).
+- Fixed: a lane refused for host load no longer holds its task out of the whole run; the pool reads any 'no new lane until' refusal as load, not only 'until it eases' (T-12004).
+- fm-scout and fm-recon return a fixed per-line shape with word caps (12 and 20 words per line) instead of a 1500-character cap; fm-scout hits stay file:line (T-12160).
+- Builder and reviewer agents now use a terse output style, with the builder filing its leftover notes as short Noticed: lines and the reviewer returning a bare verdict line (T-12189).
+- CI: the Factory pages' browser checks (test_factory_ui, test_factory_ui_views) run in their own job on every pull request and block it when red; trunk had no browser job, so they had been skipped by name in CI (T-12439).
+- The guard reads a task expand --spec path as a command, and the oversize-script test is sized from the script limit (T-12646).
+- install.sh: one function per install step, steps numbered once, chmod after the repo checks, short ✓/•/! output with a summary and Next line, automatic sampo migrate; a git that can't read the clone skips the pull instead of aborting; README and INSTALL.md give the same /reload-plugins instruction (T-3883).
+- Reviewer verdicts bind to the task named by the brief path in their prompt, whatever the report says; a verdict with no bound task is kept on its reviewer_unbound row instead of dropped (T-8608).
+- Research: rival harness, plugin and merge-queue survey re-grounded; throughput measured by phase (builder done to trunk: 71% queue wait) (T-8877).
+- sampo: differential checks run a changed function's old and new versions on generated inputs (sandboxed, time-bounded); the verifier gets an abstain band. Off every close path (T-8992).
+- `sampo connect listen` can capture signed webhooks as tasks on loopback. The receiver is off by default. It limits request size and rate, rejects stale requests and keeps replay protection across restarts (T-10532).
+- Trunk red fixed: the hunk-proof refusal names the gaps it leaves out, the NO_BOOK_CARDS env switch is registered for the test scan, the eval cases carry the current rules, and a sampo warning names sampo, not fm (T-12628).
+- Card calls now record the file they replace, so card stats, card value and the funnel show the tokens each call saved (a whole-file upper bound) (T-11375).
+- test_rename_aliases: the SHIM pin checks the shim's structure, so the fmallin docstring can be reworded without a test edit (T-11904).
+- Intake: an M or L plan now gets a question round first: its assumptions are checked against the repo's docs and code, and each unsettled one is asked with its default (or decided under full autonomy) (T-12162).
+- A plan-time recall hit for a brief that cites a finished task also returns that task's live lesson, one hop deep: at most two, never a retired lesson, an open or dropped task, a holdout or the skipped task, and archived finished tasks still count (T-12168).
+- Lanes: a lane whose diff drops trunk def or class names is held at merge with the names listed; a trunk sync that silently reverts a lane change is reported with the file list (T-12616).
+- README diagrams follow written editorial rules (one message per diagram, about 9 nodes, real parts, labels that fit, no shadows or Mermaid), ported from diagram-design; the readme-visuals skill names them at step 3. The rules recommend the panel kit's editorial treatment for prose pages; it stays opt-in (`--treatment editorial`), and `sampo readme diagram` still draws flat (T-12170).
+- The lead's compaction window is 750K on installs with no window set; every agent pins 150K (fm-scout included) (T-10931).
+- sampo research ask --days N: searches Hacker News and Reddit for posts from the last N days, each quoted and checked against its page; the note names failed sources and X and YouTube (no keyless search API here) (T-12166).
+- The run keeps a planning worker's plan when the model writes its options or risks as a list, or one criterion as a plain string: these were refused for their shape, so the task stayed unplanned (T-12603).
+- Tasks are scored 1-5 when captured and the open backlog is re-ranked daily; the queue picks by that score within its tiers, and agent-filed dup, stale or noise tasks are dropped with a reason on their log (T-12182).
+- An accept criterion that runs `sampo check --affected` waits for the lane's own pilot check instead of reading red: _criteria_red sets FOREMAN_CHECK_WAIT to the criterion's deadline and check_claim polls the claim for it; the first claim reads and removes the wait, so checks it starts inherit none (T-12270, T-12601) (T-12601).
+- sampo lane accept --no-land queues the lane without starting a background land: the land held the project lock 30-47 min and blocked quick merges (T-12610).
+- fm doctor: a plugin whose strict validation fails only because of its bin/ folder (claude.ai refuses that folder) now reports a warning instead of a failure; any other warning or a non-strict failure still fails.
+- sampo eta: a measured completion estimate from the ledger (queue, time to land with sample size and window, finish at the landed pace, the train round against its median, the top three stages by share of wait, and a before/after delta with --since SHA) (T-10637).
+- `import fmlanedrive` works again like every other old module name: the lane drive module (T-11954) shipped without its old-path shim, which turned the rename and docs checks red for every lane (T-12599).
+- The landing page's record test pins its fixture days, so no date in it comes due (T-6798).
+- A merge of a lane whose worktree is gone names the remedy again: the sync-group hold that refuses it first now says `fm lane new T-N` makes the worktree again, and no longer asks for sibling edits a lane with no folder can't make (T-12571).
+- `sampo lane accept` no longer refuses a lane on exit 124 while a land runs: each criterion's test run takes the accept's own 20-minute cap as its deadline, so the minutes it leaves its slots to the land no longer use up run.py's short default (T-12565).
+- An accept's criterion runs take freed test slots first, as the check accept starts already did, so they no longer sit out up to 600 s behind a running land (T-12578).
+- `sampo turnreview on|off|status` and `--tick` exist: the Stop hook's detached review ran `fm turnreview --tick`, which the parser refused, so no turn was ever reviewed (T-12572).
+- Planning workers' plans now reach sampo task plan: the runner stopped passing the task id as a stray positional, which made every worker plan refused with 'unrecognized arguments' (T-12574).
+- The T-5093 test-cache digest and judging merge onto trunk: run.py keeps the remote-worker filter inside whole_green (T-11534).
+- The Factory's security record names the live map's source again (T-11208 added `factory/livemap.py` without a re-stamp), so `test_factory_security` is green on trunk (T-12580).
+- Connectors: a generic http kind. get (read) and post (send) reach only allowlisted hosts, with the token from a secret ref; loopback and private addresses are refused unless the connector allows them; bodies, redirects and time are capped; the token is redacted from results (T-10533).
+- Connectors: an outbox. A send in draft mode is held and reaches no service until a person sends it (sampo connect outbox send ID, once), edits it or discards it (sampo connect outbox list shows the held ones); a send in auto mode is delivered at once and recorded. A lane session cannot send or edit a draft (T-10534).
+- Connectors: the mcp kind turns an MCP stdio server into a connector — sampo connect add/start lists the server's tools as actions (read/act per the config map, an unclassified tool acts), a tool call runs through the gateway, and the server is stopped on timeout; connect add no longer starts the stored command (T-10535).
+- Planning workers write their plan file again: their scratch-folder grant is an `Edit(//…/**)` rule, since Claude Code matches no `Write(path)` allow rule, and every worker run had read the code, then been refused the write (T-12554).
+- `sampo run` no longer dies when it goes idle with a planned head waiting on a lane gap: the retry's result shadowed the pool's `wait` call (T-12563).
+- A close no longer spends minutes listing the project's own surface commands: each distinct command the briefs ran is judged once, with the project meta read once for the pass instead of once per command (a land close took 627 s here) (T-12529).
+- sampo lane drive --land refuses a lane whose diff the batch cut (the lead read only the printed part), and the batch's file list names the first 50 changed files and counts the rest (T-12522).
+- Resolved the trunk merge of T-8294: batched lane reads answer the walks, and the kept merge checks cover lanes not on disk (T-11457).
+- Trunk reds fixed: prefetch_blocked honours FOREMAN_NO_PREFETCH beside SAMPO_NO_PREFETCH; the accept-cap class shares its green-at-older-tip helper; the scope test's fixture has the verify's runner (T-12516).
+- Added two regression tests asserting that the lane pilot refuses path-like ids such as `../evil` with `bad_id` before opening any file, and reports an unopenable lock as `lock_unopened` rather than as a busy lane (T-12518).
+- A lane's pilot pass now holds the lane's own lock: a second pass on a lane already being piloted returns at once (outcome wait, code busy) and runs no review, fixer or test, so two passes can no longer work one worktree at once (T-12486).
+- The tidy's byte-identical archive moves of closed briefs no longer hold a lane; a name with a line break is never excused (T-12520).
+- Fixed: a closed brief that tidy moved to the archive, byte for byte, no longer holds a lane as a guard refusal ('state-direct') (T-12476).
+- Second session no longer re-captures an ask a brief already holds: it now matches each brief's raw request too, so a cut title or a deferred or dropped brief counts (T-12492).
+- wired: a function-local 'from sampo import m' (and its 'as' alias) now counts as a reach from the function that imports it, so a default-path sweep that imports its module inside its body no longer reads its callee as opt-in-only; a function-local alias no longer rebinds the name another function reads (T-12491).
+- BREAKING for readers of the pilot's JSON and ledger: the `wait` outcome is now `waiting`, with a reason `code` (`not-awaiting-merge`, `builder-not-returned`, `self-change-hold`, `builder-running`), and it is never an exception. Changes needed after the fix rounds ran out are the `rounds-spent` outcome (code `rounds-spent`), not an exception; it escalates once per task, not per poll. The repeat andon files only on one real exception reason at three distinct tips. `sampo ledger-replay` tallies the waits and spent rounds apart from the exceptions, by cause (T-8617).
+- A run's pool picks a held task again once its 90-minute hold passed and trunk moved (3 re-admits a run, a `run_readmit` event each), and each request-to-start row in the run's metric file counts them as `readmit` (T-12250).
+- Factory live map (preview): recorded events fold into machines, lanes, trains, workers and costs, shown at four zoom levels as panels. Its edit call can also take a panel out by its title, checked by the panel kit like an added or changed panel. Nothing reaches it yet, from a command or a page: the hub that serves it is T-11281 (T-11208).
+- The connector call gateway kills a call's whole process group on every return, not only on timeout, and a pipe or process the system refuses is a failed call, not a crash. A process that leaves the group with setsid is not reached (T-12517).
+- The connector call gateway: modes (auto, ask, notify, off), secret redaction, a per-call timeout and one ledger event per call (T-10531).
+- The test stub now adds a `confidence` key to JSON replies that lack one, so the nine local-review tests in test_lanepilot pass again on trunk (T-12477).
+- The harness parity registry now covers the accounts and factory verbs and the Factory modules authn, authz, serve and web, so the parity test passes on trunk again (T-10560).
+- sampo targets shows landing throughput: lanes landed per train-hour over 7 days from the land_train events, against 49.6, with the trunk-green share beside it (provisional until the 24.8 basis is checked) (T-10604).
+- The transcript reports (cost, the by-task table, digest, burden) read Codex, Gemini CLI and opencode sessions of the project too, through one adapter per harness; steers, misses and concerns still read Claude Code's transcripts only (T-10615).
+- The showcase page lists the five newest verbs (close4, slow, anomalies, ledger-replay, factory), and trunk's shape tests pass again (T-12029).
+- Headless claude -p workers and pilot fix sessions run with CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1, so a turn no longer ends on a background job and the worker exits unfinished; fm-builder.md no longer advises --background (T-12436).
+- A stopped land closes its merged-and-open lanes before it returns, oldest first, within FOREMAN_CLOSE_PASS_S (600 s by default), and the run starts one closes-only land (sampo lane land --merged, its own lock) when more than 20 lanes are merged and open with no land running (T-12456). The backlog was 240 merged and open at 21:53 on 2026-12-09; the count after the change is not measured… (T-12456).
+- A close drafts the close fields it owes instead of refusing (T-11328): one owed list (core's owed_close_fields, read by finish, the land, the hand close and accept) and one drafter per close; a page the task touches is shot in light and dark by sampo shot and recorded as its surface run; a refusal stays only for a field no draft could write.
+- Leftover sorter: the 'commits trunk lacks' count now covers only the lane's own commits past its base fork (no more 7011-commit false lines), and a returned lane awaiting its land is no longer sorted as a leftover (T-11482).
+- A fm code run's worker is no longer refused by builder-tagged leases on its own task; a person's take still holds (T-11386).
+- Calling card text-patch: exact text edits across several files in one call, all or none, each replace asserting its match count, with a per-file diffstat naming the def each change falls in; evidence --run commands now see a lane's own new cards (T-10323).
+- Frozen holdout manifest: closed tasks hash-split once and kept out of recall and the brief-time Related section (T-10448).
+- Hunk proof runs by default at close for M and L tasks; --skip-ablate closes without it (T-10455).
+- Layer reads no longer fail on an unreadable org file below the layer that answers; a folder that cannot be made is a clear refusal; project and organization names must be lowercase (T-10870).
+- Merge of T-5094 into trunk resolved: the playbook-machinery test keeps both sides' checks (T-11535).
+- Merge of T-7369 resolved in serve.py: the trunk's T-9304 merged-task set and T-7369's per-task on-trunk check both now keep a landed task out of the queue, pool and resume paths (T-11551).
+- lane recover's headless relaunch makes the stopped builder's lane again on its kept branch, so the builder starts (it used to fail: the worktree was already removed) (T-11851).
+- Two Sampo processes appending to the usage-samples ring, to any append file, or to one task's Log no longer lose lines (T-3918).
+- The review queue orders by predicted first pass (T-8896): gatemap.pass_rate forecasts a lane's first-pass rate from recorded first-finish verdicts of its kind, tier, area and builder model (Laplace-smoothed, 0.5 with no history); a likely pass is listed first, and ties keep brief order (T-8896).
+- The review queue orders by predicted first pass (T-8896): `gatemap.pass_rate` forecasts a lane's first-pass rate from the recorded first-finish verdicts of its kind, tier, area and builder model (Laplace-smoothed, 0.5 with no history), and the sweep lists a likely pass ahead of a likely fail; ties keep brief order.
+- kind_of no longer raises NameError on real closes: bench, exam and fixture paths are judged from the normalized path parts (T-12427).
+- Verifier: bench, exam and fixture closes leave training and scoring. The kind comes from the project's real path only, never from the brief's own text (T-8993).
+- Trunk red now bisects to the lane that turned it red by default (probe budget FM_TRUNK_RED_PROBES, default 8); the trunk-red FIX names that lane, or says why it could not look (T-10453).
+- The trunk heartbeat: a night job runs the full suite on trunk HEAD when no merge is pending (once per 20 h); each run writes one trunk_heartbeat ledger row, and a red run files its failing classes as one trunk-red FIX (T-10454).
+- Trunk reds fixed: parser partial builds carry the lane flags; a python run's redirect target is not judged as a draft; verify-door test follows the gate; test_help no longer registers land flags twice (T-10773).
+- fm edit keeps both the trunk consent check and the sibling-repo write check after the T-8275 merge; the criteria now check both sides (T-11456).
+- Merge of T-6593 (trunk) resolved in the lane: the return-shape classes now include test_rename_aliases, and a plain merge runs them too (T-11542).
+- Merged foreman/T-6627 into trunk's lane with no behaviour change: trunk already carries the T-6627 guard fixes and their tests (T-11544).
+- Resolved the trunk merge of T-7366: the shadow rollup's class key is lowercase, the drive, watchdog and cloned-config tests keep trunk's newer rules (T-11550).
+- Accept's criteria get their own deadline: each criterion's child is told FM_RUN_DEADLINE from CRITERION_TIMEOUT by the same rule run_command uses (`core.run_deadline`, 1200 s → 1170 s), so tests/run.py no longer ends itself at its 100 s default and refuses a criterion that needs minutes under load as red (exit 124). A smaller deadline the caller set is kept (T-12311).
+- A brief refused by a hold (the weekly usage cap, the land backlog cap, the unmerged cap) is refused before the criteria's verify runs on HEAD, so it costs seconds instead of up to ten minutes of test slots; a brief given `--why` past the holds still runs that verify (T-12337).
+- Cleared five trunk reds: reviewed the new real-home reads, matched the lane take-over wording, made two silent cuts say what they dropped, made three fmguard patterns lazy and classified five env names (T-5782).
+- Trunk reds group 3: Glance, LocalRunTrailers and CloseGaps are green again on trunk (T-11012).
+- Run `sampo pr checks` to file fixes for failed checks on open, non-draft PRs (T-8906). Repeat scans reuse open fixes. After closure, a failure can trigger a new fix within the daily budget. The merge train skips failed checks without filing tasks.
+- Dead queue states clear without the lead (T-12151): the lane pilot files a task's open follow-ups as tasks before its accept (the close gate refused T-10506 and T-5007 for ever); a lane left at 'waiting for the builder's next commit' whose reason names a tip the lane has moved past is no dead end (T-11309), and one with its relaunches spent and no builder for 30 min is named as `STUCK lane` first in `sampo next` (T-11207, T-10515); a blocked task whose reason names its blockers (T-10519) is freed once each is done, dropped or on trunk, whatever a stale model verdict says.
+- The Factory hub runs in one container: sampo factory serve on one port with its state in one data folder, refusing a non-loopback bind the security gate does not pass; the Dockerfile exposes one port and one volume and checks health (authentication is a stand-in until T-10506) (T-10519).
+- The Factory hub serves its web page (T-11199): `sampo factory token new --org NAME --member NAME` prints a sign-in token (the first run creates the org and its owner), then `sampo factory serve` on 127.0.0.1:8080 and open http://127.0.0.1:8080/ to see the overview, tasks, lanes, trains, costs and machines. Sessions are HttpOnly cookies; writes with a cookie need the X-Requested-With header. Docs: docs/factory.md.
+- The Factory hub runs in one container (T-10519): `sampo factory serve` listens on one port with its state under one data folder and refuses a non-loopback bind the security gate does not pass; `docker/factory/Dockerfile` exposes one port, one volume and a health check. The hub's authentication is still a stand-in until T-10506 lands.
+- A close whose linked tests wait for the next full gate says so in its record, and a fresh green `sampo check` names the closes it covers; the deferral itself comes with T-12039's close change (T-12202).
+- The pilot's refusal for a lane whose worktree changed during review while its tip stayed the same now reads "its worktree changed during review (uncommitted edits at X); changed: <paths>", where it used to read "the worktree changed under the review (uncommitted edits) at X" (T-6186).
+- Deployment targets: docker, compose and systemd runners run queued deploy jobs on each machine; each job runs at most once, output is masked, and children get a clean environment (T-10517).
+- A close whose linked set is over the sizing ceiling runs the repo-shape classes in its place and defers to the next full gate; red shape classes still refuse it (T-12039).
+- T-12201 review round 1: never_ran is back to the base's _FailedTest filter in core.py (already reverted in 1e066e376e; no net change to core.py against base) (T-12233).
+- A linked test run that fails with a named test is refused even when its output quotes an environment phrase; a module that fails to import while the suite loads still reads as the environment's (T-12201).
+- Accept's speed gate reads a lane whose start trunk does not hold from the trunk point it merged: trunk's own hook-path spawn (fmguard.py since 12-04) no longer refuses the lane, and a spawn the lane's own commit adds still does (T-12105).
+- The Ward now catches planted Python bytecode at every optimization level (`python -O`, `-OO` and above), not only the default one. It also refuses a script that imports Sampo's code while a cache from another Python version could still run, which happens after a Python upgrade or when that other Python imports Sampo. To clear it, delete the `__pycache__` folders under `plugin/lib`; it returns only if that other Python runs Sampo again (T-11359, T-11729).
+- Merged T-9977's trunk-red and sink-inventory changes into foreman/build's implementation: conflicts kept on the trunk side; the privacy term list gains custompanels.py (T-12120).
+- The repeat check no longer raises an urgent andon for three pilot verdicts in a row (changes needed, a close gate's refusal, a budget hold): those end the streak as the pilot working. Three real exceptions in a row still raise it (T-8328).
+- A concern said again after a batch host closed its task now reopens that task once, as a task_done close already did; a reopened batch member no longer counts as folded into its host (T-8874).
+- Builders and review fix rounds read their brief from a copy in their own worktree (`.fm-brief.md`, or `.fm-scratch/brief.md` when the repo tracks that file), so a fix round no longer stops on a brief it may not open; the intent reviewer reads the audit context from its prompt instead of a path it is refused (T-7668, T-7875).
+- The guard replay's deadline grows after a cut: a replay stopped by its chunk windows now counts as a run that worked, and the next deadline backs off from the limit it ran under, not its elapsed half, up to four times the default. The branch's replay also gets all the deadline left once the base's is done, not half of it, so a cached base no longer halves the branch's time (T-10512).
+- Sampo Factory providers: a probe connects only to the addresses its name check passed, and a key file that no provider names is swept by the next create or delete once it is ten minutes old, so a key left by a killed create does not stay (T-11226).
+- Sampo Factory: providers per org with write-only keys in 0600 files and a health probe; the route table is built, but no server mounts it yet (T-10507). A probe of a private (LAN) address reports only whether it succeeded, after a fixed 5 seconds; a loopback address still reports its status, so a hub run on the host's network shows members with providers:write the status of the host's own local services. The harness integrations are not built yet (T-11263) (T-10512).
+- Catch-it-earlier tests for eight shipped misses (small-mode resume, one-gate CLI land, load lag, loaded-code drift, gate folder artifacts, cargo-lanes root setting SAMPO_CARGO_ROOT, OwnFilesOnly, PushHold) (T-6710).
+- A done lane's stale real edits are archived to `refs/sampo/<slug>/leftovers/T-N` (a commit on the lane's HEAD) by `lane rm` and the land's merged sweep, which then removes the lane; a review task names the ref and its diff stat. A fresh, secret-looking or busy leftover still refuses, and removal never uses `--force` (T-8709).
+- Lane accept no longer refuses a lane over trunk's files that a sync merged in, when the lane started from a fix round's WIP commit (T-11971).
+- Pilot exception budget: the serve gate test selects under -k ExceptionRetryKey, and ops-1 and the exception docstring state the reason rule the gates enforce (T-11897).
+- A spent exception stays spent under new pilot code (T-13038): the run path's spent test (`_stamped`) reads the count, so a pilot code edit no longer sends a tip at its try limit back to a paid review; a count below the limit is still retried once.
+- Exception retries are counted per tip and normalized reason: a pilot code edit no longer re-admits an unchanged exception below the limit, and a legacy stamp counts as one try (T-10441). A reason that changes wording each run (a count or code that moves) is one budget, and a tip-wide total counts every exception there whatever its reason: at twice the limit the tip is spent, and the dead end is filed when it becomes spent (T-10441).
+- Lane merges: the train.py conflict between the check-reuse helper and the per-test green record is resolved on the build (T-12084).
+- bench_swe grading (T-9070): the reset covers root _pytest/pluggy/iniconfig and pytest.toml, base test files removed from the index, and glob-named test paths; a docker failure under a run is not a timeout (T-9070).
+- Factory: collaboration threads, a per-machine inbox pull that sends each line to the bus at least once (a deleted cursor file replays the inbox; two sessions on one machine take turns on a per-cursor lock, bounded in time), an inbox that refuses a line with text-hiding or bidi characters, or one naming a broadcast or a too-short session, and a project's claims view (404 for a caller without orgs:read, the same as an unlinked project), as route and pull code the hub and agent wire in later (T-10516).
+- A hand-run search a card replaces (a multi-file grep for callers, a whole-file cat) now gets one line naming the card instrument, once per card per session (T-5604).
+- Flaky tests that fail once and pass on rerun are recorded in flakes.json, left out of the verdict as skipped, and get one open fix task; the audit report flags lenses whose findings are mostly rejected (T-8457).
+- A builder stamp with no lane frees its slot after `LAND_GRACE_S` (30 min), the same constant the stale-stamp floor reads (T-7006). `FM_BRIEF_STALE_H` (default 6 h, never under the grace) is the age after which a stamp with no launch behind it expires; the slot clock is not tied to it, so a 6 h slot clock would hold a dead launch's slot for 6 h (T-3995).
+- The no-lead drill's deadline kills the stage's whole process tree, setsid descendants included (T-7460). Its grandchildren no longer outlive the stage.
+- A resume brief's findings omit a field the reviewer left out, never print '?' (T-7618). The private-sink detector reads list, tuple, starred and annotated-tag `-m` arguments (T-7615, T-7617); `claude -p` starts with a starred command head are seen by the gate (T-7655).
+- A file swapped for one of the same size with its modification time put back is now noticed: the Ward rechecks its code and cached bytecode, and an automation reruns for an input over 2 MiB. A chmod or hard link on those files also counts as a change (T-11360).
+- The T-8408 batch (T-7274, T-7291, T-7304, T-7310, T-7311, T-7613, T-7858, T-7976): a lane-pilot hand-back (`changes_asked`) is resumed up to `REVIEW_RESUMES_MAX` (3) times on its own count, not the recovery cap, and a returned builder's uncommitted work is resumed (T-7310); a run starts one detached pilot sweep at most every 10 min while a lane awaits review (T-7311); a settled pilot lane names its deferred lenses, and its sweep child's answer is read above the reply footer (T-7311); the idle-pool tally says "waits behind a passed-over task", "wide: waits for an empty pool" and "yielded this pass" where it used to count those tasks as free (T-7976); the `_inhibit` exec path is pinned by its own test (T-7858).
+- Test runs no longer reuse a green result after a same-size, same-mtime test-file edit: local test children get a per-run bytecode folder (remote workers follow in their own task) (T-9578).
+- focus --lead-why: the lead's direct work on the main checkout records its reason (lead_direct ledger event, lead-direct: log line); a focus without one is told a builder takes the task (T-7034).
+- New calling card conflict-hunks lists every merge-conflict hunk of the worktree, numbered, with both sides labelled; the builder, fixer and resolver agents use it (T-10431).
+- sampo close4 ID --run CMD -- FINISH_FLAGS: one close as a verb (focus, task prove, task finish on a passed proof, task show); --dry-run prints the calls (T-7289).
+- `sampo close4 ID --run CMD [--timeout S] [--dry-run] -- FINISH_FLAGS…` is one close as a verb (T-7289, from the claude-ops close_4*.sh scripts): focus, `task prove`, then `task finish` only when the proof exited 0, then `task show`. The first step that exits nonzero stops the chain with its status, and nothing after it runs; `--dry-run` prints the calls and runs none. The scripts' `sampo code`, `task set`, `lane accept` and `evidence` calls are not part of it.
+- Repo-shape reds fixed: the sampo.apiretry old-path shim and its map companions, the state-write and private-sink reviews, and three missing commands in the showcase index (T-11363).
+- Trunk group 6 green: the land-path allowlist places lanes.preflight and secscan.ingest_file, the bypass walk keys on function, and the test pins a few trunk paths the new code added (T-12025).
+- The steward's trained model (`research/models/steward.json`) is git-ignored, so `sampo steward train` no longer leaves a file to commit; the model's file mode stays as it was (T-12025).
+- The trunk checks for the land paths and the private-write walk pass again. No behaviour changes beyond the model's ignore rule (T-12025).
+- Card tests: the cards classes are green on trunk again. Fixture cards are measured as reaching themselves, so the reach gate no longer hides them from the tests (T-11711's test-side fix), and the load panel card carries the picture flag its generator sets (T-11991).
+- Merge conflict in the lane hand-close code resolved: the T-10418 wait age and the T-10248 parallel-route line are both kept, with a test pinning the combined line (T-11997).
+- Hand closes a merged lane can fill close headlessly: the sweep runs oldest first, an unchanged refusal is tried after the new ones, and sampo next and the status band name the oldest hand-close wait (T-10418).
+- Quick land (`sampo lane merge --now`): when trunk's changes under a lane reach more than 40 test classes, those run in the post-merge verify instead of the up-front judge, so a lane far behind trunk lands in minutes, not an hour (T-11529).
+- Sampo's license is now the PolyForm Noncommercial License 1.0.0: free for personal and noncommercial use; any commercial use, including use at or for a company, needs a paid commercial license (COMMERCIAL.md says how to ask). Versions published before under Apache-2.0 stay under it (T-11510).
+- `sampo workers first on`: test classes wait for a kith worker instead of running here, so this machine's CPU goes to agents; only local-only classes, remote reds' reruns and runs with no live worker run here. A run that ends before its workers warm no longer marks them unusable for two minutes (T-11509).
+- The cards test classes pass on trunk again, and the load panel card now sets the picture flag its generator expects (T-11991).
+- Closes and accepts no longer refuse a lane for its own root CHANGELOG.md line; a stray beside that line, or a line removed from the file, is still named (T-11957).
+- Lane accept no longer counts trunk's files as a lane's own change when the lane starts from a fix-round WIP commit (T-11971).
+- Lease notes for a detached run's builder tasks now reach the builder's own session, not the lead's mail (T-11858).
+- A session stopped by a transient API error (a timeout, a refused connection, an overload) now gets one short continue from the hourly tick, once the error is 10 minutes old and the session has been quiet; spaced tries while the API stays down, at most six a day, never into another project or a busy pane (T-11931).
+- Self-change gate remembers its refusals per commit, trunk and gate key (a day at most), and the standing core yes passes labelled non-destructive false-positive guard rows (T-10413).
+- The no-lead drill's last review fixes are merged: it judges whether a task waits on the user in the project's own folder (T-11447).
+- Knob and layer refusals name the type and the rule, never echo the bad value (a pasted token stays out of error text) (T-10867).
+- A quick land (sampo lane merge --now) now removes its scratch tree when stopped by SIGTERM or SIGHUP, and the next quick land sweeps scratch trees left by a dead land (T-11616).
+- The lane pilot's accept deadline is pinned by tests: the accept waits the land stage's remaining time, and a run past it is killed and recorded (T-11920).
+- lane pilot takes several ids and --all-held: T-6842 merged onto trunk with the trunk's T-8998 finally block and T-7047 land deadline kept; T-6842's 600 s ACCEPT_TIMEOUT is replaced by that deadline (T-11548).
+- The hand-close line in `sampo next` names the parallel route (one Agent call per task in one message, then one `sampo lane land --merged`) once three or more tasks wait for a hand close (T-10248).
+- Connector and knob list items: a 32+ character token with + or = is refused whatever its entropy; with / or a letter-and-digit segment it is refused too; names with - or _ still pass (T-11896).
+- Connector and knob list items: a 32+ character token with + or = is refused as a secret whatever its entropy; with / it is refused when it has a letter and a digit; with - or _ it is refused when one segment is 8+ characters with a letter and a digit. Secret names are unchanged (T-10869).
+- Lane preflight is a read: no private-term or scan event is logged, a git failure reads as git-failed rather than no-branch, and the ANDON line is printed plain (T-11921).
+- sampo lane preflight ID: every refusal accept, the close and the land would give a lane at its tip, read only, exit 1 when any (T-10644).
+- `fm recall --lessons` gives each lesson a score (recurred, effective or unscored), so you can see which lessons are working (T-10469).
+- Lane rm keeps user files in __pycache__ named like playbooks.draft-2.json; the T-8691 merge now matches only interpreter-tagged Sampo caches, plus py.py's .tmp leftovers (T-11556).
+- Accept judges a replanned lane's own files: a 'WIP kept for replan' start reads from its trunk parent (or the trunk point the lane merged), so trunk's merged code no longer trips the speed, sensitivity and tier checks (T-11667).
+- fm pr ID --open opens the task's request on GitHub (gh), GitLab (glab) or Bitbucket (REST), behind the publish grant (T-8907).
+- A failed post to a linked GitHub issue no longer leaves its publish grant spent: the restore retries a busy lock and says so in the hint when it can't land (T-11899).
+- Inbox tickets can opt in to a close comment on their GitHub issue at task finish (inbox ticket --sync ID:on|off; off by default; needs the publish grant) (T-8915).
+- Finding citations: a 'path:10-20' range stays one file, and pilot findings now log severity, file and line so briefs read them (T-10421).
+- The landing page's record test uses fixed fixture days, so its expected output no longer changes with the calendar.
+- Resolved the trunk merge of T-6182: sampo-fast's mirror hashes and the mirrored-function list now match the merged Python (T-11448).
+- sampo cost --all-in: the all-in bill per landed lane (every transcript family, each message priced once); cost tasks close only with an all-in before/after; a daily ratchet files a FIX at a 20 percent rise (T-9657).
+- The T-6182 release note now states the wider source-file list and how a Read's path is resolved (T-11448).
+- Resolve the trunk merge of T-11405 (serve.py) (T-11440).
+- The judge panel has a known-answer canary. Each lens judge is asked the production local prompt on planted-bug and clean diffs with known answers (a set that changes weekly) and fails when it flips more than a quarter of its answers; one that answers fewer than half is skipped, not failed. The canary runs a lens's judge when its keys (the lens prompt version, the local model profiles) change, and a manual `fm canary` checks every judge. A failing lens is paused: its review reads it on Claude alone, and a canary that passes its judge unpauses it. With no local model answering, the canary is skipped, never failed (T-10467).
+- A merged task that is missing only its lesson now closes: a hand close fills it with the land's drafted line, else the builder's line, else an UNSTATED placeholder.
+- The train's map-move write goes through the same plain-file writer as the .py union: a link or a file with a second hard link in a map shard is refused and the lane is left out; the shard the base lacks is created exclusively (T-5847).
+- Merge of trunk's T-7309 round-2 fix (blocked drive briefs need the runner's fm run: reason) into the lane's fix-window gate, with the user-blocked test (T-11454).
+- Calling cards stop being offered after 20 unanswered offers per task, and a task's repeated starts count once per card (T-11373).
+- Remote test workers on kith: classes are no longer lost to the pod's shared work folder or a full exec session (retried), and a lost class's reason shows in the health file and run.py's workers line (T-11382).
+- Leftover lanes of closed tasks are sorted by content: merged content is removed, unmerged commits reopen the task for the land; a stalled open lane with no builder gets one without a lead step (T-11406).
+- The land drafts the missing CHANGELOG line for a merged lane and the runner retries a merged task's close, so a hand close waits for nothing it could do itself (T-11405).
+- Fixed: sampo measure long-horizon-graded and long-horizon-lead read their exam lines again (they exited 1 with no row), and sampo status --json carries its land medians again (T-11710).
+- Ship tests record their verified passes in the ship's own environment (test-only; no behaviour change) (T-11712).
+- Test runner: the known-red record tests expect the recorded-time class order and pin the local test host, so they no longer race the remote workers (T-11709).
+- Inventory tests: the new outward and private sinks are placed or reviewed, the factory client's POST body goes through redact_local, and the proxy-free opener is tested by name (T-11713).
+- The lane pilot's fix loop can stop with a new reason: when two fix rounds in a row bring back the same findings, the lane's log says so and the rest is filed or the lane goes to its lead. At the shipped cap of two rounds the round limit still ends the loop first, so nothing changes until the cap is raised (T-10457).
+- Inventory tests: the new outward and private sinks are placed or reviewed, the factory client's POST body goes through redact_local, and the proxy-free opener is tested by name. A factory routing chain keeps its login's spend cap, so failover holds it even when the capped route is not in the chain; a route with a non-text provider or account, or a `needs` string, is refused (T-11713).
+- Calling card read-ranges: several files and line ranges in one call, numbered, each block headed by its enclosing def (T-10430).
+- A refusal and a check's record name every failing class with its cause, and the count covers every failing name, not the first 200; an affected-only run no longer passes as a whole check, and a baseline never excuses a failing test the ledger's 200-name list cuts off (T-6638, T-8547). A hand close over the train's tree plus its uncommitted CHANGELOG.md reuses the train's pass.
+- sampo big plan ID --from FILE writes a full plan's three sections from a JSON file, adopts the listed tasks and checks, with --dry-run to print the chain (T-7290).
+- A finished review no longer keeps its lane held as 'the review is running': an audit or pilot verdict after the review file, or a stale file with no live pilot, releases it (T-11657).
+- A post-merge verify whose run a SIGTERM or SIGKILL ended is no verdict: the merge stays pending, never red, never reverted (T-11663).
+- A done task whose lane the pilot left changes_asked gets its fix builder from sampo lane resume or recover, with the asked findings; sampo lane fixes prints the launch line (T-11662).
+- A done lane the review held on a MEDIUM-or-worse finding at its tip (no changes_asked mark, its lane folder gone or not) gets its fix builder the same way, from its branch; a lane the pilot accepted or that merged is not taken (T-11674).
+- A builder's lane records no finding: `sampo task finding` from inside its lane is refused and names the main checkout, so a builder cannot reopen its own lane (T-11749). A take-back with no lane meta refuses a prunable worktree entry whose folder still stands: it still holds the branch (T-11749).
+- Builders' test runs are no longer refused as 'sets TMPDIR' when their lane's test runner is trunk's (or an older trunk version): only a computed key written into a copy of os.environ asks now, and such a copy is traced through names, parameters and returns (T-11659).
+- Kith test workers keep the pod's own tool paths (git, rsync), so classes that make a git repo run there instead of failing and coming back here; the 'red only there' verdicts made without them are forgotten (T-11637).
+- The land's scope check now judges a lane that merged trunk by its own change, not the files trunk brought in (T-11627).
+- The pilot's review of a lane past 3 spent tips now gets a red test from the lane, run in a sandbox, as its evidence, instead of a free opinion round; with no buildable test the old round runs (T-10458).
+- The land drafts the missing CHANGELOG line for a merged lane and the runner retries a merged task's close, so a merged lane with commits waits only for its audits, not for the close fields or the CHANGELOG line (T-11405).
+- accept --no-check on a dirty lane no longer runs the criteria or records audits on the uncommitted tree; it says not queued (T-6707).
+- def-body card: whole function, method, class, struct or impl by name (Python ast; Rust, JS/TS and shell by brace matching); fm-builder and fm-fixer point at it (T-10330).
+- Slot waits: every check_run result names its gate; each lanes_free refusal logs its reason (lane_refused); sampo digest's Flow section sums the slot wait per day by gate and by refusal reason (T-10439).
+- cardmine's top three filed card requests per run become pre-registered trials (tagged mined, unverified, graded on card requests filed); a rerun files none again (T-10440).
+- Escalation ledger: a pilot_escalate row now names its reason code (run_failed, reply_unparsed or fix_exit) and carries a digest of the failure it replaces; a pure join reads each escalation's later outcome (landed, reopened, exception or open) (T-10443).
+- Shadow agreement: sampo cost --local-parity now prints a per-lens agreement table across lane classes, marking a lens under 20 rows 'too few' with a note that agreement is not correctness; each local parity row carries its verdict cache key (T-10468).
+- After a compaction Sampo's context carries its own record of your last asks word for word, the open promise and your standing steers (T-10501).
+- Connectors: per-connector, per-action permission rules (allow, ask, deny) for read, act and send, with deny first, a missing secret refused by name, and sampo connect allow, deny and who (T-10530).
+- Settings catalogue: budget caps, horizon, usage stop, autonomy, drive and risk cap are registry keys that read and write the same stores their verbs use; the registry gains a float type (T-10564).
+- sampo lane closes fills a missing lesson with the land's drafter (else the builder's line, else UNSTATED) so the close goes through (T-11474).
+- Resolved the trunk merge of T-5246: place_capture offers an open big task that a merge or join finds as a child, the rule's verdict unchanged; the model answer stays under model (T-11538).
+- Merging T-5323 (long-horizon-graded and long-horizon-lead measures) into trunk: the conflict in sampo measure and its help keeps both the cpu-per-lane and process-times reports and the long-horizon pair (T-11539).
+- Panel kit: the load panel (work by kind over 30 minutes) now sits beside the tiles, waterfall and heatmap panels, with its tests in their own module, test_panel_load.py (T-11537).
+- A land (or a `--keep` land that stops) that ends with a lane accepted after it began, and still awaiting a merge, now starts one detached successor land, so that lane no longer waits for the next land. A lane accepted before the land began does not start one (T-8501).
+- A lane start keeps the lead's own person-tagged takes under its task (the handoff no longer drops them) (T-11455).
+- Concern url proofs refuse private, loopback, link-local and other non-public addresses before any request; curl and wget proofs are one bounded public GET (T-5558).
+- Kith workers: a class runs with its open-file limit at the pod's hard limit, not the soft 1024 (T-11397).
+- The lane pilot reviews branches whose only drift from trunk is a changelog line again: its pre-review check now runs a trial merge with the repo's merge rules instead of a plain patch apply (older git falls back to the old check) (T-11317).
+- Fixed: Sampo's check on its own changes no longer holds a landing run because one long script was cut short by a time limit on one side of the comparison only (T-11368).
+- Fixed: a branch accepted at its latest commit is no longer held silently as 'changes asked, no fix round left'; the landing run now shows its real hold and asks the review agent (T-11355).
+- Lane escalations are counted from their ledger lines, so an unstamp or a lane restart no longer drops the count (T-10450).
+- Factory security: the exposure gate also refuses a redirected or mixed-case bytecode cache and unknown TLS value types, and gives a reason instead of crashing on a self-referencing setting (T-11222).
+- Factory security: an exposure gate, security headers, a per-token rate limit and a security review record are built and tested, but no server calls them yet, so no bind is refused and no response carries the headers today (T-10509).
+- Fixed: Sampo's guard no longer treats Python's own compiled cache files as tampered, which had made every landing attempt set its branches aside since 07:00 on 2026-12-07; a cache whose code differs from its source, including a hand-specialized instruction, is still refused (T-11272).
+- The self-change gate's guard replay scales its window with the machine's load, so a timed-out chunk reruns in a wider window before a lane is held (T-11358).
+- name the resume narrowing of the exit stamp; test a fresh task's last exit stamps its return (T-9685).
+- Pilot fix commits are refused over __pycache__ bytecode a later Python run writes into the lane after _clear_junk: 41+ spurious changes_asked (T-9737).
+- artfill's module docstring now says what _repair mends (format-only faults, source 'repaired') and what is still refused (T-11307).
+- Factory orgs: organizations, teams, members with roles, projects and repos as a model with route handlers that no server serves yet, with a one-time first-owner bootstrap token (T-10508).
+- The Factory page has a new look, the Sight glass design: frosted panes with a gold light that follows focus, Inter for reading, one accent colour per area, stat tiles with counting numbers, rings, bars, a timeline and a placeholder shape while data loads. It comes in a light and a dark theme, switched with the button in the sidebar footer and remembered (T-11207).
+- Every screen of the Factory page now wears that design: the sign-in, the navigation and all nine views (overview, tasks, lanes, trains, machines, sessions, costs, deployments, providers). All nine open from the navigation; before, only the overview and machines did. The overview and machines show each machine's real state, online or offline, with its sessions, lanes and tasks; on a live hub every machine used to show offline (T-12210).
+- Factory: collaboration threads, a per-machine inbox pull that sends each line to the bus at least once (a deleted cursor file replays the inbox; two sessions on one machine take turns on the cursor), and a project's claims view, as route and pull code the hub and agent wire in later (T-10516).
+- Factory API event stream: a stale Last-Event-ID is judged by the caller's own orgs, an org granted to an open stream shows its events from the stream's cursor (as a reconnect does), an unreadable event row is skipped, and zero-padded lengths are accepted (T-11306).
+- Sampo Factory: the HTTP API core (health, scoped error shapes, X-Sampo-Api header, 1 MiB body limit, audit on every write from an authenticated actor, server-sent event stream with Last-Event-ID replay). No command starts it yet (T-10507).
+- Factory orgs: organizations, teams, members with roles, projects and repos as a model with route handlers that the HTTP API core mounts, with a one-time first-owner bootstrap token (T-10508).
+- Factory deployments: environments, a gate, a one-deploy-in-flight state machine, rollback to the newest ref not rolled back, logs with a cap, and an abandon route for stuck rows (T-10511).
+- Factory machine agent: enrolls once, posts a machine snapshot each tick, keeps going through hub outages, and runs each hook in isolation (T-10513).
+- Factory usage: machine usage rows roll up per org, project, provider and account; routing failover moves to the next login and skips routes at their spend cap (library only, not yet served) (T-10514).
+- Factory web UI: sessions, tasks, lanes, trains, costs (a cost-by-project chart and the account pool), deployments (start, roll back, logs) and providers (add with a write-only key, probe) views, at phone and desktop widths in dark and light (T-10518).
+- Raw command text no longer reaches the lastcmd stamp, the gate flake ledger or the fix store; a command past 64 KB is recorded by its size (T-6850).
+- A lane removal with no readable process facts lists its leftover processes as kept, and the removal words print ended names as they were ended (T-11308).
+- The T-6231 follow-ups: the code-change watch reads its stamp through one name (`train._code_stamp`); without a readable own mount namespace, `/proc` readers prove no process ours (both copies alike) and a lane removal lists what it could not end as kept; kill_other with no ownership check returns at once; one lsof table serves a round of ownership checks without `/proc`, read per round so a reused pid is still refused; the removal words print the kept process names plain (the ended names as they were ended, T-11308), and a pid gone before its facts is not listed as kept; with no readable facts at all, a removal lists each leftover it found as kept (T-6380, T-11308).
+- Fixes the eleven red test classes on trunk: leftover processes are ended only after a re-check, and pinned tests follow the merged change they cite (T-6231).
+- A promotion runs a canary first, and a breach after promotion rolls the pin back once; the CLI writes no bytecode into its own tree; finished_lanes reads lane heads from files on a cache hit (T-7046, T-7820, T-7847, T-8098) (T-8381).
+- A promotion runs a canary first: `sampo control promote` smoke-runs the candidate's exported CLI, and a red canary leaves the pin where it was and files one urgent task naming the failing check (T-7046). A breach after promotion (a regressed throughput reading within an hour of a promote, after a healthy reading before it) rolls the pin back once and files one task naming the merges between the pins. The rollback never loops: after it, the watchdog note keeps reporting the regression, and no second rollback is made (T-7046).
+- The Sampo CLI sets `sys.dont_write_bytecode` before its first import, so `sampo gates` and `sampo evidence` leave no `__pycache__` beside the plugin they run from (T-7820, T-7847).
+- `finished_lanes` reads each lane's and main's HEAD from the files, so a cache hit spawns no git process (T-8098).
+- The live Board gains a Big tasks panel: a row per XL, HUGE or GIANT task with its children done of total, the wave it is in and a dot per child grouped by wave, a calm empty state, and a last grid row that fills (T-5029).
+- A turn-cost ledger writes a turn_waste row for each refused Sampo command, guard refusal, hook timeout, retried command and scratch script that calls sampo or git; sampo cost --turns ranks the causes by count times median turn tokens, sampo status and sampo misses show turns lost per day, and a cause costing 3+ turns in a day files a discovered capture through the new turn_waste outcome… (T-5731).
+- Returned S lanes get a niced local-model shadow build graded against Claude, and cost and the landing page show the local-vs-Claude parity (T-7026).
+- Evidence ledger events and the close's affected-test, read-approval and fix records store a command with its secret assignments redacted, cut only after redaction (T-6300).
+- sampo recover finishes every stopped lane itself after a reboot: it relaunches each lane's builder headless with its recovery brief, so recovery needs no lead turn (T-6387).
+- The capture-place bench scores what happened to each captured task, and makes the model the placer only when it measurably beats the rule over enough rows (T-5247).
+- The pilot resolver no longer restarts a changes_asked lane in a loop: its own claim is no hold, a run that started nothing starts no tick, a lane restarts at most every 120 s, and ticks run one at a time (T-7014).
+- Opus routing takes a UI task only when its scope or acceptance criteria name a screen, style, mod or panel file, so a library change whose title says 'UI' goes to haiku (T-6356).
+- Trunk's test_guard KnownVars is green again: sampo recover --release and --why sit in the command-option scan's exempt table, since their values are a lane id and ledger text that are never run (T-5969).
+- The fixer and resolver agents end with a report of at most 1500 characters, and two shortened lists say how many entries they left out (T-5796).
+- Trunk reds group B (inventories, env names, kill shape, parity rows, onwrite, task reads) are referenced to trunk commit 4fe9f86177. This lane changes no behaviour and carries no test run of its own, so it claims no green result; the classes stay open until a run records one (T-11021).
+- A session that edits a task now leaves one short 'session summary' line in its Log at Stop (a Haiku pass, detached; once per session, never for a sensitive project) (T-8919).
+- Gate ledger and closing look: passing gates count as runs, reported audit findings block the skip flag until judged, the closing look lists untested functions, and the corrupt-ledger guard covers outcomes --gates (T-6747).
+- WIP kept before landing (T-9675).
+- fm lane resume/recover take back a runner lane the land parked, red classes carried (T-9457).
+- The runner now plans a FIX the ladder captured for a stuck lane and ranks it urgent at its next pick, so parked lanes no longer wait behind it unplanned (T-9628).
+- WIP kept before landing (T-9349).
+- The pool plans the next queued tasks while every slot is busy, stamped with the trunk tip they were read on, and re-reads them when trunk moves over their scope (T-10472).
+- Consent readers fail closed under a moved state (FOREMAN_STATE or FOREMAN_HOME): trust, standing, approvals and allow lists grant nothing there (T-5378).
+- sampo cost --turns no longer opens or parses subagent transcripts when it reads the lead's turns; the lead's replies are unchanged (T-7353).
+- Batch fix: capture-place adopt refuses a run that was not graded for that use; split keeps only the front checks when a project has no suite; runner_factor scales only on GITHUB_ACTIONS=true (T-8378).
+- review: a draft pull request is skipped with a one-line note; a pull request target is read by number or url, and an unreadable one fails closed (T-8901).
+- sampo pr comments: a trusted PR comment that starts with @sampo review or @sampo fix files one capture, once per comment (T-8902).
+- Security: transform parsing in panelmotion no longer slows down on long runs of whitespace; behaviour otherwise unchanged (T-7207).
+- Gated merge batches check the next batch's lanes while the current train gates; a green check is reused for up to 6 h while the lane's tip, its acceptance commands and the files it reads are unchanged, and the report counts the reused checks and seconds saved (T-3589).
+- Semantic filer: a closed FIX handed back by a muted trigger is not made express (T-9171).
+- Test cache: load only the named classes, keep trunk's record beside lane records, drop only the flaky class; hit rate 19% and ~430 MB per run on 2026-11-30 (T-9091).
+- The land merges past trunk's own red when a lane adds none (T-9079).
+- Team rules: a repo's `.sampo/team-rules.md` reaches every session that starts in it, within 300 bytes; a rule on a profile item's topic is dropped, so the user's own words win; a rule that names a private term is withheld alone (T-8904).
+- Yield ledger: one lock take per round, adversary lens stays Claude's (other family reads it as advisory), ledger counts Claude whole-diff reads only, allowlist path classes (T-8998).
+- Payback meter turns down features that cost more than they save; exact response cache; verdict key carries trunk context (T-8996).
+- Blank line between test classes (T-8969).
+- The README and install.sh say only true, current things: Python 3.12.7 or newer but not 3.13.0, the desktop app's real name, every Smith runner, the panel budget's three frames, the models chart's data source and the sampo-ui mod name (T-3300).
+- Self-awareness: turn-end checks per miss class: stalled asks, unfiled workarounds, long waits, unlisted stores, backlog rate, silent builders (T-3123).
+- WIP kept before landing (T-8893).
+- lane recover saves a dirty lane as a WIP commit before the changes brief (T-8869).
+- WIP kept before landing (T-8375).
+- A failing look-around (ls, head) or a bare traceback header met three times no longer files a Recurring obstacle task (T-6647).
+- Big tiers: an XL:/HUGE:/GIANT: prefix sets the guessed tier, and an L with 3+ Breakdown parts is told to become an XL (T-6655).
+- Harness parity inventory test and registry (T-6405).
+- A reviewer whose refused read names a path the rules fix now fails at once with that path: no paid retry or repair, and the review_cost ledger event records what was denied (T-8634).
+- An own Ollama server keeps its model loaded for 30 minutes after each call (native API), and every own server gets cache_prompt; a down one fails at once after one probe per minute (T-8995).
+- Concerns repeat pass files a linked FIX for a concern said again and again while its only linked open task sat unstarted (new "stale" trigger), instead of only logging "raised" on a task nobody works (T-8624).
+- Plan gate refusals name the fix with a filled example; dissent is weighed, not auto-rejected on the clock (T-8616).
+- WIP kept before landing (T-8606).
+- WIP kept before landing (T-8456).
+- WIP kept before landing (T-8488).
+- Unplanned urgent captures now rank against planned work, and the pilot's repeat alarm counts failures whose reasons differ only in shas or lens lists (T-8428).
+- BatchGuard scrubs the harness's PYTHONPATH so the runner-command tests judge a shell with none (T-8383).
+- sampo rules PATH prints the shape rules a path touches, read from the shape tests' trees, and a test fails when a structured rule has no index entry (T-10638).
+- WIP kept before landing (T-8416).
+- An urgent pipeline-defect task ranks first, is named in the Next line with its age, and its lane lands by --now once that verb exists (T-10625).
+- Role runners 1/3: MASTER and map shard name the roles module (T-10521).
+- PreToolUse guard rules fail closed: a raising rule denies, naming it (T-10168).
+- A SIGKILLed local-builder wrapper no longer leaves its sampo code child running, so a second local launch can't double-run (T-5910).
+- The works grow lock's path is spelt from the project folder so the private-sink walk can place it (same file, no behaviour change) (T-8441).
+- A quick or train land refuses a batch when a review turns while its gate runs, before anything reaches trunk (T-11014).
+- `--past-review` lands again: the quick land's pre-fast-forward review recheck skips a lane the flag takes past its review hold, so a batch of such lanes no longer refuses whole; security, risky-tier and hook or guard lanes are still rechecked (T-11985).
+- Trunk-red FIX keeps both the standing-FIX join and the open-owner urgent raise after the foreman/build merge (T-11032).
+- Resolved the T-7772 merge conflict in eco.py and train.py, keeping the standing trunk-red FIX logic and trunk's changes (T-10952).
+- Trunk-red captures join one open FIX per red set instead of filing a task per land; a green base closes the FIX the repo-shape run filed (T-7772).
+- New skill `architect` (plugin/skills/architect): a re-architecture, a monolith split or a rewrite weighed is measured first (shape census, usage census), decided with a memo (rewrite, strangler or in place), then planned as a few big passes with a fitness test per rule; a prompt's words like "re-architect" or "split the monolith" load it once a session (T-11016).
+- Agent docs: the builder's trunk-merge paragraph keeps both the lane-sync sentence and the conflict-resolve card guidance (T-10953).
+- A calling card conflict-resolve resolves a file's merge-conflict hunks per hunk (ours, theirs, both, both_reversed or replacement text) and refuses unpaired markers with the file unchanged (T-10334).
+- MASTER.md: 17 file-map index lines cut to 160 characters, sections 6, 7 and 8 moved to docs/map/guide-1.md (10 KB of room back); card-kinds drift test names its kinds (T-8233).
+- sampo models parity: Haiku and local against Opus/Sonnet, role by role, from the ledger (T-6201).
+- sampo lane recover re-briefs a recovered lane past the land backlog bar and the unmerged cap (it adds no lane) and runs the brief's gates before it removes the worktree, so a refused brief no longer leaves the work on an orphan branch (T-5851).
+- The landing_rate self-act holds while trunk's own repo-shape set is red and raises the trunk-red FIX (T-10749).
+- test_builder: the sensitive-path lanes carry the [review] audit and the build folders a committed .gitignore (T-10752).
+- review the 7 home reads the 104-lane merge brought in; drop cmd_audit's moved one (T-10811).
+- Place the quick land's and the alone-probe's call sites in the trunk-path tables; end-to-end test: two lanes on one list train in separate rounds and log it (T-10639).
+- Red events carry the lane's changed files, the failing test's file:line and the rule id (T-10636).
+- sampo recover no longer removes a lane stamped merged whose commits are not on trunk: it undoes the stamp and leaves the lane for review (T-8355).
+- Red union proofs that name their failing test classes are cached for the land's life, so a rebuild of the same merged tree no longer reruns them (up to 3 x 900 s each); timeouts are still proved again (T-8049).
+- Every task close passes the self-docs check again: the file map and MASTER.md name the skills safe-rename and train-triage (T-7334).
+- The runner no longer stops after 2 sessions that block their tasks with a diagnosis and commit nothing: a block with a diagnosis is progress, like a kept lane with work; a block with no reason still counts as a miss (T-7275).
+- Lane pilot: the first audit brief names only the lane's own files when the main checkout is behind trunk (T-10361).
+- sampo budget and the Next hint show the lead's turns per landed lane and its poll-only share; sampo pulse shows the run loop, land loop and pilots in one row; sampo task show --next prints the short view with the next action (T-10426).
+- Eval cases and shadow rows never write a known secret: the blocked reason is redacted before it is cut, and the title before it names the folder (T-10471).
+- Parser registrations for marks, extras and works moved into their own functions; a new verb no longer edits _build_parser's body (T-5756).
+- Test runs: a close's linked tests skip files that are gone and classes that hold no tests; the T-4489 stall-cache env is scoped per test class (T-6628).
+- The test runner's proc helpers agree with the lanes copies (pinned); a run prints each cached class's recorded count; a lane's cargo target inside its own worktree is kept; the gate hints name foreman's runner only in the repo that has it (T-6761).
+- Lanes land together: judge window, close reuse, parallel closes, fair bench lock (T-10780).
 - `sampo repeats --scripts` captures a script re-run outside the project (versions grouped) as one FEATURE with a neutral title and its defanged, quoted purpose line, at most 3 a day, only when it chains sampo verbs and never from scratch folders; a PreToolUse note nudges when a session writes such a script (T-3935).
 - A land no longer stops with nothing landed when one lane is refused inside a repo-shape subset build (another session's lease, a subset-only conflict): the subset is judged on the lanes that merged, the refused lane is left out with its reason, and the rest lands; only a whole batch that refuses still cuts (T-8258).
 - The Board's fifteen panels can be reordered, resized (span 1-3, height 1-3), hidden and restyled per project or globally, from the page's Edit layout mode or `sampo board layout show|set|reset [--project]`, and the Claude Code pane and Sampo Code follow the order and hidden panels (T-3739).
@@ -49,8 +934,11 @@
 - Trunk red: PrivateSinkInventory ratchet green again: three writes placed (moonscale store folder, cli sentinel pid, serve unit) and the cap lowered 236 to 227 (T-9978).
 - Lane stops now name their run's cause (turn limit, API error, killed); headless builder logs hold claude's one json result, not every message; the watchdog's throughput alarm splits landed hours from open backlog age (T-8697).
 - Six trunk-red test classes pass again (private sinks, push scope, the train smoke excuse, UI panel order, the close trailer and the taste ledger), and a stacked lane's close takes its own subject when a lower lane names no task (T-8434).
+- The full "parked lanes resumed by the queue runner" note (T-7110: what parks a lane, the resume order, the prompt's park reason) is back in docs/map/ops-1.md, and MASTER.md's index line links there; it had been left with a link to a shard that did not hold it (T-6849).
+- The land no longer stops when a clash read hangs or cannot run: that lane is held with one line and the rest of the land goes on (T-10281).
 - Trunk-red captures are filed planned with their scope and a verify per class, so the runner takes them; sampo next names the open capture a refused push waits on, with its age (T-10254).
 - Lanes post the functions they plan and change to the bus: a builder about to edit a function a live peer changed is told to merge that peer's branch first, and the runner skips a queued task whose planned function a live peer claims (T-9351).
+- `fm cost` and `fm repeats` count the sessions run in worktrees and lanes, and the lead figure still reads the main thread only; the lane pilot's tip-moved reason names the worktree (T-3938, T-6232) (T-6702).
 - The verdict cache write takes one non-blocking lock try and drops on a busy lock; the lens-line retry test now pins the backoff retry (T-6856).
 - Test harness: the key shim lives in the test run's own temp folder, not a bare name in the shared temp root (CI-red batch T-6762) (T-6762).
 - sampo run --service on|off|status: the queue runner comes back after reboot or crash, with the pipewatch unit beside it; a clean exit restarts only when work is runnable; per-run spend caps are refused on the unit (T-8313).
@@ -70,6 +958,10 @@
 - The lane pilot's judge-upheld ok audits wait for any unlogged lens verdict of the same round, and the judged set is written in one project-lock take (T-6322, T-6860, T-6863) (T-8321).
 - The lane pilot writes a judge-upheld lens set in one project-lock take: a busy lock keeps all of its ok audits out, not some (T-6863). A judge's ok audits also wait while a lens verdict of the same round is unlogged, as the review's audits do (T-6322, T-6860).
 - Scoped tasks held by a plan gap are planned again after PLAN_RETRY instead of skipped for the whole run; their pool line names the real gap (T-9691).
+- Test runs record only the files a cached class reads: Approvals reuses its result, and costly classes stop recording the whole tree (T-9215).
+- Urgent and critical-path S briefs stay on Claude; a local class with no landing in 2+ tries goes to Claude (T-8326).
+- The sink inventory reads the panelmotion, panels and smith writes by hand (REVIEWED_PLACED), and a folded duplicate no longer mutes its trigger (T-9977).
+- Lane precheck runs test_rename_aliases with test_left_out and test_docs, so an empty affected set can't skip the guard scans; the private scan parity is pinned by test_bus (T-6593).
 - Pilot review fixes: relay stamped on the brief, only paid-round relays count, --retry clears the escalation, lane_born fallback memo (T-9940).
 - A pilot re-review after a fix round that heard no changes-needed verdict no longer strands the lane as changes_asked, and the sweep counts a pilot exception per tip and pilot code, leaving that tip for its cooldown and at the try limit (T-7740).
 - A close inside a lane no longer starts the background full sentinel: the lane's own gates and the post-merge verify cover it. The background sentinel's pid guard checks the running process's start time (a `sentinel.start` stamp beside `sentinel.pid`) instead of the file's age, so a reused pid no longer blocks a new run. A live sentinel still blocks a new one for up to 3 hours, when its run is ended (under `timeout`, or a watchdog where there is none) (T-9933).
@@ -79,12 +971,14 @@
 - Lane pilot: a diff past its size cap counts as sensitive, the sensitive check reads one diff per lane, and the lane's digest line is one inert line; a repo's cargo target-dir note cannot inject brief lines (T-6809).
 - Batch fixes for the Stop drive's wait on a lone subagent, the paused land's refusal, the refusal memory with no code id, the short --audit gate event, and the ancestor exit-code reads (T-6705).
 - Kill sites go through the guarded helper, secrets in ledger and board lines are redacted before they are cut, and the state-write, shadow and map tests pass again (T-7833).
+- Default kept: the lane pilot's `--all` sweep width stays at PILOT_SWEEP_MAX 8 (T-7446 weighed 1: the host's load gate, not a narrow width, holds back rate-limit bursts, and a width of 1 would leave 100+ returned lanes waiting; `FOREMAN_PILOT_SWEEP_MAX=N` still sets the count). Review cost per lane: $0.76 at width 3 (`sampo measure review-cost --window 30`, days 2026-11-25 to 2026-12-01: $581.83 over 762 lanes, all review spend, since the ledger records no sweep width); no ledger day has run at 1, so no width-1 cost exists (T-7446).
 - Share-tier tests now cover the 63/64/255/256 KB boundaries and check the next task is batched at zero holders; stale SHARE_BYTES comments updated to SHARE_TIERS (T-9625).
 - SessionStart keeps the standing goal or mandate line whole, and the healed-file, reboot and resume notes inside their cap; a card's json-set-key refuses NaN and out-of-range numbers, git-ignore-add refuses a leading '!' pattern, and cards never write Claude's own config (.claude, CLAUDE.md, CLAUDE.local.md, .mcp.json); a close writes its close_cpu event when it is refused or reuses every run (T-8369).
+- Lane and land fixes for a batch: a parked lane re-judges its tip, a cut-off check gets its deadline from recorded seconds, check --affected ends with a verdict line, stale never-accepted lanes are named, a land spends no publish grant when it pushed nothing, a guard-refused merge records its tip (T-6764).
 - A lane merge or train that retries a flaky criterion now runs the criteria after it, so a later red one refuses the merge (T-6673).
 - FIX: lanes.speed_blocks rule 1 blocks a moved spawn: it counts added child-process lines… (T-8156).
 - Lane work is safer: a merge refuses a symbol another lane still leases, a trunk commit waits for a running land train, a lane's edits are credited to its own task, and an uncommitted dependency is no longer a met dependency (T-6620).
-- sampo task auto: one call records a step's evidence, then finishes the task (twice with --commit), stopping on the first refused call (T-7934).
+- `sampo task auto` records evidence before a single finish. With `--background` it waits for its own check. Use `--with` to name files for `--commit`. A refusal stops the sequence (T-7934, T-9633).
 - The standing-ship marker is dropped in both its FOREMAN_ and SAMPO_ spellings, so a task's publish grant ship no longer inherits the land's standing claim (T-9318).
 - Deferred tasks keep their file leases after their own drop, like blocked ones (the T-2870 keep-open rule); decision recorded and pinned by a test (T-8262).
 - Re-measured kith's small-task wall time after T-5411 (research note kith-small-wall); no code change (T-5441).
@@ -96,6 +990,7 @@
 - The queue runner no longer crashes its pool pick when a parked or kept task's brief vanishes at the lane escalation; the other kept lanes still resume (T-9311).
 - Batch T-6705: a paused machine stops sampo lane land before its base gate, with a line saying the pause stops the gates; a refused close is remembered outside a git checkout; the Stop drive names the next queued task while only a subagent or background job is in flight; a short lane accept --audit logs its gate event; the ancestor exit codes are checked (T-3962, T-4195, T-4352, T-4522, T-6416, T-6439, T-6482, T-6486, T-6705).
 - `sampo exam hard check|status` admits an exam hard-tier pack only when its start tree fails every fix check, its reference passes each check 3 times, doing nothing scores zero and the start tree holds no hidden file, naming each refusal's check, and lists packs and their admitted state from machine-local state (T-5054).
+- Style packs (styles.py: 38,880 axis combinations, contrast-gated in both themes, seeded, avoid list) and seeded logo marks (marks.seeded_mark, best_of, checks for favicon, hero, mono and both themes) (T-6854).
 - A finished lane whose builder never returned now gets its lane pilot started, and a pilot exception at an unchanged tip is asked again after a cooldown, up to three tries (T-6966).
 - sampo run --max N raises a live run's cap; a runner near its cap fills its free slots and says when runnable work waits (T-9715).
 - CLEAN: close the package.json read in map.py with a with block (T-9632).
@@ -109,12 +1004,14 @@
 - Runner planning pass: a planned task keeps the scope its plan names, and a scope written after the pass read the brief stands (T-9305).
 - budget set --stop-percent N: a project stops at its own weekly usage percent (foreman: 95; default 80) (T-8478).
 - A task merged on trunk but never closed stays out of the queue: the runner passes over it and a lane removal leaves it for a hand close (T-9304).
+- Test runs and lane starts wait while the machine is short of memory (MemAvailable under 6 GB, or half of MemTotal on a smaller host, or memory pressure), not only CPU. A runner start that meets a short host is deferred to a later pass (its log says "memory short"; it is not dropped or counted as a failure); a builder start refuses at once with the reason and its caller retries. Tunable with SAMPO_MEM_FLOOR_MB and SAMPO_MEM_PSI_BAR; 0, a negative or a bad value falls back to the default (6 GB, or half the RAM on a smaller host), so there is no off switch (T-9085).
 - core._UT_RUN compiles lazily, so importing core compiles no module-level pattern (test_core.LazyPatterns green) (T-9588).
 - Runner shares mid-size files too: lanepilot.py (176 KB, 61 planned tasks) and serve.py (178 KB, 27) run one lane at a time, though T-8225 measured 0 of 70 real merge conflicts on shared files (T-9348).
 - sampo audit ready ID runs the done gates and the audit prep in one command, then names the reviewer to start (T-7943).
 - fm lane resume no longer refuses a lane whose only ignored file is Sampo's ANDON.md note (kept beside the brief) or a .venv (a recreatable cache) (T-9570).
 - task show --diff: git diff --stat first, then the brief, in one call; a failing git stops it (T-7937).
 - Tests: the refused sampo task finish test pins its exit codes (1 missing close lines, 2 refused run) (T-8410).
+- FIX: the friction digest no longer counts a red test run as a failed tool call. Exit 1 from `python3 plugin/tests/run.py`, pytest or `python -m unittest` is the run's answer, and so is a red `sampo task evidence --run` exit (1, or cargo's 101), unless Sampo refused the run before it started. These runs no longer add minutes lost to friction. The runner is the command whose exit the call returns, so `pip install pytest` and a `git push` after the tests stay failures. Slow-hook timing lines count on the hook latency line, not as errors the hooks swallowed (T-4978).
 - FIX: a lane a lease refuses in every subset build is left out and the land goes on, never a cut that stops it (T-9437).
 - Lanes past their recovery cap or blocked with work get one follow-up task; a verify command that matches no test is caught and not counted green; a land's exception tries file a task at the limit (T-8419).
 - the dead-ask stamp goes on a fresh brief read under the project lock, never this pass's stale snapshot (T-9431).
@@ -124,6 +1021,7 @@
 - Stacked lanes on a blocked base keep the base's recovery cap on the daily re-queue; the review and inventory fixes for T-7303, T-7322, T-7323 and T-7362 land together (T-8407).
 - A genesis uplift row whose bench raises a KeyError is recorded as a skipped row that names it; two concurrent selects no longer write a second bench or gap row for one generation (T-8431).
 - Trunk tests no longer depend on the machine: ModelBench reads a rows fixture when bench.jsonl is absent; the disk line counts a finished lane's cargo folder; the runner factor honours a replaced calibration loop (T-9302).
+- sampo playbooks small batch: a small-model variant for each playbook with shipped eval briefs plus ten more, each kept only on its own lift, filed as a per-run research note; the T-2924 and T-2921 criteria verify with stubbed-endpoint tests (T-6597).
 - Runner never loads landed code while merges stream: the re-exec waits for an empty merge queue that a run of lane-pilot merges never empties (T-9252 on disk since 00:05, not loaded at 00:38) (T-9285).
 - Runner never starts the cold rival read for a planned head held only by one: _fill_plans… (T-9262).
 - Sentinel mail and state now redact JSON-quoted, backslash-escaped and unclosed credentials (token, password, api key), and keep non-secret counts such as tokens_used (T-9310).
@@ -131,10 +1029,12 @@
 - Fixed: the ProvingData parity fixture rows carry tokens, so the rollup counts them as run again (test_site_sections red → green) (T-9314).
 - Tests: the AncestorExitCodes scanner reads a tuple-unpacked exit code (rc, _, err = _git(...)) as explicit when rc is compared to 0 or 1; a loose tuple stays flagged (T-9312).
 - Session-start hint: a pasted build log's words now take the hint over the broad fallback, so Broad request no longer shows beside Build request; a typed skill request keeps its own Skill request line, because the broad line now yields to a specific category (T-9307).
+- Grants and keep-going phrases read anywhere in a message; unshipped commits past 6 h ship on a green main; idle builder slots start a lane after 10 min under the load gate; machine load over its bar holds new lanes and renices Sampo's builders to 19 with one notice; the nightly steer pass files one detector per new steer cluster, and a steer that repeats a fixed one is logged as a failed fix (T-6713).
 - A child task's close now ticks the parent step that names it, with the child's proof; a land closes a merged task whose only gap is its red→green proof by running its own criterion, and otherwise leaves a hand close that says what is missing (T-6658).
 - Runner slots idle: passed-over tasks fill big files' share budget, so 82 tasks wait behind the queue's head with 30 slots free (T-9252).
 - sampo cost --per-lane: --top N (default 10) prints the N largest unattributed runs and a count of the rest; the JSON still lists every run (T-5967).
 - Test fixture: NewSkipsScopeFold's capture now shares a title word with its host, as the T-6991 fold rule requires; the eleven red-class batch is green again (T-8335).
+- T-6403: Claude accounts as a pool (headroom pick, usage-limit fail-over, weekly reset Sat 09:00). T-5770: capture placement (advice only: no capture path applies it yet) asks local models first, and one Claude model only when none is sure while the user's claude_bench is on and the project has not set meta placement_escalate false (never on a sensitive project); a headless JSON result line that hit the usage limit now fails over too; local-first review of the low-risk lenses (a low-confidence or 'changes needed' local verdict goes to Claude) is off until `sampo localruns --agreement --on` shows at least 85% agreement (T-6823).
 - FIX: the T-6668 ward refuses Sampo's own code in temp folders, so trunk and every ship stay red (64 refusals in ship-test.log) (T-9185).
 - Confirmed live: Claude Code wakes an idle session when an asyncRewake Stop hook exits 2 (note asyncrewake-wake); no code change (T-4532).
 - FIX: the plain Claude Code reference never takes a measured run: sampo cost --native-record FILE... writes the project's native-reference.json from bench results (11-25: 3 tasks, 11-27 T-7521: 5 tasks), so --vs-native stops using the 11-22 one-task USD 0.93 figure (T-9071).
@@ -148,6 +1048,7 @@
 - hold's fallback fold (a said-again concern whose first message is older than the tail) is cached in concerns_fold.json while the steer book, events, ledger and tasks folder are unchanged: on a synthetic 50,000-event book one held concern took 18.9 s before and 0.65 s after, cached (T-4483).
 - Local shadow builds: LAN servers first, loopback only while local models are on, one at a time within a duty share; a build that never ran is counted as not run; the cost output says how many (T-8500).
 - Outcome targets: a regressed target whose earlier capture is still open now escalates that capture (new task escalate verb: logs the reading, raises it to urgent, counts refires) instead of filing another; at the second refire it leads the queue. The CPU lead is filed by act rather than refused by its own claim (T-9063).
+- Timed-out test commands kill their whole process group; hub changes run at most 40 linked tests and say so; map module lines stay one line and under-1-KB map headroom is reported; a dead queued check no longer holds the queue; sampo exam models is pinned by a regression test (T-4870: the stray 'sampo: ward' line did not reproduce at HEAD, and the bare-repo output is the no-bench line), kill-on-terminate and wall-time fixes (T-6649).
 - test_draft_verify imports helpers so sampo is on the path; it was red alone on trunk and refused the ship (T-9173).
 - sampo batch splits an oversize batch by shared file, adds --drop to take one member back to the queue, and lane brief --ready no longer makes an oversize host (T-9058).
 - Lanes that the close would refuse are refused at accept, before the merge, so a merged lane always closes (T-9061).
@@ -163,8 +1064,10 @@
 - a guessed (inferred) dependency holds a task only while that task is being worked or its lane is unmerged, so the queue runner fills its slots: 140 of 327 queued tasks held instead of 198 (T-8848).
 - Guard: sampo batch --help, plugin/bin/sampo calls with pipes or redirects, and a builder's run.py --deadline are no longer refused as computed or TMPDIR state moves; real state moves still ask (T-9057).
 - A capture no longer folds onto an open task just because they share a file name in scope: the item must share a subject word with the task's title or criteria, or it files as its own task. `sampo capture --new` never folds or appends a discovered item; a near-duplicate still stops at the near-duplicate refusal (`--anyway` keeps both) (T-7913).
+- bench_swe grading (T-9070): the model's edits to test code, helpers and runners are reset to base before the tests run; the graded diff ignores git's external diff and textconv config. A run whose exit is non-zero is not resolved though its test lines read PASSED, unless a failing test left out of the count explains it; the grader runs in a second fresh container per graded instance, so the model's own box state (git config, hooks, background processes) never reaches the run. Each instance also runs a shared baseline test run first (capped at 300 s, once per instance), which can change results against earlier runs; a harness's reported seconds exclude it.
+- Bench SWE: grading now fails loudly on a null git code (a timed-out or failed add, listing or patch) instead of grading a partial patch; the baseline run records why it could not be read (reset failure or timeout) instead of failing silently; the base image's own P2P failures are excluded from the count, and that exclusion, plus the new source files a model adds to its patch, changes results against earlier runs; a test id that shows both PASSED and FAILED counts as FAILED; a reset of hundreds of test files runs in chunks under the argument limit; a new source file is added as a literal path and the patch keeps binary changes; a model's new root-level build or scratch files are not graded as source (T-7604, T-7605, T-8312, T-9005).
 - Research: brainstorm note on Sampo's intelligence and quality, with its nine build tasks (T-8991..T-8999) (T-8878).
-- Build playbooks: the build index and its seven toolchain books are reached when a prompt is about a build or compile failure; the census stops flagging them as never used (T-8344).
+- Build and compile failures point to the build index. When the census records no reads of the index or a playbook it links, it keeps the `never used` flag and explains how to reach the book. It skips task capture for that flag alone. Ineffective use can still trigger a task (T-8344, T-9039).
 - The shot harness starts each session on its own settings: the installed mod stays off, /model and the other settings commands (/config, /plugin, ...) are refused when typed whole or split, and keys refuses control characters (delete and cursor keys) that could edit a typed command; --model is quoted (T-8269).
 - Sampo's own cache-tagged __pycache__ files count as regenerable caches (T-8971).
 - A background command whose PostToolUse payload is cut off keeps its typing stamp running, and a Stop no longer clears it; a broken payload is scanned, never parsed, so it reads no traceback (T-6753).
@@ -189,15 +1092,16 @@
 - Leases on .fm-scratch files are per worktree (two lanes' report.txt no longer collide); a local generator's bench judges with local models only, never a paid review; the Brier bar is the lower of the flat guess and each baseline's calibrated bar; a local judge that is down is shown in the bench row (T-8413).
 - Six trunk-red classes green again (DriveWait, DegradeOnPace, drive-wait requeue, KalevalaGiant, Independent, UiCost): drive waits and pace holds restored, the drained-queue line waits for running jobs but not for a long-running service, the builder brief keeps its Report paragraph, giant milestones carry covers; the test recorder memoizes found programs (a UiCost stat budget). MapRoom, PrivateSinkInventory, StateWriteInventory and SuiteHygiene are left to their own tasks (T-8773).
 - Builders get a pre-return checklist of the week's top MEDIUM/HIGH review-finding classes, mined daily by one Haiku pass; clean-rate is printed before and after (T-8561).
+- Verify lint refuses a check that reads a path nothing writes; an edit can't swap a passing check for a weaker green one; a ticked change step must have a diff (T-8273).
 - sampo scorecard names the command to look at for user asks, landed-not-shipped and steers past their bar; the bars are unchanged (T-8442).
 - Env fallbacks: SAMPO_ names read directly now also take FOREMAN_ (hooks, pilot switch, card bench, train, lanes); a test guards this and a fm-run nested start takes no CPU slot (T-6650).
 - Env fallbacks: SAMPO_ names read directly now also take FOREMAN_ (hooks, pilot switch, card bench, train, lanes, spawn table, drill); a test guards every such read (T-6650).
+- sampo lane rm removes a lane whose only leftovers are Sampo's own tagged __pycache__ caches (the playbooks, verb-docs and regex-<Event> files a hook writes); a note or any other file in __pycache__ still refuses (T-8691).
 - A refused lane brief no longer leaves an earlier brief file behind for a recovery launch to read (T-8771).
 - lease drop: a lane frees its own tasks' leases only; bare drop names the leases it kept; an explicit path drop says when it was already gone; a symbol drop frees your own file-wide lease (T-6725).
 - Trunk tests green again: private sink, state-write, suite hygiene, map room, lazy patterns, ancestor exit codes, liveness by start ticks, tests-only claim, and the PATH guard for test runners (T-8761).
 - Guard no longer refuses scratch drafts and read-only Sampo imports that were over-refused (eight cases); a script in a draft folder and a printf write to an autoload file are now refused (T-6668).
 - A lane that took trunk in by a fast-forward counts only its own files again (the base comes from the branch's reflog), and LaneRecovery's full-autonomy test writes the builder brief the recovery now needs (T-8742).
-- No user-visible change: the Foreman Code TUI, any-request answers, worker hooks and runner discovery were already wired; this batch only verified them and pointed the criteria at real tests (T-8360).
 - Session and subagent starts carry a Cards line naming up to three calling cards that fit the repo; sampo card funnel, value and stats report per-card offers, outcomes and tokens saved; agents exports list the cards; the Board gets a card health row; the night plan runs card bench (T-6813).
 - Session and subagent starts carry a `Cards:` line of at most 300 characters naming up to three calling cards that fit this repo; a session's start adds "new in your deck" once per deck change (T-5611). `sampo card funnel` shows offered, called, passed and leak per card; `sampo card value` ranks cards by whether their result ended the question; `sampo card stats` shows calls, pass rate and tokens saved by hand receipts; `sampo export agents|gemini|cursor` gains a `## Calling cards` section (T-5614, T-5615, T-5616, T-5619). Card measures drop rows with impossible seconds and count them as bad rows (T-5621). The Board's calling-card panel has a health row, and the night plan runs `sampo card bench` after the model bench (T-5622, T-5623).
 - Process cost scales with risk: a model-free risk tier sets each task's plan gate, rival read, audits and builder model; sampo outcomes --gates shows each gate's runs, seconds, catches and tokens over 14 days (the automatic skip is follow-up T-8803) (T-5704).
@@ -227,6 +1131,8 @@
 - A hand close from an unset smoke target no longer stalls: a no-target smoke run is logged as not applicable, and a plan whose smoke verify or step has no target is refused at brief time (T-7044, T-7910) (T-8380).
 - Hooks no longer print a traceback when they receive malformed JSON: the bad input is logged as one line and ignored (gates still refuse it) (T-6757).
 - Device surfaces: a refused proof or surface gap names the meta.json surface_commands entry, with the refused command or a model-judged proposal from the project's closes (shown, never saved). Batch members with no verify get one from their scope's test module (T-8283).
+- `sampo run --parallel N` while a run is live hands that run the width: its rolling pool widens or narrows at its next refill, up to `sampo lane max`, with no restart; a usage limit or `--task` keeps the width fixed, and a measured run (a USD contract, `--max-usd`, `--stall-usd`) refuses a handed width with a non-zero exit (T-8474). A typed `--parallel` is that run's alone: a later plain `sampo run` runs one wide again.
+- `sampo drive on --pace-bar N` sets this project's weekly lean bar (the same setting as `sampo budget set --stop-percent N`; 0 clears it, raising it needs `--because`) (T-8474).
 - Lane pilot fix runs read a copy of the brief inside the lane (T-8545).
 - fm lane resume refuses lanes the queue runner capped in the older wording '(resumed N times by the queue runner: no more resumes)': lanes._capped matches only the newer ', the last on <model>' line, so 8 finished lanes sit blocked forever (T-8126).
 - The usage-example test asserts a filled-in example, matching the round-1 fix (T-4151).
@@ -236,6 +1142,12 @@
 - The lane pilot runs up to 6 headless conflict resolvers at once instead of 2, so conflicted lanes stop queueing behind each other while accepted lanes wait to land (T-8463).
 - lane rm refuses a done task's unmerged lane (squash-landed lanes are removed); --dry only previews rm/pilot/list/stats; a headless worker stops when its task closes with an idle lane; stale-lane tidy keeps unmerged lanes; evidence notes say when a recorded lane is not used or is gone (T-8276).
 - Audit prep diffs a round-2 lane against the trunk point it merged, not a stale main checkout; each map shard lists a module once (fmselfcheck, fmahead, fmlanes, fmguard, train and others: further facets are indented lines under the one bullet), and test_docs refuses a module key listed twice (T-8293).
+- Hooks no longer crash on stdin that is not valid UTF-8: the stdin fallback reads bytes and decodes with replacement, which fixes eight hook events (UserPromptSubmit, PostToolUseValidate, PostToolUseFailure, PostModelSwitch, SubagentStartContext, MessageDisplay, PermissionRequest) (T-6752).
+- Sampo status reads its misses report from a per-folder key: warm status at 8,500 briefs takes 4 ms, not 49 ms; concerns fold keeps each done lane's merge check on its tip (T-8294).
+- a refusal and a check's record name every failing class with its cause; an affected-only run no longer passes as a whole check (T-6638).
+- Budget tests: the fake server reports the prompt size it read, so long looks no longer fail as a truncated prompt (T-8429).
+- Test-suite fixes: the inherited-test hygiene check passes again (the recover tests move to their own class; a deliberate rerun says why) (T-8401).
+- sampo edit and fm sub can write a sibling-repo file the task scope names by its ../ path; map links now check the caller's worktree HEAD (T-8275).
 - FIX: the land's repo-shape runs take freed test slots ahead of builders: train 1 waited 30 min for a slot as an ordinary run and was cut at the 1800 s wall, nothing landed (T-8484).
 - Batch fixes: the export and traces conflict is refused, the state read is silent, the first plan refuses a verify that can't fail, lanes read the process table through one path, and the landing page drops its unused cue styles (T-6601).
 - A returned in-process builder counts as stopped, so sampo lane resume takes its lane without --force (T-6982).
@@ -246,8 +1158,14 @@
 - Multi-line steps keep their words and CURRENT mark; audit results are stored whole (display still cuts) (T-6768).
 - Panels: two new chart kinds, waterfall (a bridge from a start total through signed steps to an end total) and heatmap (rows by columns, shaded by value), each with a calling card; the heatmap grid fills its panel (T-6656).
 - Trains can overlap: a second ready batch starts its gate while the first one's gate runs, and a red first train reruns the second on the corrected base (T-5934).
+- The Stop hook's ask check no longer counts questions that are quoted, in code, in bullet glosses, or in headings the reply answers (T-6685).
+- Hooks: malformed hook input (trailing data, or nesting past the parser limit) is refused without a traceback on every event. Empty input to a PreToolUse call is refused too (exit 2), and a PreToolUse call with such input used to be allowed with a traceback logged (T-6727).
+- A lead's whole-file lease no longer outlives its focus: a focus move or a lane start releases the lead's own leases under the task it leaves, so runner workers are not blocked; a session's own lease drop no longer needs --force after a refocus (T-7912).
+- FIX: a resolver try that moves a parked lane and leaves it dirty now gives up with one lead line instead of releasing silently (T-6839).
+- The outline-first refusal is renamed _non_source_outline and its docs say it covers only big non-source files: a source file's whole read is refused every time by the T-6125 rule, which ContextBudget now pins. The source-file list gains about 16 extensions (.zig, .dart, .vue, .svelte, .sql and more), and a Read's path is resolved (~, relative to its cwd, symlinks) before that test (T-6182).
+- Hooks no longer crash or drop their answer when the event JSON on stdin is not valid UTF-8: the dispatcher and four sibling hooks read bytes and decode with replace (T-6758).
 - After T-6360 (trains keep every non-overlapping lane), lanes that overlap only by file… (T-7134).
-- The eight T-6680 user steers are not yet recorded as standing decisions: no `fm decide --cites 'user steer' --check CMD` records or checks exist for them yet (T-6680).
+- Builder comparisons now use the full finish history, show unmeasured tasks separately and count landings from merge evidence (T-8198).
 - A builder's auto lane start that times out (10 s, load 40+) is killed and refused, and… (T-8120).
 - Builder briefs carry whole files: lanes.speed_brief(files) is passed _scope_files'… (T-8158).
 - Trunk red: test_ship_waits_for_ship Liveness finds recover._alive, a pid-only os.kill check outside PID_ONLY (T-8137).
@@ -255,6 +1173,8 @@
 - FIX: the runner's free slots fill: _batch's passed-task holds stop starving free tasks, the tally mirrors _batch, the backlog pass plans past room (T-8108).
 - FIX: `fm lane resume` takes back a lane only for recover's whole third-stop line, as it does for the queue runner's cap line; a person's block that merely quotes the mark mid-line keeps its lane (T-8140).
 - FIX: trunk red test_ship_waits_for_ship.Liveness: recover._alive (T-7793/T-7999) is a pid-only check outside PID_ONLY (T-8110).
+- A ship and the behind-verify sweep rerun only the recorded red classes first and refuse at once on a red (bounded at 45 minutes whatever the load); after two known-class holds on one merge the rerun is skipped and the whole suite decides, so newer merges stop waiting. A ship does not yet wait for a landed fix to a red class before rerunning it (T-7502). `fm task dissent ID resolve` prints only the count of open objections left; its `--json` gives `{"left": N}` in place of the `open` list, which a bare `fm task dissent ID` still prints (T-6831).
+- `sampo run --service on|off|status` runs the queue as an enabled systemd user unit (`foreman-run-<slug>.service`) with the same options: it comes back after a reboot and restarts on a failure. A finished queue, one stopped by a spend cap or `--stall-usd`, exits 0 and stays down. A pause (`fm pause`, or `fm pause --now`, which also stops the session it's running) exits 75 (STOPPED_EXIT) at its next task start, which systemd doesn't retry, so it stays down until `fm run --service on` again; a unit start that finds an interactive `fm run` holding the lock waits for it instead of failing into the restart limit. One runs per project; a second `on` while one is active is refused with its name (T-7051).
 - FIX: a file lease never blocks a lane from resolving its own merge conflict: an edit to a file unmerged in the editing worktree's index passes, and takes no lease (T-8101).
 - take back only a machine cap block (_capped), never a guard park; read cwds again before the worktree goes (T-8072).
 - Guard denials are shorter and name the fix; known-safe guard blocks are rewritten by the hook; sampo outline ends Rust, JS and Go definitions at the closing brace; plain cd-lane commands and --help on guarded verbs are no longer refused; the Bash output hook elides long explicit code reads; a JSONDecodeError from an ad-hoc heredoc no longer gets an unrelated known-fix hint (T-6689).
@@ -266,7 +1186,6 @@
 - Trunk's known-red suite-hygiene and skill-route tests are green: selfcheck binds re, the rerun classes say why, the shadowing fail helper is renamed, dead live_subagents is gone, and a Next line the 400-character cap already cut now keeps its skill hint (T-5911).
 - A lane whose conflicts are pure insertions in any .py file (plugin/lib code too, mixed with test and map files) now merges in the train keeping both sides when the union compiles and repeats no top-level name, instead of parking for a resolver (T-5937).
 - fm shot lists the errors a page logged (console.error, uncaught exceptions, failed requests) with each screenshot, and how many past 50; --full is covered by its existing tests (T-6594).
-- Trunk shape fixes: internal repo-shape corrections with no user-visible change (T-8059).
 - The cards page lists all ten grids with labels and shows 30,184 cards, browsable by grid (T-3100).
 - red-first ship: the sweep names _red_first an origin site, the uncapped classes are the classes (not their modules), the failfast test imports helpers first; the phase test expects rerun (T-7502).
 - Guard tests scrub the runner's PYTHON* variables; the shape cull judges named classes by their base verdict; exam --model reads as a profile name (T-7857).
@@ -275,8 +1194,7 @@
 - The lane pilot's judge of declined fix findings now runs: it launches without --agent (the plugin agent was not found under --setting-sources user), with the reviewer role in its system prompt, the read-only child env and its own 5 min timeout (T-8028).
 - sampo recover restarts one fm run per project, the newest, instead of every leaked run record (a --max 1 one won the run lock after the power cut); fm run no longer leaks its journal record when it re-execs under systemd-inhibit, and a dead job's record is pruned when the next long job starts (T-7793).
 - Batch of seven pinned or fixed members: the prove-docs rung now honours gitignore for pytest ids, meaning checks let a Non-goals line excuse a clause, moon drawn records are logged in chunks so none are lost past the cap, and the feed idle cost and the forgive cost are pinned by tests (T-6690).
-- close (T-8020).
-- close (T-8015).
+- The headless runner no longer holds a kept lane's dependents for the whole run: each pass drops the lanes the land has taken from its unlanded set, so their dependents are picked as soon as they land; and a literal file of 256 KiB or more is shared by up to 4 lanes instead of holding every other task that touches it (T-8029).
 - Trunk red: test_parallel resumes a never-finishing lane 4 times where the cap is 1 + RECOVERIES_MAX = 3 (T-7986).
 - A land drafts a lane's missing docs, lesson and why-not-caught lines and takes its CHANGELOG line from its commit subjects, and retries a cached refusal for only such lines at once on new code, so a lane whose builder wrote no close lines closes on its own instead of waiting for a hand close (T-7957).
 - FIX: test_serve.StartInLane.test_a_gate_refusal_comes_back_as_refused_with_its_reason… (T-7919).
@@ -284,9 +1202,11 @@
 - Review round: baseline verify bounded and named when it runs whole, scope lines name each red not forgiven and go into the record, an escalation drops a stale relay mark (T-7667).
 - shadow.run drops its throwaway worktree and temp home on any exception, and test_local_shadow no longer leaves shadow-home folders in the temp dir (T-7853).
 - A prompt that names an existing source file of 600 lines or more now arrives with that file's outline, at most 25 lines once per file per session, so the lead skips the whole-file Read (T-5607).
+- Trunk's reds after a1054a89a5 are fixed: an adopted wait checks process identity, a baseline close refuses reds in tests its own diff changed, and lanes made by sampo lane new record their branch so prove and evidence run in them (T-7922).
 - Speed gate ignores spawns named in docstrings, a stale lane registration is pruned, audit prep diffs a landed lane's merge, a guard park is never resumed, a plan gap refuses before the criteria run (T-7835).
 - The lane pilot's fix sessions work again on lanes whose task meta was lost or whose landing came by a stacked merge: the pilot pins a removed-then-remade lane back, and the drive gate refuses a lane already on trunk (T-7964).
 - The queue runner plans the unscoped backlog when a free slot has no head to fill, once per task per run, never ahead of a busy resume, so free slots fill instead of idling behind a scoped or file-blocked head (T-7119).
+- Reopened lanes keep the old lane_stop 'merged' from their last landing: the fix-session gate now judges landed by the branch tip on trunk, so a reopened lane with new work gets its pilot fix session back (T-8015).
 - A closed task whose lane meta is gone closes as already closed, and lanes.remove raises UsageError, not KeyError 'lane' (T-7987).
 - serve.LANE_TIERS reads core.TIERS minus core.BIG_TIERS: no bare S/M/L literal outside core.py (T-7993).
 - killsafe.kill and killpg signal only a pid this process started, so a test's stubbed Popen can no longer kill a real group (T-6095).
@@ -295,10 +1215,10 @@
 - Trunk red fixed: the export and shot recipes redact home paths by value, and the guard test no longer reads a stray /tmp file (T-7903).
 - Every nonzero-signal os.kill/os.killpg in plugin/lib goes through sampo.killsafe, and the test runner refuses a stub or bad pid in every class (T-5900).
 - Friction: a hook's Python syntax error now says whether its file has since healed; the notes-repeated line skips notes a hook event declares as repeating by design; a repeated complaint about a finished step gets a deeper reproduce step (T-6716).
-- The Live Board gains five panels drawn from real data (SESSIONS orbiting the machine with context gauges, ASKS as a week's river by stage, SHIP & CI's last push through its jobs, USAGE's 5-hour and weekly tanks, GUARD's hour at the Ward gate), each coloured by project in All mode and saying what it waits for when empty (T-3731).
 - Lane removal deletes untracked build trees; shadow build child sees the real HOME (T-7834).
 - The builder contract has builders run test_left_out, test_docs and test_run -k EnvClassified once before their report, keeping the heavy shape modules for the train, so a silent cut no longer reaches a live-mode train (T-5817).
 - The machine's local-models off switch now holds at every call: complete, embed, the systemone decision and the attacker's default loopback model refuse a profile served on this machine, including one whose name resolves to this machine (T-7781).
+- The builder contract now asks builders to run test_left_out, test_docs and test_run -k EnvClassified once before their report, since live mode runs no accept check and only the train ran them; the heavy shape modules stay with the train (T-5817).
 - finished lanes and stop causes now count against each lane's base, not main HEAD; an ask whose work is all on main no longer counts as waiting; the live scorecard measures are unchanged (T-7814 tracks them) (T-6745).
 - sampo lane fixes prints every finding whole: no 300-character cut and no 20-finding cap; a tripwire flag shows its text and kind (T-6332).
 - The guard no longer asks (and so, under full autonomy, denies) a builder's own test runs in its lane: a lane's plugin/tests/run.py is the runner when its text sets no name but TMPDIR, instead of only when the whole tree matches the guard's own byte for byte, which no edited lane did. Python commands are now read with CPython's own option rules, so `python3 -O other.py plugin/tests/run.py` no longer passes as the runner while other.py runs; a run.py that writes a state name by any spelling the scan can read (quoted, setdefault, putenv, a computed os.environ key, a generic name as a pair's or a list's first item such as env.update([("HOME", …)]) or zip, a non-UTF-8 coding cookie) asks; code that sets a generic name and imports the guard (environ.setdefault('HOME', …); import fmguard) now asks too; an option CPython 3 does not know (pypy's `--jit off`, python2's `-3`) no longer hides the script after it, which is read as before. A state or generic name set before the runner (HOME=/x python3 plugin/tests/run.py), an alias or copy of os.environ set by a computed key, an edit to the main checkout's own run.py, a run.py that is not read whole (a FIFO, oversize), a command that also names run.py, itself or in a script it runs (it may write it first), and an export or bare HOME=/x before the runner now ask. A name set by a spaced keyword (dict(HOME = d)), os.environ rebound whole, a generic name set inside bash -c or a script before the runner, a trap's runner beside a script that writes run.py, and a script read only in part now ask too, as does a write to run.py beside a process substitution. Not covered, as before: the modules run.py imports and names spelt in pieces (T-7801).
@@ -328,6 +1248,7 @@
 - Train preflight: regression tests that a test-file pure-insertion clash with main is not refused by _probe (the union from T-5824 already applies) (T-5826).
 - A headless pilot run now removes its transcript folder in the Claude projects folder when it ends, and a sweep at session start prunes pilot folders a day old (T-6350).
 - A stopped or recovered --model local builder lane resumes as a local run, not a Claude agent, and its stopped run's process record is cleared; the commit's LESSON and NUMBERS trailers now come from the run (first red check, turns, tokens, check time) instead of a bare none (T-5906).
+- Local lanes warm the model endpoint as their brief is written, so the cold first call overlaps set-up; sampo lane pilot takes several task ids and --all-held, reviewing N at a time under the sweep's width (T-6842).
 - The runner now restarts itself onto newly landed Sampo code while keeping its running sessions, so fixes are used right away instead of after a manual restart (T-7360).
 - Tests pin that two lanes adding lines to MASTER.md, docs/map and CHANGELOG.md merge without conflict (T-3295, T-6304) (T-6632).
 - The works sanitiser now refuses feImage links, SMIL and script targets, and image() in any letter case or spelling, before site SVGs open with no CSP (T-7306).
@@ -336,6 +1257,8 @@
 - sampo repeats --all-projects: one report over every project's transcripts (failure classes, interrupted and API-error turns, 3-5 call routines), and --file files a task per class or routine seen in 2+ sessions and a cardmine request per routine; sampo night runs it (T-6388).
 - The owned baseline red classes (ShipDirectCommits, the ancestor exit codes, the map index line, the killguard pin) run green again (T-6184).
 - Lane pilot: a review refused with the same commit on both sides now says its worktree changed during review and quotes the changed file names (or says its content id was unreadable), instead of "tip moved X->X"; one unreadable content id is read once more before it counts as a move (T-6186, T-6326, T-6846).
+- Stack library: 16 new cards for Rust, Python and Node dependencies (pyautogui, pyperclip, rand, russh, rust-embed, sha1, sha2, skyfield, tar, tempfile, tokio-util, tower, tower-http, trafilatura, typescript-eslint, uplot) (T-6596).
+- The runner no longer resumes or rebuilds a task whose work already landed on trunk; it goes to the land's close retry (T-7369).
 - Land restart on new code no longer refuses itself: the exec'd land adopts the land lock, so waiting lanes land after a train merges Sampo modules (T-7189).
 - Kith cost post-mortem: kith's 2.4 GB session cost 6,507 USD, 51% subagents, 49% lead; drivers filed as T-6308..T-6312 and T-7551; kith stays stopped behind a gate (T-6200).
 - sampo lane fixes prints each reported finding as 'SEVERITY file (lens): text', with no '?' placeholders or empty '(?)' rows; reviewer text is marked as data (T-6836).
@@ -345,12 +1268,12 @@
 - Kalevala gains `sampo.levelcache`, a (setup, scenario) result cache that never reruns a graded pair, with a geometric level budget (each level a fixed fraction of the one below, total under twice the top level) and a tick rule of once per several rounds of the level below (T-5043).
 - fm run no longer starts a task whose dependency is still open in the main checkout: it is skipped for the run, naming the dependency (T-7319).
 - The friction digest leaves out retried, scratchpad, lane mid-edit and machine-slow noise and says how many; run.py names joined classes with its own counts; panelkit layers draw each top face once (T-6748).
+- Shadow parity rollup: S/FEATURE and S/feature are one class; the hook's lone-builder push and the local-shadow, watchdog and drive tests that were red on the baseline now pass (T-7366).
 - The queue runner waits up to 5 minutes for the project lock instead of 5 seconds, so a land holding it no longer stops the runner and every live builder (T-7195).
 - Lens reviewers fail closed on refused reads: a denied Read or Grep is retried once, then a failed run; a bare changes-needed is repaired; embedded audits files are labelled (T-7418).
 - The lane pilot's fix-round cap now survives a re-exec or a new sweep: the rounds and the USD cap a lane already spent are read back from the ledger, not reset (T-7144).
 - MASTER.md and docs/map/files-lib-8.md name sampo pulse again, and a test fails the build if any module goes unnamed (T-7516).
 - The self docs check passes: MASTER.md names sampo pulse and its module, so a land close no longer fails on it; this close changes no code (T-5778).
-- The T-6641 batch: the flaky signing stub in test_lanepilot_fix now drains stdin, so the signature test stops failing at random (T-6641). The 'breakage ahead' co-change alarms are not yet resolved: night.py vs cli.py (T-3368), test_guard.py vs fmguard.py (T-4043), test_lanepilot.py vs lanepilot.py (T-6207) and the docs/map/ops-1.md argv check (T-6279) are still open.
 - Guard asks (or denies, where nobody can answer) before a command moves FOREMAN_STATE, FOREMAN_HOME, SAMPO_HOME, HOME, XDG_STATE_HOME or a temp folder and runs Sampo, judged on the text the shell reads, failing closed past its bounds. The one exemption is the plugin's own `tests/run.py`: the guard's own plugin, or a plugin in a worktree or checkout of the same repository whose `.py` files are all byte-identical to the guard's and which holds no bytecode cache. A PYTHON* variable, a folder move before a relative path, or a `.git` the guard cannot read as a plain pointer ends the exemption; a FIFO named `.git`, HEAD or gitdir no longer blocks the lookup, and `env --chd=DIR`, `env -CDIR` and a long-option prefix count as folder moves (T-5379).
 - The runner no longer stalls with free slots: lanes parked, asked for changes or given up by the pilot stop holding their files after 30 minutes, and a queue head held by a lane's files lets later tasks on other files run (T-7467).
 - Clear pass: a bytecode file or folder removed mid-clear counts as cleared; the depth refusal names one 300-character folder the same from walk and delete; running out of file descriptors names the fd limit (T-6239).
@@ -379,14 +1302,14 @@
 - The runner plans and starts L tasks like M ones, so L tasks no longer wait forever; a free slot is picked again every 5 min instead of waiting for a lane to end (T-7190).
 - `card grow` asks the local writer for ideas in chunks of 5 instead of one call for the whole batch, and a proposal call that yields nothing now names its cause (empty list or unparsable reply) in the grow line (T-5863).
 - A local writer joins a work type only when its gate-pass and pick rates each lead the strongest other writer's by a bar set from the user picks, and every decision is recorded once (T-4997).
-- The runner's planning pass now sees each queued task's own files: the file list it reads is ranked (named files, then title-word matches, top-level directories taking turns), so a big archive or docs tree no longer hides the source and ~190 tasks stop being skipped as 'no scope' (T-7188).
+- The runner's planning pass now sees each queued task's own files: the file list it reads is ranked (named files, then title-word matches, top-level directories taking turns), so a big archive or docs tree no longer hides the source and ~190 tasks stop being skipped as 'no scope' (T-7188). Sampo's own records (`.sampo/`) rank last in that list, never dropped (T-7274).
 - `sampo repeats --scripts [--days N] [--json]` lists scripts kept outside the project and re-run across sessions (a second version, or 3+ sessions), with the verb each should become, and files each family once as a FEATURE (budget 20 a day, T-3935); the night runs it, so a second version is filed without a hand run. A plain `sampo repeats` lists the same scripts over the last 7 days and files nothing: it names `sampo repeats --scripts`. A looped verb is proposed as a `--keep` mode of it (`run_land*.sh` → `sampo lane land --keep`), a chain as one verb with the later steps queued in the first. A PreToolUse note tells a session that writes a script which chains sampo verbs to capture the verb instead.
-- `sampo run --service on|off|status` runs the queue as an enabled systemd user unit (`foreman-run-<slug>.service`) with the same options: it comes back after a reboot and restarts on a failure. A finished queue, one stopped by a spend cap or `--stall-usd`, exits 0 and stays down; A pause (`fm pause`, or `fm pause --now`, which also stops the session it's running) makes it exit 4 at its next task start, which systemd doesn't retry, so it stays down until `fm run --service on` again. One runs per project; a second `on` while one is active is refused with its name (T-7051).
 - A GitHub push refused for a missing workflow scope now names the one login command as a needs-you line; plans.json follows a plan a prompt names at once (a booked message's at the next steer tick), and a Raw request's Phase N no longer counts as built (T-6756).
 - The 536-idea brainstorm of 2026-11-22 is clustered, grounded and scored in the research store (brainstorm-catalogue-20261122). Five of its twelve build ideas are folded into planned or active tasks, and seven became briefs (T-6008 to T-6010, T-7436, T-7438 to T-7440) (T-6003).
+- The runner starts each lane itself before its session, so a lane start the hook timed out under load is no longer a miss; a kept lane with work resumes (T-7244).
 - The 10% CPU goal is data now (plugin/data/cpu_budget.json): five surface shares, each line's calls per agent-hour measured from the event log and its CPU estimate, and a per-call CPU allowance the goal leaves each line; a malformed file is refused naming its key (T-5105).
 - Interactive state writes now wait up to 60 s for the project lock (SAMPO_LOCK_WAIT) and name the holder while waiting, while hooks keep their short budget, and holds of 500 ms or more are logged to lock-holds.log (T-3350).
-- The guard now reads every sampo option whose value the code runs as a command (`ship --test`, `bench --tests` and `--reviewer`, `exam --test-cmd`, `code --worker`, `sandbox run` commands), found by a taint inventory of the parser instead of hand lists (T-4240).
+- The guard reads the value of each sampo option that the code runs as a command (`ship --test`, `bench --tests` and `--reviewer`, `exam --test-cmd`, `code --worker`, `sandbox run` commands). It still decides from its own tables; a test follows the parser's values through the code and fails when a table misses one (T-4240).
 - Native decisions test: agent_ok's deferral is now checked by running sampo-fast on sample payloads against the Python rule, not by regexes over the Rust source (T-6148).
 - Orphaned lanes: a lane whose builder stopped without returning is taken back by the queue runner (counted as a recovery, blocked with its diagnosis after 2) and reads stalled on the board instead of building forever (T-7153).
 - The runner's planning pass is shown the files each task names and the code its title points at, not the first 1,000 paths in git order (all Sampo records here), so it scopes tasks again; a task it could not scope is tried again after 30 minutes instead of being skipped for the whole run (T-7148).
@@ -400,6 +1323,7 @@
 - Confined builder sessions are refused writes into Sampo's scratch root, fork-server folders and other lanes' worktrees, not only into the main checkout (T-6189).
 - Already-true close: a -k word counts only as an added test or class definition; whole-file runs are judged by a model; -k names are searched in test files only (T-6361).
 - Logo and media claims current: foreman.svg links to the Runestone icon, the orphan poster.jpg goes, and a test pins the pane glyphs, the site asset rules and the README lengths (T-5283).
+- **Landscape scan: weekly, two tracks.** `sampo landscape` runs weekly in Sampo's own project (night job) over two fixed tracks: what users want or miss, and the models, APIs, MCP servers, rival-tool features (Codex, Cursor, Gemini CLI, opencode, Aider) and agent papers that just shipped. Its Claude Code side reads the changelog: each newer minor gets one 'Adapt to Claude Code x.y.z' task in Sampo's inbox, and `--capture` says whether it was filed (T-3339).
 - sampo card suggest [N] lists the calling cards whose files match this worktree, best first, at most 10 lines, with --json under 2 KB (T-5610).
 - `sampo pipewatch --service on|off|status` runs the watcher itself as an enabled systemd user unit (`foreman-sentinel-<slug>.service`, Restart=always), so it comes back after a reboot. The sentinel also restarts a stopped queue runner itself, at most once per 10 min, before it wakes the lead; each attempt is a row in its restart ledger, and the lead is woken only when the restart fails (T-7061).
 - sampo pipewatch run: an event-driven watcher that mails the lead and wakes it only when the pipeline breaks; healthy polls cost no tokens (T-7060).
@@ -432,6 +1356,7 @@
 - The run pool takes a task only when its lane start would take it (`core.plan_gaps`, the gate `sampo focus` runs), and skips the rest naming the gap. A lane start a gate refuses blocks the task with that reason and is not counted as a failed session toward the breaker, and a refused lane's `task plan --file` and `task log` on its own tasks still run (T-7053).
 - Plan-time red tests: each S or M task gets a failing test per criterion, checked red on the base and embedded in the builder brief (T-6155).
 - Art card pair tests: one real Chrome render per card, samples checked without a browser; the class runs in about 5 s, was 63 s (T-6566).
+- Exam test classes KeptArm, Kinds and Compare each run under 30 s (were 523 s, 38 s and 106 s): planted-tree checks are shared in-process; the CLI stays for exit codes and refusals (T-6567).
 - test_night.NightGuards and test_second make their CLAUDE_CONFIG_DIR under the headless launcher's safe root (helpers.safe_config_dir) instead of /tmp, which the T-5706 launcher refuses, so the stub claude runs again and the night's spend and usage stops are tested (T-6017).
 - the lane pilot's headless resolver and builder start in a fresh private scratch folder outside the repo, read the lane through --add-dir and drop the switch that loads CLAUDE.md from an added folder, so a CLAUDE.md a builder wrote in the lane never loads into them (T-5970).
 - Builder briefs now list the line range of each symbol their steps name and flag scope files over 1,500 lines, so builders read ranges, not whole modules (T-5965).
@@ -440,16 +1365,19 @@
 - A headless pilot run's prompt, or a prompt from a session in a lane worktree, no longer becomes a task in the main project (T-5898).
 - card grow now mines the sessions' own repeated chores as card requests: `sampo repeats --sequences` routines, repeated plan-gate refusal kinds and forgiven guard refusals, each naming its source and count (T-5887).
 - The plugin manifest now ships the sampo MCP server, so Claude Code sessions and builders get card_find, card_call and do as deferred tools with no manual registration (T-5885).
-- sampo doctor warns when the unwired count grew since the last capture run (census.json, T-5239); it reads the file and never scans (T-5241).
+- In Sampo's own project, the only one whose night run takes the census, sampo doctor warns when the count of unwired functions grew since the last one; it reads the file and never scans (T-5239, T-5241).
 - The Land summary counts only the lanes its own trains landed and names the lanes merged before the run apart, so a 7-lane train after a restart no longer reads "74 lane(s) landed" (T-5883).
 - Ward no longer lets a `'` inside double quotes, after a backslash, in a comment or never closed hide a real redirect from the quote-blind fallback, and an awk program's own `)` is no longer a tail cut (T-5882).
 - sampo doctor now fails with "hooks on fallback" when a hook was answered from another tree than the live one in the last 24 h, naming that tree and the error (T-5089).
+- The mail monitor (sampo bus watch) takes new Sampo code without a restart: it re-execs itself between polls, keeping its mail cursor (T-5199).
+- `sampo run --parallel` derives a scope for a planned S/M task that has none from the tracked files its brief names, so it and the tasks queued behind it can run in lanes (T-6551).
 - PowerShell guard: comma path lists are judged per element, native flags and sort output flags are checked, and Env: dumps are refused, quoted or wildcard (T-6018 fix round) (T-6092).
 - A steer logged after planning reaches the builder brief, above the steps, newest first and capped (T-6354).
 - A lane pilot's fix session on a finished lane under a Claude folder now runs with its permission prompts skipped, because the guard probe gets the task's drive id, and every headless pilot session reads only its lane, its scratch folder and its own task's briefs: the guard refuses out-of-lane reads and brace or tilde globs, and the fast path hands pilot sessions to Python (T-6533).
 - sampo/reach.py: needs(root, a, b) sorts a diff into what a running session must do (now, reload, restart, read) and code_id names the plugin code at a commit (T-5197).
 - sampo ship auto on now also reads a polite request to keep main pushed ('can you make sure to keep pushing to main?') as your ask; a question about whether to push is still refused (T-6359).
 - The lane pilot's fix session can now edit its own finished lane: the brief gate admits a done or blocked, unlanded task only for the pilot's own headless session pinned to that lane, and a shell command may not set FOREMAN_DRIVE_TASK, so the pilot's fix rounds commit instead of changing nothing (T-6521).
+- Sampo's MultiEdit checks run in order, future-dated lane-start memo entries expire, and an M or L close names the LESSON and WHY-NOT-CAUGHT it still owes instead of writing a silent none (T-6358).
 - test_night's NightLong, Stranger and StrangerGuards fixtures turn claude_bench on for their own fixture project, and one test each checks the gate off refuses naming '! sampo claude-bench on', ending the trunk red from T-5584 (T-5856).
 - The CloseFields test now asserts fm-fixer and fm-resolver trailing lines are recorded, following core.EDITING_AGENTS instead of listing them as non-recording (T-5854).
 - Tests: two lands back to back while one slow ship runs merge before it ends and share one more push (T-5067).
@@ -458,6 +1386,8 @@
 - sampo measure scorecard-past-bar: the median count of measures past bar per hourly scorecard tick, in its own unit; the scorecard tick now logs one scorecard_tick ledger event per counted tick (T-5322).
 - The outcome census lists the unwired public functions and verbs; the night runs it at home and saves census.json with the unwired count and the one before it (T-5239).
 - Board panels gain a tiles kind: a tile per item coloured by its state (ok, busy, warn, fail, idle), sized to fill the panel, with a count of each state above (T-5149).
+- sampo status --json now carries a land key: the accept-to-live and accept-to-pushed medians over the last 24 h (null when no lane landed) (T-5066).
+- sampo measure long-horizon-graded and long-horizon-lead: the graded long-horizon lines in the window, and foreman's true done minus plain's on the newest pair's common goals (rune.long_row's comparison), read from exam.jsonl; no row in the window exits 1 (T-5323).
 - sampo run hands each finished lane to the lane pilot (review, then the accept queues it into the land train) instead of holding it as unreviewed and running an hour-long gate per lane; with the pilot off, the old serial merge stays (T-6480).
 - When `sampo run` has a free slot and fills none, it prints why, once per change: how many queued tasks are held for no scope, open dependencies, no plan, the L tier, waiting on you, or files a running lane holds (T-6487).
 - `sampo run` marks a finished lane's session as its builder's return before the lane pilot reviews it, so the pilot no longer refuses every run lane with "its builder has not returned" (T-6490).
@@ -466,9 +1396,21 @@
 - Outward posts (PR comments, ticket comments) redact the body strictly before sending; a sink inventory test pins every outside request that carries text to a reviewed reason (T-5288).
 - sampo's loop-fault stop reasons (time limit forced, turns used) now name the test modules that guard their fixes, and a test fails if a named guard is missing or does not exercise the flag its fix names (T-5070).
 - The terminal draws rotated and scaled shapes as outlines; rotated or scaled text is refused by name. New panelcells module: panel grids as cell runs, one source for --term, cached (T-5150).
-- sampo run hands each finished lane to the lane pilot (review, then the accept queues it into the land train) instead of holding it as unreviewed and running an hour-long gate per lane; with the pilot off, the old serial merge stays (T-6480).
-- When `sampo run` has a free slot and fills none, it prints why, once per change: how many queued tasks are held for no scope, open dependencies, no plan, the L tier, waiting on you, or files a running lane holds (T-6487).
 - sampo panels render --term draws every kit kind's SMIL animation at phase 0 through panelmotion.frame, which evaluates the subset into a still svg; out-of-subset animation is refused by name (T-5148).
+- The Moons page's catalogue gets a Grounding filter (any, new, partial, built) that combines with the other filters, and a drawn moon's block shows as a badge (T-5182).
+- Moons: a generation can now draw kept, grounded moons (new or partial), family leads first, logged once per draw under its own lock (T-5184).
+- A discovered performance fix is filed as its own task: the fold never appends, folds or holds it, and a lane's round does not take it (T-5192).
+- The yardstick reads graded long-exam goals as a replay suite, pairs local and Claude arms on the tasks both ran, and counts Haiku rows as smoke (T-5203).
+- Sampo measures a typical time for each command, event and the train: the median of its last passing runs, none under 3 (T-5228).
+- sampo wired now lists the verbs no default path names (file:line rows), so an unused verb shows up; a verb named only in help or docs still counts as unnamed (T-5236).
+- capture: classify types and tiers a request (a tag stands, else the rule, a live model that clears 80%), one shared deadline; not wired into capture yet (T-5245).
+- The site's sampo commands, README links and page names are checked by a test on every build (test_site_commands) (T-5282).
+- Sampo's test suite now inventories every model prompt site in plugin/lib and fails on an unlisted or stale one (T-5289).
+- Kalevala setups: a level's generation process (knobs k, share, caps_max, stage_model) is a content-hashed setup; adopt and undo are kalevala acts (T-5331).
+- place_capture: an open big task is offered as child, and each verdict keeps the model's answer in model (T-5246).
+- Panel kit: a load card (panel-load) draws work by kind over 30 minutes as stacked bars against a dashed goal line, with the cores busy now and the capacity marked (T-5147).
+- Test-cache digests count only the run.py code a class's process runs, so editing scheduling code no longer reruns every class (T-5093).
+- Tests no longer read the playbook notes on the task-focus path; the modules that test them turn the notes back on (T-5094).
 - sampo run: a task scoping a whole big folder no longer holds the rolling pool; narrow tasks fill the lanes first and the wide one starts alone once no lane runs (T-6412).
 - Audit prep trusts a lane_landed record by git alone; the commit-subject check T-6313's fix round added is gone (T-6376).
 - The Sampo pane and band redraw about once a second while Claude works and repaint what moves by blit, cutting the mod's motion cost to a fraction of a core (T-5546).
@@ -682,6 +1624,7 @@
 - `sampo backtest --card NAME` accepts a calling card with a "hand" list of regexes and reports how many by-hand Bash runs it would have replaced in the recorded sessions, with the result bytes and tokens (bytes // 4) those runs read (T-5612).
 - `sampo card help NAME` prints a card's call line from its schema (required and optional keys, one example) in three lines, and `sampo card call` prints its facts as compact JSON with empty values dropped (T-5608).
 - MCP clients can now find a read calling card with card_find and run it with card_call, in one native call each (T-5603).
+- MCP clients can read a calling card's definition by name with card_show (purpose, inputs, read or write; nothing runs), and an unknown card name is refused naming the nearest card (T-5132).
 - A lane's check recorded as evidence (the accept's own check included) now asks for test slots at the high class and the ambient edit run at the background class, so a land's gate and a lane's criteria get freed slots before background reruns, each class bounded so none starves (T-5589).
 - An appended CHANGELOG.md line now selects only the recorded test classes whose test file names CHANGELOG, not every class a shared path made stat or read it (T-5587).
 - A run whose every class was joined from a concurrent run now records ok with its joined count, so sampo check --last reads it green (T-5557).
@@ -764,6 +1707,7 @@
 - sampo task evidence, check --evidence, task audit and task done for a task a lane holds now run and stamp in that lane wherever they are called from, a --run-file is judged on the lane's copy with links out of the lane refused, and a leftover non-worktree folder is no lane (T-5517).
 - `sampo lane brief` cites the nearest closed task of the same type as a Precedent recipe (files touched, each step with the command that passed it, its lesson) so a builder starts from how a similar change was made (T-3292).
 - `sampo works grow --grid works --target N` fills the thinnest cells of a type × subject × style × technique grid with best-of-N drafts, a critique of the render, revision and a two-order pairwise rank, keeping each work with its writer, rounds, gate numbers and rank, and nothing for a cell whose drafts all fail (T-3110).
+- The site's Works page shows every kept design work by type, rendered in light and dark; the live page's `/works` view and `sampo works pick ID pick|veto|clear` record a verdict with its time, ranks move with it, a style vetoed often enough is flagged for a prompt rewrite, and the picks are the bar the writer's next drafts are shown; live publishing pushes a verdict to main the same day, at most one push an hour (T-3111).
 - A land closes a builder's lane from the close lines its last commit carries when its brief has none, so no hand close is needed (T-5496).
 - Builder briefs carry the code their steps name with its nearest test, and the reviewer head carries the bodies a diff touched, both capped (T-5498).
 - sampo lane accept now queues a workflow-built lane on its first accept: the review of its tip counts as the return its live launcher never marks, and a later commit makes it wait for the next accept (T-5359).
@@ -826,7 +1770,6 @@
 - Publish now refreshes the site's daily stats even while a ship is testing (one starved try per 30 minutes), ship re-picks over a stats or cards data move instead of refusing, doctor and the self-check name stats.json once it is over 2 days old, and the design build no longer bakes numbers over the data placeholders (T-4868).
 - fm code --small holds a small local model to its plan (change checks must fail first, a change request is not answered read-only, the last step must change a file), and Louhi's Smith arm now records its held-out scorecard beside the Claude arm's; the first paired runs showed no pass-rate gain yet (T-2878).
 - A card's escalation no longer swallows smith's budget stop: a run whose --max-usd is spent when a card closes stops right there with the cap's own message (T-4860).
-- MASTER.md's section 10 (Known limitations, 5.7 KB) moves to docs/map/guide-1.md beside sections 2 and 5, its heading kept with a pointer, so the system map has 16 KB of room for a train's file-map lines instead of 0.6 KB (T-5339).
 - The speed-promise table now also holds CPU ratios for sampo status, task list and queue, gated by the same two-window Live test as the other hot verbs (T-5028).
 - Ward: bash evaluates a name's value as arithmetic ($((x)), let, [[ -v a[x] ]], ${!v}, a=([x]=1) and more), and an array subscript in that value runs its $( ) even from single-quoted text; a line that does arithmetic now has every $( ) and backtick its values hold judged as a command, whether quoted, escaped, coded (\x24), pieced together from other names, or set again inside a value's o… (T-4934).
 - A train's gate runs the modules a lane's run.py criteria name, so a lane no longer runs them before the train, and the close takes that gate pass as the criterion's evidence; the lane carrying a red covered module is probed before a map-link blame, and -k patterns match test names (T-3809).
@@ -1245,7 +2188,6 @@
 - Added sampo exam gap, a frontier-gap scoreboard that sets each local profile's held-out pass rate beside a Claude reference arm's on the scenarios both answered, saves rows with the git revision, appends them each night under a weekly paid-reference bound, and charts a 14-run trend with paired credit on the live page (T-3930).
 - The Stop drive now says a waiting merge lands and offers only planning, an unknown verb hints `sampo which`, builders are told to append tests with Edit and never read /tmp, and Smith closes a step on a green verify after its edits and is told never to import Sampo's modules in a one-liner (T-3129).
 - Retrieval accuracy now counts an abstention wrong over every brief, the leave-one-project-out majority baseline is the held-out project's own top-class share (never under 1/k) with one-project results labelled, a flapping exam grade is named in the generation's line, a docs check flags a numeric claim with no run, and the 12B, small-model-cards and loop-break claims are corrected to the… (T-3133).
-- `sampo move OLD NEW` renames a Sampo module with its shim and test, rewrites its imports, dotted uses, paths and test names across code, tests and docs (a dry run by default, --apply to write, --alias to keep the old path), then proves every module still imports in a fresh interpreter and rolls back on a failure (T-3274).
 - `sampo spar` is a nightly hook fuzz: mutated payloads (malformed, huge, unicode, raw, missing fields) run through every hook event in a temp home at idle priority, and each distinct traceback is filed once as a FIX with its replay line (T-3281).
 - The model bench moved to project state, with an old repo copy carried over once from the root file or git history by one path helper; the track record counts only closes past the 30-day window, the close-holds verifier stays shadow until its AUC passes 0.65 on 3 or more projects, and SessionStart repeats an unchanged note at most every 5 starts (T-3134).
 - A stored check command that names the main checkout by its absolute path now reads the lane's own copy when it runs in a lane (git -C, grep on a file), so a lane is no longer red until it lands; paths into main's untracked state stay as written (T-4033).
@@ -1736,6 +2678,7 @@
 - `fm scout --slow` and `fm lib` no longer list a path dependency, such as a Cargo workspace crate (`logic = { path = "logic" }`), as a stack that needs a card: it's the project's own code.
 - `fm release --push` now lands on a main that `fm ship` has been feeding by cherry-pick. When the release merge conflicts only because the histories split, it commits the release with main's CI-ignored data laid over it. That happens only if every other file main differs in holds a version the branch once had; a real change on main still stops it. Afterwards the branch moves to the landed release. And `fm release VERSION` continues from an unpushed release commit even after `--abandon`. 1.2.51 had to be landed by hand for both reasons.
 - `fm doctor` warns when the CHANGELOG's Unreleased section has gone 14 days or 150 entries without a release, and names `fm release`. 1.2.51 had waited 12 days with 746 entries before anyone noticed.
+- A done task is no longer landed by its close alone: a close in its lane whose commits trunk lacks leaves the task verifying (landable, lane kept) until the land merges it, and removing a landable task's lane keeps it like a done one (T-9670).
 
 ## 1.2.51 — 2026-11-02
 ### Highlights

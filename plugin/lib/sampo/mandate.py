@@ -3,7 +3,6 @@ bound) that fm scout and fm night read. While it stands, what scout captures say
 scout captures one decision (renew it or let it lapse) and nothing more under it until the user renews or clears it."""
 import argparse
 import json
-import statistics
 import time
 
 from sampo import core as c
@@ -34,11 +33,8 @@ def parts(p):
             ver = str(json.load(f).get("version", ""))
     except (OSError, ValueError):
         ver = ""
-    tower, rune._TOWER = rune._TOWER, None  # the root's seal, even inside a --tower process
-    try:
+    with rune.tower_scope(None):  # the root's seal, including during a tower operation
         seal = rune.seal(p)[:12]
-    finally:
-        rune._TOWER = tower
     # the text only: `until` is a local-day end that differs by time zone
     return {"mandate": h(m.get("text", "")) if isinstance(m, dict) and m.get("text") else "",
             "seal": seal, "towers": h("\n".join(towers)),
@@ -277,6 +273,7 @@ def estimate(p, m, briefs):
     left = sum(item_state(it, briefs) != "done" for it in items)
     out = {"n": len(sample), "remaining": left, "left": None}
     if len(sample) >= 3:
+        import statistics  # T-11060: lazy, off SessionStart's path
         q = statistics.quantiles(sample, n=4, method="inclusive")
         out.update(median=round(statistics.median(sample)), p25=round(q[0]), p75=round(q[2]))
         out.update(left=out["median"] * left, low=out["p25"] * left, high=out["p75"] * left)
@@ -336,11 +333,11 @@ RED_KEEP = 500  # T-2416: cached start-tree results kept in meta (a base never c
 
 
 def start_tree(p, it, briefs):
-    """T-2416: the tree the item's work started from: the earliest start (c.task_base) among its done tasks; None when
-    none has one any more (never focused, or git pruned the snapshot)."""
-    bases = sorted((str(b.meta.get("created") or ""), b.id, base) for t in it["tasks"] if (b := briefs.get(t))
-                   and b.status == "done" and (base := c.task_base(p.root, b)))
-    return bases[0][2] if bases else None
+    """Only the first completed task's recorded start can establish the pre-work state.
+    A later task, or task_base's inferred fork point, can already contain the change."""
+    done = (b for t in it["tasks"] if (b := briefs.get(t)) and b.status == "done")
+    first = min(done, key=lambda b: (str(b.meta.get("created") or ""), b.id), default=None)
+    return c._task_start(p.root, first) if first else None
 
 
 def red_before(p, cmd, base, cache, deadline):
@@ -349,19 +346,20 @@ def red_before(p, cmd, base, cache, deadline):
     keyed by (cmd, base) as "it passed there", unless the run timed out or couldn't be made."""
     from sampo import cli
     import hashlib
-    key = hashlib.sha256(f"{cmd}\0{base}".encode()).hexdigest()[:16]
-    if key not in cache:
+    # Older negative results include interrupted checks and missing commands.
+    key = hashlib.sha256(f"v3\0{cmd}\0{base}".encode()).hexdigest()[:16]
+    if type(cache.get(key)) is not bool:
         left = deadline - time.monotonic()
         if left <= 0:
             return "is unproven: its check wasn't run on the start tree (out of time)"
         try:
-            code, _ = cli._run_at(p, base, cmd, min(CHECK_S, max(1, left)))
+            code, output = cli._run_at(p, base, cmd, min(CHECK_S, max(1, left)))
         except c.PolicyError:
             return "check refused by the guard"
         except cli.UsageError as e:
             return f"is unproven: its check couldn't run on the start tree ({c.fit(str(e), 80)})"
-        if code == 124:
-            return "is unproven: its check timed out on the start tree"
+        if why := c.incomplete_check(cmd, code, output):
+            return f"is unproven: {why} on the start tree"
         cache[key] = code == 0
     return "check passes before the work: it proves nothing" if cache[key] else None
 
@@ -616,8 +614,10 @@ def plan(p, m):
     from sampo import mission
     import os
     found = mission.surfaces(p.root)
-    files = c._git(p.root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files",
-                   timeout=10).splitlines()
+    files = c.git_paths(c._git(p.root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-z",
+                               timeout=10, fail=None))
+    if files is None:  # decision: the plan's standard items and grounding read these names, so an unlisted repo refuses
+        raise c.PolicyError("goal plan: git could not list the repo's files. Retry.")
     from sampo import cli
     verbs = set(cli.build_parser()._subparsers._group_actions[0].choices)  # once per plan; no public helper
     top = {f.split("/")[0].lower() for f in files}
@@ -648,12 +648,35 @@ def plan(p, m):
     return {"items": _dedupe(items), "proposals": proposals, "checklist": _misses(p), "note": note}
 
 
+def needs_user(p, items, done_when):
+    """T-2558: the guard category each command of an item would stop for: its check (or the --done-when floor) and the
+    commands its text names in backticks, its steps. So the user sees what needs a grant before the goal runs it.
+    Classified only: no command runs, is recorded or queues a grant. A check the classifier can't read is 'unknown',
+    never clear; a backticked name it can't read (`plan(x)`) is no command."""
+    import re
+    from sampo import doors
+    import fmguard
+    ctx, out = doors._ctx(p, None), []
+    for i in items:
+        check = i.get("check") or done_when
+        for cmd in dict.fromkeys([check, *re.findall(r"`([^`\n]+)`", i["text"])]):
+            if not cmd:
+                continue
+            try:
+                cats = sorted({cat for cat, _ in fmguard.check_bash(cmd, ctx)})
+            except Exception:  # noqa: BLE001 — a line the guard can't read is its own call, not a clear one
+                cats = ["unknown"] if cmd == check else []
+            out += [{"item": i["text"], "command": cmd, "category": cat} for cat in cats]
+    return out
+
+
 def cmd_plan(p, args):
     from sampo import cli
     m = standing(p)
     if args.apply and not args.done_when:
         raise cli.UsageError('fm goal plan --apply needs --done-when CMD, the check each added item gets')
     got = plan(p, m)
+    got["needs_user"] = needs_user(p, got["items"], args.done_when)
     if args.apply:
         have = {_norm(i["text"]) for i in m.get("items") or []}
         got["added"] = []
@@ -670,6 +693,8 @@ def cmd_plan(p, args):
     lines = [f"[{i['tag']}] {i['text']}" for i in got["items"]]
     lines += ["proposals (not added):"] * bool(got["proposals"]) + [f"  {x}" for x in got["proposals"]]
     lines += ["checklist:"] * bool(got["checklist"]) + [f"  {x}" for x in got["checklist"]]
+    lines += ["needs a user grant before its command runs:"] * bool(got["needs_user"]) + [
+        f"  [{x['category']}] {x['item']}: {x['command']}" for x in got["needs_user"]]
     lines += [got["note"]] if got["note"] else []
     lines += [f"added {len(got['added'])} item(s)"] if args.apply else ["--apply --done-when CMD adds them"]
     return cli.out(args, got, "\n".join(lines))

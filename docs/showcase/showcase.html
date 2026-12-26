@@ -139,11 +139,11 @@ footer p:last-child{margin:0}
     <h1>Sampo</h1>
     <p class="lede">A request becomes a brief with criteria <strong>a command can prove</strong>. It is worked in its own worktree, reviewed through three lenses and merged only when the gates are green. <strong>Models advise; proof decides.</strong></p>
     <ul class="nums" aria-label="Counts read from the tree">
-      <li><b class="num" data-count="tasks">3,270</b><span>tasks in the changelog</span></li>
-      <li><b class="num" data-count="modules">247</b><span>library modules</span></li>
-      <li><b class="num" data-count="verbs">216</b><span>commands in <code>sampo help --all</code></span></li>
-      <li><b class="num" data-count="tests">808</b><span>test modules</span></li>
-      <li><b class="num" data-count="hooks">16</b><span>hook event types wired</span></li>
+      <li><b class="num" data-count="tasks">4,301</b><span>tasks in the changelog</span></li>
+      <li><b class="num" data-count="modules">391</b><span>library modules</span></li>
+      <li><b class="num" data-count="verbs">273</b><span>commands in <code>sampo help --all</code></span></li>
+      <li><b class="num" data-count="tests">1,486</b><span>test modules</span></li>
+      <li><b class="num" data-count="hooks">18</b><span>hook event types wired</span></li>
     </ul>
     <p class="budget">Every hook call has a default budget of <b data-budget-ms="150">150 ms</b>, held by the hook benchmark: a budget, not a measurement.</p>
   </div>
@@ -409,7 +409,7 @@ footer p:last-child{margin:0}
 <section id="command-index" class="band">
   <p class="eyebrow">Four</p>
   <h2>Every command</h2>
-  <p class="lede2">All 216 commands that <code>sampo help --all</code> lists, in its own tiers, and the 6 forge names that run the same. <code>sampo &lt;command&gt; -h</code> has the options.</p>
+  <p class="lede2">All 273 commands that <code>sampo help --all</code> lists, in its own tiers, and the 6 forge names that run the same. <code>sampo &lt;command&gt; -h</code> has the options.</p>
   <div class="finder">
     <label for="find">Filter</label>
     <input id="find" type="search" placeholder="a command or a word, e.g. lane, budget, session" autocomplete="off">
@@ -422,8 +422,10 @@ footer p:last-child{margin:0}
 <li data-verb="intake"><code>intake</code><span>parse an intake block into captured briefs</span></li>
 <li data-verb="batch"><code>batch</code><span>work several not-yet-started requests as one task: one plan, gate run, review and c…</span></li>
 <li data-verb="task"><code>task</code><span>task operations</span></li>
+<li data-verb="plan4"><code>plan4</code><span>plan one task in one call: its criterion verifies, sections, extra fields, crit…</span></li>
 <li data-verb="focus"><code>focus</code><span>make a task the single active task</span></li>
 <li data-verb="check"><code>check</code><span>run the project&#x27;s gate commands together (tests, lint…); exit 1 on any failure</span></li>
+<li data-verb="visuals"><code>visuals</code><span>Plan, draw, place and check project figures.</span></li>
 <li data-verb="smoke"><code>smoke</code><span>check the product the way its user uses it: the web UI in a headless browser at des…</span></li>
 <li data-verb="img"><code>img</code><span>PNG files with no Pillow: info PATH: size and mode; diff A B: the changed-pixel cou…</span></li>
 <li data-verb="design"><code>design</code><span>design lint PATHS: generic-design tells and craft slips in .css/.scss/.html/.jsx/.t…</span></li>
@@ -433,6 +435,7 @@ footer p:last-child{margin:0}
 <li data-verb="stories"><code>stories</code><span>CHART: a component&#x27;s state matrix, one page with a cell per state the JSON chart li…</span></li>
 <li data-verb="flow"><code>flow</code><span>FILE: a user journey, one step a line (goto URL|FILE, click SEL, type SEL TEXT, exp…</span></li>
 <li data-verb="scene"><code>scene</code><span>scene.json, a 3D scene as plain data: compile FILE checks it and prints an ES modul…</span></li>
+<li data-verb="close4"><code>close4</code><span>one close: focus the task, prove it, finish it only if the proof passed, then show it</span></li>
 <li data-verb="dev"><code>dev</code><span>the contributor&#x27;s loop: when a tracked file changes, sampo check --affected runs th…</span></li>
 <li data-verb="gates"><code>gates</code><span>what sampo task done will require for a type and tier, or a task id (default: the a…</span></li>
 <li data-verb="checkpoint"><code>checkpoint</code><span>flush the resume point into the brief and STATE</span></li>
@@ -443,6 +446,7 @@ footer p:last-child{margin:0}
 <li data-verb="state"><code>state</code><span>print STATE (also sampo status: the word /sampo:status uses)</span></li>
 <li data-verb="codemod"><code>codemod</code><span>rename OLD NEW or sub PATTERN REPL across the repo&#x27;s tracked text files: a diff fir…</span></li>
 <li data-verb="status"><code>status</code><span>where things stand: the next action, the queue, the counts</span></li>
+<li data-verb="differential"><code>differential</code><span>compare changed Python functions on generated inputs and report differences</span></li>
 <li data-verb="marks"><code>marks</code><span>a project&#x27;s marks: icons on one 24 grid with one stroke, empty states built from th…</span></li>
 <li data-verb="extras"><code>extras</code><span>playful extras from a sampo code run: a printable zine, a vase to 3D-print, a curso…</span></li>
 <li data-verb="works"><code>works</code><span>check SVG works: each is sanitised, rendered headless in light and dark and held to…</span></li>
@@ -450,7 +454,12 @@ footer p:last-child{margin:0}
 <li data-verb="panels"><code>panels</code><span>picture panels: render SPEC.json (a typed spec of panels, 29 kinds of mechanism fro…</span></li>
 <li data-verb="log"><code>log</code><span>add a note to the ledger (recorded as event &#x27;log&#x27; with data.event NAME)</span></li>
 <li data-verb="big"><code>big</code><span>a big task (tier XL, HUGE or GIANT) starts only with a full plan: plan writes the D…</span></li>
+<li data-verb="worklog"><code>worklog</code><span>the running log of what Sampo did since a time (default the last 12 hours), from the project ledger</span></li>
 <li data-verb="ask"><code>ask</code><span>ask the user to authorize guard categories for a task; their next message decides</span></li>
+<li data-verb="make"><code>make</code><span>file a task from a plain-language request</span></li>
+<li data-verb="review"><code>review</code><span>run project checks and show a one-line verdict</span></li>
+<li data-verb="land"><code>land</code><span>merge a finished task after its required checks and approvals</span></li>
+<li data-verb="undo"><code>undo</code><span>preview the commits and command needed to revert a task</span></li>
 <li data-verb="decide"><code>decide</code><span>record a decision in decisions.md</span></li>
 </ul>
 <h3>Finding your way <small>recall, find, explain, read</small></h3>
@@ -458,17 +467,22 @@ footer p:last-child{margin:0}
 <li data-verb="help"><code>help</code><span>every command, in tiers: the everyday ones first; with words, can Sampo do X? answe…</span></li>
 <li data-verb="which"><code>which</code><span>a need in plain words → every shelf: past fixes, project tools, MCP servers, instal…</span></li>
 <li data-verb="repro"><code>repro</code><span>is the build reproducible: builds the site and the README figures twice from the wo…</span></li>
+<li data-verb="ceilings"><code>ceilings</code><span>compare recorded limits with current measurements</span></li>
+<li data-verb="flame"><code>flame</code><span>sample Sampo processes and rank the busiest functions</span></li>
 <li data-verb="demo"><code>demo</code><span>see Sampo work on a seeded bug in a throwaway repo, with no model calls and nothing…</span></li>
 <li data-verb="show"><code>show</code><span>a task id → task show, FILE[:LINE] → why, other words → recall</span></li>
 <li data-verb="recall"><code>recall</code><span>related past work: briefs, decisions, research</span></li>
+<li data-verb="lessons"><code>lessons</code><span>compare first-attempt close rates with and without a lesson, retire or restore it</span></li>
 <li data-verb="fix"><code>fix</code><span>known fixes: what got past an obstacle, offered the next time any session meets it…</span></li>
 <li data-verb="flakes"><code>flakes</code><span>which tests will likely flake (fail count and recency from the flake ledger, load o…</span></li>
+<li data-verb="hazards"><code>hazards</code><span>hazard cards: the files and rules whose checks went red after a change in the last 14 days</span></li>
 <li data-verb="explain"><code>explain</code><span>why Sampo did it: the rule, inputs and ledger events behind the last guard block or…</span></li>
 <li data-verb="edit"><code>edit</code><span>a batch of exact replacements across files from stdin (JSON or @@ file / &lt;&lt;&lt; old /…</span></li>
 <li data-verb="sub"><code>sub</code><span>a regex codemod: per-file counts first, --apply writes</span></li>
 <li data-verb="surprise"><code>surprise</code><span>log where the model of the code was wrong: &quot;&lt;expected&gt; → &lt;observed&gt;&quot;</span></li>
 <li data-verb="vetoes"><code>vetoes</code><span>what the user said never to do, checked before matching commands and edits</span></li>
 <li data-verb="rule"><code>rule</code><span>the user&#x27;s regex rules on Bash commands or edited paths that warn or block</span></li>
+<li data-verb="rules"><code>rules</code><span>the repo-shape rules a path touches (the test class, what it requires, the list or file to edit), r…</span></li>
 <li data-verb="guard"><code>guard</code><span>guard try &quot;CMD&quot; [--cwd DIR]: the real guard&#x27;s verdict for a command or --tool Edit…</span></li>
 <li data-verb="todo"><code>todo</code><span>what only the user can do now (asks, user blocks, costly or outward decisions), eac…</span></li>
 <li data-verb="dojo"><code>dojo</code><span>a short drill of commands the guard refuses and why: allow or refuse, then the guar…</span></li>
@@ -495,9 +509,12 @@ footer p:last-child{margin:0}
 <li data-verb="genesis"><code>genesis</code><span>the Genesis tower&#x27;s home under research/genesis: gen-0 kept verbatim, tower docs fi…</span></li>
 <li data-verb="exam"><code>exam</code><span>a seeded exam of throwaway repos in six languages with planted defects and hidden k…</span></li>
 <li data-verb="find"><code>find</code><span>deterministic finders over a tree: untested functions, docs naming missing code, un…</span></li>
+<li data-verb="select"><code>select</code><span>rank pinned Git candidates with the same checks and examples</span></li>
+<li data-verb="out"><code>out</code><span>read a range or search the current session’s saved output</span></li>
 <li data-verb="prove"><code>prove</code><span>sampo find&#x27;s candidates as proof tickets or leads: an untested function stubbed on…</span></li>
 <li data-verb="kalevala"><code>kalevala</code><span>Kalevala: one Genesis tower per aspect with open coverage (plus problem solving, me…</span></li>
 <li data-verb="ideas"><code>ideas</code><span>tool-less brainstorm children, one per lens, in parallel</span></li>
+<li data-verb="scan"><code>scan</code><span>the security findings ledger: SARIF ingest, baseline, suppress</span></li>
 <li data-verb="landscape"><code>landscape</code><span>research what people want from coding-agent harnesses now: what&#x27;s new since the las…</span></li>
 <li data-verb="deps"><code>deps</code><span>dependencies a major version behind their registry&#x27;s latest, with the migration que…</span></li>
 <li data-verb="oracle"><code>oracle</code><span>behaviour examples and ambiguities from the task&#x27;s spec alone, before the code is r…</span></li>
@@ -508,6 +525,7 @@ footer p:last-child{margin:0}
 <li data-verb="logs"><code>logs</code><span>a log as templates with counts, errors first; with --since-good, what&#x27;s new against…</span></li>
 <li data-verb="sym"><code>sym</code><span>a definition and its one-hop neighbourhood (the names it uses, its callers), never…</span></li>
 <li data-verb="trace"><code>trace</code><span>a Python or JS stack trace mapped to repo lines, deepest first, with each line&#x27;s co…</span></li>
+<li data-verb="orphans"><code>orphans</code><span>list the tool shells a dead claude session left (nothing ended); `orphans end p…</span></li>
 <li data-verb="whyred"><code>whyred</code><span>the minimal hunks of this task&#x27;s change that turn a command red (delta debugging)</span></li>
 <li data-verb="bisect"><code>bisect</code><span>the first commit where a check started failing, and its files</span></li>
 <li data-verb="record"><code>record</code><span>rerun a Python command and show the locals where its exceptions unwound</span></li>
@@ -515,21 +533,29 @@ footer p:last-child{margin:0}
 <li data-verb="spec"><code>spec</code><span>a one-line wish as a red unittest: a tool-less child&#x27;s assertions, only safe ones k…</span></li>
 <li data-verb="rewrite"><code>rewrite</code><span>one rename rule across the repo; residual sites named; --convert clears them with a…</span></li>
 <li data-verb="move"><code>move</code><span>rename a Sampo module and rewrite its imports, paths, tests and shim; a fresh proce…</span></li>
+<li data-verb="module"><code>module</code><span>module new NAME &quot;summary&quot;: scaffolds a plugin/lib module with its fm shim, its …</span></li>
 <li data-verb="card"><code>card</code><span>calling cards: verified generators called by name with typed inputs, run confined,…</span></li>
 </ul>
 <h3>Project and settings <small>one project&#x27;s setup, autonomy, budgets, privacy</small></h3>
 <ul class="verbs">
+<li data-verb="turnreview"><code>turnreview</code><span>the opt-in review of each turn&#x27;s diff at Stop: on, off or status; --tick runs one review now</span></li>
 <li data-verb="init"><code>init</code><span>register a project</span></li>
 <li data-verb="adopt"><code>adopt</code><span>take in an existing repo: map, gates (a flake rerun), secrets, dependencies once; a…</span></li>
 <li data-verb="inbox"><code>inbox</code><span>captured requests waiting; sampo inbox gh reads the repo&#x27;s open issues (read-only)…</span></li>
 <li data-verb="triage"><code>triage</code><span>the backlog on the surface that fits: --serve the swipe page, a terminal the swipe…</span></li>
+<li data-verb="backlog"><code>backlog</code><span>the backlog&#x27;s health: open count, in vs out over 7 days, tasks past their clock, the oldest user task</span></li>
 <li data-verb="autonomy"><code>autonomy</code><span>standard (asks for L plans, ? items, approvals) or full (full auto: never asks mid-…</span></li>
+<li data-verb="accounts"><code>accounts</code><span>the Claude account pool: lists it with each account&#x27;s usage; add NAME to pool another account</span></li>
+<li data-verb="gate"><code>gate</code><span>the stage table (T-10552): show, set or explain per stage (intake plan build review land ship outwa…</span></li>
 <li data-verb="drive"><code>drive</code><span>keep Claude working while the queue has unblocked work</span></li>
+<li data-verb="limits"><code>limits</code><span>every limit in force, read-only: value, when, why and who set it; a steer-set o…</span></li>
 <li data-verb="loop"><code>loop</code><span>the forever loop: on, an empty queue starts the next improvement round (review, bra…</span></li>
 <li data-verb="posture"><code>posture</code><span>lite: only the guard&#x27;s hook runs in this project; full: every hook</span></li>
 <li data-verb="pause"><code>pause</code><span>sampo pause on stops everything Sampo runs unattended, in every project, and record…</span></li>
+<li data-verb="safe"><code>safe</code><span>Hold unattended work and checkpoint the checkout and lanes before reboot.</span></li>
 <li data-verb="sensitive"><code>sensitive</code><span>mark a repo sensitive (manual permission mode there); suggest: the signals that it…</span></li>
 <li data-verb="trust"><code>trust</code><span>whether Claude may edit the guard and Claude Code settings (on: /fm-trust, typed)</span></li>
+<li data-verb="lens"><code>lens</code><span>act on a lens the precision ledger flags: act LENS cut|retune, revert [LENS], s…</span></li>
 <li data-verb="standing"><code>standing</code><span>the project&#x27;s standing yeses (sampo ask … core --standing); off revokes them</span></li>
 <li data-verb="board"><code>board</code><span>the Board&#x27;s layout (sampo board layout show|set|reset [--project]): panel order, si…</span></li>
 <li data-verb="approve-reads"><code>approve-reads</code><span>on: Sampo answers Claude Code&#x27;s permission dialog for commands that only read (your…</span></li>
@@ -541,18 +567,24 @@ footer p:last-child{margin:0}
 <li data-verb="cpu"><code>cpu</code><span>this session&#x27;s CPU from its cgroup (exact, short-lived processes included) as cores…</span></li>
 <li data-verb="settings"><code>settings</code><span>the sampo code app&#x27;s and the foreman-ui pane&#x27;s settings in one list: value, default…</span></li>
 <li data-verb="profile"><code>profile</code><span>the user&#x27;s machine-local profile (state/profile/, git-ignored): built from Claude&#x27;s…</span></li>
+<li data-verb="instructions"><code>instructions</code><span>the instruction stack&#x27;s versions (the plugin rules and problem-solving skill, C…</span></li>
 <li data-verb="targets"><code>targets</code><span>the outcome targets (plugin/data/targets.json): each one&#x27;s actual, its target and o…</span></li>
 <li data-verb="risk"><code>risk</code><span>today&#x27;s risk budget: destructive guard blocks, failed closes and reverts spend poin…</span></li>
 <li data-verb="hotfn"><code>hotfn</code><span>Sampo&#x27;s own functions ranked by churn x lines x (1 + FIX touches) over 500 commits;…</span></li>
 <li data-verb="seams"><code>seams</code><span>the cleanest split clusters of a big Python module (hubs and mutable state left out…</span></li>
+<li data-verb="config"><code>config</code><span>inspect registered settings and where their values come from</span></li>
+<li data-verb="deferred"><code>deferred</code><span>List deferred tasks, check their conditions or review which are ready.</span></li>
 <li data-verb="home"><code>home</code><span>export: Sampo&#x27;s state as one tarball, secrets redacted and credential files left ou…</span></li>
 <li data-verb="sync"><code>sync</code><span>opt-in mirror of this project&#x27;s briefs, decisions and research in the repo (.sampo/)</span></li>
 <li data-verb="private"><code>private</code><span>private terms (a host glob like &#x27;*.home.example.test&#x27;, or a word) kept in the state…</span></li>
 <li data-verb="fleet"><code>fleet</code><span>who holds which claim on the shared remote, until when, and whether its drift finge…</span></li>
+<li data-verb="automations"><code>automations</code><span>this repo&#x27;s .sampo/automations.toml: the commands Sampo cannot know (tests, affected map, build and…</span></li>
 <li data-verb="share"><code>share</code><span>opt in: share this project&#x27;s lessons and recall other projects&#x27; (paths, URLs, email…</span></li>
 <li data-verb="notify"><code>notify</code><span>command sampo run uses to tell you a task finished or blocked</span></li>
+<li data-verb="connect"><code>connect</code><span>connectors to outside services: add, list, show, kinds (secrets by name, never by value)</span></li>
 <li data-verb="compact-output"><code>compact-output</code><span>shorten big Bash outputs for the model (head, failure lines, tail; full text in a f…</span></li>
 <li data-verb="complete"><code>complete</code><span>tab completion: candidates for the words typed so far; --shell bash|zsh prints the…</span></li>
+<li data-verb="roles"><code>roles</code><span>show which backends support each role and which roles require the Claude CLI</span></li>
 <li data-verb="models"><code>models</code><span>keep models newest and best (models.newest, on): status, newest on|off, pin NAME|of…</span></li>
 <li data-verb="keeper"><code>keeper</code><span>the context keeper: an idle lead pane at a task boundary with context over 60%% is…</span></li>
 <li data-verb="wiring"><code>wiring</code><span>one screen of what is wired: version, hooks, flags, standing yeses, trust, pause, b…</span></li>
@@ -568,6 +600,8 @@ footer p:last-child{margin:0}
 <li data-verb="control"><code>control</code><span>pin a promoted commit: the pipeline verbs (lane, run, ship, train, ...) run its cod…</span></li>
 <li data-verb="verify-ledger"><code>verify-ledger</code><span>prove no ledger line was edited or removed: each carries the hash of the one before</span></li>
 <li data-verb="outbound"><code>outbound</code><span>every outbound request a task&#x27;s sessions made: WebFetch/WebSearch/MCP/curl hosts</span></li>
+<li data-verb="ledger-replay"><code>ledger-replay</code><span>replay the ledger's decisions dry and report where the pilot would have diverged</span></li>
+<li data-verb="shadow-report"><code>shadow-report</code><span>compare predicted and actual task starts</span></li>
 <li data-verb="sandbox"><code>sandbox</code><span>confine work: on, off, allow DOMAIN, show set sampo run&#x27;s Claude Code sandbox as a…</span></li>
 <li data-verb="release"><code>release</code><span>release Sampo as named steps with a checkpoint after each: check, bump, changelog,…</span></li>
 <li data-verb="ship"><code>ship</code><span>land HEAD&#x27;s unpushed commits (or the named ones) on the remote&#x27;s main: cherry-picke…</span></li>
@@ -582,24 +616,35 @@ footer p:last-child{margin:0}
 <h3>Reports <small>what happened and what it cost</small></h3>
 <ul class="verbs">
 <li data-verb="digest"><code>digest</code><span>the week in one screen: tasks, grades, lessons, decisions, cost, flow by stage (vs…</span></li>
+<li data-verb="slow"><code>slow</code><span>why is it taking so long: a task's stage, its age against that stage's median and p90, its blockers</span></li>
+<li data-verb="eta"><code>eta</code><span>a measured completion estimate from the ledger: queue depth, median and p90 time to land</span></li>
+<li data-verb="oversee"><code>oversee</code><span>review guard refusals, reopened closes and repeated steers without contacting sessions</span></li>
 <li data-verb="away"><code>away</code><span>what closed, blocked, was asked or was reverted since you last spoke</span></li>
+<li data-verb="runway"><code>runway</code><span>compare verified deliveries with new arrivals and estimate queue clearance</span></li>
+<li data-verb="council"><code>council</code><span>second opinions on plans, actions and completion claims, scored against later outcomes</span></li>
 <li data-verb="tripwire"><code>tripwire</code><span>ab: the reopen rate of returns the reply reader flagged against those it did not, n…</span></li>
 <li data-verb="scorecard"><code>scorecard</code><span>the direction&#x27;s seven measures, each with its bar and a pass or fail mark: user ask…</span></li>
+<li data-verb="solving"><code>solving</code><span>compare verified closes by failure category and week</span></li>
 <li data-verb="outcomes"><code>outcomes</code><span>what became of finished tasks: reverted, fixed later by a task naming them, or held…</span></li>
+<li data-verb="panes"><code>panes</code><span>each agent CLI in a tmux pane (Claude Code, Codex, Gemini CLI, opencode …), its…</span></li>
 <li data-verb="cost"><code>cost</code><span>tokens by task, session and tool, from the transcripts</span></li>
 <li data-verb="burden"><code>burden</code><span>Sampo&#x27;s own cost on real sessions per version: bookkeeping turns, refusals, injecte…</span></li>
 <li data-verb="dream"><code>dream</code><span>the day&#x27;s repeated failures as tripwire candidates with their counterfactual</span></li>
 <li data-verb="usage"><code>usage</code><span>skills, playbooks and sampo commands used (and never used)</span></li>
 <li data-verb="repeats"><code>repeats</code><span>commands and procedures this project keeps repeating, and what project tool each co…</span></li>
+<li data-verb="anomalies"><code>anomalies</code><span>each kind of ledger event against its own trailing 30 days: the signals far outside their own norm</span></li>
 <li data-verb="triggers"><code>triggers</code><span>each trigger that files tasks: fired, done, dropped, open and precision; a mostly-d…</span></li>
+<li data-verb="annals"><code>annals</code><span>everything Sampo has recorded: each source with its size and how long it is kep…</span></li>
 <li data-verb="misses"><code>misses</code><span>what the user had to point out: logged misses by class and per day</span></li>
 <li data-verb="steers"><code>steers</code><span>the steer meter: messages the user typed that the agent could have avoided, per 100…</span></li>
 <li data-verb="concerns"><code>concerns</code><span>what the user raised and is still waiting on, folded from the steer meter: times sa…</span></li>
 <li data-verb="ahead"><code>ahead</code><span>foresight: what a local model predicts the user&#x27;s next steer would be, each checked…</span></li>
 <li data-verb="measure"><code>measure</code><span>a named number from the ledger held to a bound, the median in minutes over the wind…</span></li>
+<li data-verb="commitments"><code>commitments</code><span>the commitments the replies made, each bound to the task it names</span></li>
 <li data-verb="friction"><code>friction</code><span>Sampo&#x27;s own friction since the last self-improvement pass: a digest, or a brief for…</span></li>
 <li data-verb="gatemap"><code>gatemap</code><span>the self-change gates a change will hit, from past refusals, with the smallest fix…</span></li>
 <li data-verb="kickoff"><code>kickoff</code><span>dry-run a task&#x27;s plan before the first edit: files per step, tests, gates, collidin…</span></li>
+<li data-verb="thoughts"><code>thoughts</code><span>the questions the agent asks itself at a request, a finish, an idle stop and a …</span></li>
 <li data-verb="taste"><code>taste</code><span>what your choices say you want: kept, dropped (and why), steered, corrected, vetoes…</span></li>
 <li data-verb="looks"><code>looks</code><span>your taste in looks: the twenty ranked by what you kept; keep|revert|not LOOK; cali…</span></li>
 <li data-verb="evals"><code>evals</code><span>turn a blocked or failed task into a plugin eval case; inbox: what could become one</span></li>
@@ -608,6 +653,8 @@ footer p:last-child{margin:0}
 <li data-verb="fold"><code>fold</code><span>the fold ledger: one verdict for every captured and planned task: set ID VERDICT, p…</span></li>
 <li data-verb="bench"><code>bench</code><span>Sampo&#x27;s benchmark from finished tasks: build cases, replay them with a candidate pl…</span></li>
 <li data-verb="evolve"><code>evolve</code><span>one bench-gated generation: revise (or --drop) one Sampo instruction file on an evo…</span></li>
+<li data-verb="bigmodel"><code>bigmodel</code><span>will a big open model serve on this box: each catalog model fits whole, offloads experts, or cannot serve</span></li>
+<li data-verb="smaller"><code>smaller</code><span>measure configured local chat models under an exclusive GPU lease</span></li>
 <li data-verb="trial"><code>trial</code><span>self-changes registered with --moves, graded once due</span></li>
 </ul>
 <h3>Running elsewhere <small>lanes, serve, sessions, agents, bus, mcp, machines</small></h3>
@@ -618,12 +665,15 @@ footer p:last-child{margin:0}
 <li data-verb="pipewatch"><code>pipewatch</code><span>the pipeline&#x27;s watcher: run polls the runner&#x27;s journal, land.log, hooks.log, the ru…</span></li>
 <li data-verb="serve"><code>serve</code><span>run Claude Code Remote Control here in the background (systemd user unit): [start|s…</span></li>
 <li data-verb="run"><code>run</code><span>work the queue in fresh claude -p sessions, one task each</span></li>
+<li data-verb="chores"><code>chores</code><span>the project&#x27;s chore queue, worked by sampo run --roles chores=K: add [--runner …</span></li>
 <li data-verb="session"><code>session</code><span>agent sessions on this device (claude, codex, gemini (legacy), opencode, agy, curso…</span></li>
+<li data-verb="sessions"><code>sessions</code><span>preview a refresh for a stopped local Claude Code session</span></li>
 <li data-verb="claude"><code>claude</code><span>every Claude Code session on this device (terminal, remote, headless): list, show I…</span></li>
 <li data-verb="agents"><code>agents</code><span>Sampo&#x27;s guard, context, MCP server and rules in Codex, Gemini CLI and opencode: lis…</span></li>
 <li data-verb="night"><code>night</code><span>budgeted background work while you&#x27;re away (landscape when due, the daily second re…</span></li>
 <li data-verb="draft"><code>draft</code><span>draft the top queued S task with a headless claude in a throwaway worktree (branch…</span></li>
 <li data-verb="scout"><code>scout</code><span>find work nobody asked for yet: a newer Claude Code, stack cards your projects lack…</span></li>
+<li data-verb="work"><code>work</code><span>list recent work outside code changes with status and evidence</span></li>
 <li data-verb="orders"><code>orders</code><span>standing orders: requests that capture themselves on a schedule or when a file chan…</span></li>
 <li data-verb="mcp"><code>mcp</code><span>serve Sampo&#x27;s state, next action, recall, research, briefs, stack library and instr…</span></li>
 <li data-verb="glance"><code>glance</code><span>the status as one JSON line for a shell prompt or status bar (waybar&#x27;s text, toolti…</span></li>
@@ -631,12 +681,19 @@ footer p:last-child{margin:0}
 <li data-verb="timeline"><code>timeline</code><span>a task&#x27;s run from the ledger as Perfetto / Chrome trace JSON (open at ui.perfetto.d…</span></li>
 <li data-verb="lsp"><code>lsp</code><span>a Language Server over stdio (never a port) that publishes a brief&#x27;s proof gaps: cr…</span></li>
 <li data-verb="ui"><code>ui</code><span>view model for UI surfaces (the foreman-ui mod): --json</span></li>
+<li data-verb="picture"><code>picture</code><span>draw the station map in the terminal</span></li>
 <li data-verb="projects"><code>projects</code><span>every Sampo project on this device (the desktop app&#x27;s list): --json, --follow, --ne…</span></li>
 <li data-verb="machine"><code>machine</code><span>this machine&#x27;s identity: a stable id and a name (shown in sampo projects and, once…</span></li>
 <li data-verb="watch"><code>watch</code><span>live dashboard</span></li>
+<li data-verb="procs"><code>procs</code><span>the long-lived loops that run here (runner, land, verify, pilot) and whether ea…</span></li>
+<li data-verb="workers"><code>workers</code><span>test workers on other boxes (T-11091): list, add NAME, check [NAME] [--build], rm/enable/disable…</span></li>
+<li data-verb="hand"><code>hand</code><span>pass an open task to a session or runner and track its receipt and outcome</span></li>
 <li data-verb="bus"><code>bus</code><span>messages between sessions on this machine: send to one or all, read yours</span></li>
+<li data-verb="say"><code>say</code><span>queue a request for a live session, task or project team without waking a model</span></li>
 <li data-verb="recover"><code>recover</code><span>after a restart nobody announced: restart the interrupted lands, trains and runs wi…</span></li>
+<li data-verb="factory"><code>factory</code><span>the self-hosted code factory: serve runs the hub on one port with its state under one data folder</span></li>
 <li data-verb="jobs"><code>jobs</code><span>background jobs: add NAME --why WHY registers one you started by hand, end ID [RESU…</span></li>
+<li data-verb="wait"><code>wait</code><span>wait for a job or process to stop, a file to appear, or a log line to match</span></li>
 <li data-verb="pulse"><code>pulse</code><span>the board in one screen: load, free disk, lanes, the train, the long jobs with thei…</span></li>
 <li data-verb="lease"><code>lease</code><span>function-level edit leases between sessions</span></li>
 <li data-verb="conductor"><code>conductor</code><span>live sessions with their task, context, mail and leases; steer them all</span></li>
@@ -661,7 +718,7 @@ footer p:last-child{margin:0}
 </main>
 
 <footer class="glass wrap">
-  <p>Built from commit <code>52d370569b</code> on 2026-12-03. Every count above is read from the tree at that commit, and <code>plugin/tests/test_showcase.py</code> turns red when a command, a feature group or a number drifts.</p>
+  <p>Built from commit <code>298f50e796</code> on 2026-12-18. Every count above is read from the tree at that commit, and <code>plugin/tests/test_showcase.py</code> turns red when a command, a feature group or a number drifts.</p>
   <p>The numbers are a local sample, not a guarantee.</p>
 </footer>
 

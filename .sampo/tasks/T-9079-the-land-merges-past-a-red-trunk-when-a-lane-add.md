@@ -12,7 +12,6 @@ updated: 2026-12-03T19:35:49Z
 asked: derived
 builder: 2026-12-03T18:31:40Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_9d2a4fda-4f5-81
 lane_branch: worktree-wf_9d2a4fda-4f5-81
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -71,7 +70,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/train.py, CHANGELO
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-6673 [FIX M, active, 8 steps] Batch: Sampo lane merge (single lane) has no f…; A merge train's 'criterion N is red in …; Sampo check --affected cuts … — lesson: A flak…
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - T-9049 [FIX M, blocked, 9 steps] Bottlenecks round 2: union-file leases, merged-not-done closes, L briefs, andon brief check, trunk-red auto-fixer, ando… — lesson: A rat…
 - decision 2026-12-02: [confidence: 3%] T-9594: the excuse for a requeued HEAD red checks every pending merge's first parent (kept, 2179edbe55) and runs one narrowed test …
 ## Measurements

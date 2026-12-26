@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Sampo compact output (T-0783): a PostToolUse hook for Bash that `fm compact-output on` adds to
+"""Sampo compact output (T-0783): a PostToolUse hook for Bash, Grep and MCP tools that `fm compact-output on` adds to
 ~/.claude/settings.json. An output over LIMIT characters reaches the model as its first HEAD lines, every line that
 reads as a failure (deduplicated, at most HITS), its last TAIL lines and the path of the full text; anything smaller,
-interrupted or an image passes untouched. Stdlib only and no Sampo imports, so it starts fast."""
+interrupted or an image passes untouched. Eligible JSON, log and rerun views can replace that
+cut after measuring 200 candidates of that shape in the same session. Explicit shadow mode
+only records aggregate saving estimates and never saves outputs. Stdlib only."""
+import fcntl
 import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 
@@ -14,6 +18,28 @@ LIMIT, HEAD, TAIL, HITS, WIDE = 6000, 40, 60, 40, 400
 SAVE_MAX = 2_000_000  # T-0824: characters of full text kept per output (head and tail): a runaway can't fill the disk
 FAILURE = re.compile(r"(?i)(error|exception|traceback|fatal|panic|fail(?:ed|ure|ing|s)?\b|denied|assert|warn(?:ing)?\b|"
                      r"segfault|killed|timed? ?out|not found|refused|cannot|can't|✗)")  # inside names: AssertionError
+
+
+# T-6149. Each shape needs 200 observed candidates and fewer than ten subsequent fetches.
+WINDOW, MISSES = 200, 10
+CLASSES = ("json", "log", "delta")
+METER = ".compact.json"
+IDS = re.compile(r"(?<![0-9a-f])[0-9a-f]{12}(?=\.txt|\b)")
+MAX_METER = 256 << 10
+ACCEPT = 0.2  # T-6122: a shrinker's output is used only when it is at most a fifth of the output (an 80% cut)
+JSON_MIN, DELTA_SHOWN = 10, 200
+LINE_MAX, DIFF_CELLS = 20_000, 1_000_000  # T-6149 review: difflib is quadratic in the lines; past these the cut is sent
+SCHEMA_MAX, ITEMS_MAX = 32, 20_000  # T-6149 review: the JSON outlier pass is schema keys times items: both bounded
+CAT_MIN = 16  # T-6149 review: a key with at most this many (or a tenth of the items') distinct values is categorical
+FLAG_KEYS = ("ok", "success", "passed", "valid")  # a False (or "false") under one of these is a failure (failed_flag)
+FAIL_WORDS = ("fail", "error", "exception")  # a key that contains one of these, with a value that says so, is a failure (failed_flag)
+STATUS_KEYS = ("status", "state", "result", "outcome", "code", "level", "severity")  # T-6149 review: a status-like key
+OK_WORDS = ("ok", "success", "succeeded", "passed", "pass", "done", "complete", "completed", "true", "yes", "active",
+            "info", "none", "null", "")  # a value of these under a status-like key is no failure; any other word is kept
+EXIT_KEYS = ("exit", "returncode", "return_code", "retcode")  # T-6149 review: a nonzero code under these is a failure (status_bad)
+TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?|\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?")
+HASH = re.compile(r"\b[0-9a-fA-F]{8,}\b")
+NUM = re.compile(r"(?P<code>\b[45]\d\d\b)|\d+")  # a number is masked, but a 400-599 code is kept: a 500 is no 200 (T-6149 review)
 
 
 def clip(line):
@@ -71,15 +97,355 @@ def family_of(command):
     return name[:40]  # a long plain name is cut, as before T-6944, not redacted
 
 
+def where(ident):
+    return f"sampo out {ident} [--grep RE] or [--lines A-B]"
+
+
+def num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def values_text(v):
+    """T-6149 review: the values of an item, never its keys: a key named "failed" is no failure."""
+    if isinstance(v, dict):
+        return " ".join(values_text(x) for x in v.values())
+    if isinstance(v, list):
+        return " ".join(values_text(x) for x in v)
+    return str(v)
+
+
+def json_items(text):
+    """The items of a JSON array of objects, parsed once, or None when the text is no such array (T-6149 review: a nest past
+    ~1,000 levels is no table either)."""
+    s = text.strip()
+    if not (s.startswith("[") and s.endswith("]")):
+        return None
+    try:
+        items = json.loads(s)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(items, list) or len(items) < JSON_MIN or not all(isinstance(i, dict) for i in items):
+        return None
+    return items
+
+
+
+
+def failed_flag(item):
+    """T-6149 review: a boolean error marker ("ok": false, or "ok": "false") is a failure too; str(False) reads as no word
+    FAILURE matches. A key that names a failure ("failed", "isError", "has_error") with a value that says so is one as well:
+    the values alone never showed the key. Over-keeping a row is the safe error. A flag key under 0, "0", "no" fails as
+    false does (T-6149 review: passed: 0 is no pass)."""
+    for k, v in item.items():
+        if isinstance(v, dict) and failed_flag(v):
+            return True
+        if isinstance(v, list) and any(failed_flag(x) for x in v if isinstance(x, dict)):
+            return True
+        key = str(k).lower()
+        text = v.strip().lower() if isinstance(v, str) else v
+        if key in FLAG_KEYS and (text is False or text in ("false", "0", "no") or (num(v) and v == 0)):
+            return True
+        if any(w in key for w in FAIL_WORDS) and says_yes(v):
+            return True
+        if (key in EXIT_KEYS or any(w in key for w in STATUS_KEYS)) and status_bad(key, v):
+            return True
+    return False
+
+
+def status_bad(key, v):
+    """T-6149 review: a status-like value that is no known good word ("crashed", "rejected") or a code of 400 and up. An
+    exit code is bad unless it is 0 (a planted 2 under exit_code is a failure). A bool is failed_flag's, and any other
+    word is kept: over-keeping a row is the safe error."""
+    if isinstance(v, bool) or v is None:
+        return False
+    if num(v):
+        return v >= 400 or (v != 0 and any(w in key for w in EXIT_KEYS))
+    return isinstance(v, str) and v.strip().lower() not in OK_WORDS
+
+
+def says_yes(v):
+    """A value that marks a failure: not null, false, 0, empty, nor the words false, 0, no, null, none (any case)."""
+    if isinstance(v, str):
+        return v.strip().lower() not in ("", "false", "0", "no", "null", "none")
+    if isinstance(v, (list, dict)):
+        return len(v) > 0
+    return v is not None and v is not False and v != 0
+
+
+def json_table(items, ident):
+    """T-6122 (1): an array of objects, parsed (json_items), keeps its key schema once, its first and last items, every item
+    whose values read as a failure, and every numeric outlier (beyond three interquartile ranges); the rest are counted."""
+    if len(items) > ITEMS_MAX:
+        return None  # T-6149 review: a huge array is cut, not scanned
+    schema = list(dict.fromkeys(k for it in items for k in it))
+    if len(schema) > SCHEMA_MAX:
+        return None  # a wide table is not a table: the cut
+    keep = {0, len(items) - 1}
+    keep.update(i for i, it in enumerate(items) if FAILURE.search(values_text(it)) or failed_flag(it))
+    for k in schema:
+        vals = sorted(it[k] for it in items if num(it.get(k)))
+        if len(vals) < 4:
+            continue
+        q1, q3 = vals[len(vals) // 4], vals[3 * len(vals) // 4]
+        lo, hi = q1 - 3 * (q3 - q1), q3 + 3 * (q3 - q1)
+        keep.update(i for i, it in enumerate(items) if num(it.get(k)) and not lo <= it[k] <= hi)
+    for k in schema:  # T-6149 review: a rare value of a categorical key is an error item too ({"event": "crashed"}, {"ok": "no"})
+        seen = [(i, (type(it[k]).__name__, it[k])) for i, it in enumerate(items)
+                if k in it and not isinstance(it[k], (list, dict))]
+        counts = {}
+        for _, v in seen:
+            counts[v] = counts.get(v, 0) + 1
+        if len(counts) <= max(CAT_MIN, len(items) // 10):
+            floor = max(2, len(items) // 100)
+            top = max(counts.values(), default=0)
+            lone = top * 4 >= 3 * len(items)  # T-6149 review: one value in three items or more; the others are its exceptions
+            # ({"verdict": "rejected"} among "accepted": a status the word lists miss)
+            keep.update(i for i, v in seen if counts[v] < floor or (lone and counts[v] < top))
+    shown = sorted(keep)
+    rows = [json.dumps(items[i], ensure_ascii=False) for i in shown]
+    names = ", ".join(json.dumps(k)[1:-1] for k in schema)  # T-6149 review: a key's newline is escaped, never a header line
+    return "\n".join([f"[Sampo: JSON array of {len(items):,} objects (schema: {names}); {where(ident)} ]"]
+                     + rows + [f"… {len(items) - len(shown)} not shown of {len(items)} items"])
+
+
+def template(line):
+    return NUM.sub(lambda m: m.group("code") or "<n>", HASH.sub("<hash>", TIME.sub("<time>", line)))
+
+
+def log_candidate(text, ident):
+    """T-6122 (2): lines grouped by template (times, hashes and numbers masked) as one line and a count, in the order
+    their templates first appear; every failure line is kept byte for byte where it stood."""
+    lines = text.splitlines()
+    if len(lines) <= HEAD + TAIL:
+        return None
+    groups, entries = {}, []  # template -> [count, first line]; entries: ("line", raw) or ("group", template)
+    for line in lines:
+        if FAILURE.search(line):
+            entries.append(("line", line))
+            continue
+        t = template(line)
+        if t not in groups:
+            groups[t] = [0, line]
+            entries.append(("group", t))
+        groups[t][0] += 1
+    out = [f"[Sampo: {len(lines):,} lines grouped by template (numbers, hashes and times masked; failure lines "
+           f"byte for byte); {where(ident)} ]"]
+    for kind, v in entries:
+        if kind == "line":
+            out.append(v)
+        else:
+            count, first = groups[v]
+            out.append(clip(first) if count == 1 else f"{count:,} × {v}   e.g. {clip(first)}")
+    return "\n".join(out)
+
+
+def diff_fits(old, new):
+    """T-6149 review: a rerun past these caps is not diffed (None: the cut is sent), so no input costs quadratic time."""
+    return len(old) <= LINE_MAX and len(new) <= LINE_MAX and len(old) * len(new) <= DIFF_CELLS
+
+
+def prev_note(prev):
+    """Where an earlier run's full text is: its saved file. Every run over LIMIT is saved (T-6149 review), so the note always
+    names a verb the model can run, even after a /compact has dropped the text from its context."""
+    return f"its full text: sampo out {prev.get('name', '')} [--grep RE]"
+
+
+def when(ts):
+    """The earlier run's time: HH:MM:SS when it ran today, with the date when not (a baseline can be a week old; T-6149
+    review). A time the platform cannot show reads "?" (a planted baseline's ts: T-6149 review)."""
+    try:
+        t = time.localtime(ts)
+    except (OverflowError, OSError, TypeError, ValueError):
+        return "?"
+    fmt = "%H:%M:%S" if t[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M:%S"
+    return time.strftime(fmt, t)
+
+
+def earlier(prev):
+    """The fragment both headers share: the earlier run's family, its time and where its full text is (T-6149 review)."""
+    return f"{prev.get('family', '?')} at {when(prev.get('ts', 0))}; {prev_note(prev)}"
+
+
+def delta_view(prev, full, name):
+    """T-6149 (a): what changed against this command's previous run in this session: a changed failure line whole, every
+    other changed line marked + (added) or - (removed); the header names the earlier run and its full text. None when the
+    two runs are too big to diff (diff_fits)."""
+    import difflib
+    old, new = prev["text"].splitlines(), full.splitlines()
+    if not diff_fits(old, new):
+        return None
+    body, changed = [], 0  # body: (line, must_show) pairs; a changed failure line must show whole
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        changed += max(i2 - i1, j2 - j1)  # T-6149 review: a removed line counts too; a 1-for-1 replacement is one line
+        if tag != "replace" or i2 - i1 != j2 - j1:
+            body += [("- " + clip(l), False) for l in old[i1:i2]]
+        for l in new[j1:j2]:
+            body.append((l, True) if FAILURE.search(l) else ("+ " + clip(l), False))  # a failure line whole, never clipped
+    fail_now = sum(1 for l in new if FAILURE.search(l))
+    fail_before = sum(1 for l in old if FAILURE.search(l))
+    if len(body) > DELTA_SHOWN:
+        hidden = body[DELTA_SHOWN:]  # past the cap a changed failure line still shows whole; the rest is counted
+        more = sum(1 for _, keep in hidden if not keep)
+        body = [t for t, _ in body[:DELTA_SHOWN]] + [t for t, keep in hidden if keep]
+        if more:
+            body.append(f"… {more} more changed lines in the full output")
+    else:
+        body = [t for t, _ in body]
+    if not changed:  # T-6149 review: equal lines, unequal text: line endings or a final newline differ, not nothing
+        return (f"[Sampo: the {len(new)} lines match the previous run's ({earlier(prev)}), but its line endings or final "
+                f"newline differ; {where(name)} ]")
+    head = f"[Sampo: {changed} of {len(new)} lines differ from the previous run ({earlier(prev)}); {where(name)} ]"
+    return "\n".join([head + f" failure lines: {fail_now} now, {fail_before} before"] + body)
+
+
+def same_view(prev, name):
+    return f"[Sampo: same as the previous run ({earlier(prev)}); {where(name)} ]"
+
+
+def smaller(text, name):
+    """Only a content-aware view saving at least four fifths qualifies."""
+    if not LIMIT < len(text) <= SAVE_MAX or "\x00" in text or text.count("\n") > LINE_MAX:
+        return None
+    try:
+        items = json_items(text)
+        if items is None:
+            if text.lstrip().startswith(("[", "{")):
+                return None
+            cls, view = "log", log_candidate(text, name)
+        else:
+            cls, view = "json", json_table(items, name)
+        if view and len(view) <= ACCEPT * len(text):
+            return cls, view
+    except (RecursionError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def private_text(directory, leaf, cap):
+    fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise ValueError("not a private file")
+        data = f.read(cap + 1)
+        if len(data) > cap:
+            raise ValueError("too large")
+        return data.decode("utf-8")
+
+
+def prior(directory, entry, now):
+    try:
+        name, at, digest = entry
+        if not re.fullmatch(r"[0-9a-f]{12}", name) or not 0 <= now - at < 7 * 86400:
+            return None
+        text = private_text(directory, name + ".txt", SAVE_MAX * 4)
+        if hashlib.sha256(text.encode()).hexdigest() == digest:
+            return dict(text=text, name=name, ts=at)
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def eligible(rows):
+    """Only 200 well-formed observations can open the gate. Each fetched output counts once."""
+    return (len(rows) == WINDOW and len({x["id"] for x in rows}) == WINDOW
+            and all(re.fullmatch("[a-f0-9]{12}", x["id"]) and type(x["fetch"]) is bool
+                    and type(x["saved"]) is int and x["saved"] > 0 for x in rows)
+            and sum(x["fetch"] for x in rows) < MISSES)
+
+
+def measure(directory, cmd, cwd, sample):
+    """One bounded, per-session ledger. No command, working directory, output or environment is copied into it.
+    Losing a concurrent update must not turn an unmeasured cut into a live one."""
+    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        data = json.loads(private_text(directory, METER, MAX_METER))
+    except FileNotFoundError:
+        data = {}
+    baselines = data.setdefault("last", {})
+    key = hashlib.sha256(json.dumps([cwd, cmd]).encode()).hexdigest()
+    entry = baselines.pop(key, None)
+    ids = set(IDS.findall(cmd[:16384]))
+    if not sample and not entry and not ids:
+        return None
+    for cls in CLASSES:
+        for row in data.setdefault(cls, []):
+            if row["id"] in ids:
+                row["fetch"] = True
+    chosen = None
+    if sample:
+        name, full, out, limit = sample
+        now = int(time.time())
+        candidate = None
+        if full is not None and cwd and cmd:
+            prev = prior(directory, entry, now)
+            if prev:
+                prev["family"] = family_of(cmd)
+                view = same_view(prev, name) if prev["text"] == full else delta_view(prev, full, name)
+                if view and len(view) < limit:
+                    candidate = ("delta", view)
+            baselines[key] = [name, now, hashlib.sha256(full.encode()).hexdigest()]
+            data["last"] = dict(list(baselines.items())[-128:])
+        if candidate is None and out is not None:
+            candidate = smaller(out, name)
+        if candidate:
+            cls, view = candidate
+            rows = data[cls]
+            saved = (limit if cls == "delta" else len(out)) - len(view)
+            live = eligible(rows)
+            rows.append(dict(id=name, fetch=False, saved=saved, live=live, family=family_of(cmd)))
+            data[cls] = rows[-WINDOW:]
+            if live:
+                chosen = candidate
+    raw = json.dumps(data, separators=(",", ":"))
+    if len(raw) > MAX_METER:
+        return None
+    tmp = ".compact-" + os.urandom(8).hex()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(raw)
+    os.replace(tmp, METER, src_dir_fd=directory, dst_dir_fd=directory)
+    return chosen
+
+
+def update(outputs, sid, cmd, cwd, sample=None):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root = os.open(outputs, flags)
+        try:
+            directory = os.open(sid, flags, dir_fd=root)
+        finally:
+            os.close(root)
+        try:
+            return measure(directory, cmd, cwd, sample)
+        finally:
+            os.close(directory)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+        return None
+
+
 def shadow(pl, out, err, folder):
     """Append {ts, cmd_family, saved_chars} to outputs/shadow.jsonl and print nothing: the output passes untouched."""
     cut = sum(len(t) - len(n) for t, n in ((out, compact(out, "PATH")), (err, compact(err, "PATH"))) if n is not None)
-    rec = {"ts": int(time.time()), "cmd_family": family_of((pl.get("tool_input") or {}).get("command")),
-           "saved_chars": max(cut, 0)}
+    cmd = (pl.get("tool_input") or {}).get("command") if isinstance(pl.get("tool_input"), dict) else ""
+    rec = {"ts": int(time.time()), "cmd_family": family_of(cmd), "saved_chars": max(cut, 0)}
+    candidate = smaller(out, "000000000000")
+    if candidate:
+        rec.update(shrinker=candidate[0], candidate_chars=len(out) - len(candidate[1]))
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        with open(os.path.join(folder, "shadow.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
+        root = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open("shadow.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o600, dir_fd=root)
+        finally:
+            os.close(root)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                f.write(json.dumps(rec) + "\n")
     except OSError:
         pass
     return 0
@@ -87,14 +453,15 @@ def shadow(pl, out, err, folder):
 
 CODE_READ = 400  # T-6580: an explicit read of a source range (or file) this many lines or fewer is never cut
 CODE_READ_CHARS = 60_000  # ponytail: a minified bundle is one long line; past this many characters it is cut like any output
-_RANGE_READ = re.compile(r"sed\s+-n\s+(?:'\d+(?:,\d+)?p'|\"\d+(?:,\d+)?p\"|\d+(?:,\d+)?p)\s+\S+")
-_FILE_READ = re.compile(r"cat\s+(?:-n\s+)?\S+")
+# T-8132: the file token stops at a pipe, an & or a redirect, so cat a|b is no read of a file
+_RANGE_READ = re.compile(r"sed\s+-n\s+(?:'\d+(?:,\d+)?p'|\"\d+(?:,\d+)?p\"|\d+(?:,\d+)?p)\s+[^\s|&;<>]+")
+_FILE_READ = re.compile(r"cat\s+(?:-n\s+)?[^\s|&;<>]+")
 
 
 def explicit_read(command):
     """T-6580: the command only reads a source range (sed -n A,Bp FILE) or a file (cat FILE), after any cd: a re-read
     of the elided lines costs a turn, so the output passes through. A pipe or a second command makes it no read."""
-    segs = [s.strip() for s in re.split(r"&&|;", str(command or ""))]
+    segs = [s.strip() for s in re.split(r"&&|;|\n", str(command or ""))]  # T-14068: a newline separates commands too
     segs = [s for s in segs if s and not s.startswith("cd ")]
     return len(segs) == 1 and bool(re.fullmatch(_RANGE_READ, segs[0]) or re.fullmatch(_FILE_READ, segs[0]))
 
@@ -109,46 +476,117 @@ def home_dir():
     return new if os.path.isdir(new) and (os.path.islink(old) or not os.path.isdir(old)) else old
 
 
+def save(folder, name, full):
+    """The full text in the session's private outputs folder: where it is and the verb that reads it, or None."""
+    path, sid = os.path.join(folder, name + ".txt"), os.path.basename(folder)
+    try:
+        outputs = os.path.dirname(folder)
+        os.makedirs(outputs, mode=0o700, exist_ok=True)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root = os.open(outputs, flags)
+        try:
+            try:
+                os.mkdir(sid, 0o700, dir_fd=root)
+            except FileExistsError:
+                pass
+            directory = os.open(sid, flags, dir_fd=root)
+        finally:
+            os.close(root)
+        try:
+            fd = os.open(name + ".txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:  # T-0839: a lone surrogate
+            f.write(full)
+    except (OSError, ValueError):
+        return None
+    return f"{path} | {where(name)}"
+
+
+OTHER_LIMIT = 12_000  # T-6945: Grep and MCP: about 1 result in 20 is larger; a lower limit costs more turns than it saves
+# T-6945: a text that shows a key or a token is neither saved nor cut
+_SECRET_TEXT = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:gh[opsur]_|github_pat_|glpat-|xox[abprs]-|sk-|AKIA)[\w-]{12,}")
+
+
+def other(tool, r, folder):
+    """T-6945, T-7041: a big Grep or MCP result, cut as a Bash output is, in the shape the tool gave it: Claude Code drops
+    a rewrite of another shape (docs/en/hooks, PostToolUse decision control). None leaves the result as it is. A Read is
+    not cut here: the PreToolUse hook bounds it and names the next offset, and a cut inside it would shift its line
+    numbers. Sampo's own MCP tools bound themselves, and one of them reads back what this saves."""
+    def cut(text):
+        if not isinstance(text, str) or not OTHER_LIMIT < len(text) <= SAVE_MAX or _SECRET_TEXT.search(text) \
+                or compact(text, "") is None:
+            return None
+        path = save(folder, os.urandom(6).hex(), text)
+        return compact(text, path) if path else None
+    if tool == "Grep":
+        new = cut(r.get("content")) if isinstance(r, dict) and r.get("mode") == "content" else None
+        return None if new is None else dict(r, content=new)
+    if not tool.startswith("mcp__") or re.match(r"mcp__(?:plugin_)?(?:sampo|foreman|fm)_", tool):
+        return None
+    if isinstance(r, str):
+        return cut(r)
+    if not isinstance(r, list) or not all(isinstance(b, dict) for b in r):
+        return None
+    blocks = [dict(b, text=new) if b.get("type") == "text" and (new := cut(b.get("text"))) is not None else b for b in r]
+    return blocks if blocks != r else None
+
+
 def main():
     try:
-        pl = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
+        pl = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")  # T-6758: bytes, never strict text
+    except (ValueError, RecursionError):
+        return 0
+    if not isinstance(pl, dict):
         return 0
     r = pl.get("tool_response")
-    if pl.get("tool_name") != "Bash" or not isinstance(r, dict) or r.get("interrupted") or r.get("isImage"):
+    tool = str(pl.get("tool_name") or "")
+    ti = pl.get("tool_input")
+    cmd = str(ti.get("command") or "") if isinstance(ti, dict) else ""
+    cwd = pl.get("cwd") if isinstance(pl.get("cwd"), str) else ""
+    state_env = os.environ.get("SAMPO_STATE") or os.environ.get("FOREMAN_STATE")
+    state = os.path.abspath(os.path.expanduser(state_env)) if state_env else os.path.join(home_dir(), "state")
+    sid = pl.get("session_id")
+    known = isinstance(sid, str) and re.fullmatch(r"[\w-]{1,100}", sid)
+    measuring = "--shadow" in sys.argv[1:]
+    if tool != "Bash":
+        new = other(tool, r, os.path.join(state, "outputs", sid)) if known and not measuring else None
+        if new is not None:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new}}))
         return 0
-    out, err = str(r.get("stdout") or ""), str(r.get("stderr") or "")
-    if len(out) + len(err) <= LIMIT:
+    valid = isinstance(r, dict) and not r.get("interrupted") and not r.get("isImage")
+    out, err = (str(r.get("stdout") or ""), str(r.get("stderr") or "")) if valid else ("", "")
+    if len(out) + len(err) <= LIMIT or (explicit_read(cmd) and (out + err).count("\n") + 1 <= CODE_READ
+                                       and len(out + err) <= CODE_READ_CHARS):
+        if known and not measuring:
+            update(os.path.join(state, "outputs"), sid, cmd, cwd)
         return 0
-    if explicit_read((pl.get("tool_input") or {}).get("command")) and (out + err).count("\n") + 1 <= CODE_READ \
-            and len(out + err) <= CODE_READ_CHARS:
-        return 0  # T-6580: the lines the user asked to read stay whole
-    home = home_dir()
-    # T-0821: FOREMAN_STATE as fmcore.state_dir reads it. ponytail: state_dir's fallback for an unwritable default
-    # isn't mirrored (that case passes through below); import its logic if sandboxed sessions need compacting
-    state = os.path.abspath(os.path.expanduser(os.environ["FOREMAN_STATE"])) if os.environ.get("FOREMAN_STATE") \
-        else os.path.join(home, "state")
-    if "--shadow" in sys.argv[1:]:  # T-0963: fm compact-output shadow: what it would cut, never a rewrite
+    if measuring:
         return shadow(pl, out, err, os.path.join(state, "outputs"))
-    sid = re.sub(r"[^\w-]", "", str(pl.get("session_id") or "session"))[:100] or "session"
-    folder = os.path.join(state, "outputs", sid)
+    if not known:
+        return 0
     full = out + (("\n[stderr]\n" + err) if err else "")
-    name = hashlib.sha1(full.encode("utf-8", "replace")).hexdigest()[:12]  # a file name, not a security use
+    outputs = os.path.join(state, "outputs")
+    folder = os.path.join(outputs, sid)
+    name = os.urandom(6).hex()  # distinct save IDs, including identical text in different sessions
+    diffable = len(full) <= SAVE_MAX and "\x00" not in full and full.count("\n") <= LINE_MAX
     if len(full) > SAVE_MAX:
         half = SAVE_MAX // 2
         full = (full[:half] + f"\n[Sampo: {len(full) - 2 * half:,} characters cut from the middle of this output]\n"
                 + full[-half:])
-    path = os.path.join(folder, name + ".txt")
-    try:
-        os.makedirs(folder, mode=0o700, exist_ok=True)  # outputs can hold secrets: the user's eyes only
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:  # T-0839: a lone surrogate
-            f.write(full)
-    except (OSError, ValueError):
+    if not (path := save(folder, name, full)):
         return 0  # no full text to point at: the output passes through untouched
     new_out, new_err = compact(out, path), compact(err, path)
     if new_out is None and new_err is None:
         new_out = out + f"\n[Sampo: full output: {path} ]"  # stdout and stderr each under the limit, together over it
+    limit = len(out if new_out is None else new_out) + len(err if new_err is None else new_err)
+    sample = (name, full if diffable else None, out if diffable else None, limit)
+    chosen = update(outputs, sid, cmd, cwd, sample)
+    if chosen:
+        cls, view = chosen
+        new_out = view
+        if cls == "delta":
+            new_err = ""
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": {
         "stdout": out if new_out is None else new_out, "stderr": err if new_err is None else new_err,
         "interrupted": False, "isImage": False}}}))

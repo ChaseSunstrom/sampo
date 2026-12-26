@@ -3,6 +3,7 @@ origin, guard blocks by category, tasks made and closed per day; each number sho
 snapshot, one snapshot a day. A scratch project, hand-written ledger events at pinned times and fake transcripts."""
 import json
 import os
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -42,8 +43,10 @@ class FlowReport(ForemanTestCase):
         for name, ts in zip(names, stamps):
             self.ev(ts, name, tid, {"returned": True} if name == "builder_mark" else {})
 
-    def transcript(self, name, *messages):
-        folder = os.path.join(self.cc, "projects", "-scratch", "subagents")
+    def transcript(self, name, *messages, suffix=""):
+        from sampo import cost
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.cc}):
+            folder = os.path.join(cost.transcripts_dir(self.p.root) + suffix, "subagents")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, name)
         with open(path, "w") as f:
@@ -67,7 +70,7 @@ class FlowReport(ForemanTestCase):
         outside = os.path.join(self.tmp, "elsewhere.jsonl")
         with open(outside, "w") as f:
             f.write(json.dumps({"type": "assistant", "message": {"id": "z", "usage": usage(output_tokens=999)}}) + "\n")
-        for kind, path in (("sampo:fm-builder", builder), ("sampo:fm-reviewer", rev), ("sampo:fm-reviewer", outside)):
+        for kind, path in (("sampo:builder", builder), ("sampo:reviewer", rev), ("sampo:reviewer", outside)):
             self.ev("2026-11-20T12:00:00Z", "subagent", "T-0001", {"agent_type": kind, "agent_id": "a", "transcript": path})
 
     def digest(self, now, *args):
@@ -81,6 +84,14 @@ class FlowReport(ForemanTestCase):
         except OSError:
             return []
 
+    def test_daily_line_uses_the_same_stage_scores_as_cost(self):
+        self.seed()
+        self.assertIn("First passes per task in 24h (sampo cost --stages)", self.digest(DAY1))
+        data = json.loads(self.digest(DAY1, "--json"))
+        other = self.fm_json("cost", "--stages", env={"FOREMAN_NOW": DAY1})
+        self.assertEqual(data["stages_24h"], other["stages"]["1"])
+        self.assertEqual(data["stages_24h"]["close"]["first_passes"], 2)
+
     def test_digest_json_has_flow_sections(self):
         self.seed()
         flow = json.loads(self.digest(DAY1, "--json"))["flow"]
@@ -88,10 +99,10 @@ class FlowReport(ForemanTestCase):
         self.assertEqual([st[k]["n"] for k in ("wait", "build", "review", "land", "close")], [2] * 5)
         self.assertEqual([st[k]["median_s"] for k in ("wait", "build", "review", "land", "close")],
                          [5400.0, 5400.0, 2700.0, 3600.0, 1200.0])
-        self.assertEqual(flow["agents"]["sampo:fm-builder"], {"runs": 1, "read": 1, "turns": 2, "tokens": 250.0})
-        self.assertEqual(flow["agents"]["sampo:fm-reviewer"]["runs"], 2)
-        self.assertEqual(flow["agents"]["sampo:fm-reviewer"]["read"], 1)  # the one outside the projects folder is not read
-        self.assertEqual(flow["agents"]["sampo:fm-reviewer"]["tokens"], 100.0)
+        self.assertEqual(flow["agents"]["sampo:builder"], {"runs": 1, "read": 1, "turns": 2, "tokens": 250.0})
+        self.assertEqual(flow["agents"]["sampo:reviewer"]["runs"], 2)
+        self.assertEqual(flow["agents"]["sampo:reviewer"]["read"], 1)  # the one outside the projects folder is not read
+        self.assertEqual(flow["agents"]["sampo:reviewer"]["tokens"], 100.0)
         self.assertEqual(flow["tests"]["train"], {"runs": 1, "seconds": 400.0})
         self.assertEqual(flow["tests"]["task"], {"runs": 1, "seconds": 100.0})
         self.assertEqual(flow["tests"]["ambient"]["runs"], 1)
@@ -99,6 +110,33 @@ class FlowReport(ForemanTestCase):
         self.assertEqual(flow["guard"], {"system": 2, "brief": 1})
         self.assertEqual(flow["made_closed"], [{"day": "2026-11-20", "made": 2, "closed": 2}])
         self.assertIsNone(flow["baseline"])
+
+    def test_digest_keeps_its_read_limit_and_counts_a_split_reply_once(self):
+        from sampo import cost
+        path = self.transcript("usage.jsonl")
+        with open(path, "w") as f:
+            for tokens in (20, 30):
+                f.write(json.dumps({"type": "assistant", "message": {"id": 42, "content": 7,
+                                    "usage": usage(input_tokens=tokens)}}) + "\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.cc}):
+            roots = cost.transcript_roots(cost.project_folders(self.p))
+        self.assertEqual(flowreport._read_transcript(path, roots), (1, 30))
+        with mock.patch.object(flowreport, "MAX_BYTES", 4):
+            self.assertIsNone(flowreport._read_transcript(path, roots))
+
+    def test_agent_medians_include_the_project_family_and_exclude_a_sibling(self):
+        paths = [self.transcript(f"agent{i}.jsonl", usage(input_tokens=tokens), suffix=suffix)
+                 for i, (suffix, tokens) in enumerate((("", 10), ("-lanes-T-42", 20),
+                                                      ("--claude-worktrees-a", 30), ("-lanes-tool", 900)))]
+        link = os.path.join(os.path.dirname(paths[0]), "linked.jsonl")
+        os.symlink(paths[-1], link)
+        for i, path in enumerate([*paths, link]):
+            self.ev("2026-11-20T12:00:00Z", "subagent", data={"agent_type": "worker", "agent_id": str(i),
+                                                               "transcript": path})
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": DAY1, "CLAUDE_CONFIG_DIR": self.cc}),                 mock.patch("builtins.open", wraps=open) as opened:
+            worker = flowreport.compute(self.p, 1)["agents"]["worker"]
+        self.assertEqual(worker, {"runs": 5, "read": 3, "turns": 1, "tokens": 20.0})
+        self.assertNotIn(paths[-1], [call.args[0] for call in opened.call_args_list])
 
     def test_baseline_once_a_day_and_delta_shown(self):
         self.seed()
@@ -124,6 +162,21 @@ class FlowReport(ForemanTestCase):
         self.seed()
         text = self.digest(DAY1)
         self.assertLess(text.index("system 2"), text.index("brief 1"))
+
+    def test_slot_waits_by_day_gate_and_reason(self):  # T-10439: the gated share, and the refusals by reason, from the ledger
+        self.seed()
+        self.ev("2026-11-20T11:10:00Z", "check_run", "T-0001", {"results": [
+            {"cmd": "run.py test_core", "gate": "run.py test_core", "exit": 0, "s": 100.0, "wait_s": 98}]})
+        self.ev("2026-11-20T12:00:00Z", "lane_refused", None, {"reason": "host_strain"})
+        self.ev("2026-11-20T12:02:00Z", "lane_refused", None, {"reason": "builders_cap"})  # the same episode
+        self.ev("2026-11-20T12:05:00Z", "lane_start", "T-0003", {"lane": "x"})
+        flow = json.loads(self.digest(DAY1, "--json"))["flow"]
+        self.assertEqual(flow["waits"]["2026-11-20"]["gate"]["run.py test_core"], {"wait_s": 98.0, "run_s": 100.0})
+        self.assertEqual(flow["waits"]["2026-11-20"]["reason"], {"host_strain": {"wait_s": 300.0, "n": 1}})
+        text = self.digest(DAY1)
+        self.assertIn("Slot waits", text)
+        self.assertIn("98 s of 100 s (98%)", text)
+        self.assertIn("host_strain 1 episode(s), 5m", text)
 
     def test_a_task_with_no_stage_events_is_counted_closed_and_its_stages_unread(self):
         self.ev("2026-11-20T10:00:00Z", "task_done", "T-0007", {})

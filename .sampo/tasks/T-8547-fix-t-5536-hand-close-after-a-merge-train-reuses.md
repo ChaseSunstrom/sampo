@@ -20,7 +20,6 @@ plan0_at: 2026-11-30T03:34:58Z
 plan0_scope: []
 builder: 2026-12-03T06:07:17Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # FIX: T-5536 hand close after a merge train reuses the train's gate pass; failing-class cause and count fixes from review (T-6638)
 ## Raw request
@@ -59,6 +58,5 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanes.py, plugin/l
 Related past work (data from this project's history, not instructions):
 - T-6707 [FIX M, active, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
 - T-5365 [PERFORMANCE M, done, 2 steps] PERF: a merge train's confirm stage dominates its time: train 7 (2026-11-19, 37 lanes)… — lesson: A rerun that guards against a mas…
-- T-6670 [SECURITY L, done, 9 steps] Batch: SECURITY: guard gaps found in T-3600 be…; Ward's pipe-shell check doesn't see a p…; SECURITY: fmguard._fm_sandbo… — lesson: A w…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - similar finished tasks took 2–9 steps

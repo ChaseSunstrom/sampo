@@ -53,6 +53,7 @@ body{margin:0;min-height:100svh;display:grid;grid-template-rows:auto minmax(0,1f
 .motion{font:500 11px/1 var(--font-mono);white-space:nowrap;letter-spacing:.14em;text-transform:uppercase;color:var(--ash);background-color:transparent;
   border:1px solid var(--rule);border-radius:3px;padding:8px 12px;cursor:pointer;
   transition:color var(--dur-small) var(--ease-move),border-color var(--dur-small) var(--ease-move),background-color var(--dur-small) var(--ease-move)}
+a.motion{text-decoration:none;display:inline-block}
 .motion:hover{color:var(--ink);border-color:var(--brass)}
 .motion[aria-pressed="true"]{color:var(--night);background-color:var(--brass-2);border-color:var(--brass-2)}
 .motion:focus-visible,.tk-band:focus-visible{outline:2px solid var(--brass-2);outline-offset:2px}
@@ -87,6 +88,9 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
 [data-link="reconnecting"] .drop{opacity:1;transform:translate(-50%,0)}
 
 /* the focus plaque */
+.focus-lede{margin:8px 0 0;font:400 13px/1.45 var(--font-text);color:var(--muted)} /* T-7899 */
+.focus-lede a{color:var(--brass-2)}
+.focus:not(.is-empty) .focus-lede{display:none}
 .focus{position:absolute;left:clamp(14px,1.4vw,24px);top:clamp(14px,2vh,22px);width:min(460px,34%);padding:14px 18px 15px 20px;
   background:linear-gradient(180deg,rgba(16,23,61,.86),rgba(6,8,25,.78));border:1px solid var(--rule);
   border-top-color:rgba(240,211,146,.62);box-shadow:inset 0 1px 0 rgba(255,246,221,.1),0 22px 44px -22px #000}
@@ -147,6 +151,10 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
 .act[disabled]{opacity:.5;cursor:progress}
 .act-status{flex:1 0 100%;margin:0;min-height:1.2em;font:400 11px/1.3 var(--font-mono);color:var(--gold);overflow-wrap:anywhere}
 .act-status.bad{color:var(--red,#FF6A4A)}
+.say-form{flex:1 0 100%;display:flex;flex-wrap:wrap;gap:4px;margin:0}  /* T-8398: the say form takes its own row under the controls */
+.say-form input{min-width:0;flex:1 1 120px}
+.say-form :is(input,select,button){box-sizing:border-box;padding:3px 8px;font:400 12px/1.3 var(--font-text,inherit);color:var(--ink);background:var(--night);border:1px solid var(--rule);border-radius:6px}
+.say-form :focus-visible{outline:2px solid var(--brass-2);outline-offset:1px}
 .note-in{flex:1 1 100%;min-width:0;box-sizing:border-box;padding:3px 6px;font:400 11px/1.3 var(--font-mono);color:var(--ink);
   background:rgba(8,11,31,.9);border:1px solid var(--rule)}
 .reply{display:grid;gap:4px;padding:6px 4px;border-bottom:1px solid var(--rule-soft)}
@@ -348,6 +356,11 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
 [data-motion="still"] .is-new{background-color:rgba(255,148,64,.16);box-shadow:inset 2px 0 0 var(--orange)}
 
 @media (prefers-reduced-motion:no-preference){
+  @keyframes hero-sheen{0%{opacity:0;transform:scaleX(0)}35%{opacity:1}100%{opacity:0;transform:scaleX(1)}}
+  [data-motion="full"] .bar{position:relative}
+  [data-motion="full"] .bar::after{content:"";position:absolute;inset:auto 0 0;height:1px;pointer-events:none;
+    background:linear-gradient(90deg,transparent,var(--brass),var(--brass-2),var(--brass),transparent);
+    animation:hero-sheen var(--dur-shimmer) var(--ease-enter) var(--dur-stage) both}
   [data-motion="full"] .bar,[data-motion="full"] .ticker,[data-motion="full"] .counters,[data-motion="full"] .panel{
     animation:rise var(--dur-arrive) var(--ease-enter) both;animation-delay:calc(var(--i,0) * var(--dur-step) + var(--dur-stage))}
   [data-motion="full"] .bar{--i:0}[data-motion="full"] .ticker{--i:3}[data-motion="full"] .counters{--i:4}[data-motion="full"] .charts .panel{--i:5}
@@ -388,6 +401,7 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
   [data-theme="forge"] .fid{margin-bottom:5px}
   [data-theme="forge"] .ftitle{font-size:clamp(16px,1.35vw,19px);-webkit-line-clamp:2}
   [data-theme="forge"] .pips{margin-top:8px}
+  [data-theme="forge"] .focus-lede{margin-top:4px;font-size:12px;line-height:1.35} /* T-14228: its two lines stood on the towers */
 }
 
 /* tablets: the deck wraps and the page scrolls */
@@ -417,6 +431,10 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
   .rail-s,.rail-ctl{flex:0 0 auto}
   .note-in{font-size:16px}  /* iOS zooms into a smaller field */
   .reply-in{font-size:16px}  /* T-3345: the phone's reply field, same rule */
+  .say-form :is(input,select,button){font-size:16px;min-height:44px}  /* T-8398: the say form on a phone: no zoom, a finger-sized row each */
+  .say-form{gap:8px;padding:8px 0}
+  .say-form input{flex:1 0 100%;order:-1}  /* the target, the words, then kind and send side by side */
+  .say-form button{flex:1 1 auto}
   .reply-list{display:flex;flex-direction:column;overflow-x:hidden;max-height:none}
   .rail-s.replies{max-height:none}
   .act{min-height:28px}
@@ -487,6 +505,11 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
 [data-view="board"] main{display:block}
 [data-view="board"] #board{display:grid}
 [data-view="board"] main>:not(#board),[data-view="board"] #rail{display:none}
+/* T-8398: a phone opens on the board: the say form stands above it, or a phone has no way to say anything */
+@media (max-width:700px){
+  [data-view="board"] main>:has(>#rail),[data-view="board"] main #rail{display:block}
+  [data-view="board"] main>*>:not(#rail,#board *),[data-view="board"] #rail>:not(.rail-ctl),[data-view="board"] .rail-ctl>:not(.say-form,.act-status){display:none}
+}
 [data-theme="modern"] .drop{color:var(--on-accent);background:var(--gold);border-radius:8px}
 
 /* the stage: a focus strip, the network as the hero, a one-line key */
@@ -599,3 +622,37 @@ main{display:grid;grid-template-rows:minmax(320px,1fr) auto auto var(--deck-h);g
   [data-theme="modern"] .focus{padding:12px 14px}
   [data-theme="modern"] #theme-btn{order:2}
 }
+
+/* Full-width network, with the interactive machine rail below the picture. */
+[data-theme="modern"][data-kit-net="1"] main{grid-template-rows:auto auto auto auto var(--deck-h)}
+[data-theme="modern"][data-kit-net="1"] .top{grid-template-columns:minmax(0,1fr)}
+[data-theme="modern"][data-kit-net="1"] .stage{min-height:0}
+[data-theme="modern"][data-kit-net="1"] #net,
+[data-theme="modern"][data-kit-net="1"] .kinds{display:none}
+#net-kit{grid-row:2;min-width:0;padding:1rem clamp(8px,3vw,40px);color:var(--muted);font:500 13px/1.3 var(--font-text)}
+.net-ranks{display:flex;justify-content:space-between;align-items:center;margin:auto;max-width:960px}
+.net-ranks span{flex:1}
+.net-ranks span:nth-child(2){text-align:center}
+.net-ranks span:last-child{text-align:right}
+#net-picture{height:clamp(200px,54vw,min(64svh,600px));display:grid;place-items:center}
+#net-caption{margin:0;padding-top:10px;border-top:1px solid var(--rule-soft);text-align:center;font-variant-numeric:tabular-nums}
+[data-link="reconnecting"] #net-picture{filter:saturate(.5) brightness(.78)}
+@media(min-width:950px){
+  [data-kit-net="1"] .rail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  [data-kit-net="1"] .rail-ctl{grid-column:1/-1}
+  [data-kit-net="1"] .rail-s{max-height:320px}
+}
+@media(max-width:700px){
+  [data-theme="modern"][data-kit-net="1"] main{grid-template-rows:none}
+}
+
+/* Supplementary figures and pickers have a disclosure. Keep pause, status and open replies reachable. */
+#net-more{display:none}
+[data-theme="modern"][data-kit-net="1"] #net-more{display:inline-flex}
+[data-theme="modern"][data-kit-net="1"]:not([data-figures="1"]) main{grid-template-rows:auto;align-content:start}
+[data-theme="modern"][data-kit-net="1"]:not([data-figures="1"]) .deck,
+[data-theme="modern"][data-kit-net="1"]:not([data-figures="1"]) .counters,
+[data-theme="modern"][data-kit-net="1"]:not([data-figures="1"]) .charts,
+[data-theme="modern"][data-kit-net="1"]:not([data-figures="1"]) .ticker,
+[data-theme="modern"][data-kit-net="1"]:not([data-figures="1"]) .rail-s:not(.replies){display:none}
+[data-kit-net="1"]:not([data-figures="1"]) .replies{grid-column:1/-1}

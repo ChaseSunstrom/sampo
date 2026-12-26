@@ -41,6 +41,13 @@ class KalevalaGiant(ForemanTestCase):
             self.assertEqual(x["tier"], "XL")
             self.assertTrue(x["outcome"])
 
+    def test_the_title_of_an_oversized_input_shows_its_cut(self):
+        from sampo import kalevala_giant
+        draws = [{"id": "1", "title": "title" * 123, "state": "new"}]
+        line = kalevala_giant._design(1, [], draws, {}).splitlines()[-1]
+        self.assertEqual(len(line), len("input: ") + 400)
+        self.assertTrue(line.endswith("…"))
+
     def test_the_plan_skeleton_is_filled_and_passes_big_check(self):
         from sampo import big, kalevala
         kalevala.gen(self.project())
@@ -92,7 +99,7 @@ class KalevalaGiant(ForemanTestCase):
         p = self.project()
         kalevala.gen(p)
         g1 = self.giant(1)[0]
-        for t in ("memory",):  # a graded line so select can judge gen 1
+        for t in ("memory", "efficiency"):  # two newly graded towers reach the landed floor
             from sampo import rune
             import json
             rune.set_tower(t)

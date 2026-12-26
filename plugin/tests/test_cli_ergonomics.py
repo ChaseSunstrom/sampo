@@ -1,5 +1,6 @@
 """T-1957, T-1962: fm CLI gaps hit in use: task new --json --focus, fm gates ID, fm task finish --numbers, step edit/rm."""
 import json
+import os
 
 from helpers import ForemanTestCase
 
@@ -32,6 +33,17 @@ class CliErgonomics(ForemanTestCase):
         r = self.fm("gates", "BOGUS", check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("BOGUS", r.stderr)
+
+    def test_gates_names_the_audits_the_change_itself_still_owes(self):  # T-7840: not the type's and tier's static list
+        tid = self.perf_task(focus=True)
+        self.assertNotIn("still owes", self.fm("gates", tid).stdout, "nothing changed yet: nothing to score")
+        os.makedirs(os.path.join(self.repo, "auth"))
+        with open(os.path.join(self.repo, "auth", "login.py"), "w") as f:
+            f.write("def check_password(token):\n    return token == 'x'\n")
+        said = self.fm_json("gates", tid)
+        self.assertIn("audit missing: adversary", said["audits_owed"])
+        self.assertIn(f"Audits this change still owes ({tid}, 1 files): adversary", self.fm("gates", tid).stdout)
+        self.assertNotIn("still owes", self.fm("gates", "FIX").stdout, "a bare type is the general list")
 
     def test_finish_numbers_fills_measurements(self):
         # T-1956: a PERFORMANCE close took a separate fm task set for its numbers
@@ -83,3 +95,49 @@ class CliErgonomics(ForemanTestCase):
         r = self.fm("task", "step", tid, "rm", "2", check=False)  # evidence is keyed by step number: renumbering would move it
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("evidence", r.stdout + r.stderr)
+
+    def test_every_refusal_names_one_parseable_next(self):  # T-8662: check each parser exit separately
+        import contextlib
+        import io
+        import shlex
+        from sampo import cli
+
+        parser = cli.build_parser()
+        for argv, want in ((["--json"], "sampo next"),
+                           (["night", "--print-timer"], "sampo night --help"),
+                           (["queue", "--status", "blocked"], "sampo help blocked"),
+                           (["no-such-verb"], "sampo help"),
+                           (["lane", "bogusverb"], "sampo lane list"),
+                           (["board", "panel", "bogusverb"], "sampo board panel --help"),
+                           (["task", "ac", "--bogus"], "sampo task ac --help")):
+            with self.subTest(argv=argv):
+                p = self.fm(*argv, check=False)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                nexts = [s.strip()[6:] for s in p.stderr.splitlines() if s.strip().startswith("Next: ")]
+                self.assertEqual(nexts, [want], p.stderr)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        parser.parse_args(shlex.split(nexts[0])[1:])
+                    except SystemExit as ex:
+                        self.assertEqual(ex.code, 0, want)  # --help exits without running the command
+
+    def test_every_refusal_that_prints_a_next_command_names_one_the_parser_takes(self):  # T-8662: no dead-end next call
+        # Each refusal below prints `Next: sampo …`; that command must parse with the CLI's own parser (its help exits 0).
+        import contextlib
+        import io
+        import shlex
+        tid = self.perf_task()
+        nexts = []
+        for argv in (["--json"], ["lane", "bogusverb"], ["lane", "accept", tid], ["task", "done", tid]):
+            p = self.fm(*argv, check=False)
+            nexts += [line.split("Next:", 1)[1].strip() for line in (p.stdout + p.stderr).splitlines() if "Next: sampo " in line]
+        self.assertGreaterEqual(len(nexts), 4, nexts)  # the walk reached the refusals
+        from sampo import cli
+        parser = cli.build_parser()
+        for line in nexts:
+            words = shlex.split(line)[1:]
+            with self.subTest(next=line), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as got:
+                    parser.parse_args(words + ["--help"])
+                self.assertEqual(got.exception.code, 0, line)

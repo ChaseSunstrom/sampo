@@ -157,10 +157,12 @@ def run(module, rel, tree_root, dest, cmd, cats, weaken=False, only=None, limit=
     return {"total": total, "tried": len(ms), "killed": killed, "survived": survived, "not_mutated": not_mutated}
 
 
-def run_each(ms, module, rel, tree_root, dest, cmd, text, timeout=300, log=None, extra=()):
+def run_each(ms, module, rel, tree_root, dest, cmd, text, timeout=300, log=None, extra=(), deadline=None):
     """(killed, survived) for the mutants ms of module (text is its source): tree_root copied to dest in a temp dir, the
     unmutated module written at rel there and cmd run once as the baseline (it must pass), then each mutant written and
-    cmd run. T-3273: shared with modmutate.run. The real tree is never written."""
+    cmd run. T-3273: shared with modmutate.run. The real tree is never written. T-10462: deadline (a time.monotonic()
+    value) is checked before each mutant, so the loop stops between mutants once it has passed: the caller counts the
+    tried mutants as killed + len(survived)."""
     killed, survived = 0, []
     with tempfile.TemporaryDirectory(prefix="fm-mutate-") as tmp:
         shutil.copytree(tree_root, os.path.join(tmp, dest), ignore=shutil.ignore_patterns("__pycache__"))
@@ -177,6 +179,8 @@ def run_each(ms, module, rel, tree_root, dest, cmd, text, timeout=300, log=None,
                 raise ValueError("the tests fail on the unmutated module in the copy, so every mutant would count as "
                                  f"killed:\n{tail}")
         for i, m in enumerate(ms, 1):
+            if deadline is not None and time.monotonic() >= deadline:  # T-10462: stop between mutants, never inside one
+                break
             with open(target, "w", encoding="utf-8") as f:
                 f.write(m["src"])
             t0 = time.monotonic()

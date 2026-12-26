@@ -80,6 +80,7 @@ class Independent(Base):
         # T-8007: the report paragraph (with the weakest link) is the agent definition's, which every builder loads as its
         # system prompt; contract() cuts the rules before that paragraph on purpose (lanes.py contract(): "\n\nReport in")
         self.assertIn("weakest link", lanes.agent_text())
+        self.assertIn("weakest link", c.REPORT_SHAPE)
 
 
 class Forge(Base):

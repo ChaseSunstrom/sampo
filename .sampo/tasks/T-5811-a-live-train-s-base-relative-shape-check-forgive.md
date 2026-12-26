@@ -9,7 +9,6 @@ depends_on: [T-5806]
 source: user
 created: 2026-11-22T10:18:16Z
 updated: 2026-11-28T18:44:21Z
-done_in: T-6681
 ---
 # A live train's base-relative shape check forgives by failing test, not by whole class
 ## Raw request
@@ -31,6 +30,4 @@ done_in: T-6681
 ## Log
 - 2026-11-22T10:18:16Z created
 - 2026-11-22T10:18:17Z set depends_on=['T-5806']
-- 2026-11-26T01:50:23Z batched into T-6681
-- 2026-11-28T18:44:21Z done in T-6681 (batch)
 ## Follow-ups captured

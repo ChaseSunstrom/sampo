@@ -82,6 +82,31 @@ class StandingAutonomy(_Base):
             self.assertIsNone(profile.standing_autonomy(), text)
             self.assertEqual(c.effective_autonomy(p), "standard", text)
 
+    def test_broken_machine_settings_cannot_be_overwritten_by_an_autonomy_change(self):
+        from sampo.knobs import layers
+        for text in ('{"other":"private-marker",', '["private-marker"]', 'true', '[' * 4000):
+            with self.subTest(length=len(text)):
+                self.settings(text)
+                self.assertIsNone(profile.standing_autonomy())
+                with self.assertRaisesRegex(c.PolicyError, "settings.json") as denied:
+                    profile.set_standing_autonomy("standard")
+                self.assertNotIn("private-marker", str(denied.exception))
+                with self.assertRaisesRegex(layers.Refused, "settings.json"):
+                    layers.set("machine", "autonomy.level", "standard")
+                with open(profile.settings_path(), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), text)
+        self.assertFalse(os.path.exists(layers._config("log.jsonl")))
+
+    def test_a_standing_change_and_unset_keep_other_machine_settings(self):
+        from sampo.knobs import layers
+        self.settings('{"other": {"enabled": true}}')
+        profile.set_standing_autonomy("standard")
+        with open(profile.settings_path(), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"autonomy": "standard", "other": {"enabled": True}})
+        layers.unset("machine", "autonomy.level")
+        with open(profile.settings_path(), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"other": {"enabled": True}})
+
     def test_profile_show_prints_the_standing_autonomy(self):
         self.assertIsNone(self.fm_json("profile")["autonomy"])
         self.fm("autonomy", "full", "--standing")

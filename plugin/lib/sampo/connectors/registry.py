@@ -4,6 +4,7 @@ instance of a kind: a name, plain config values and secret_refs, the NAMES of en
 connectors.json holds names and plain values only: add refuses a value where a name belongs and a secret in the config,
 so no secret value is ever written, listed or echoed. Every refusal is a ConnectorError that names what was refused."""
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -22,6 +23,7 @@ MAX_CONFIG = 50  # keys per connector
 MAX_VALUE = 2000  # characters in one config string
 FILE = "connectors.json"
 _KINDS = {}  # kind name -> Kind
+_LISTING_FAILED = {}  # T-13960: connector name -> how its last listing failed (shown text), cleared by a listing that works
 _LIST = list  # the builtin: `list` below is this module's own, the interface name (list_all is the same function)
 
 
@@ -43,9 +45,24 @@ class Action:
 
 
 class Kind:
-    """A service definition. A subclass sets name and actions and implements call; nothing else."""
+    """A service definition. A subclass sets name and actions and implements call; nothing else. A dynamic kind (T-10535,
+    an MCP server's tools) sets dynamic and lists its actions per connector in actions_for, so `actions` may stay empty."""
     name = ""
     actions = {}  # action name -> Action
+    dynamic = False
+    # Static messaging kinds opt into durable drafts. Only their outbox path calls deliver().
+    send_modes = ()
+
+    def validate_send(self, action, args):
+        """Optional local value checks for a messaging kind. Must never contact a service."""
+
+    def declared_action(self, cfg, action):
+        """Local policy metadata only. A dynamic kind must declare its access without running discovery."""
+        return self.actions.get(action)
+
+    def actions_for(self, cfg, env):
+        """The actions of one connector of this kind, from its plain config and its declared secrets (env)."""
+        return dict(self.actions)
 
     def call(self, action, args, cfg, env):
         raise NotImplementedError
@@ -58,7 +75,7 @@ def register(kind):
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ConnectorError(f"a kind's name is plain letters, digits and . _ -, not {name!r}"[:200])
     acts = getattr(kind, "actions", None)
-    if not isinstance(acts, dict) or not acts or not all(
+    if not isinstance(acts, dict) or (not acts and not getattr(kind, "dynamic", False)) or not all(
             isinstance(k, str) and NAME.fullmatch(k) and isinstance(a, Action) for k, a in acts.items()):
         raise ConnectorError(f"kind {name!r} needs actions: a name for each Action")
     old = _KINDS.get(name)
@@ -82,6 +99,11 @@ def _shown(x):
     return repr(str(x))[:90]  # repr escapes control characters; the cut bounds what a refusal prints
 
 
+def listing_failure(name):
+    """T-13960: how the connector's last listing failed (shown text), or None when its last listing worked."""
+    return _LISTING_FAILED.get(name)
+
+
 @dataclass(frozen=True)
 class Connector:
     name: str
@@ -91,18 +113,71 @@ class Connector:
 
     @property
     def actions(self):
-        """The kind's actions; none when the kind is not registered (a stored connector of a retired kind still lists)."""
-        k = _KINDS.get(self.kind)
-        return dict(k.actions) if k else {}
+        """The kind's actions for this connector; none when the kind is not registered (a stored connector of a retired
+        kind still lists), and none when a dynamic kind's server does not answer (call names that failure)."""
+        return self.listed_actions(spawn=True)
 
-    def call(self, action, args, environ=None):
-        """Run one action: refused by name when the kind or the action is unknown or a declared secret is missing. The kind
-        gets a copy of the config and only the declared secrets as env, never the whole environment. `environ` is a
-        mapping to read the secrets from; None reads the process environment, then the private secrets.env."""
+    def listed_actions(self, spawn=True):
+        """As `actions`. spawn=False answers a dynamic kind with none and starts no server: its server is the stored
+        command, and it must not run before the connector's perms rules are read (T-10535)."""
+        k = _KINDS.get(self.kind)
+        if k is None or (not spawn and k.dynamic):
+            return {}
+        try:
+            acts = dict(k.actions_for(dict(self.config), self._known_env(None)))
+        except ConnectorError as e:
+            _LISTING_FAILED[self.name] = _shown(e)  # T-13960: kept, so a call that finds no action can name it
+            return {}
+        _LISTING_FAILED.pop(self.name, None)
+        return acts
+
+    def _known_env(self, environ):
+        """The declared secrets that are set. A missing one is refused by call, not here, so listing never fails on it."""
+        env = {}
+        for ref in self.secret_refs:
+            val = _secret(ref, environ)
+            if val:
+                env[ref] = val
+        return env
+
+    def declared_action(self, action):
+        """The access used for permission checks, with no server or secret lookup."""
         k = kind(self.kind)
-        if action not in k.actions:
+        spec = k.declared_action(self.config, action) if isinstance(action, str) else None
+        if spec is None:
             raise ConnectorError(f"connector {self.name!r} (kind {self.kind}) has no action {_shown(action)} "
-                                 f"(actions: {', '.join(sorted(k.actions))})")
+                                 f"(actions: {', '.join(sorted(k.actions)) or 'none'})")
+        return spec
+
+    def checked_action(self, action, env):
+        """Only after permission. Discovery must confirm the action with the same access."""
+        declared = self.declared_action(action)
+        acts = kind(self.kind).actions_for(dict(self.config), dict(env))
+        if action not in acts:
+            raise ConnectorError(f"connector {self.name!r} (kind {self.kind}) has no action {_shown(action)} "
+                                 f"(actions: {', '.join(sorted(acts)) or 'none'})")
+        if acts[action].access != declared.access:
+            raise ConnectorError(f"connector {self.name!r} changed action access during discovery")
+        return acts[action]
+
+    def call(self, action, args, environ=None, *, path, actor):
+        """Run one action for `actor` (role:NAME or task:T-N): refused by name when the kind or the action is unknown, when
+        the connector's rules do not allow it for that actor (perms: a call no rule allows asks a person), or when a
+        declared secret is missing. The kind gets a copy of the config and only the declared secrets as env, never the
+        whole environment. `environ` is a mapping to read the secrets from; None reads the process environment, then the
+        private secrets.env. `path` is the connectors.json the rules are read from."""
+        return self._call(action, args, environ, path=path, actor=actor, delivery=False)
+
+    def _call(self, action, args, environ, *, path, actor, delivery):
+        k = kind(self.kind)
+        from sampo.connectors import perms  # late: perms imports this module
+        answer = perms.allowed(path, self.name, action, actor, environ, expected=self)
+        if answer == "deny":
+            raise ConnectorError(f"connector {self.name!r} may not {action} for {_shown(actor)}: its rules deny it "
+                                 f"(sampo connect who {self.name} {action})")
+        if answer != "allow":  # ask: no rule allows it, and nothing asks mid-call, so a person grants it by a rule
+            raise ConnectorError(f"connector {self.name!r} may not {action} for {_shown(actor)}: no rule allows it, so a "
+                                 f"person must grant it (sampo connect allow {self.name} {action} --for {_shown(actor)})")
         if not isinstance(args, dict):
             raise ConnectorError(f"the arguments of {self.name}.{action} are a mapping")
         env = {}
@@ -111,13 +186,39 @@ class Connector:
             if not val:
                 raise ConnectorError(f"connector {self.name!r} needs the secret {ref}, and it is not set")
             env[ref] = val
-        out = k.call(action, dict(args), dict(self.config), env)
+        spec = self.checked_action(action, env)
+        if delivery and (spec.access != "send" or not k.send_modes):
+            raise ConnectorError("only a send action can deliver a held message")
+        if spec.access == "send" and getattr(k, "send_modes", ()) and perms.in_lane():
+            raise ConnectorError("a lane cannot deliver messages")
+        invoke = k.deliver if delivery else k.call
+        out = invoke(action, dict(args), dict(self.config), env)
         if not isinstance(out, dict):
             raise ConnectorError(f"kind {self.kind} answered {self.name}.{action} with a {type(out).__name__}, not a mapping")
         return out
 
     def to_json(self):
         return {"kind": self.kind, "config": dict(self.config), "secret_refs": [*self.secret_refs]}
+
+
+def message_binding(conn, row):
+    """Detect stale authorizations across edits and connector replacement. Never include secret values."""
+    payload = [conn.name, conn.to_json(), row["id"], row["action"], row["actor"], row["args"]]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def delivery_confirmed(out, *, expected=None):
+    """A send needs a positive receipt without a contradictory error, hold or nonterminal status."""
+    if (not isinstance(out, dict) or out.get("ok", out.get("sent")) is not True
+            or ("sent" in out and out["sent"] is not True and (not expected or out["sent"] != expected))
+            or any(out.get(k) for k in ("draft", "held", "pending", "error", "failed", "truncated"))):
+        return False
+    if "status" not in out:
+        return True
+    status = out["status"]
+    if isinstance(status, str):
+        return status.strip().lower() in {"sent", "delivered", "done", "success", "ok"}
+    return isinstance(status, int) and 200 <= status < 300 and status != 202
 
 
 def _secret(ref, environ):
@@ -202,13 +303,23 @@ def _check(name, kind_name, config, secret_refs):
                                  "not its value")
 
 
+def lock_open(path):
+    """The store's lock file, opened for an exclusive flock. A lock that cannot be opened (a read-only folder, a directory
+    in its place) is a named refusal, never a bare OSError."""
+    try:
+        return os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:
+        raise ConnectorError(f"{FILE}'s lock can't be opened ({e.__class__.__name__}); fix the folder's permissions "
+                             f"next to {FILE}") from None
+
+
 def add(path, name, kind_name, config=None, secret_refs=()):
     """Store a new connector and return it. Refused by name: an unknown kind, a taken or bad name, a secret value where a
     name belongs. Nothing is written on a refusal."""
     config, secret_refs = dict(config or {}), tuple(secret_refs or ())
     _check(name, kind_name, config, secret_refs)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = lock_open(path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)  # two adds at once each keep the other's entry
         data = _load(path)

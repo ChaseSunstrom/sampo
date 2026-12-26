@@ -106,6 +106,22 @@ def runs(cmd, path, root):
     return bool(s and _same(s, path, root) and not _NOT_A_RUN & set(argv[1:]))
 
 
+def verb(cmd):
+    """T-3943: the Sampo command that the last command of `cmd` runs ("thoughts" for `python3 plugin/bin/sampo thoughts`),
+    else None: another program, a --help, or a line whose exit code vouches for nothing (_argv)."""
+    argv = _argv(cmd)
+    script = argv and _script(argv)
+    if not script or os.path.basename(script) not in ("sampo", "fm") or _NOT_A_RUN & set(argv):
+        return None
+    rest = iter(argv[argv.index(script) + 1:])
+    for word in rest:
+        if word in ("-p", "--project"):
+            next(rest, None)
+        elif not word.startswith("-"):
+            return word
+    return None
+
+
 def runs_test(cmd, test, root):
     """True when the last command of `cmd` runs the test file: as `runs` reads it, or as an argument of
     `-m unittest`, `-m pytest` or `pytest` (a `::case` suffix is fine)."""
@@ -252,9 +268,8 @@ def gaps(p, b, log=True):
     return out
 
 
-def safe_gaps(p, b, log=True):
-    """gaps for the close gates; a ledger read that breaks must not stop a close: it fails open and logs where the
-    hooks' errors go (fm doctor reads it). A tool that can't be checked is no such failure: `gaps` refuses it."""
+def safe_gaps(p, b, log=True, *, strict=False):
+    """Log unreadable toolproof checks. A strict close also requires a verdict."""
     try:
         return gaps(p, b, log)
     except Exception:
@@ -264,4 +279,4 @@ def safe_gaps(p, b, log=True):
             hooks.log_error("fmtoolproof.gaps", traceback.format_exc())
         except Exception:
             pass
-        return []
+        return c.close_reader_failure("toolproof", strict)

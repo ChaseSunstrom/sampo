@@ -31,7 +31,7 @@ def new_task(t, tier="M", **kw):
 class OneRound(ForemanTestCase):
     def bare(self):
         """An M task with nothing planned but one criterion with no check and one step."""
-        return new_task(self, ac="it works", step="do it")
+        return new_task(self, ac="it works", step="edit calc.py: do it")
 
     def refusal(self, tid):
         r = self.fm("lane", "brief", tid, check=False)
@@ -63,7 +63,7 @@ class OneRound(ForemanTestCase):
         self.assertIn("<TODO:", e["approach"])
         self.assertEqual(len(e["criteria"]), 1)
         self.assertTrue(e["criteria"][0].startswith("it works") and "<TODO:" in e["criteria"][0], e["criteria"])
-        self.assertEqual(e["steps"], ["do it"], "the current steps are kept")
+        self.assertEqual(e["steps"], ["edit calc.py: do it"], "the current steps are kept")
         lines = [ln for ln in text.splitlines() if ln.startswith("- ")]
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read().count("<TODO:"), len(lines), "one TODO per gap")
@@ -93,7 +93,7 @@ class OneRound(ForemanTestCase):
         path = os.path.join(self.tmp, "mine.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump([{"id": tid, "interpretation": "just one reading", "approach": "do the thing", "replan": True,
-                        "criteria": ["it works :: true"], "steps": ["do it"]}], f)
+                        "criteria": ["it works :: true"], "steps": ["edit calc.py: do it"]}], f)
         r = self.fm("task", "plan", "--file", path)
         lines = [ln for ln in r.stdout.splitlines() if ln.lstrip().startswith("- ")]
         self.assertGreaterEqual(len(lines), 3, r.stdout)
@@ -111,7 +111,7 @@ class RivalRead(ForemanTestCase):
 
     def planned(self, pct=70, **kw):
         return new_task(self, interpretation=GOOD_INTERP, approach=GOOD_AP.format(pct=pct), ac="it works :: true",
-                        step="do it", **kw)
+                        step="edit calc.py: do it", **kw)
 
     def brief(self, tid):
         p = c.find_project(self.repo)
@@ -131,7 +131,7 @@ class RivalRead(ForemanTestCase):
         self.assertNotIn("sampo second rival", said.split("pending")[0].split("\n")[0], "never a refusal that hands the command back")
 
     def test_one_round_the_rival_read_starts_beside_the_other_gaps_without_waiting(self):
-        tid = new_task(self, interpretation=GOOD_INTERP, approach=GOOD_AP.format(pct=70), ac="it works", step="do it")
+        tid = new_task(self, interpretation=GOOD_INTERP, approach=GOOD_AP.format(pct=70), ac="it works", step="edit calc.py: do it")
         p, b = self.brief(tid)
         with mock.patch.object(lanes, "_rival_spawn", return_value=True) as spawn, \
                 mock.patch.object(lanes, "_rival_wait", side_effect=AssertionError("waited with gaps left")):
@@ -196,7 +196,7 @@ class RivalSpawn(ForemanTestCase):
             self.addCleanup(lambda k=k, saved=saved: os.environ.__setitem__(k, saved) if saved is not None
                             else os.environ.pop(k, None))
         tid = new_task(self, interpretation=GOOD_INTERP, approach=GOOD_AP.format(pct=70), ac="it works :: true",
-                       step="do it")
+                       step="edit calc.py: do it")
         self.p = c.find_project(self.repo)
         self.b = c.find_brief(self.p, tid)
 
@@ -306,7 +306,8 @@ class RivalSpawn(ForemanTestCase):
             seen["deadline"] = kw.get("deadline")
             raise ValueError("no local model answered")
 
-        def child(p, feature, system, prompt, model, timeout):
+        def child(p, feature, system, prompt, model, timeout, *, task, role):
+            self.assertEqual((task, role), (self.b.id, "rival"))
             seen["child"] = timeout
             return "## Readings\n- a specific reading\n## Approaches\n- a specific approach\n## Failure modes\n- none\n"
         with mock.patch.object(moonscale, "_ask", ask), mock.patch.object(second, "_child", child):
@@ -338,14 +339,27 @@ class RivalSpawn(ForemanTestCase):
                 moonscale._ask(self.p, "s", "u", writer="local", timeout=500, deadline=time.monotonic() + 30)
         self.assertTrue(got and all(0 < t <= 30.5 for t in got), got)
 
+    def test_set_mark_pid_refuses_a_planted_symlink_at_the_mark(self):  # T-12890: the hand-off never writes through a link
+        from sampo import second
+        mark = self.mark()
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        victim = os.path.join(self.tmp, "victim.txt")
+        with open(victim, "w", encoding="utf-8") as f:
+            f.write("keep me")
+        os.symlink(victim, mark)  # a link planted at the marker: the open must refuse it, not truncate the target
+        second.set_mark_pid(self.p, self.b.id, 424242)  # the OSError is suppressed: refused, never redirected
+        with open(victim, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "keep me")
+        self.assertTrue(os.path.islink(mark), "the planted link stands: neither written through nor removed")
+
 
 class SkeletonFiles(ForemanTestCase):
     def test_one_round_each_task_gets_its_own_skeleton_file(self):
-        a, b = new_task(self, ac="it works", step="do it"), new_task(self, ac="it works", step="do it")
+        a, b = new_task(self, ac="it works", step="edit calc.py: do it"), new_task(self, ac="it works", step="edit calc.py: do it")
         path = os.path.join(self.tmp, "mine.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump([{"id": t, "interpretation": "just one reading", "approach": "do the thing", "replan": True,
-                        "criteria": ["it works :: true"], "steps": ["do it"]} for t in (a, b)], f)
+                        "criteria": ["it works :: true"], "steps": ["edit calc.py: do it"]} for t in (a, b)], f)
         out = self.fm("task", "plan", "--file", path).stdout
         paths = re.findall(r"(\S*\.PLANS\.json)", out)
         self.assertEqual(sorted(set(os.path.basename(x) for x in paths)), sorted(f"{t}.PLANS.json" for t in (a, b)), out)
@@ -360,7 +374,7 @@ class PlanRisks(ForemanTestCase):
     refuses the whole file, as it does for the other fields."""
 
     GOOD = {"interpretation": GOOD_INTERP, "approach": GOOD_AP.format(pct=90), "criteria": ["it works :: true"],
-            "steps": ["do it"], "replan": True}
+            "steps": ["edit calc.py: do it"], "replan": True}
 
     def write(self, entry, name="mine.json"):
         path = os.path.join(self.tmp, name)
@@ -369,16 +383,33 @@ class PlanRisks(ForemanTestCase):
         return path
 
     def test_one_round_a_risks_field_is_written_as_the_Risks_and_rollback_section(self):
-        tid = new_task(self, tier="L", ac="it works", step="do it")
-        self.fm("task", "set", tid, "approved=true")
+        tid = new_task(self, tier="L", ac="it works", step="edit calc.py: do it")  # not approved yet: a replan of an approved plan is refused
         path = self.write(dict(self.GOOD, id=tid, risks="a bad merge: revert it, the change is one file"))
         self.fm("task", "plan", "--file", path)
         b = c.find_brief(c.find_project(self.repo), tid)
         self.assertEqual(b.section("Risks and rollback").strip(), "a bad merge: revert it, the change is one file")
         self.assertFalse([g for g in c._content_gaps(b) if g.startswith("Risks")], "the written Risks closes its gap")
 
+    def test_approved_plan_accepts_missing_risks_without_replacing_its_criteria_or_steps(self):
+        tid = new_task(self, tier="L", ac="it works :: true", step="do it")
+        self.fm("task", "set", tid, "approved=true")
+        p = c.find_project(self.repo)
+        before = c.find_brief(p, tid)
+        risks = "a bad merge: revert the single change"
+        path = self.write(dict(self.GOOD, id=tid, risks=risks))
+        result = self.fm("task", "plan", "--file", path, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is approved", result.stderr)
+        self.assertEqual(c.find_brief(p, tid).render(), before.render())
+        self.fm("task", "plan", "--file", self.write(dict(id=tid, risks=risks)))
+        after = c.find_brief(p, tid)
+        self.assertTrue(after.meta["approved"])
+        self.assertEqual(after.section("Risks and rollback").strip(), risks)
+        for section in ("Acceptance criteria", "Steps"):
+            self.assertEqual(after.section(section), before.section(section))
+
     def test_one_round_a_TODO_mark_in_the_risks_field_refuses_the_file_and_writes_nothing(self):
-        tid = new_task(self, tier="L", ac="it works", step="do it")
+        tid = new_task(self, tier="L", ac="it works", step="edit calc.py: do it")
         self.fm("task", "set", tid, "approved=true")
         path = self.write(dict(self.GOOD, id=tid, risks="<TODO: what fails and what undoes it>"))
         r = self.fm("task", "plan", "--file", path, check=False)
@@ -389,15 +420,102 @@ class PlanRisks(ForemanTestCase):
                          "one refusal writes nothing")
 
 
+class StepFilesGate(ForemanTestCase):
+    """T-8920: each step of an M/L plan names the file it touches (a path token in the step text); a step naming none is a
+    gap of the plan, and a verify-only step (run, verify, commit) is exempt."""
+
+    def planned(self, step):
+        return new_task(self, interpretation=GOOD_INTERP, approach=GOOD_AP.format(pct=90), ac="it works :: true", step=step)
+
+    def gaps(self, tid):
+        b = c.find_brief(c.find_project(self.repo), tid)
+        return c.plan_gaps(b, "standard")
+
+    def test_step_files_a_step_naming_no_file_is_a_gap_naming_the_step(self):
+        gaps = self.gaps(self.planned("change the thing"))  # no file in the step text
+        named = [g for g in gaps if "step 1" in g and "names no file" in g]
+        self.assertEqual(len(named), 1, gaps)
+
+    def test_step_files_a_step_naming_a_file_passes(self):
+        gaps = self.gaps(self.planned("edit plugin/lib/sampo/core.py: add step_files"))
+        self.assertFalse([g for g in gaps if "names no file" in g], gaps)
+
+    def test_step_files_a_verify_only_step_is_exempt(self):
+        for step in ("run the tests", "verify the result", "commit the change"):
+            self.assertEqual(c.step_file_gaps([(1, "edit calc.py: add q"), (2, step)]), [], step)
+
+    def test_step_files_a_plan_of_only_verify_steps_names_no_file(self):  # "run the fix" is no way past the gate
+        gaps = self.gaps(self.planned("run the fix"))
+        self.assertEqual(len([g for g in gaps if "step 1 names no file" in g]), 1, gaps)
+        self.assertEqual(len(c.step_file_gaps([(1, "run the reproduction"), (2, "run the fix")])), 1, "one file is asked for")
+        self.assertEqual(c.step_file_gaps([(1, "run plugin/tests/test_x.py")]), [])
+
+    def test_step_files_steps_sampo_writes_itself_pass(self):
+        from sampo import concerns
+        for text in (concerns.SURFACE_STEP, concerns.DEEPER_STEP):  # a look at the real thing: it changes no file
+            self.assertEqual(c.step_file_gaps([(1, "edit calc.py: add q"), (2, f"{text} (C-1): look")]), [])
+        self.assertEqual(c.step_with_file("make it work", ["lib/a.py", "src/**"]), "make it work (in lib/a.py, src/)")
+        self.assertEqual(c.step_with_file("make it work", [f"lib/{x}.py" for x in "abcde"]),
+                         "make it work (in lib/a.py, lib/b.py, lib/c.py, 2 left out)", "a cut list says so")
+        self.assertEqual(c.step_with_file("edit b.py: x", ["lib/a.py"]), "edit b.py: x")
+        self.assertEqual(c.step_with_file("make it work", ["*"]), "make it work", "no file to name: the gate asks")
+        self.assertEqual(c.step_file_gaps([(1, "T-0001: edit a.py: x"), (2, "T-0002: run the tests")]), [], "a batch host's")
+        self.assertEqual(len(c.step_file_gaps([(1, "T-0001: edit a.py: x"), (2, "T-0002: do it")])), 1)
+
+    def test_step_files_a_big_tasks_own_steps_are_not_asked_its_breakdown_is(self):
+        tid = self.planned("expand it, land the children")
+        b = c.find_brief(c.find_project(self.repo), tid)
+        b.meta["tier"] = "XL"
+        gaps = c.plan_gaps(b, "standard")
+        self.assertFalse([g for g in gaps if "names no file" in g], gaps)
+        self.assertTrue([g for g in gaps if g.startswith("a full plan")], gaps)
+
+    def test_step_files_core_parses_plain_and_backticked_paths(self):
+        self.assertEqual(c.step_files("edit plugin/lib/sampo/core.py: x"), ["plugin/lib/sampo/core.py"])
+        self.assertEqual(sorted(c.step_files("edit `plugin/tests/test_plan_gate.py` and `docs/a.md`: x")),
+                         ["docs/a.md", "plugin/tests/test_plan_gate.py"])
+        self.assertEqual(c.step_files("change the thing"), [])
+        self.assertEqual(c.step_files("check and/or review"), [], "a word with a slash is no file")
+
+    def test_step_files_brief_lists_the_files_of_its_steps(self):
+        tid = self.planned("edit plugin/lib/sampo/core.py: add step_files")
+        b = c.find_brief(c.find_project(self.repo), tid)
+        self.assertEqual(b.step_files(), ["plugin/lib/sampo/core.py"])
+
+    def test_step_files_a_step_in_the_gap_form_names_its_file_in_every_shape(self):  # T-8920: no shape the message asks for is refused
+        self.assertEqual(c.step_files("edit Makefile: add a lint target; check: make lint"), ["Makefile"])
+        self.assertEqual(c.step_files("edit deploy/Dockerfile: pin the base image"), ["deploy/Dockerfile"])
+        self.assertEqual(c.step_files("edit go.mod: add a module"), ["go.mod"])
+        self.assertEqual(c.step_files("edit .gitignore: ignore the build"), [".gitignore"])
+        self.assertEqual(c.step_files("edit App.swift: add a view"), ["App.swift"])
+        self.assertEqual(c.step_files("edit Program.cs: add a route"), ["Program.cs"])
+        self.assertEqual(c.step_files("edit Main.kt: add a main"), ["Main.kt"])
+        self.assertEqual(c.step_files("edit index.php: add a page"), ["index.php"])
+        self.assertEqual(c.step_files("record a decision and ask the user"), [], "a step with no file by nature")
+
+    def test_step_files_a_plan_in_the_gap_form_is_not_refused(self):
+        gaps = self.gaps(self.planned("edit Makefile: add a lint target; check: make lint"))
+        self.assertFalse([g for g in gaps if "names no file" in g], gaps)
+
+    def test_step_files_a_plan_made_before_the_rule_is_not_held_by_it(self):  # T-8920: an upgrade holds no queued plan
+        tid = self.planned("change the thing")
+        b = c.find_brief(c.find_project(self.repo), tid)
+        b.meta["created"] = "2026-12-01T00:00:00Z"
+        self.assertFalse([g for g in c.plan_gaps(b, "standard") if "names no file" in g])
+        b.meta["created"] = "2026-12-22T09:00:00Z"
+        self.assertTrue([g for g in c.plan_gaps(b, "standard") if "names no file" in g])
+        for stamp in ("", "last week", None):  # no age to show, or one that cannot be read: held as a new plan
+            b.meta["created"] = stamp
+            self.assertTrue([g for g in c.plan_gaps(b, "standard") if "names no file" in g], stamp)
+        del b.meta["created"]
+        self.assertTrue([g for g in c.plan_gaps(b, "standard") if "names no file" in g])
+
+
 class WhichFindsIt(ForemanTestCase):
     def test_one_round_which_finds_task_plan_file_for_plan_in_one_call(self):
         for q in ("fill a whole plan in one call", "plan several tasks in one call"):
             out = self.fm("which", q).stdout
             self.assertIn("task plan --file", out, q)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ClauseMapping(unittest.TestCase):
@@ -468,3 +586,42 @@ class ReplanFallback(unittest.TestCase):
         self.assertEqual(len(seen), 3, "the set-aside fallback is checked before it is filed")
         self.assertIs(seen[-1], orig, "the check runs on the plan it falls back to")
         remake.assert_not_called()  # a fallback the plan checks refuse is not filed as the next task
+
+class LocalDoLess(unittest.TestCase):
+    """T-13035: a local planner writes its Approach as free text, and names its do-less option in its own words
+    ('change nothing', 'leave the code alone'). The gate reads only 'do less', 'do nothing' and a few more, so a plan that
+    does name a do-less option is refused for form. (smith's own rendering always writes 'do less:', so only a raw
+    reply reaches this gap.)"""
+
+    HEAD = "1) write a new check in calc; fails if: callers break. 2) use what exists: reuse the existing add helper; fails if: tests import something else. 3) "
+    TAIL = "; fails if: the test stays red. Choice 2 (70%): the smallest change."
+
+    def gaps(self, option3):
+        import types
+        from sampo import core as cc
+        sec = {"Interpretation": GOOD_INTERP, AP: self.HEAD + option3 + self.TAIL}
+        stub = types.SimpleNamespace(id="the plan", tier="M", type="FIX", meta={}, path="", ASSUMPTIONS=cc.Brief.ASSUMPTIONS,
+                                     section=lambda n: sec.get(n, ""), assumptions=lambda: [], steps=lambda: [],
+                                     has_evidence=lambda **k: False, acceptance=lambda: [])
+        return cc._content_gaps(stub, pt="normal")
+
+    def test_a_do_less_option_in_the_words_a_local_planner_writes_passes_the_gate(self):
+        for text in ("do less: leave calc.py as it is", "change nothing, the check stays as it is",
+                     "leave the code alone and keep the current behaviour", "do not change calc.py",
+                     "don’t change the check", "make no edits to the check",
+                     "a no-op: the current check runs unchanged", "keep things as they are, no edits"):
+            with self.subTest(text=text):
+                self.assertEqual(self.gaps(text), [], "a do-less option is named and the rest of the form passes")
+
+    def test_an_option_that_is_not_a_do_less_one_is_still_refused(self):
+        for text in ("write the check a second time, in a new file",
+                     "rewrite the parser; leave the old tests alone",  # a build option's constraint, not its verdict
+                     "add a cache; don't change the public signature",
+                     "add v2; the old path runs unchanged"):
+            with self.subTest(text=text):
+                gaps = self.gaps(text)
+                self.assertTrue(any("do-less option" in g for g in gaps), gaps)
+
+
+if __name__ == "__main__":
+    unittest.main()

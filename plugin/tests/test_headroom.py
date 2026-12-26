@@ -76,6 +76,29 @@ class HeadroomTest(ForemanTestCase):
         git(self.root, "commit", "-qam", "70")
         self.assertEqual(h.raised(self.root)[("m.py", "BUILDERS_MAX")], 3)
 
+    def test_a_long_history_is_read_in_pieces_and_counts_the_same(self):  # one log over all of it ran past its time limit
+        real, sizes = h._git, []
+
+        def seen(root, *args, **kw):
+            if args[0] == "log":
+                sizes.append(sum(len(a) == 40 and set(a) <= set("0123456789abcdef") for a in args))
+            return real(root, *args, **kw)
+        with mock.patch.object(h, "STEP", 3), mock.patch.object(h, "_git", seen):
+            got = h.raised(self.root)
+        self.assertEqual(sizes, [3, 1], "four commits, three at most in one git log")
+        self.assertEqual((got[("m.py", "BUILDERS_MAX")], got[("m.py", "TIMEOUT")], got[("a.js", "MAX_ITEMS")]), (2, 2, 2))
+
+    def test_a_git_past_its_time_says_so(self):  # it read "failed (exit -9)", as if someone else had killed it
+        slow = os.path.join(self.tmp, "slow")
+        os.makedirs(slow)
+        with open(os.path.join(slow, "git"), "w") as f:
+            f.write("#!/bin/sh\nexec sleep 60\n")
+        os.chmod(os.path.join(slow, "git"), 0o755)
+        with mock.patch.object(h.core, "lane_call", return_value=["log"]), \
+                mock.patch.dict(os.environ, PATH=slow + os.pathsep + os.environ["PATH"]), \
+                self.assertRaisesRegex(h.HeadroomError, "git log was stopped after its 0.3 seconds"):
+            h._git(self.root, "log", timeout=0.3)
+
     def test_git_failure_is_an_error_not_empty(self):
         with self.assertRaises(h.HeadroomError):
             h.census(os.path.join(self.tmp, "no-such-repo"))

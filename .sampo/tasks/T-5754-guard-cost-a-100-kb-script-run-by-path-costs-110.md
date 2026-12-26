@@ -13,7 +13,6 @@ batched_in: T-6672
 ---
 # Guard cost: a 100 KB script run by path costs ~110 ms per Bash call since guard round 6…
 ## Raw request
-> Guard cost: a 100 KB script run by path costs ~110 ms per Bash call since guard round 6 removed _STATE_PRE (was ~9 ms); restore a cheap prefilter before the ast walk (measured by T-5547's builder)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

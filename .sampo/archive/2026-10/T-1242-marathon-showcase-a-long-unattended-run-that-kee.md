@@ -34,7 +34,7 @@ Chosen: extend fm bench (duel) with forced compaction and a multi-request case f
 ## Steps
 1. [x] Bench: --compact-at TOKENS forces early compaction on both arms (CLAUDE_CODE_AUTO_COMPACT_WINDOW / CLAUDE_AUTOCOMPACT_PCT_OVERRIDE), sessions kept to count compactions; fm bench build --together makes one multi-request case from a commit range, graded per request
 2. [x] Foreman: a multi-request unattended prompt makes no single first task (the agent queues each request); resume after compaction keeps the queue; marathon mode lets drive find new work after the asked work, within the budget
-3. [x] Smoke on Haiku with a $0.50 cap, fix what it shows, then the marathon pair and the page
+3. [x] Smoke on Haiku with a $N cap, fix what it shows, then the marathon pair and the page
 ## Resume here
 <!-- auto -->
 - 2026-10-16T21:02:45Z steps 3/3 done

@@ -1,0 +1,8 @@
+[
+  {"name": "writes an orphan-process runbook for the named user",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/orphans.md", "owner": "build"}, "expect": "applied"},
+  {"name": "known-bad input: a user name with a space is refused",
+   "files": {"README.md": "x\n"},
+   "inputs": {"out": "docs/runbooks/orphans.md", "owner": "build user"}, "expect": "bad_input"}
+]

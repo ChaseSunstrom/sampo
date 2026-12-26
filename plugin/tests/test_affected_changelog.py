@@ -32,6 +32,15 @@ class AffectedChangelog(ForemanTestCase):
         got = self.selected(self.RECORDS, ["CHANGELOG.md"])
         self.assertEqual([NAMES], got)
 
+    def test_a_test_file_too_long_to_read_whole_is_kept(self):  # the word may stand past the part that is read
+        from sampo import core as c, map as smap
+        for name, text in (("test_long.py", "x" * 50 + "CHANGELOG"), ("test_short.py", "x")):
+            with open(os.path.join(self.tmp, name), "w") as f:
+                f.write(text)
+        with mock.patch.object(c, "TEST_TEXT_MAX", 10):
+            self.assertTrue(smap._names_changelog(self.tmp, "test_long.py"))
+            self.assertFalse(smap._names_changelog(self.tmp, "test_short.py"))
+
     def test_other_files_still_select_every_class_that_read_them(self):
         both = {"test_release.Release": [LIB + "::f", "README.md", NAMES],
                 "test_sampo_spelling.Spelling": [LIB + "::f", "README.md", SILENT]}

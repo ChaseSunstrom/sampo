@@ -102,6 +102,21 @@ class ContextSources(ForemanTestCase):
         self.assertEqual(src["hook notes"], 250)
         self.assertGreaterEqual(src["attachment: skill_listing"], 90)
 
+    def test_weekly_attachments_only_count_the_text_given_to_the_model(self):
+        ts = stamp()
+        records = [
+            {"type": ["malformed"]},
+            {"type": "hook_success", "stdout": "x" * 20000, "content": ""},
+            {"type": "hook_success", "content": "brief", "stdout": "copy" * 100},
+            {"type": "skill_listing", "content": "run", "sessionId": "s" * 200},
+            {"type": "queued_command", "prompt": "go", "stderr": "z" * 500},
+        ]
+        self.write([reply("m1", ts, [])] + [{"type": "attachment", "timestamp": ts, "attachment": row}
+                                             for row in records])
+        msgs, ctx = self.scan()
+        sources = cost.context_weeks(msgs, ctx, {})[week(ts)]["sources"]
+        self.assertEqual(sources, {"hook notes": 5, "attachment: skill_listing": 3, "attachment: queued_command": 2})
+
     def test_a_typed_prompt_arrives_as_a_string_and_a_reply_text_is_its_own_row(self):
         ts = stamp()
         self.write([{"type": "user", "timestamp": ts, "message": {"content": "u" * 80}},
@@ -336,3 +351,257 @@ class TurnTriggers(ForemanTestCase):
         self.assertIn("stop hook 1 turn", out)
         self.assertIn("Largest avoidable kind: stop hook", out)
         self.assertNotIn("SECRET", out + json.dumps(data))
+
+
+class OtherHarnesses(ForemanTestCase):
+    """T-10615: a Codex, Gemini CLI or opencode session on this project is a reply in the transcript reports, read from
+    that harness's own records (synthetic files in its documented shape; a file of another project is not counted)."""
+
+    def setUp(self):
+        super().setUp()
+        import hashlib
+        from unittest import mock
+        self.repo = os.path.realpath(os.path.join(self.tmp, "repo"))
+        os.makedirs(self.repo)
+        self.folder = os.path.join(self.tmp, "transcripts")  # Claude Code's folder, empty here
+        os.makedirs(self.folder)
+        self.codex = os.path.join(self.tmp, "codex")
+        self.gemini = os.path.join(self.tmp, "gemini")
+        self.xdg = os.path.join(self.tmp, "xdg")
+        patch = mock.patch.dict(os.environ, {"CODEX_HOME": self.codex, "GEMINI_CLI_HOME": self.gemini,
+                                             "XDG_DATA_HOME": self.xdg})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.hash = hashlib.sha256(self.repo.encode()).hexdigest()
+        self.ts = stamp()
+        self.ms = int(datetime.datetime.strptime(self.ts[:19], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=datetime.timezone.utc).timestamp() * 1000)  # opencode's clock is epoch milliseconds
+
+    def dump(self, path, obj):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(obj, f) if not isinstance(obj, list) else f.write("".join(json.dumps(x) + "\n" for x in obj))
+
+    def codex_session(self, sid, cwd):
+        ts = self.ts
+        self.dump(os.path.join(self.codex, "sessions", "2026", "12", "09", f"rollout-{sid}.jsonl"), [
+            {"timestamp": ts, "type": "session_meta", "payload": {"id": sid, "cwd": cwd}},
+            {"timestamp": ts, "type": "turn_context", "payload": {"cwd": cwd, "model": "gpt-5"}},
+            {"timestamp": ts, "type": "response_item", "payload": {
+                "type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["ls"]}), "call_id": "c1"}},
+            {"timestamp": ts, "type": "response_item", "payload": {
+                "type": "function_call_output", "call_id": "c1", "output": "x" * 300}},
+            {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {
+                "input_tokens": 1000, "cached_input_tokens": 600, "output_tokens": 50, "total_tokens": 1050}}}}])
+
+    def test_codex_custom_tool_calls_and_their_listed_output_are_read_as_a_real_rollout_writes_them(self):  # T-14080
+        self.codex_session("custom", self.repo)
+        path = os.path.join(self.codex, "sessions", "2026", "12", "09", "rollout-custom.jsonl")
+        with open(path) as f:
+            rows = [json.loads(x) for x in f]
+        rows[2]["payload"] = {"type": "custom_tool_call", "id": "ctc_1", "status": "completed", "call_id": "c1",
+                              "name": "exec", "input": "text(load('x'))"}
+        rows[3]["payload"] = {"type": "custom_tool_call_output", "id": "ctco_1", "call_id": "c1", "output": [
+            {"type": "input_text", "text": "Script completed\n"}, {"type": "input_text", "text": "y" * 300}]}
+        self.dump(path, rows)
+        store = next(s for s in cost.foreign_stores(self.repo) if s.harness == "codex")
+        result, reply = [entry for _, entry in cost._codex_entries(store, 0)]
+        self.assertEqual(reply["message"]["content"], [
+            {"type": "tool_use", "id": "c1", "name": "exec", "input": {"input": "text(load('x'))"}}])
+        self.assertIn("Script completed\\n" + "y" * 300, json.dumps(result))
+        self.assertNotIn("input_text", json.dumps(result), "the text of the parts, not their JSON")
+
+    def test_codex_returns_a_result_before_decoding_the_rest_of_the_rollout(self):
+        from unittest import mock
+        self.codex_session("stream", self.repo)
+        store = next(s for s in cost.foreign_stores(self.repo) if s.harness == "codex")
+        decode = json.loads
+        kinds = []
+
+        def read(line, *args, **kwargs):
+            row = decode(line, *args, **kwargs)
+            kinds.append(row.get("type"))
+            return row
+
+        with mock.patch.object(cost.json, "loads", read):
+            entries = cost._codex_entries(store, 0)
+            self.addCleanup(entries.close)
+            self.assertEqual(next(entries)[1]["type"], "user")
+            self.assertNotIn("event_msg", kinds, "a bounded reader must be able to stop after one record")
+            self.assertEqual(kinds.count("session_meta"), 1)
+            tail = list(entries)
+        self.assertEqual(len(tail), 1)
+        msg = tail[0][1]["message"]
+        self.assertEqual(msg["usage"], {"input_tokens": 400, "cache_read_input_tokens": 600, "output_tokens": 50})
+        self.assertEqual(msg["content"][0]["id"], "c1")
+
+    def test_normalized_usage_and_calls_ignore_words_in_tool_output_without_reserializing_it(self):
+        from unittest import mock
+        self.codex_session("meter", self.repo)
+        stores = cost.foreign_stores(self.repo)
+        path = os.path.join(self.codex, "sessions", "2026", "12", "09", "rollout-meter.jsonl")
+        with open(path, "a") as f:
+            for word in ("usage", "tool_use"):
+                print(json.dumps({"timestamp": self.ts, "type": "response_item", "payload": {
+                    "type": "function_call_output", "call_id": "c1", "output": word}}), file=f)
+        for marker in ('"usage"', '"tool_use"'):
+            with self.subTest(marker=marker), mock.patch.object(cost.json, "dumps", wraps=json.dumps) as encoded:
+                rows = list(cost._entries(stores, "", need=marker))
+                self.assertEqual([e["type"] for _, e in rows], ["assistant"])
+                encoded.assert_not_called()
+        self.assertTrue(list(cost._entries(stores, "", need='"shell"')), "other literal filters still work")
+
+    def test_codex_counts_advances_once_and_keeps_calls_across_a_meter_refresh(self):
+        def usage(total, new=10):
+            last = dict(input_tokens=new, cached_input_tokens=4, output_tokens=2, total_tokens=new+2)
+            info = {"last_token_usage": last}
+            if total is not None:
+                info["total_token_usage"] = dict(input_tokens=10*total, cached_input_tokens=4*total,
+                                                  output_tokens=2*total, total_tokens=12*total)
+            return dict(timestamp=self.ts, type="event_msg", payload=dict(type="token_count", info=info))
+
+        def call(name):
+            return dict(timestamp=self.ts, type="response_item",
+                        payload=dict(type="function_call", name=name, call_id=name))
+
+        path = os.path.join(self.codex, "sessions", "rollout-meter.jsonl")
+        meta = dict(timestamp=self.ts, type="session_meta", payload=dict(id="m", cwd=self.repo))
+        self.dump(path, [meta, call("first"), usage(1), usage(1), call("second"), usage(1, 9), usage(2),
+                         call("tail"), usage(2)])
+        store = next(s for s in cost.foreign_stores(self.repo) if s.harness == "codex")
+        msgs = [e["message"] for _, e in cost._codex_entries(store, 0)]
+        self.assertEqual([m["usage"].get("input_tokens") for m in msgs], [6, 6, None])
+        self.assertEqual([[x["name"] for x in m["content"]] for m in msgs], [["first"], ["second"], ["tail"]])
+        self.assertEqual(sum(m["usage"].get("cache_read_input_tokens", 0) for m in msgs), 8)
+        self.assertEqual(sum(m["usage"].get("output_tokens", 0) for m in msgs), 4)
+
+        # Equal per-call numbers are normal. A reset, an absent total, a bad total
+        # or a new transcript cannot establish that the previous row repeated.
+        bad = usage(1)
+        bad["payload"]["info"]["total_token_usage"]["input_tokens"] = True
+        self.dump(path, [meta, usage(1), usage(2), usage(1), usage(None), usage(None), bad, bad, usage(1)])
+        self.dump(os.path.join(self.codex, "sessions", "rollout-new.jsonl"), [meta, usage(1)])
+        self.assertEqual(len(list(cost._codex_entries(store, 0))), 9)
+
+    def test_a_codex_gemini_and_opencode_session_each_add_a_reply_and_another_project_adds_none(self):
+        self.codex_session("cx1", self.repo)
+        self.codex_session("cx-other", os.path.join(self.tmp, "elsewhere"))
+        self.dump(os.path.join(self.gemini, "tmp", self.hash, "chats", "session-1.json"), {
+            "sessionId": "gm1", "projectHash": self.hash, "startTime": self.ts, "lastUpdated": self.ts, "messages": [
+                {"id": "u1", "timestamp": self.ts, "type": "user", "content": "hello"},
+                {"id": "g1", "timestamp": self.ts, "type": "gemini", "content": "hi", "model": "gemini-2.5-pro",
+                 "tokens": {"input": 800, "output": 40, "cached": 300, "thoughts": 10, "tool": 0, "total": 850},
+                 "toolCalls": [{"id": "t1", "name": "read_file", "args": {"path": "a"}, "status": "success",
+                                "timestamp": self.ts, "result": [{"functionResponse": {"response": {"output": "y" * 90}}}]}]}]})
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "session", "p1", "ses_o1.json"),
+                  {"id": "ses_o1", "projectID": "p1", "directory": self.repo, "time": {"created": self.ms}})
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "message", "ses_o1", "msg_1.json"), {
+            "id": "msg_1", "sessionID": "ses_o1", "role": "assistant", "modelID": "m", "providerID": "p",
+            "time": {"created": self.ms}, "tokens": {"input": 500, "output": 30, "reasoning": 0,
+                                                            "cache": {"read": 200, "write": 100}}})
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "part", "msg_1", "prt_1.json"), {
+            "id": "prt_1", "messageID": "msg_1", "sessionID": "ses_o1", "type": "tool", "tool": "bash",
+            "callID": "c9", "state": {"status": "completed", "input": {"command": "ls"}, "output": "z" * 200}})
+        stores = cost.foreign_stores(self.repo)
+        self.assertEqual(sorted(s.harness for s in stores), ["codex", "gemini", "opencode"])
+        ctx = {}
+        msgs, _ = cost.scan([self.folder] + stores, cost._since(30), ctx=ctx)
+        self.assertEqual(sorted(m[1] for m in msgs), ["cx1", "gm1", "ses_o1"])
+        got = cost.context_weeks(msgs, ctx, {})[week(self.ts)]
+        self.assertEqual(got["replies"], 3)
+        codex = next(u for _, s, u in msgs if s == "cx1")
+        self.assertEqual((codex["input_tokens"], codex["cache_read_input_tokens"]), (400, 600))
+        self.assertGreaterEqual(sum(got["sources"].values()), 300 + 90 + 200)
+
+    def test_a_corrupt_codex_rollout_is_skipped_and_the_scan_goes_on(self):
+        self.dump(os.path.join(self.codex, "sessions", "bad.jsonl"), [{"payload": "x"}])  # a non-dict payload
+        self.dump(os.path.join(self.codex, "sessions", "bad2.jsonl"), [{"payload": {"cwd": self.repo, "id": "cxb"}},
+            {"timestamp": self.ts, "type": "event_msg", "payload": {"type": "token_count", "info": "oops"}},
+            {"timestamp": self.ts, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "last_token_usage": {"input_tokens": "many", "cached_input_tokens": None, "output_tokens": 5}}}}])
+        self.codex_session("cx2", self.repo)
+        stores = cost.foreign_stores(self.repo)
+        msgs, _ = cost.scan([self.folder] + stores, cost._since(30), ctx={})
+        self.assertIn("cx2", [s for _, s, _ in msgs])
+
+    def test_a_corrupt_opencode_time_reads_as_the_session_start_and_the_scan_goes_on(self):
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "session", "p1", "ses_o2.json"),
+                  {"id": "ses_o2", "directory": self.repo, "time": {"created": self.ms}})
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "message", "ses_o2", "msg_a.json"),
+                  {"id": "msg_a", "role": "assistant", "time": "soon", "tokens": {"input": 1, "output": 1}})
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "message", "ses_o2", "msg_b.json"),
+                  {"id": "msg_b", "role": "assistant", "time": {"created": "never"}, "tokens": {}})
+        stores = cost.foreign_stores(self.repo)
+        msgs, _ = cost.scan([self.folder] + stores, cost._since(30), ctx={})
+        self.assertIn("ses_o2", [s for _, s, _ in msgs])
+        self.assertEqual({ts for ts, sid, _ in msgs if sid == "ses_o2"}, {cost._iso_ms(self.ms)})
+
+    def test_a_corrupt_reply_of_an_old_session_is_placed_at_its_last_update(self):
+        old = self.ms - 40 * 86400 * 1000
+        root = os.path.join(self.xdg, "opencode", "storage")
+        for sid, started, updated in (("resumed", old, str(self.ms)), ("bad_update", self.ms, "never")):
+            self.dump(os.path.join(root, "session", "p1", sid + ".json"),
+                      {"id": sid, "directory": self.repo, "time": {"created": started, "updated": updated}})
+            for name, created in (("corrupt", "soon"), ("valid_old", str(old))):
+                self.dump(os.path.join(root, "message", sid, name + ".json"),
+                          {"id": sid + name, "role": "assistant", "time": {"created": created}, "tokens": {"input": 7}})
+        messages, _ = cost.scan(cost.foreign_stores(self.repo), cost._since(30), ctx={})
+        self.assertCountEqual([(ts, sid) for ts, sid, _ in messages],
+                              [(cost._iso_ms(self.ms), sid) for sid in ("resumed", "bad_update")])
+
+    def test_out_of_range_opencode_times_are_unknown_and_later_rows_still_read(self):  # T-14105: never the epoch
+        root = os.path.join(self.xdg, "opencode", "storage")
+        for sid, created in (("ses_good", self.ms), ("ses_bad", "bad")):
+            self.dump(os.path.join(root, "session", "p1", sid + ".json"),
+                      {"id": sid, "directory": self.repo, "time": {"created": created}})
+            for i, stamp_ms in enumerate((-1, 10 ** 500, float("inf"), float("nan"))):
+                mid = f"msg_{sid}_{i}"
+                self.dump(os.path.join(root, "message", sid, mid + ".json"),
+                          {"id": mid, "role": "assistant", "time": {"created": stamp_ms}, "tokens": {"input": 12}})
+        mid = "msg_ses_bad_later"  # a later reply with a valid time is still read from the same session
+        self.dump(os.path.join(root, "message", "ses_bad", mid + ".json"),
+                  {"id": mid, "role": "assistant", "time": {"created": self.ms}, "tokens": {"input": 12}})
+        stores = cost.foreign_stores(self.repo)
+        recent, _ = cost.scan(stores, cost._since(30), ctx={})
+        self.assertCountEqual([(ts[:19], sid) for ts, sid, _ in recent],
+                              [(self.ts[:19], "ses_good")] * 4 + [(self.ts[:19], "ses_bad")])
+        all_rows, _ = cost.scan(stores, "1970-01-01T00:00:00", ctx={})
+        self.assertEqual([ts[:19] for ts, sid, _ in all_rows if sid == "ses_bad"], [self.ts[:19]],
+                         "the four corrupt times are unknown and left out, not dated 1970")
+        self.assertNotIn("1970-01-01T00:00:00", [ts[:19] for ts, _, _ in all_rows])
+
+    def test_invalid_opencode_counts_do_not_break_weights_or_hide_valid_tokens(self):
+        root = os.path.join(self.xdg, "opencode", "storage")
+        self.dump(os.path.join(root, "session", "p1", "ses_bad_counts.json"),
+                  {"id": "ses_bad_counts", "directory": self.repo, "time": {"created": self.ms}})
+        self.dump(os.path.join(root, "message", "ses_bad_counts", "msg_counts.json"),
+                  {"id": "msg_counts", "role": "assistant", "time": {"created": self.ms},
+                   "tokens": {"input": "many", "output": 5, "cache": {"read": True, "write": -10}}})
+        msgs, _ = cost.scan(cost.foreign_stores(self.repo), cost._since(30), ctx={})
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(cost.weighted(msgs[0][2]), cost.weighted({"output_tokens": 5}))
+
+    def test_burden_keys_an_opencode_session_by_its_session_not_by_each_reply(self):
+        for mid in ("msg_x", "msg_y"):
+            self.dump(os.path.join(self.xdg, "opencode", "storage", "message", "ses_o3", mid + ".json"), {
+                "id": mid, "role": "assistant", "time": {"created": self.ms}, "tokens": {"input": 1, "output": 1}})
+            self.dump(os.path.join(self.xdg, "opencode", "storage", "part", mid, "prt.json"), {
+                "id": "prt", "type": "tool", "tool": "bash", "callID": "c" + mid,
+                "state": {"status": "completed", "input": {"command": "ls"}, "output": "z"}})
+        self.dump(os.path.join(self.xdg, "opencode", "storage", "session", "p1", "ses_o3.json"),
+                  {"id": "ses_o3", "directory": self.repo, "time": {"created": self.ms}})
+        stores = cost.foreign_stores(self.repo)
+        sessions = cost.burden([self.folder] + stores, cost._since(30))
+        self.assertEqual(sorted(sessions), ["ses_o3"])  # one row for the session, not one per reply file
+        self.assertEqual(sessions["ses_o3"]["turns"], 2)
+
+
+class BareModelAlias(ForemanTestCase):  # T-8421 (T-7595): a review_cost event names its model by the bare alias fm audit runs
+    def test_a_bare_alias_is_priced_to_its_claude_family_not_as_a_local_model(self):
+        table = cost.prices()
+        self.assertEqual(cost.model_family("haiku", table), ("haiku", False))
+        self.assertEqual(cost.model_family("sonnet", table), ("sonnet", False))
+        self.assertEqual(cost.model_family("qwen3:30b", table), ("local", False))
+        got = cost.usd({"input": 1000, "output": 100, "turns": 2, "models": {"haiku": 2}}, table)
+        self.assertFalse(got["local"], "a bare haiku alias is a Claude model, not this machine's")
+        self.assertGreater(got["usd"], 0)

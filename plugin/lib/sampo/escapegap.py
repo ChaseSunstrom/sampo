@@ -17,7 +17,7 @@ import shlex
 
 from sampo import core as c
 
-LOOKBACK_D = 7      # an escape row older than this is not read
+LOOKBACK_D = None   # T-13312: an escape row of any age in the ledger is read (None: the whole window); a week missed most of the reds
 SAMPLE = 5          # escapes named in a task's text
 NAMED = 6           # lanes and classes named in a task's text
 KEY = "CONTEXT: escape-gap"
@@ -57,10 +57,11 @@ def gap_classes():
 
 
 def rule_of(red, table=None):
-    """T-10636: the id of the gap class whose name pattern matches the red class `red` (the class is indexed), else ''. The
-    name patterns only: no brief or command is read, so a train can stamp it on a red event as the event is written."""
+    """T-10636: the id of the gap class whose name pattern matches the red class `red`, else 'unclassified' (T-13312: a red
+    no pattern names is kept under its name, not dropped). The name patterns only: no brief or command is read, so a train
+    can stamp it on a red event as the event is written."""
     t = table or _table()
-    return next((gap for gap, d in t["classes"].items() if any(x.search(red) for x in d["patterns"])), "")
+    return next((gap for gap, d in t["classes"].items() if any(x.search(red) for x in d["patterns"])), "unclassified")
 
 
 def week(t):
@@ -178,10 +179,11 @@ def _red_rows(p, since):
 
 
 def escapes(p, now=None):
-    """The red classes of the last LOOKBACK_D days' escapes, each named for its gap: [{"kind", "task", "class", "at",
-    "gap"}], one per task and class (the newest), oldest first. Ledger rows and briefs only."""
+    """The red classes of the escapes in the ledger (the last LOOKBACK_D days when it is set; T-13312: the whole window
+    otherwise), each named for its gap: [{"kind", "task", "class", "at", "gap"}], one per task and class (the newest), oldest
+    first. Ledger rows and briefs only."""
     t = now if now is not None else c.clock().timestamp()
-    rows = _red_rows(p, c.iso(t - LOOKBACK_D * 86400))
+    rows = _red_rows(p, c.iso(t - LOOKBACK_D * 86400) if LOOKBACK_D else "")
     if not rows:
         return []
     want = {r["task"] for r in rows if r["task"]}
@@ -206,21 +208,43 @@ def groups(p, now=None):
     return {k: got[k] for k in sorted(got, key=lambda k: order.index(k) if k in order else len(order))}
 
 
-def _line(key):
-    return re.compile(r"(?m)^(?:> ?)?" + re.escape(f"{KEY} {key} "))
+def _filings(p, gaps):
+    """One tick's open owners and filing dates. Skip the archive if every gap already has an owner."""
+    held, latest = {}, {}
+    if not gaps:
+        return held, latest
+    from sampo import eco, trials
+    line = re.compile(r"(?m)^(?:> ?)?" + re.escape(KEY) + r" (\S+) (\d{4}-W\d{2})\b")
+    by_week = {}
 
+    def owns(b):
+        # Most briefs belong to other triggers. Never load their bodies or mistake a quotation for a filing.
+        if not eco.daily_candidate(b, "escape-gap"):
+            return
+        key = b.meta.get("capture_key")
+        if key and (created := c.parse_ts(b.meta.get("created"))):
+            wk = week(created)
+            if wk not in by_week:
+                by_week[wk] = {trials.key_hash(f"capture:{KEY} {g} {wk}"): g for g in gaps}
+            if isinstance(key, str) and key in by_week[wk]:
+                yield by_week[wk][key]
+                return
+        # Unkeyed legacy filings, or a tick that chose its key just before a new ISO week.
+        for gap, wk in line.findall(b.section("Raw request")):
+            if gap in gaps and (not key or key == trials.key_hash(f"capture:{KEY} {gap} {wk}")):
+                yield gap
 
-def _filed_at(p, gap):
-    """The created time of the newest brief (closed and archived too) that carries this gap's line, else ''."""
-    line = _line(gap)
-    return max((str(b.meta.get("created") or "") for b in c.load_briefs(p, include_archive=True)
-                if line.search(b.section("Raw request"))), default="")
-
-
-def _open_for(p, gap):
-    """The open brief that already carries this gap's line (any week), else None."""
-    line = _line(gap)
-    return next((b for b in c.load_briefs(p) if b.status not in c.CLOSED and line.search(b.section("Raw request"))), None)
+    for b in c.load_briefs(p):
+        if b.status not in c.CLOSED:
+            for gap in owns(b):
+                held.setdefault(gap, b.id)
+            if len(held) == len(gaps):
+                return held, latest
+    for b in c.load_briefs(p, include_archive=True):
+        for gap in owns(b):
+            if gap not in held:
+                latest[gap] = max(latest.get(gap, ""), str(b.meta.get("created") or ""))
+    return held, latest
 
 
 def _clean(s, n):
@@ -249,26 +273,28 @@ def tick(p):
     """File one FIX per gap class with escapes not yet filed for: [{"gap", "task", "new", "lanes", "classes", "rows"}] for
     every gap class that has escapes (new False: this week's, or an open one of an earlier week, already stood for it)."""
     from sampo import eco
+    if c.launch_paused(p):
+        return []
     now = c.clock()
     specs = gap_classes()
     out = []
-    for gap, rows in groups(p, now.timestamp()).items():
-        spec = specs.get(gap)
-        if not spec:
-            continue
+    pending = {g: rows for g, rows in groups(p, now.timestamp()).items() if g in specs}
+    held, latest = _filings(p, pending)
+    for gap, rows in pending.items():
+        spec = specs[gap]
         lanes, classes = sorted({r["task"] for r in rows if r["task"]}), sorted({r["class"] for r in rows})
-        held = _open_for(p, gap)
-        if held:
-            out.append({"gap": gap, "task": held.id, "new": False, "lanes": lanes, "classes": classes, "rows": len(rows)})
+        if gap in held:
+            out.append({"gap": gap, "task": held[gap], "new": False, "lanes": lanes, "classes": classes, "rows": len(rows)})
             continue
-        done = _filed_at(p, gap)  # a recurrence is an escape after the last filing, not the same ones again
+        done = latest.get(gap, "")  # a recurrence is an escape after the last filing, not the same ones again
         rows = [r for r in rows if r["at"] > done]
         if not rows:
             continue
         lanes, classes = sorted({r["task"] for r in rows if r["task"]}), sorted({r["class"] for r in rows})
         key = f"{KEY} {gap} {week(now)}"
         b, new = eco.capture_once(p, _text(gap, spec, rows, week(now)), "FIX", "escape-gap", key=key)
-        if key not in b.section("Raw request"):  # a mute or budget joined an unrelated capture: nothing was filed
+        _, matches = eco.capture_matcher(key, daily_trigger="escape-gap")
+        if not matches(b):  # a mute or budget joined an unrelated capture
             continue
         out.append({"gap": gap, "task": b.id, "new": new, "lanes": lanes, "classes": classes, "rows": len(rows)})
     return out

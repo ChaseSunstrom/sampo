@@ -78,7 +78,7 @@ class _BlastPlan(Base):
         self.fm("task", "set", tid, "--section", self.AP, "--text", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
         self.fm("task", "set", tid, "--section", "Interpretation", "--text", "Reading 1: a. Reading 2: b.")
         self.fm("task", "ac", tid, "add", "works", "--verify", "true")
-        self.fm("task", "step", tid, "add", "build")
+        self.fm("task", "step", tid, "add", "build it in extra.md")
         return tid
 
     def risks(self):
@@ -113,7 +113,7 @@ class BlastInPlan(_BlastPlan):
         self.fm("task", "set", tid, "--section", "Risks and rollback", "--text", "Blast radius (fm graph blast): old line.")
         self.fm("focus", tid)
         self.assertEqual(self.risks().count("Blast radius"), 1)
-        self.assertNotIn("sampo graph blast", self.risks())
+        self.assertNotIn("Blast radius (sampo graph blast)", self.risks())  # T-10641: the rules-and-shape line is its own
 
     def test_empty_scope_glob_or_unbuilt_graph_skips(self):
         tid = self.plan("Touch the session", "app/*.py")
@@ -270,6 +270,140 @@ class Pack(Base):
         self.assertTrue("app/billing.py" not in files or files.index("app/billing.py") > 1)
 
 
+class PackBudget(Base):
+    """T-5624: `graph pack WORDS --budget N` names the source files the task names, with their outline signatures, in
+    one call capped at N tokens (characters / 4); a builder's worktree copy and the changelog never lead."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("plugin/lib/sampo/callcards.py", "def rank(text, k=5, root=None):\n    return []\n\n"
+                                                   "def pick(text):\n    return rank(text)\n")
+        self.write("plugin/lib/sampo/other.py", "def unrelated():\n    return 1\n")
+        self.write(".claude/worktrees/agent-1/plugin/lib/sampo/callcards.py", "def rank(text):\n    return None\n")
+        self.write("CHANGELOG.md", "# Changes\n\n## callcards rank\n\nthe calling card rank function, fixed\n" * 40)
+        self.commit("Add the calling card rank function\n\nForeman-Task: T-0002", "2026-04-01T10:00:00Z")
+
+    def test_pack_budget_names_the_file_first_with_signatures_under_the_cap(self):
+        text = "fix the calling card rank function in callcards"
+        got = json.loads(self.fm("graph", "pack", text, "--budget", "1500", "--json").stdout)
+        paths = [f["path"] for f in got["files"]]
+        self.assertIn("plugin/lib/sampo/callcards.py", paths[:3], paths)
+        self.assertFalse([x for x in paths if x.startswith(".claude/worktrees/")], paths)
+        mine = next(f for f in got["files"] if f["path"] == "plugin/lib/sampo/callcards.py")
+        self.assertIn("def rank(text, k=5, root=None):", mine["signatures"])
+        self.assertLessEqual(got["tokens"], 1500)
+        out = self.fm("graph", "pack", text, "--budget", "1500").stdout
+        self.assertLessEqual(len(out) // 4, 1500)
+        self.assertIn("def rank(text, k=5, root=None):", out)
+
+    def test_pack_budget_leads_with_a_named_definition_beyond_the_first_thirty(self):
+        # The real calling-card ranker appears thousands of lines into its module.
+        path = "plugin/lib/sampo/callcards.py"
+        self.write(path, "def ranker(): pass\n" + "".join(f"def extra_{i}(): pass\n" for i in range(40))
+                   + "def rank(text, k=5, root=None): return []\n")
+        text = "fix the calling card rank function in callcards"
+        got = json.loads(self.fm("graph", "pack", text, "--budget", "24", "--top", "1", "--json").stdout)
+        self.assertEqual(got["files"][0]["path"], path)
+        self.assertEqual(got["files"][0]["signatures"][0], "def rank(text, k=5, root=None):")
+        self.assertLessEqual(got["tokens"], 24)
+        ordinary = self.fm("graph", "pack", "callcards", "--budget", "24", "--top", "1").stdout
+        self.assertIn("def ranker():", ordinary, "without a named definition, preserve source order")
+
+    def test_pack_budget_preserves_whole_snake_case_names_and_skips_a_match_that_cannot_fit(self):
+        self.write("plugin/lib/sampo/callcards.py", "def rank(): pass\n" + "def rank_card(" + "x" * 120 +
+                   "): pass\nclass Cards:\n    def rank_card(self): pass\n")
+        out = self.fm("graph", "pack", "callcards Cards.RANK_CARD()", "--budget", "18", "--top", "1").stdout
+        self.assertIn("def rank_card(self):", out)
+        self.assertNotIn("def rank():", out)
+        self.assertLessEqual(len(out), 72)
+
+    def test_pack_budget_counts_each_printed_signature_so_the_text_stays_under_the_cap(self):
+        # the printed line is the indent, the " i. " prefix and the signature: the cap must count all of it
+        text = "fix the calling card rank function in callcards"
+        for cap in (150, 300):
+            out = self.fm("graph", "pack", text, "--budget", str(cap)).stdout
+            self.assertLessEqual(len(out) // 4, cap, (cap, len(out)))
+
+    def test_pack_budget_stops_at_the_cap_and_says_so(self):
+        got = json.loads(self.fm("graph", "pack", "rank callcards", "--budget", "20", "--json").stdout)
+        self.assertLessEqual(got["tokens"], 20)
+        self.assertEqual(got["budget"], 20)
+
+    def test_the_default_pack_never_ranks_the_changelog_above_the_source_file_the_text_names(self):  # T-6815 review
+        text = "changelog entry: the calling card rank function in callcards"
+        got = json.loads(self.fm("graph", "pack", text, "--json").stdout)  # the default --top, no budget
+        paths = [f["path"] for f in got["files"]]
+        self.assertIn("plugin/lib/sampo/callcards.py", paths, paths)
+        if "CHANGELOG.md" in paths:
+            self.assertLess(paths.index("plugin/lib/sampo/callcards.py"), paths.index("CHANGELOG.md"), paths)
+
+    def test_t8153_every_file_the_text_names_ranks_above_an_unnamed_one(self):  # T-8153: two named sources, not one
+        text = "changelog entry: the rank function in callcards and the other module"
+        got = json.loads(self.fm("graph", "pack", text, "--json").stdout)
+        paths = [f["path"] for f in got["files"]]
+        named = ["plugin/lib/sampo/callcards.py", "plugin/lib/sampo/other.py"]
+        for n in named:
+            self.assertIn(n, paths, paths)
+        self.assertEqual(sorted(paths[:2]), sorted(named), paths)
+
+    def test_pack_budget_includes_a_prefix_of_a_large_outline_without_overflow(self):
+        self.write("plugin/lib/sampo/callcards.py", "def rank(x):\n    return x\n" +
+                   "".join(f"def extra_{i}():\n    pass\n" for i in range(80)))
+        out = self.fm("graph", "pack", "callcards", "--budget", "24", "--top", "1").stdout
+        self.assertIn("def rank(x):", out)
+        self.assertLessEqual(len(out), 96)
+        self.assertLessEqual(len(self.fm("graph", "pack", "callcards", "--budget", "1").stdout), 4)
+        self.assertNotEqual(self.fm("graph", "pack", "callcards", "--budget", "-1", check=False).returncode, 0)
+
+    def test_pack_does_not_read_symlinks_or_paths_outside_the_project(self):
+        from sampo import core as c, graph
+        p = c.find_project(self.repo)
+        target = os.path.join(self.tmp, "outside.py")
+        with open(target, "w") as f:
+            f.write("def outside(): pass\n")
+        os.symlink(target, os.path.join(self.repo, "linked.py"))
+        os.symlink(self.tmp, os.path.join(self.repo, "other"))
+        paths = ["linked.py", "../outside.py", "other/outside.py", target,
+                 ".claude/worktrees/agent-1/plugin/lib/sampo/callcards.py"]
+        self.assertEqual(graph._budgeted(p, [(path, 1) for path in paths], 1500), ([], 0))
+
+
+class StemLookup(Base):
+    def test_word_names_do_not_grow_the_expression_or_hide_punctuated_names(self):
+        from sampo import graph
+        import re
+        from types import SimpleNamespace
+        from unittest import mock
+        stems = {f"feature_{i}" for i in range(1000)} | {"source", "dash-name", "dash", "name", "café",
+                                                           "name-part", "-part", "part", "plus+", "plus"}
+        sources = {"src/" + s + ".py" for s in stems} | {"other/café.py"}
+        source = "src/source.py"
+        self.write(source, "feature_17 feature_8x prefeature_99 feature_12_more café CAFÉ dash-name-part plus+word")
+        import_fn = re.compile
+        with mock.patch.object(graph.re, "compile", wraps=import_fn) as build:
+            edges = graph._code_edges(SimpleNamespace(root=self.repo), sources)
+        self.assertEqual({b for a, b, kind, _, _ in edges if a == source and kind == "uses"},
+                         {"src/feature_17.py", "src/café.py", "other/café.py", "src/dash-name.py", "src/-part.py", "src/plus+.py"})
+        self.assertFalse(any("feature_17" in str(args[0]) for args, _ in build.call_args_list),
+                         "ordinary stems belong in the lookup table, not a growing alternation")
+
+    def test_overlapping_names_keep_the_previous_longest_word_boundary_match(self):
+        from sampo import graph
+        import re
+        from types import SimpleNamespace
+        stems = {"case", "case-name", "case-name-long", "name", "long", "long+", "long++", "abcd", "écho"}
+        names = {"src/" + s + ".py" for s in stems}
+        pat = re.compile(r"\b(" + "|".join(sorted(map(re.escape, stems), key=len, reverse=True)) + r")\b")
+        corpus = ["case-name-long", "case-names", "case-name_long", "écase", "_abcd", "long++text",
+                  "long++.", "abcd Écho écho", "long+word", "case-name-long+next", "unrelated"]
+        for i, text in enumerate(corpus):
+            file = f"src/caller{i}.py"
+            self.write(file, text)
+            edges = graph._code_edges(SimpleNamespace(root=self.repo), names | {file})
+            self.assertEqual({b for a, b, _, _, _ in edges if a == file},
+                             {"src/" + stem + ".py" for stem in pat.findall(text)}, text)
+
+
 class WorktreeCopy(Base):
     """T-5834: a builder's copy under .claude/worktrees/ is not the project's file: the hooks' touched events carry its
     absolute path, and the graph must not turn it into a node or an edge."""
@@ -312,6 +446,94 @@ class Graphify(Base):
             "links": [{"source": "inv", "target": "sess", "relation": "calls"}]}))
         out = self.fm("graph", "blast", "app/session.py").stdout
         self.assertIn("app/billing.py", out.split("co-change")[0])
+
+
+class RulesAndShape(_BlastPlan):
+    """T-10641: graph blast and the focus brief (every tier) name the user's path rules, the repo-shape modules and test
+    classes, and the past FIXes a change reaches; silent on a stale or missing graph, the blast line kept."""
+    FM = "plugin/lib/sampo/fastmerge.py"
+    SECTION = "Rules and shape (sampo graph blast"
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.FM, "def _run():\n    pass\n")
+        self.write("plugin/tests/run.py", "# the runner\n")
+        self.write("plugin/tests/test_run.py",
+                   "class ClosureReuse:\n    sites = ('fastmerge.py', '_run')\n\n\nclass Other:\n    sites = ('nothing',)\n")
+        self.commit("Fix login token expiry again\n\nForeman-Task: T-0001", "2026-04-01T10:00:00Z")
+        self.fm("rule", "add", "sampo/fastmerge", "--on", "path", "--warn", "--why", "the quick land")
+        self.fm("graph", "build")
+
+    def notes(self, paths):
+        from sampo import core as c
+        from sampo import graph
+        return graph.rules_and_shape(c.find_project(self.repo), paths)
+
+    def test_fastmerge_yields_closure_reuse_with_rule_shape_and_hazard(self):
+        out = self.fm("graph", "blast", self.FM).stdout
+        sec = out[out.index("Rules and shape"):]
+        self.assertIn("rule 1 (warn)", sec)
+        self.assertIn("all repo-shape modules", sec)
+        self.assertIn("test_run.ClosureReuse", sec)
+        self.assertNotIn("Other", sec)
+        self.assertIn("T-0001", sec)
+        self.assertRegex(sec, r"graph as of 20\d\d-\d\d-\d\dT")
+        got = json.loads(self.fm("graph", "blast", self.FM, "--json").stdout)["rules_and_shape"]
+        self.assertEqual((got["classes"], [r["id"] for r in got["rules"]], got["shape"]["all"]),
+                         (["test_run.ClosureReuse"], [1], True))
+
+    def test_a_docs_page_names_only_the_modules_that_read_it(self):
+        self.write("docs/map/x.md", "x\n")
+        self.commit("map", "2026-04-02T10:00:00Z")
+        got = self.notes(["docs/map/x.md"])
+        self.assertEqual((got["shape"]["all"], got["shape"]["modules"]), (False, ["test_docs", "test_rename_scan"]))
+        self.assertEqual((got["rules"], got["classes"]), ([], []))
+
+    def test_a_tree_with_no_runner_names_no_shape(self):
+        os.remove(os.path.join(self.repo, "plugin/tests/run.py"))
+        got = self.notes([self.FM])
+        self.assertIsNone(got["shape"])
+        self.assertEqual(got["classes"], [])
+
+    def test_the_focus_brief_carries_it_at_s_tier_next_to_the_blast_line_once(self):
+        tid = self.plan("Touch the quick land", self.FM, tier="S")
+        self.fm("focus", tid)
+        r = self.risks()
+        self.assertIn(self.SECTION, r)
+        self.assertIn("test_run.ClosureReuse", r)
+        self.assertIn("Blast radius (sampo graph blast)", r)
+        self.fm("focus", tid)
+        self.assertEqual((self.risks().count("Blast radius"), self.risks().count(self.SECTION)), (1, 1))
+
+    def test_a_brief_holding_the_blast_line_still_gets_the_section(self):
+        tid = self.plan("Touch the quick land", self.FM, tier="S")
+        self.fm("task", "set", tid, "--section", "Risks and rollback", "--text", "Blast radius (fm graph blast): old line.")
+        self.fm("focus", tid)
+        r = self.risks()
+        self.assertEqual((r.count("Blast radius"), r.count(self.SECTION)), (1, 1))
+
+    def test_a_stale_or_missing_graph_is_silent(self):
+        from unittest import mock
+        from sampo import core as c
+        from sampo import graph
+        p = c.find_project(self.repo)
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": "1"}):
+            self.assertIn(self.SECTION, graph.blast_line(p, [self.FM], section=True))
+            self.empty_commits(60)
+            self.assertIsNone(graph.rules_and_shape(p, [self.FM]))
+            self.assertEqual(graph.blast_line(p, [self.FM], section=True), "")
+            os.remove(os.path.join(p.dir, "graph.sqlite"))
+            self.assertIsNone(graph.rules_and_shape(p, [self.FM]))
+            self.assertEqual(graph.blast_line(p, [self.FM], section=True), "")
+
+    def test_the_blast_line_alone_when_the_section_has_nothing(self):
+        from sampo import core as c
+        from sampo import graph
+        p = c.find_project(self.repo)
+        os.remove(os.path.join(self.repo, "plugin/tests/run.py"))  # not a Sampo tree: no shape; billing has no FIX or rule
+        line = graph.blast_line(p, ["app/billing.py"], section=True)
+        self.assertEqual(line, graph.blast_line(p, ["app/billing.py"]))
+        self.assertNotIn("Rules and shape", line)
 
 
 class AgentGraph(ForemanTestCase):
@@ -381,3 +603,44 @@ class AgentGraph(ForemanTestCase):
         with open(path, encoding="utf-8") as f:
             self.assertIn("<svg", f.read())
         self.assertIn(path, self.fm("graph", "agents").stdout)
+
+    def test_roster_has_every_kind_of_live_agent_once(self):  # T-12917
+        from unittest import mock
+        from sampo import agentnet, live, serve
+        from sampo import core as c
+        p = c.find_project(self.repo)
+        now = c.iso(time.time())
+        self.rows("events.jsonl", [
+            {"ts": now, "kind": "subagent_start", "agent_id": "a1", "agent_type": "Explore", "session_id": "abcd1234-x",
+             "project": p.slug},
+            {"ts": now, "kind": "subagent_start", "agent_id": "a2", "session_id": "abcd1234-x", "project": p.slug},
+            {"ts": now, "kind": "subagent_stop", "agent_id": "a2", "session_id": "abcd1234-x", "project": p.slug},
+            {"ts": now, "kind": "subagent_start", "agent_id": "a3", "session_id": "dead0000-x", "project": p.slug},
+            {"ts": now, "kind": "subagent_start", "agent_id": "a4", "session_id": "abcd1234-x", "project": "other"}])
+        sessions = [{"id": "abcd1234", "mine": True, "task": "T-1", "age_s": 5},
+                    {"id": "zz000000", "mine": False, "task": "T-9", "age_s": 1}]
+        lanes = [{"task": "T-2", "title": "builder", "waiting": False}, {"task": "T-3", "title": "", "waiting": True}]
+        with mock.patch.object(live, "lanes", return_value=lanes), \
+                mock.patch.object(serve, "_run_state", return_value={"tasks": ["T-3", "T-4"]}):
+            rows = agentnet.roster(p, sessions)
+        self.assertEqual(sorted(r["id"] for r in rows),
+                         ["lane:T-2", "session:abcd1234", "subagent:a1", "worker:T-3", "worker:T-4"])
+        sub = next(r for r in rows if r["kind"] == "subagent")
+        self.assertEqual(sub["parent"], "session:abcd1234")  # a stopped, dead-session or other-project agent is absent
+
+    def test_the_board_sessions_part_carries_the_roster(self):  # T-12917
+        from unittest import mock
+        from sampo import agentnet, board, bus
+        from sampo import core as c
+        p = c.find_project(self.repo)
+        live_rows = [{"session_id": "abcd1234-x", "project": p.slug, "ts": c.iso(time.time())}]
+        roster = [{"id": "session:abcd1234", "kind": "session", "label": "T-1", "parent": None, "state": "running"}]
+        with mock.patch.object(bus, "live", return_value=live_rows), mock.patch.object(bus, "rows", return_value=[]), \
+                mock.patch.object(board, "_hidden", return_value=set()), \
+                mock.patch.object(agentnet, "roster", return_value=roster):
+            self.assertEqual(board.part_sessions(p)["agents"], roster)
+        with mock.patch.object(bus, "live", return_value=live_rows), mock.patch.object(bus, "rows", return_value=[]), \
+                mock.patch.object(board, "_hidden", return_value={p.slug}), \
+                mock.patch.object(agentnet, "roster", return_value=roster) as ro:
+            self.assertEqual(board.part_sessions(p)["agents"], [], "a sensitive project has no roster")
+            ro.assert_not_called()

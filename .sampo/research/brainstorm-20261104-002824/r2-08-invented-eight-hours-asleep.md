@@ -49,7 +49,7 @@
   Done when: the UI draws the night's tasks as marks on the ring, honours reduced motion, and reads from `--json` only.
 
 - **Run a self-shrinking spend plan** — SECURITY — value 3 — effort S — risk low — category: budget
-  Why: a $200 cap; a night with no progress burns money. Assumption: a stall limit exists but isn't tied to the sealed plan.
+  Why: a $N cap; a night with no progress burns money. Assumption: a stall limit exists but isn't tied to the sealed plan.
   Done when: a night with two lanes making no diff survival for an hour stops those lanes and says which one cost what.
 
 Next question: when the user wakes, which single line do they read first, and does the ledger contain enough to write it with no model?

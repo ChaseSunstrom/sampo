@@ -41,6 +41,16 @@ class MachineFirst(TrainCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "a.txt")))
         self.assertFalse(self.meta(a).get("lane_stop", "").startswith("merged"))
 
+    def test_under_the_test_floor_the_train_never_makes_the_checkout(self):
+        a = self.lane(1, "a.txt")
+        head = self.git("rev-parse", "HEAD")
+        r = self.train(a, check=False, env={"FOREMAN_DISK_FREE": "8e9"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("9 GB", r.stdout + r.stderr)
+        self.assertEqual(self.gate_runs(), 0)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "a.txt")))
+
     def test_at_the_warn_level_the_train_runs_as_before(self):
         a = self.lane(1, "a.txt")
         r = self.train(a, env={"FOREMAN_DISK_FREE": "20e9/100e9"})
@@ -91,6 +101,25 @@ class MachineStopVerdict(TrainCase):
     """T-4658: the train's refusal needs the free space only. It never sizes what Sampo could free (up to 10 s on every
     refusal); `sampo doctor` still names it."""
 
+    def test_scratch_can_be_on_a_full_disk_before_the_project_folder_exists(self):
+        p = c.find_project(self.repo)
+        empty = os.path.join(self.tmp, "other")
+        root = os.path.join(empty, "not-made")
+        os.mkdir(empty)
+
+        def usage(path):
+            if path.startswith(root):
+                raise FileNotFoundError
+            free = 8e9 if path == empty else 20e9
+            return Usage(100e9, 100e9 - free, free)
+
+        with unittest.mock.patch.dict(os.environ, {c.SCRATCH_ENV: root}), \
+                unittest.mock.patch.object(lanes, "disk_usage", side_effect=usage):
+            self.assertIn("scratch", train.machine_stop(p))
+            with self.assertRaisesRegex(c.PolicyError, "scratch"):
+                lanes._pm_cmd_at(self.repo, self.git("rev-parse", "HEAD"), "true")
+            self.assertFalse(os.path.exists(root))
+
     def test_the_refusal_names_the_free_space_and_sizes_nothing(self):
         p = c.find_project(self.repo)
         slow = unittest.mock.Mock(side_effect=lambda *a, **kw: (time.sleep(1.5), [])[1])
@@ -107,6 +136,15 @@ class MachineStopVerdict(TrainCase):
 
 
 class MachineLine(unittest.TestCase):
+    def test_test_runner_floor_matches_watchdog_and_never_blames_the_base(self):
+        import run
+        from sampo import watchdog
+        self.assertEqual(run.DISK_FLOOR_GB, watchdog.DISK_FLOOR_GB)
+        with unittest.mock.patch.object(run.shutil, "disk_usage", return_value=Usage(100e9, 92e9, 8e9)):
+            line = run.disk_refusal()
+        self.assertTrue(train._machine_only(line))
+        self.assertFalse(train._machine_only(line + "\nFAIL: test_another_failure"))
+
     def test_only_a_disk_fail_line_reads_as_a_machine_condition(self):
         self.assertTrue(train._machine_only(DISK_LINE + "\n"))
         self.assertTrue(train._machine_only("ok    hooks                fine\n" + DISK_LINE + "\n"))
@@ -173,7 +211,7 @@ class MachineLine(unittest.TestCase):
                 unittest.mock.patch.object(train, "_lost_check"), \
                 unittest.mock.patch.object(train, "_first_failures", return_value={}), \
                 unittest.mock.patch.object(train, "_hook_over_budget", return_value=True), \
-                unittest.mock.patch.object(c, "scratch_tree", return_value=wt), \
+                unittest.mock.patch.object(train, "verify_scratch", return_value=wt), \
                 unittest.mock.patch.object(c, "scratch_release"), \
                 unittest.mock.patch.object(c, "wait_for_load"), \
                 unittest.mock.patch.object(c, "run_command", side_effect=run_command), \
@@ -274,7 +312,8 @@ class HookLatencyIsAWarning(AffectedBase):
     def test_hook_latency_red_only_is_re_measured_and_a_printed_timing_stays_red(self):  # T-3982, T-6681 review
         """A test that prints doctor's hook latency line and exits red stays red: the timing is measured by the gate (its
         bench, here off), never read from the lane's own output, so the lane is left out and does not merge."""
-        self.base("plugin/tests/test_timing.py", "import unittest\n\n\nclass Ok(unittest.TestCase):\n    def test_it(self):\n"
+        # T-12616: the base names the class the lane's file keeps (Timing), so the lane removes no trunk name
+        self.base("plugin/tests/test_timing.py", "import unittest\n\n\nclass Timing(unittest.TestCase):\n    def test_it(self):\n"
                                                  "        self.assertTrue(True)\n")
         b = self.lane(1, "plugin/tests/test_timing.py", TIMING)
         r = self.train(b, check=False, env={"FOREMAN_DOCTOR_BENCH": "0"})

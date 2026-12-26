@@ -13,6 +13,8 @@ STUB = r'''#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 if args == ["--version"]:  # T-1255: run_arm stamps the Claude Code version
+    with open(os.environ["STUB_LOG"] + ".versions", "a") as f:
+        f.write("probe\n")
     print("2.1.304 (Claude Code)")
     sys.exit(0)
 stdin = sys.stdin.read()
@@ -82,14 +84,8 @@ class _Bench(ForemanTestCase):
         git(self.repo, "add", "calc.py", "README.md")
         git(self.repo, "commit", "-qm", "calc")
         self.calc = self.finished("double() is off by one", "PYTHONPATH=. python3 tests/test_calc.py")
-        self.write("calc.py", "def double(x):\n    return x * 2\n")
-        self.write("tests/test_calc.py", "from calc import double\nassert double(3) == 6, double(3)\nprint('ok')\n")
-        git(self.repo, "add", "-A", "calc.py", "tests")
-        git(self.repo, "commit", "-qm", f"double() is right ({self.calc})")
         self.docs = self.finished("Document how to run calc", None, steer="never hand the user commands to run")
-        self.write("README.md", "# calc\n\nUsage: python3 -c 'from calc import double'\n")
-        git(self.repo, "add", "README.md")
-        git(self.repo, "commit", "-qm", f"calc usage ({self.docs})")
+
 
     def write(self, rel, text):
         path = os.path.join(self.repo, rel)
@@ -99,10 +95,21 @@ class _Bench(ForemanTestCase):
 
     def finished(self, title, verify, steer=None):
         ac = ["--ac", f"fixed :: {verify}"] if verify else ["--ac", "the README says how to run calc"]
-        tid = json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", *ac, "--step", "do it",
+        tid = json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", *ac, "--step",
+                                 "fix calc and write tests/test_calc.py" if verify else "document usage",
                                  "--json").stdout)["id"]
         self.fm("task", "set", tid, "--section", "Raw request", "--text", f"> {title}")
         self.fm("focus", tid)
+        if verify:
+            self.write("calc.py", "def double(x):\n    return x * 2\n")
+            self.write("tests/test_calc.py", "from calc import double\nassert double(3) == 6, double(3)\nprint('ok')\n")
+            git(self.repo, "add", "-A", "calc.py", "tests")
+            git(self.repo, "commit", "-qm", f"double() is right ({tid})")
+            self.fm("task", "evidence", tid, "--step", "1", "--run", verify)
+        else:
+            self.write("README.md", "# calc\n\nUsage: python3 -c 'from calc import double'\n")
+            git(self.repo, "add", "README.md")
+            git(self.repo, "commit", "-qm", f"calc usage ({tid})")
         if steer:
             self.fm("task", "log", tid, f"steer: {steer}")
         self.fm("task", "step", tid, "done", "1", "--evidence", "x", "ok")
@@ -240,14 +247,47 @@ class Duel(_Bench):
 
 
 class Versions(_Bench):
+    def registered(self, src):
+        entries = git(src, "worktree", "list", "--porcelain", "-z").split("\0")
+        return {os.path.realpath(s[9:]) for s in entries if s.startswith("worktree ")}
+
+    def test_cleanup_leaves_an_unrelated_missing_checkout_registered(self):
+        from sampo import bench
+        sibling = os.path.join(self.tmp, "offline sibling")
+        git(self.repo, "worktree", "add", "-q", "--detach", sibling, "HEAD")
+        os.rename(sibling, sibling + "-away")  # e.g. a filesystem that went offline
+        with bench._worktree(self.repo, "HEAD") as (_, own):
+            self.assertIn(os.path.realpath(own), self.registered(self.repo))
+        self.assertIn(os.path.realpath(sibling), self.registered(self.repo))
+        self.assertNotIn(os.path.realpath(own), self.registered(self.repo))
+        self.assertFalse(os.path.lexists(own))
+
+    def test_failed_removal_is_visible_and_does_not_replace_an_arm_error(self):
+        from unittest import mock
+        from sampo import bench
+        safe = bench._safe_git
+
+        def refuse(root, *args):
+            if args[:2] == ("worktree", "remove"):
+                return subprocess.CompletedProcess(args, 1, "", "fixture busy")
+            return safe(root, *args)
+
+        with mock.patch.object(bench, "_safe_git", side_effect=refuse):
+            with self.assertRaisesRegex(OSError, "fixture busy"):
+                with bench._worktree(self.repo, "HEAD"):
+                    pass
+            with self.assertRaisesRegex(ValueError, "arm failed"):
+                with bench._worktree(self.repo, "HEAD"):
+                    raise ValueError("arm failed")
+
     def test_an_earlier_foreman_and_this_one(self):
+        # T-9271: --source must be this plugin's own repo (or a linked worktree of it): a worktree of it at an older
+        # REV stands in for the earlier Foreman
         self.fm("bench", "build", env=self.env)
+        top = git(c.PLUGIN_ROOT, "rev-parse", "--show-toplevel")
         src = os.path.join(self.tmp, "src")
-        shutil.copytree(c.PLUGIN_ROOT, os.path.join(src, "plugin"),
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "evals"))
-        git(self.tmp, "init", "-q", src)
-        git(src, "add", "-A")
-        git(src, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "old foreman")
+        git(top, "worktree", "add", "-q", "--detach", src, "HEAD")
+        self.addCleanup(subprocess.run, ["git", "-C", top, "worktree", "remove", "--force", src], capture_output=True)
         rev = git(src, "rev-parse", "HEAD")
         res = json.loads(self.fm("bench", "versions", "HEAD", "--source", src, "--json", env=self.env).stdout)
         old, new = (s["args"][s["args"].index("--plugin-dir") + 1] for s in self.sessions())
@@ -255,7 +295,27 @@ class Versions(_Bench):
         self.assertIn("fm-bench-plugin-", new, "this Foreman, as a snapshot")
         self.assertIn(rev[:10], res["old"])
         self.assertIn("→", res["gate"]["lines"][0])
-        self.assertEqual(git(src, "worktree", "list").count("\n"), 0)  # the old version's worktree is gone
+        # Other jobs share this Git directory. Their count can change in either direction.
+        checkout = os.path.dirname(old)
+        self.assertFalse(os.path.lexists(checkout))
+        registered = self.registered(src)
+        self.assertIn(os.path.realpath(src), registered)
+        self.assertNotIn(os.path.realpath(checkout), registered)
+
+    def test_a_source_in_another_repo_is_refused(self):
+        # T-9271: a foreign git folder at REV would run its own plugin in bypass mode: refused before any session
+        self.fm("bench", "build", env=self.env)
+        src = os.path.join(self.tmp, "src")
+        shutil.copytree(c.PLUGIN_ROOT, os.path.join(src, "plugin"),
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "evals"))
+        git(self.tmp, "init", "-q", src)
+        git(src, "add", "-A")
+        git(src, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "foreign plugin")
+        p = self.fm("bench", "versions", "HEAD", "--source", src, env=self.env, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("not the repo this plugin runs from", p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(self.log))  # no session started
+        self.assertEqual(git(src, "worktree", "list").count("\n"), 0)  # no worktree was made
 
 
 class Court(_Bench):
@@ -424,6 +484,43 @@ class Ablation(_Bench):  # T-1375, T-1376
 
 
 class Repro(_Bench):  # T-1261
+    def test_bench_records_claude_code_version_per_side_then_and_now(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from sampo import bench, cli
+
+        p = c.find_project(self.repo)
+        os.makedirs(bench._results_dir(p), exist_ok=True)
+        case = {"id": self.calc, "pass": True}
+        c.write_atomic(bench._cases_path(p), json.dumps([case]))
+        args = SimpleNamespace(label="duel-none-foreman-1", case=self.calc, budget=None, timeout=10, json=True)
+        for side, extra in (("foreman", {"claude": "2.1.300"}), ("bare", {})):
+            path = os.path.join(bench._results_dir(p), f"duel-none-{side}-1.json")
+            c.write_atomic(path, json.dumps({"cases": [case], **extra}))
+        current = [{"claude": "2.1.304", "cases": [case]},
+                   {"claude": "2.1.305", "cases": [{"id": self.calc, "pass": False}]}]
+
+        def report():
+            with mock.patch.object(bench, "run_arm", side_effect=current), mock.patch.object(cli, "out") as out, \
+                    mock.patch.object(bench, "claude_version", side_effect=AssertionError("use the run's own release")):
+                bench.repro(p, args)
+            return out.call_args.args[1:]
+
+        data, text = report()
+        self.assertEqual(data["claude_versions"], {"then": ["2.1.300", None], "now": ["2.1.304", "2.1.305"]})
+        self.assertEqual(data["then"], [case, case])
+        self.assertEqual(data["now"], [case, current[1]["cases"][0]])
+        self.assertRegex(text, r"Sampo: then ✓.*Claude Code 2\.1\.300, now ✓.*Claude Code 2\.1\.304")
+        self.assertRegex(text, r"Claude Code: then ✓.*Claude Code version unknown, now ✗.*Claude Code 2\.1\.305")
+
+        for side, cases, release in (("foreman", [], "2.1.300"), ("bare", [case], "private diagnostic 4.5.6")):
+            path = os.path.join(bench._results_dir(p), f"duel-none-{side}-1.json")
+            c.write_atomic(path, json.dumps({"cases": cases, "claude": release}))
+        data, text = report()
+        self.assertEqual(data["claude_versions"]["then"], [None, None])
+        self.assertIn("Sampo: then not in that run, now ✓", text)
+        self.assertNotIn("private diagnostic", text)
+
     def test_repro_reruns_one_duel_row_on_both_sides_with_its_saved_settings(self):
         self.fm("bench", "build", env=self.env)
         res = json.loads(self.fm("bench", "duel", "--vs", "none", "--ids", self.calc, "--json", env=self.env).stdout)
@@ -435,12 +532,24 @@ class Repro(_Bench):  # T-1261
         self.assertRegex(out, r"Sampo: then [✓✗].*, now [✓✗]")
         self.assertRegex(out, r"Claude Code: then [✓✗].*, now [✓✗]")
         self.assertEqual(len(tasks()) - before, 2, "one session a side")
+        self.assertEqual(out.count("Claude Code 2.1.304"), 4)
+        self.assertEqual(read_text(self.log + ".versions").splitlines(), ["probe"] * 4)
         for bad in ((res["with"], self.calc), (res["without"], "nope"), ("duel-none-foreman-missing", self.calc)):
             p = self.fm("bench", "repro", *bad, env=self.env, check=False)
             self.assertNotEqual(p.returncode, 0, bad)
 
 
 class SoakStorm(_Bench):  # T-1259
+    def test_bench_records_claude_code_version_in_each_saved_soak_window(self):
+        self.fm("bench", "build", env=self.env)
+        out = self.fm("bench", "soak", "--ids", self.calc, "--turns", "1", "--sweep", "20000,40000",
+                      "--json", env=self.env)
+        windows = json.loads(out.stdout)["windows"]
+        self.assertEqual([w["claude"] for w in windows], ["2.1.304", "2.1.304"])
+        for w in windows:
+            self.assertEqual(json.loads(read_text(w["path"]))["claude"], "2.1.304")
+        self.assertEqual(read_text(self.log + ".versions").splitlines(), ["probe"])
+
     def test_a_soak_storm_compacts_early_and_a_sweep_runs_once_per_window(self):
         cfg = self.safe_config_dir()  # T-6020: not under /tmp
         env = dict(self.env, CLAUDE_CONFIG_DIR=cfg)

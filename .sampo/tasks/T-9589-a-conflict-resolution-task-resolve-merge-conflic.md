@@ -10,8 +10,7 @@ source: discovered
 created: 2026-12-01T16:48:57Z
 updated: 2026-12-03T20:34:45Z
 asked: derived
-inferred_deps: [T-9009, T-9116, T-9140, T-9192]
-inferred_why: T-9009: named in its request; T-9116: named in its request; T-9140: named in its request; T-9192: named in its request
+inferred_deps: [T-9116, T-9140, T-9192]
 builder_model: haiku
 lane_branch: worktree-wf_9d2a4fda-4f5-103
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -21,7 +20,6 @@ predict_attempts: 1
 plan0_at: 2026-12-03T18:47:13Z
 plan0_scope: []
 builder: 2026-12-03T19:39:45Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_9d2a4fda-4f5-103
 lane_started: 2026-12-03T19:40:16Z
 reviewed_tip: cde238dbad48d0e5a7859e70307ff7ceca1d271a
@@ -32,9 +30,7 @@ accepted_at: 1796330085.7
 ---
 # A conflict-resolution task (Resolve merge conflict T-N) shares its host lane, and its…
 ## Raw request
-> FIX: a conflict-resolution task (Resolve merge conflict T-N) shares its host lane, and its pilot reviews the whole host diff against the conflict task's intent and asks for changes as out of scope (T-9192, T-9009, T-9116, T-9140 blocked this way); review only the task's own merge commit, or hand the verdict to the host task
 ## Interpretation
-Reading 1 (chosen): a conflict-resolution task (title 'Resolve merge conflict ...', its lane_branch is another task's foreman/T-M) borrows the host's lane, so `sampo audit prep` and the lane pilot diff the whole host branch (HEAD...tip, cli.py audit prep ~10553, lanepilot.lane_diff) against the conflict task's one-line intent, and the intent/adversary lenses ask for changes as 'out of scope' (T-9192, T-9009, T-9116, T-9140 blocked). Fix: for such a guest task the review diff is only its own resolution: the merge commit whose subject names its id, diffed against the automerge of its two parents (git merge-tree --write-tree). Reading 2 (ruled out): hand the verdict to the host task and skip reviewing the conflict task, because the resolution itself (a wrongly kept side) is the one thing worth a second read, and the host lane's pilot already reviews the host's own diff.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] audit prep of a conflict-resolution task on a host lane diffs only its resolution (the host's own commits and the trunk's merged-in files are out) — verify with `python3 plugin/tests/run.py test_audit_prep -k test_conflict_guest`

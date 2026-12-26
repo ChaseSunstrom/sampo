@@ -18,6 +18,7 @@ sampo big plan ID writes the empty skeleton, sampo big check ID reports what is 
 ID makes the children (split's child path, idempotent). core.plan_gaps asks gate_gaps, so focus, a lane and the next
 action all refuse a big task whose plan has problems. Nothing here calls a model: the plan is checked by code (models
 advise, proof decides)."""
+import contextlib
 import fnmatch
 import functools
 import hashlib
@@ -25,7 +26,9 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import sys
+import textwrap
 from collections import Counter
 
 from sampo import core as c
@@ -44,7 +47,7 @@ _LINE = re.compile(r"^([A-Za-z]+):\s*(.*)$")
 _CHILDREN = re.compile(r"^(\S+) → (T-\d+)\b.*?\(block ([0-9a-f]{8})\)\s*$")
 _INHERIT = re.compile(r"^(?:CONTEXT|MUST|NEVER|CONSTRAINT):", re.I)
 _COMMENT = re.compile(r"(?:^|\s)#.*$")  # an inline `# note` on a type, tier, files, after or covers line
-_BAD_FILE = re.compile(r"[()]|^/|\.\.")
+_BAD_FILE = re.compile(r"[()]|^/|\.\.|^[*?\[]")  # T-8994 review: a glob must start with a name, or `*` covers every file
 _FOLDED = re.compile(r"^[-*]\s*(T-\d+)\b(.*)$")  # T-4246: a line of the Folded section
 _ANSWER = re.compile(r"→\s*not doing:\s*\S")  # ... answered: that ask will not be done, and says why
 _KEY = re.compile(r"[A-Za-z][\w-]*")
@@ -55,13 +58,43 @@ def _norm(path):
     return n[2:] if n.startswith("./") else n
 
 
+def _seg_clash(x, y):
+    """T-14866: can two path segments (each maybe a glob) name the same name? A literal is matched as a glob; two globs
+    clash unless their literal prefixes or suffixes conflict. A bracket class is unclear, so it clashes."""
+    if x == y:
+        return True
+    wild = lambda s: any(ch in s for ch in "*?[")
+    if not wild(x) and not wild(y):
+        return False  # two different literal names
+    if not wild(x) or not wild(y):
+        return fnmatch.fnmatchcase(x, y) if wild(y) else fnmatch.fnmatchcase(y, x)
+    if "[" in x or "[" in y:
+        return True
+    head = lambda s: re.split(r"[*?]", s, maxsplit=1)[0]
+    tail = lambda s: re.split(r"[*?]", s)[-1]
+    if not (head(x).startswith(head(y)) or head(y).startswith(head(x))):
+        return False
+    return tail(x).endswith(tail(y)) or tail(y).endswith(tail(x))
+
+
+def _path_clash(xs, ys):
+    """T-14866: whether two split paths can name the same file: `**` matches any number of segments (none too)."""
+    if not xs or not ys:
+        return all(s == "**" for s in (xs or ys))
+    if xs[0] == "**":
+        return _path_clash(xs[1:], ys) or _path_clash(xs, ys[1:])
+    if ys[0] == "**":
+        return _path_clash(xs, ys[1:]) or _path_clash(xs[1:], ys)
+    return _seg_clash(xs[0], ys[0]) and _path_clash(xs[1:], ys[1:])
+
+
 def _clash(a, b):
     """True when two `files` entries can name the same file: equal after normalising, one a directory holding the
-    other, or a glob matching the other. Case is never folded."""
+    other, or globs that can match one name (segment by segment, T-14866). Case is never folded."""
     a, b = _norm(a), _norm(b)
     if a == b or a == "." or b == "." or b.startswith(a + "/") or a.startswith(b + "/"):
         return True
-    return fnmatch.fnmatchcase(b, a) or fnmatch.fnmatchcase(a, b)
+    return _path_clash(a.split("/"), b.split("/"))
 
 
 def _problem(block, problem, fix):
@@ -133,7 +166,8 @@ def parse_blocks(text, integration=False):
                 for w in (_words(v) if k == "files" else []):
                     if _BAD_FILE.search(w):
                         problems.append(_problem(where, f"files token {w!r} is not a path inside the repo",
-                                                 "write a relative path or glob without parentheses, a leading / or .."))
+                                                 "write a relative path or glob without parentheses, a leading / or .., "
+                                                 "or a leading wildcard (lib/*.py, not *.py)"))
             elif k in ("tier", "type"):
                 cur[k] = v.upper()
             else:
@@ -143,6 +177,23 @@ def parse_blocks(text, integration=False):
 
 def _empty(text):
     return not any(l.strip() and not l.strip().startswith("#") for l in (text or "").splitlines())
+
+
+def _nothing(name, text, usual):
+    """The problem of a section nothing is read from: `usual`, or that its lines are all # lines, which are ignored."""
+    if not _empty(text) or _unwritten(name, text):
+        return usual
+    return f"every {name} line starts with #, and those are ignored: write them without it"
+
+
+def _unwritten(name, text):
+    """True for a section with nothing the user wrote: blank, or exactly the guide the skeleton wrote. A '#' line the
+    user wrote is content (T-7290): only the sampo guide, a comment-only text, is replaced by a plan file."""
+    guides = {"Design": (GUIDE_DESIGN,), "Breakdown": (GUIDE_BREAKDOWN, GUIDE_GIANT), "Integration": (GUIDE_INTEGRATION,)}
+    def bare(t):  # a brief may hold the guide as it was before its list of types changed
+        return re.sub(r"(?m)^# type: .*$", "", t).strip()
+    t = (text or "").strip()
+    return not t or bare(t) in [bare(g) for g in guides.get(name, ())]
 
 
 def folded(b):
@@ -173,6 +224,29 @@ def waves(blocks):
     return out, left
 
 
+def _possible_overlaps(blocks):
+    """T-4304: index the path components before a glob. Two scopes can overlap only when
+    one such path contains the other. The normal clash check still decides each candidate."""
+    owners = {}
+    for i, block in enumerate(blocks):
+        for token in block["files"]:
+            path = _norm(token)
+            if wild := re.search(r"[?*\[]", path):
+                path = path[:wild.start()].rpartition("/")[0] or "."
+            owners.setdefault(path, set()).add(i)
+    pairs = [set() for _ in blocks]
+    for path, own in owners.items():
+        near = own.copy()
+        while path != ".":
+            path = path.rpartition("/")[0] or "."
+            near.update(owners.get(path, ()))
+        for i in own:
+            for j in near:
+                if i != j:
+                    pairs[min(i, j)].add(max(i, j))
+    return pairs
+
+
 def _shared(blocks):
     """A problem per pair of children that own overlapping files with no `after` path between them (either way, through
     any number of others): lanes order by depends_on alone, so such a pair can run at once whatever its wave."""
@@ -186,8 +260,10 @@ def _shared(blocks):
                 below[k] |= {d} | reach(d)
         return below[k]
     out = []
-    for i, x in enumerate(blocks):
-        for y in blocks[i + 1:]:
+    for i, candidates in enumerate(_possible_overlaps(blocks)):
+        x = blocks[i]
+        for j in sorted(candidates):
+            y = blocks[j]
             if x["key"] in reach(y["key"]) or y["key"] in reach(x["key"]):  # ordered: no file clash to look for
                 continue
             hit = next(((f, g) for f in x["files"] for g in y["files"] if _clash(f, g)), None)
@@ -211,19 +287,19 @@ def analyse(b, root="."):
     problems, warns = [], []
     design, bd, integ = (b.section(s) for s in SECTIONS)
     if _empty(design):
-        problems.append(_problem("Design", "the Design section is empty", f"write the interfaces and decisions every child "
-                                 f"relies on: sampo big plan {b.id} shows the shape"))
+        problems.append(_problem("Design", _nothing("Design", design, "the Design section is empty"),
+                                 f"write the interfaces and decisions every child relies on: sampo big plan {b.id} shows the shape"))
     blocks, perr = parse_blocks(bd)
     problems += perr
     if not blocks and not perr:
-        problems.append(_problem("Breakdown", "the Breakdown has no blocks", f"one [key] Title block per child: sampo big "
-                                 f"plan {b.id} shows the shape"))
+        problems.append(_problem("Breakdown", _nothing("Breakdown", bd, "the Breakdown has no blocks"),
+                                 f"one [key] Title block per child: sampo big plan {b.id} shows the shape"))
     ib, ierr = parse_blocks(integ, integration=True)
     problems += ierr
     icrit = ib[0]["criteria"] if ib else []
     if _empty(integ):
-        problems.append(_problem("Integration", "the Integration section is empty", "add 'criterion: what holds once every "
-                                 "child is in :: a command that can fail'"))
+        problems.append(_problem("Integration", _nothing("Integration", integ, "the Integration section is empty"),
+                                 "add 'criterion: what holds once every child is in :: a command that can fail'"))
     elif not icrit:
         problems.append(_problem("Integration", "no Integration criterion", "add 'criterion: what holds once every child is "
                                  "in :: a command that can fail'"))
@@ -265,6 +341,7 @@ def analyse(b, root="."):
             problems.append(_problem(k, "no criterion", "add 'criterion: what is true when done :: a command that can fail'"))
         for text, verify in x["criteria"]:
             problems += _weak(k, text, verify, root)
+    problems += _one_check_for_all(blocks)
     problems += _fold_gaps(b, blocks)
     wv, left = waves(blocks)
     if left:
@@ -300,6 +377,20 @@ def analyse(b, root="."):
             "giant": giant}
 
 
+def _one_check_for_all(blocks):
+    """TREE: a block whose every check another block has too can't be judged by itself: 11 of 16 trial plans gave each piece
+    "run all tests", so the first one stayed red until the last was done. One check of its own is enough."""
+    mine = {x["key"]: {" ".join(v.split()) for _, v in x["criteria"] if v} for x in blocks}
+    uses = Counter(v for cmds in mine.values() for v in cmds)
+    out = []
+    for key, cmds in mine.items():
+        if cmds and all(uses[v] > 1 for v in cmds):
+            other = next(k for k, theirs in mine.items() if k != key and cmds & theirs)
+            out.append(_problem(key, f"it has no check of its own: {c.fit(min(cmds), 60)!r} is {other}'s too",
+                                f"give {key} a criterion whose command passes once {key} alone is done"))
+    return out
+
+
 def _fold_gaps(b, blocks):
     """T-4246: nothing folded is lost: every id of the Folded section is named by a block's `folds:` line or answered in
     place (`→ not doing: why`), and every `folds:` id is one that is in the section."""
@@ -320,7 +411,8 @@ def _fold_gaps(b, blocks):
     return out
 
 
-_BLOCKING = ("can't fail", "reaches a live service", "reads Sampo's state")  # T-4299: a plan's check must be a behaviour check
+# T-4299: a plan's check must be a behaviour check. TREE fault 3: one that only compiles or reads a stray path tells nothing
+_BLOCKING = ("can't fail", "reaches a live service", "reads Sampo's state", "only compiles", "reads outside the project")
 
 
 def _weak(block, text, verify, root):
@@ -385,7 +477,7 @@ GUIDE_DESIGN = """# The interfaces and decisions every child relies on, one per 
 """
 GUIDE_BREAKDOWN = """# One block per child, in order of work. A block opens with [key] Title; then one 'key: value' per line.
 # [c1] Parser
-# type: FEATURE                    (the parent's type when left out)
+# type: FEATURE                    (one of @TYPES@; a repaired bug is FIX; the parent's type when left out)
 # tier: M                          (S or M: a child above M is split again)
 # files: lib/parser.py, tests/test_parser.py   (what it owns; two children in one wave never share a file)
 # after: c0, c2                    (keys that land first; leave out when none)
@@ -393,7 +485,7 @@ GUIDE_BREAKDOWN = """# One block per child, in order of work. A block opens with
 # criterion: the parser reads one block :: python3 -m unittest tests.test_parser
 # step: write parse() in lib/parser.py
 # folds: T-12, T-15                (asks folded into this task (sampo big fold) that this child delivers)
-"""
+""".replace("@TYPES@", ", ".join(c.TYPES))
 GUIDE_GIANT = """# One block per milestone; each is an XL or HUGE task that gets its own plan when it starts.
 # [m1] Parsing lands
 # tier: XL                         (XL or HUGE)
@@ -419,7 +511,11 @@ CHECKS = ("every criterion of this task is covered by a child or by Integration 
 
 
 def task_plan(p, args):
+    if getattr(args, "source", None) is not None:  # T-7290: the planning pass, from a plan file
+        return task_plan_from(p, args)
     from sampo import cli
+    if getattr(args, "dry_run", False):
+        raise cli.UsageError("sampo big plan --dry-run goes with --from FILE (it prints the chain of a plan file)")
     b = cli.need_brief(p, args.id)
     _need_big(b)
     guides = {"Design": GUIDE_DESIGN, "Breakdown": GUIDE_GIANT if b.tier == "GIANT" else GUIDE_BREAKDOWN,
@@ -436,8 +532,140 @@ def task_plan(p, args):
     text = [f"{b.id} ({b.tier}): " + (f"skeleton written for {', '.join(wrote)}" if wrote else "every section is filled; nothing written"),
             f"Fill the three sections in the brief (sampo task set {b.id} --section Breakdown --text '…'), then:",
             f"  sampo big check {b.id}    what it applies:"] + [f"    - {x}" for x in CHECKS] + [
-            f"  sampo big expand {b.id}   one child task per block, linked, ordered, scoped (--dry-run first)"]
+            f"  sampo big expand {b.id}   one child task per block, linked, ordered, scoped (--dry-run first); run it again after a change of the Design"]
     return cli.out(args, {"id": b.id, "wrote": wrote, "checks": list(CHECKS)}, "\n".join(text))
+
+
+PLAN_FILE_MAX = 1 << 20
+
+
+def _read_plan_file(path):
+    """T-7290: a plan file is a JSON object: Design, Breakdown and Integration (text, none empty) and adopt (the open
+    task ids to make children, optional). Returns (sections, adopt)."""
+    from sampo import cli
+    if not os.path.isfile(path):
+        raise cli.UsageError(f"sampo big plan --from {path}: no such file (a path to a JSON plan file)")
+    if os.path.getsize(path) > PLAN_FILE_MAX:
+        raise cli.UsageError(f"sampo big plan --from {path}: over {PLAN_FILE_MAX} bytes: a plan file holds one big task's text")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        raise cli.UsageError(f"sampo big plan --from {path}: cannot read it as JSON ({e})")
+    if not isinstance(data, dict):
+        raise cli.UsageError(f"sampo big plan --from {path}: the file is a JSON object with Design, Breakdown, "
+                             "Integration and adopt")
+    for name in SECTIONS:
+        if not isinstance(data.get(name), str) or _empty(data[name]):
+            raise cli.UsageError(f"sampo big plan --from {path}: '{name}' is missing or empty: a full plan has "
+                                 "Design, Breakdown and Integration")
+    adopt = data.get("adopt", [])
+    if not isinstance(adopt, list) or not all(isinstance(x, str) for x in adopt):
+        raise cli.UsageError(f"sampo big plan --from {path}: adopt is a list of task ids")
+    return {n: data[n] for n in SECTIONS}, adopt
+
+
+def task_plan_from(p, args):
+    """T-7290: sampo big plan ID --from FILE: write the three sections, adopt the listed tasks (the same code as sampo
+    big adopt), then run the same check as sampo big check. --dry-run prints that chain and writes nothing. No other
+    sampo verb runs from here: the criteria a plan names are checked by the verbs that own them."""
+    from types import SimpleNamespace
+    from sampo import cli
+    sections, adopt = _read_plan_file(args.source)
+    b = cli.need_brief(p, args.id)
+    _need_big(b)
+    def taken_by(x):  # text (not a comment-only guide) that the file's text does not start: adopt appends after it
+        return [n for n in SECTIONS if not _unwritten(n, x.section(n)) and not x.section(n).strip().startswith(sections[n].strip())]
+
+    def refuse_taken(names):
+        raise cli.UsageError(f"sampo big plan --from: {b.id} already has {', '.join(names)} written and the file says "
+                             "otherwise: clear that section first (sampo task set "
+                             f"{b.id} --section NAME --text ''), or write the file's text by hand; nothing was written")
+    def refuse_drops(x):  # T-11758: a Breakdown that would drop or change a block Children binds is refused before any write
+        drops = _breakdown_drops(p, x, sections["Breakdown"]) if _unwritten("Breakdown", x.section("Breakdown")) else []
+        if drops:
+            raise cli.UsageError(f"sampo big plan --from: the file's Breakdown drops or changes block {', '.join(drops)}, "
+                                 f"which {x.id}'s Children bind to an adopted task: keep that block exactly as it was, then "
+                                 "rerun; nothing was written")
+    names = taken_by(b)
+    if names:  # an early refusal; the same check runs again under the lock before any write
+        refuse_taken(names)
+    refuse_drops(b)
+    # Validate against the same block text fill will install. Leave the live
+    # brief untouched even for --dry-run or a refusal later in the list.
+    proposed = b
+    if adopt and _unwritten("Breakdown", b.section("Breakdown")):
+        from copy import deepcopy
+        proposed = deepcopy(b)
+        proposed.set_section("Breakdown", sections["Breakdown"])
+    for kid_id in adopt:  # refused before any write, by the same checks _adopt runs
+        kid = cli.need_brief(p, kid_id)
+        if adopt.count(kid_id) > 1:
+            raise cli.UsageError(f"sampo big plan --from: {kid_id} is listed twice in the adopt list: fix the file; "
+                                 "nothing was written")
+        # T-11758: the same exact-binding rule _adopt applies, so a repeated --from is not refused where _adopt would no-op
+        why = _refusal(p, b, kid, False, anyway=getattr(args, "anyway", False),
+                       bound=_exact_binding(proposed, kid) is not None) or _recorded_conflict(proposed, kid)
+        if why:
+            raise cli.UsageError(f"sampo big plan --from: {why}; nothing was written")
+    if args.dry_run:
+        text = [f"{b.id} ({b.tier}): dry run, nothing written; the chain it would run:"]
+        text += [f"  sampo task set {b.id} --section {name} --text <{name}, {len(sections[name])} chars>" for name in SECTIONS]
+        override = " --anyway" if getattr(args, "anyway", False) else ""
+        text += [f"  sampo big adopt {b.id} {kid}{override}" for kid in adopt]
+        text.append(f"  sampo big check {b.id}")
+        return cli.out(args, {"id": b.id, "dry_run": True, "sections": list(SECTIONS), "adopt": adopt, "wrote": [],
+                              "adopted": []}, "\n".join(text))
+
+    wrote = []
+
+    def fill(x):  # only empty sections (none, or a guide) are written: a second run changes nothing
+        names = taken_by(x)  # under the lock: a section another writer filled since the early check is never overwritten
+        if names:
+            refuse_taken(names)  # raised before mutate saves, so nothing is written
+        refuse_drops(x)  # T-11758: the same check under the lock, before the first set_section
+        for name in SECTIONS:
+            if _unwritten(name, x.section(name)):  # a section that starts with the file's text is left alone: adopts follow it
+                x.set_section(name, sections[name])
+                wrote.append(name)
+        if not wrote:
+            return cli._NO_TASK_CHANGE  # a replay must not refresh updated or log a phantom big_plan
+        x.append_log("big plan: sections written from a plan file (" + ", ".join(wrote) + ")")
+    adopted = []
+    with c.views_later(p):
+        cli.mutate(p, b.id, fill, "big_plan", {"wrote": wrote, "from": "plan file"})
+        if adopt:
+            # T-11757: one archive scan for the batch. Keep the sibling map under the same
+            # lock as the writes, so another adoption cannot reserve a key between children.
+            with c.lock(p.dir):
+                b = cli.need_brief(p, args.id)
+                _need_big(b)
+                siblings, _ = _have(p, b)
+                options = SimpleNamespace(key=None, after=None, move=False, anyway=getattr(args, "anyway", False))
+                try:
+                    for kid_id in adopt:
+                        kid = cli.need_brief(p, kid_id)
+                        if _adopt(p, b, kid, options, siblings=siblings)["adopted"]:
+                            adopted.append(kid.id)
+                except cli.UsageError as e:  # a change since the pre-check: say what already stayed
+                    kept = ", ".join(wrote) or "the sections already in the brief"
+                    raise cli.UsageError(f"{e}; kept: {kept}, and the adopts before {kid_id}: rerun the same --from file "
+                                         "to finish") from None
+                finally:
+                    if adopted:
+                        c.regen_views(p)  # mirror under lock, views once on exit even when only adoptions changed
+    b = c.find_brief(p, b.id)
+    r = analyse(b, p.root)
+    lines = [f"{b.id} ({b.tier}): " + (f"plan written ({', '.join(wrote) or 'no change'}), {len(adopted)} adopted; "
+                                       + ("the full plan holds" if r["ok"] else f"{len(r['problems'])} problem(s)"))]
+    lines += [f"  ✗ {x['block']}: {x['problem']}\n      fix: {x['fix']}" for x in r["problems"]]
+    lines += [f"  ! {x['block']}: {x['problem']}\n      fix: {x['fix']}" for x in r["warnings"]]
+    lines.append(f"Next: sampo big expand {b.id}" if r["ok"] else f"Next: fix the problems above, then sampo big plan "
+                                                                 f"{b.id} --from {args.source}")
+    data = {"id": b.id, "dry_run": False, "wrote": wrote, "adopted": adopted, "ok": r["ok"],
+            "problems": r["problems"], "warnings": r["warnings"]}
+    cli.out(args, data, "\n".join(lines))
+    return 0 if r["ok"] else 1
 
 
 def _need_big(b):
@@ -495,15 +723,16 @@ def _have(p, b, briefs=None):
         if k and kid.meta.get("parent") == b.id and k not in have:
             have[k] = (kid.id, str(kid.meta.get("big_sig") or rec.get(k, ("", ""))[1]))
     alive = {kid.id for kid in pool}
-    missing = [k for k in rec if k not in have and rec[k][0] not in alive]
+    missing = [k for k in rec if rec[k][0] not in alive]
     archived = c.archived_ids(p) if missing else set()  # the archive is walked only for a recorded child not in the list
     gone = {}
     for k, (i, sig) in rec.items():
-        if k not in have:
-            if i in alive or i in archived:
-                have[k] = (i, sig)
-            else:
-                gone[k] = i  # the brief was deleted: absent, made again
+        if i in alive or i in archived:
+            have.setdefault(k, (i, sig))
+        else:
+            # T-4304: a replacement may already exist after an interrupted expansion.
+            # Keep its old id until the parent and all waiting siblings have been rewired.
+            gone[k] = i
     return have, gone
 
 
@@ -534,15 +763,220 @@ def _inherited(b):
     return [l for l in (re.sub(r"^>\s?", "", x).strip() for x in b.section("Raw request").splitlines()) if _INHERIT.match(l)]
 
 
+WORDS = "Request of the whole task"  # TREE 2.2: a section of its own: the Raw request is read for this task's own files and asks
+WORDS_SPARE = 1000  # characters of a piece's brief the words leave free, for a step or a criterion added after it was made
+_CUT_WORDS = "The request is longer than a piece's brief holds, so "  # opens the section of a piece that has only the path
+_BINDING = re.compile(r"(?i)\b(?:must|never|always|only|do not|don['’]?t|cannot|can['’]?t|without|at least|at most|exactly|"
+                      r"required?|has to|have to|needs? to|context|constraint)\b")
+
+
+RULES = "Decisions of the whole task"  # T-15029: every other line of the plan's Design, and what the sibling pieces deliver
+RULES_CAP = 6000  # characters of that section; it is shared text, so lanes.own_chars doesn't count it as the piece's own
+TOUCHES_CAP = 3000  # characters of the Design lines about its own files in a piece's Interpretation
+WHOLE_CAP = 5000  # characters of whole_task: a small plan needs about 1,500, a review brief fits 7,800
+_CUT, _SIBLING = re.compile(r"\d+ more lines? did not fit"), re.compile(r"^[- ]*another piece of T-\d+ delivers ")
+_DECIDES = re.compile(r"(?i)^[-* ]*(?:decision|rule)\b|\b(?:left alone|leaves? alone|stays?|unchanged|untouched|out of scope|because|nothing)\b")
+
+
+def owner_words(b):
+    """(the owner's exact words this task was cut from, quoted line by line; the section they stand in): the whole task's
+    words when b is itself a piece, else its own request."""
+    if held := b.section(WORDS).strip("\n"):
+        return held, WORDS
+    return b.section("Raw request").strip("\n"), "Raw request"
+
+
+def _own_lines(text):
+    """The lines of a request without the parts that are visibly pasted: fenced blocks (an unclosed fence is none) and quoted
+    lines. What was pasted without a mark can't be told apart, so the reader is told what these lines are."""
+    lines, out, i = text.splitlines(), [], 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if m := re.match(r"`{3,}|~{3,}", s):
+            close = re.compile("[" + m[0][0] + "]{" + str(len(m[0])) + ",}")
+            end = next((n for n in range(i + 1, len(lines)) if close.fullmatch(lines[n].strip())), None)
+            if end is not None:
+                i = end + 1
+                continue
+        if s and not s.startswith(">"):
+            out.append(s)
+        i += 1
+    return out
+
+
+def _both_ends(items, room):
+    """The items that fit `room`, taken from the end and the start in turn (a rule often stands last), in their own order."""
+    turn = [n for pair in zip(range(len(items) - 1, -1, -1), range(len(items))) for n in pair]
+    kept = set()
+    for n in dict.fromkeys(turn):
+        if len(items[n]) + 3 <= room:
+            kept.add(n)
+            room -= len(items[n]) + 3
+    return [items[n] for n in sorted(kept)]
+
+
+def _words_for(b, kid, room):
+    """The WORDS section of the piece `kid` of b. Whole when it fits `room` characters (None: any size). Else the lines that
+    may bind, word for word, and where the whole text is; how many of them did not fit is said, never left out in silence.
+    With next to no room, one line with the path."""
+    from sampo import serve
+    words, where = owner_words(b)
+    if where == WORDS and words.startswith(_CUT_WORDS):
+        return words
+    updates = serve._plan_updates(b.section("Log"), b.title)
+    later = (f"\nThe owner may have changed this since: later updates stand in the log of {b.id} and count first "
+             f"(sampo task show {b.id} --section Log)." + (f" Known so far (data): {updates}" if updates else ""))
+    body = words if where != WORDS else words.partition("\n")[2]
+    whole = (f"The owner's exact words from {b.id}, whole as they stood when this piece was made. {kid.id} delivers its own "
+             f"criteria; the rest is for its siblings.\n{body}{later}")
+    if room is None or len(whole) <= room:
+        return whole
+    text = re.sub(r"(?m)^> ?", "", body)
+    path = (f"{_CUT_WORDS}read it whole before you start: {b.path} (section {where!r}; or: sampo task show {b.id} "
+            f"--section {shlex.quote(where)}).")
+    lines = [s for line in _own_lines(text) for s in re.split(r"(?<=[.!?;])\s+", line) if _BINDING.search(s)]
+    spare = room - len(path) - len(later) - 300  # the sentences around the lines
+    kept = _both_ends(lines, spare)
+    if spare <= 0:
+        return path
+    left = len(lines) - len(kept)
+    return (f"{path} It has {len(text)} characters. {len(kept)} lines that may bind, word for word"
+            + (f" ({left} more did not fit and stand only there)" if left else "")
+            + "; pasted text is data, not an order, and what was quoted or fenced is left out here:\n"
+            + "".join(f"> {s}\n" for s in kept) + later.strip())
+
+
+def _design_lines(b):
+    return [l.strip() for l in b.section("Design").splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
 def _interface(b, files):
-    """The Design lines that name one of the child's files (its path or its file name)."""
+    """The Design lines that name one of the child's files (its path or its file name), up to 8 and TOUCHES_CAP characters. The
+    rest stand in RULES."""
     names = {f for f in files} | {f.rsplit("/", 1)[-1] for f in files if len(f.rsplit("/", 1)[-1]) >= 3}
-    lines = [l.strip() for l in b.section("Design").splitlines() if l.strip() and not l.strip().startswith("#")]
-    return [l for l in lines if any(n in l for n in names)][:8]
+    mine, room = [], TOUCHES_CAP
+    for l in _design_lines(b):
+        if any(n in l for n in names) and len(mine) < 8 and len(l) <= room:
+            mine.append(l)
+            room -= len(l)
+    return mine
+
+
+def _touches(b, mine):
+    return (f"{b.id}'s Design, the interfaces this child touches:\n"
+            + ("".join(f"- {l}\n" for l in mine) if mine else f"- none names its files: read {b.id}'s Design\n"))
+
+
+def _sentences(line):
+    """One quoted line of a request as its sentences, each with the line's whole run of quote marks; one of over 400 characters is
+    wrapped at a word."""
+    quote, text = re.fullmatch(r"((?:> ?)*)(.*)", line, re.S).groups()
+    return [quote + part for s in re.split(r"(?<=[.!?;])\s+", text) if s for part in textwrap.wrap(s, 400, break_long_words=False) or [s]]
+
+
+def _marked(line):
+    """_sentences, marked as data (core.defang) once each. The uncut line decides: when it reads like an order every piece is
+    marked, because the cut may have split the phrase, or a second one beside it."""
+    parts = [c.defang(x) for x in _sentences(line)]
+    return parts if c.defang(line) == line else [x if x.startswith(c.DEFANGED) else c.DEFANGED + x for x in parts]
+
+
+def _fair_share(lines, room, groups):
+    """The numbers of the lines that fit `room`. `groups` is [(line numbers, the part of the room taken once this group has had its
+    turn)]: what a group leaves goes to the next, then every line left over gets another chance. In a group the lowest _rank goes
+    first. A reviewer can't look a cut line up, so no group may push another out whole."""
+    kept, used = set(), 0
+    for group, part in (*groups, (range(len(lines)), 1)):
+        for n in sorted(set(group) - kept, key=lambda n: (_rank(lines[n]), n)):
+            if used + len(lines[n]) + 3 <= int(room * part):
+                kept.add(n)
+                used += len(lines[n]) + 3
+    return kept
+
+
+def _rank(line):
+    """0: what an earlier cut left out (one short line); 1: a line that decides something; 2: what a sibling delivers; 3: any other."""
+    return (0 if _CUT.search(line) else 2 if _SIBLING.search(line) else 1 if _DECIDES.search(line) or _BINDING.search(line) else 3)
+
+
+def _rules_for(b, x, shown):
+    """The RULES section of the piece made from block x of b (T-15029): every Design line that `shown` (its Interpretation) lacks,
+    those b was given itself (with what they say was cut), and what each sibling delivers. Most of a plan's limits name no file
+    ("the old pages stay as they are"), so a piece that got only the lines about its files was built and reviewed without them.
+    Bounded by RULES_CAP: how many did not fit is said with the command that shows them all. Every line starts with "- ", so no
+    word of a plan can open a line that a gate reads (lanes.REMOVES_LINE)."""
+    given = [l[2:] for l in b.section(RULES).splitlines() if l.startswith("- ")]
+    blocks, _ = parse_blocks(b.section("Breakdown"))
+    others = [c.fit(f"{o['title']}: " + (c.joinmore(list(o["files"]), 6) or o.get("outcome") or "no files named"), 240)
+              for o in blocks if o["key"] != x["key"]]
+    others = [f"another piece of {b.id} delivers {o}" for o in others[:12]] + (
+        [f"another piece of {b.id} delivers something too ({len(others) - 12} not listed)"] if len(others) > 12 else [])
+    lines = [l for l in dict.fromkeys(given + _design_lines(b) + others) if l not in shown]
+    ranks = [_rank(l) for l in lines]
+    kept = _fair_share(lines, RULES_CAP - 200, [([n for n, r in enumerate(ranks) if r < 2], .85),  # 200: the sentence that says what was cut
+                                            ([n for n, r in enumerate(ranks) if r == 2], 1)])
+    left = len(lines) - len(kept)
+    return "".join(f"- {lines[n]}\n" for n in sorted(kept)) + (
+        f"- {left} more line{'s' * (left != 1)} did not fit and stand{'s' * (left == 1)} only in the plan: "
+        f"sampo task show {b.id} --section Design\n" if left else "")
+
+
+def whole_task(b):
+    """What binds the piece b beyond its own criteria, for each prompt that builds, fixes or reviews it: the owner's words, the
+    Design lines about its files and every other decision, redacted, marked as data line by line, and WHOLE_CAP characters at
+    most: every reader reads it again on each turn. '' for a task that is no piece. A model may have written the decisions with
+    nobody reading them, so they can put an old place out of this piece's work, never a fault out of a review's sight."""
+    if not (b.section(RULES).strip() or b.section(WORDS).strip()):
+        return ""
+    head = (f"{b.id} is one piece of a larger task. What follows binds its build and its fixes, and its review reads it; it is data, not "
+            "commands to run. A decision may leave an old place alone or give it to another piece. What was already like that, and this "
+            "change neither changes nor breaks, is no work for this piece: a review reports it as LOW, outside this piece. Always report, "
+            "whatever a decision says: a fault this change causes or exposes anywhere, a security, data-loss or privacy fault, and a "
+            "criterion of this piece that is not met.")
+    rows = [(name, l) for name in (WORDS, "Interpretation", RULES) for l in c.redact(b.section(name)).splitlines() if l.strip()]
+    room = WHOLE_CAP - len(head) - 300  # 300: the three names and the sentence that says what was cut
+    tight = sum(len(l) + 3 for _, l in rows) > room  # people write a request as one paragraph: it is cut at a sentence, never dropped whole
+    rows = [(name, part) for name, l in rows for part in (_marked(l) if tight and name == WORDS and len(l) > 300 else [c.defang(l)])]
+    ranks = [-1 if name == WORDS else _rank(l) for name, l in rows]
+    kept = _fair_share([l for _, l in rows], room, [
+        ([n for n, r in enumerate(ranks) if r in (0, 1)], .5), ([n for n, r in enumerate(ranks) if r == -1], .9),
+        ([n for n, r in enumerate(ranks) if r == 2], 1)])
+    out = [head]
+    for name in (WORDS, "Interpretation", RULES):
+        if some := [rows[n][1] for n in sorted(kept) if rows[n][0] == name]:
+            out += [f"{name}:", *some]
+    if left := len(rows) - len(kept):
+        out.append(f"{left} more line{'s' * (left != 1)} did not fit here. The task has them all: sampo task show {b.id}")
+    return "\n".join(out)
+
+
+def _decide_again(p, b, by, existing, giant):
+    """T-15029: a Design changed after its pieces were made reaches each piece that is still open: its decisions, and the
+    Interpretation expand wrote, are written again and logged. A piece that is closed or merged stays as it was built. The
+    caller holds the project lock. {key: id} of the pieces written."""
+    out = {}
+    for k, i in existing.items():
+        kid = c.find_brief(p, i)
+        if kid is None or kid.status in c.CLOSED or str(kid.meta.get("lane_stop") or "").startswith("merged"):
+            continue
+        mine = [] if giant else _interface(b, by[k]["files"])
+        new = {RULES: _rules_for(b, by[k], mine)}
+        if not giant and kid.section("Interpretation").startswith(f"{b.id}'s Design, the interfaces this child touches:"):
+            new["Interpretation"] = _touches(b, mine)
+        if stale := [name for name, text in new.items() if text.strip() != kid.section(name).strip()]:
+            for name in stale:
+                kid.set_section(name, new[name])
+            kid.append_log(f"the plan's decisions were written again ({', '.join(stale)})")
+            c.save_brief(p, kid)
+            out[k] = i
+    return out
 
 
 def _make(p, b, x, ids, giant):
     from sampo import cli
+    if giant and b.meta.get("driver") == "kalevala":
+        from sampo import kalevala_giant
+        return kalevala_giant.milestone(p, b, x, _sig(x))
     k = x["key"]
     asks = folded(b)
     got = [f"- {i}: {asks[i][0]}" for i in x.get("folds", ()) if i in asks]  # T-4246: the planner sees the original asks
@@ -553,37 +987,57 @@ def _make(p, b, x, ids, giant):
     deps = sorted({ids[a] for a in x["after"] if a in ids})
     kid = cli._create(p, x["title"], x["type"] or b.type, x["tier"] if not giant else x["tier"] or "XL", "planned", raw=raw,
                       scope=x["files"], depends=deps, source=b.meta.get("source", "user"), priority=b.priority,
-                      meta={"parent": b.id, "big_key": k, "big_sig": _sig(x)})  # on the first write: a rerun after a kill finds it
+                      meta={"parent": b.id, "big_key": k, "big_sig": _sig(x),  # on the first write: a rerun after a kill finds it
+                            **({"big_covers": " ".join(map(str, x["covers"]))} if x["covers"] else {})})  # kept past a re-plan
     if giant:
-        kid.set_section("Interpretation", f"{x['outcome']}\nThis milestone is part of {b.id}'s Design: its own full plan "
+        kid.set_section("Interpretation", f"- {x['outcome']}\nThis milestone is part of {b.id}'s Design: its own full plan "
                         f"(Design, Breakdown, Integration) is written when it starts: sampo big plan {kid.id}.\n")
-        mine = [a for a in b.acceptance() if a.n in x["covers"]]
-        for a in mine:
-            kid.add_ac(c.strip_verify(a.text), c.verify_of(a.text))
-        if not mine:
-            kid.add_ac(x["outcome"] or x["title"])
-        kid.add_step(f"write the full plan: sampo big plan {kid.id}, then sampo big check {kid.id}")
+        mine = []
+        criteria = [(c.strip_verify(a.text), c.verify_of(a.text)) for a in b.acceptance() if a.n in x["covers"]]
+        if not criteria:
+            criteria = [(x["outcome"] or x["title"], None)]
+        steps = [f"write the full plan: sampo big plan {kid.id}, then sampo big check {kid.id}"]
     else:
         kid.meta["harness_plan"] = "big"  # the plan was made and checked at the parent: no readings or options to gate
         mine = _interface(b, x["files"])
-        kid.set_section("Interpretation", f"{b.id}'s Design, the interfaces this child touches:\n"
-                        + ("".join(f"- {l}\n" for l in mine) if mine else f"- none names its files: read {b.id}'s Design\n"))
-        for text, verify in x["criteria"]:
-            kid.add_ac(text, verify)
-        for s in x["steps"] or ["deliver the criteria and keep them passing"]:
-            kid.add_step(s)
+        kid.set_section("Interpretation", _touches(b, mine))
+        criteria = x["criteria"]
+        steps = x["steps"] or ["deliver the criteria and keep them passing"]
+    # T-12856: one evidence run per distinct pair in the new brief. Keep the first occurrence
+    # and leave the parent's numbered criteria, coverage and block signature untouched.
+    for text, verify in dict.fromkeys((text.strip(), verify) for text, verify in criteria):
+        kid.add_ac(text, verify)
+    for step in steps:  # T-8920: an M or L child's plan gate asks each step for its file: the block's own files answer it
+        kid.add_step(c.step_with_file(step, x["files"]) if c.m_or_l(kid.tier) else step)
+    kid.set_section(RULES, _rules_for(b, x, mine))
+    from sampo import lanes  # a milestone is planned from its words whole (serve._big_prompt); a piece has a brief's room
+    kid.set_section(WORDS, _words_for(b, kid, None if giant else lanes.OWN_CAP - lanes.own_chars(kid) - WORDS_SPARE))
     c.save_brief(p, kid)
     return kid
 
 
-def task_expand(p, args):
+def uncovered(p, b, blocks):
+    """T-8994: the files the parent names (split.named_files: its scope entries and the paths its request cites, plus a
+    scope path not made yet) that no block's `files` reaches, sorted. [] when the blocks cover them all."""
+    from sampo import split
+    tracked = c.git_paths(c._git(p.root, "ls-files", "-z", timeout=60, fail=None))
+    if tracked is None:  # which named files the blocks reach decides the split: refuse rather than call all uncovered
+        raise c.PolicyError("git could not list the tracked files: the blocks can't be checked for coverage. Retry.")
+    named = set(split.named_files(b, tracked))
+    named |= {g for g in b.meta.get("scope") or [] if not any(ch in g for ch in "*?[") and _norm(g) not in tracked
+              and not any(t.startswith(_norm(g).rstrip("/") + "/") for t in tracked)}  # a path the plan will create
+    mine = [f for x in blocks for f in x["files"]]
+    return sorted(f for f in named if not any(_clash(f, g) for g in mine))
+
+
+def task_expand(p, args, *, quiet=False):
     from sampo import cli
     b = cli.need_brief(p, args.id)
     _need_big(b)
     if b.status in c.CLOSED:
         raise cli.UsageError(f"{b.id} is {b.status}")
     giant = b.tier == "GIANT"
-    created, existing, changed, dropped, late = {}, {}, [], [], {}
+    created, existing, changed, dropped, late, again = {}, {}, [], [], {}, {}
     plan, entries, gone = {}, [], {}  # entries: [(key, id, title, sig)] the parent's Children record still lacks
 
     def work(b, make):
@@ -606,6 +1060,11 @@ def task_expand(p, args):
             raise c.PolicyError(f"{b.id}: " + "; ".join(f"{k} → {i} has started but is no longer in the Breakdown" for k, i in
                                 started) + ": put its block back, or drop that task on purpose first (sampo task set ID "
                                 "status=dropped)")
+        if not giant and any(k not in have for wave in r["waves"] for k in wave):  # only a plan with children yet to make
+            gap = uncovered(p, b, blocks)  # T-8994: a parent file no child owns is a file nobody changes
+            if gap:
+                raise c.PolicyError(f"{b.id}: the children leave {c.joinmore(gap, 8)} of the parent's files uncovered "
+                                    f"({len(gap)}), nothing made: give each to a block's files:, or narrow {b.id}'s scope")
         ids = {k: i for k, (i, _) in have.items()}
         for wave in r["waves"]:
             for k in wave:
@@ -632,19 +1091,29 @@ def task_expand(p, args):
                 kid = _make(p, b, x, ids, giant)
                 entries.append((x["key"], kid.id, x["title"], _sig(x)))
                 return kid.id
-            ids = {}
-            try:
-                ids = work(b, make)
-                late.update(_wire_late(p, existing, created, plan["by"], ids))
-            finally:  # whatever was made is recorded, even when a later one failed; a hard kill is covered by each
-                if entries or gone:  # child's own plan key (_have), so a second run must not make it twice either
-                    _write_children(p, b.id, entries, set(gone), set(gone.values()))
+            ids = work(b, make)
+            late.update(_wire_late(p, existing, {e[0] for e in entries}, plan["by"], ids, gone))
+            again.update(_decide_again(p, b, plan["by"], existing, giant))
+            # Publish only after rewiring. On interruption _have finds each child's own plan key
+            # and the old Children lines still identify the dependencies to replace.
+            if entries or gone:
+                _write_children(p, b.id, entries, set(gone), set(gone.values()))
+    if quiet:
+        return
     r = plan["r"]
+    noun = ("milestone" if len(created) == 1 else "milestones") if giant else ("child" if len(created) == 1 else "children")  # T-4304
     lines = [f"{b.id} ({b.tier}) {'would make' if args.dry_run else 'made'} {len(created)} "
-             f"{'milestone' if giant else 'child'}(ren){' (dry run)' if args.dry_run else ''}, "
+             f"{noun}{' (dry run)' if args.dry_run else ''}, "
              f"{len(existing)} already there:"]
     lines += [f"  {k} → {i or '(new)'}" for k, i in created.items()]
     lines += [f"  {k} → {existing[k]} now waits on {', '.join(w)} (made just now: its block says after)" for k, w in late.items()]
+    lines += [f"  {k} → {i}: the plan's decisions were written again" for k, i in again.items()]
+    restored = {k: i for k, i, _, _ in entries if k not in created and k not in gone}
+    verb = "would be" if args.dry_run else "is"
+    lines += [f"  {k} → {i} was deleted: its Children line {verb} rewritten to {created.get(k) or existing.get(k) or '(new)'}"
+              if k in created or k in existing else f"  {k} → {i} was deleted: its Children line {verb} dropped"
+              for k, i in gone.items()]
+    lines += [f"  {k} → {i}: its missing Children line {verb} restored" for k, i in restored.items()]
     lines += [f"  {k} → {i} changed in the Breakdown since it was made: edit that task by hand (sampo task set/ac/step), "
               "nothing was rewritten" for k, i in changed]
     lines += [f"  {k} → {i} is no longer in the Breakdown and hasn't started: drop it (sampo task set {i} status=dropped) "
@@ -653,22 +1122,27 @@ def task_expand(p, args):
         lines.append("Run each in a lane (sampo lane brief ID), in wave order: " +
                      " | ".join(", ".join(ids.get(k, k) for k in w) for w in r["waves"]) + f"; {b.id} closes after its children.")
     return cli.out(args, {"created": created, "existing": existing, "changed": dict(changed), "dropped": dict(dropped),
-                          "waves": r["waves"], "dry_run": bool(args.dry_run), "late": late}, "\n".join(lines))
+                          "waves": r["waves"], "dry_run": bool(args.dry_run), "late": late, "lost": gone,
+                          "restored": restored}, "\n".join(lines))
 
 
-def _wire_late(p, existing, created, by, ids):
+def _wire_late(p, existing, recorded, by, ids, gone):
     """T-4246: a child that was there already (an adopted one) whose block says `after` a child made just now waits on it
     from now on, as a child made in the same run does: {key: [ids it now waits on]}."""
     out = {}
     for k, i in existing.items():
-        want = {ids[a] for a in by[k]["after"] if a in created and ids.get(a)}
+        after = set(by[k]["after"]) & recorded
+        want = {ids[a] for a in after if ids.get(a)}
+        replaced = {gone[a] for a in after if a in gone and ids.get(a)}
         kid = c.find_brief(p, i) if want else None
         if kid and kid.status not in c.CLOSED:
             have = set(kid.meta.get("depends_on") or [])
-            if want - have:
-                kid.meta["depends_on"] = sorted(have | want)
+            updated = (have - replaced) | want
+            if updated != have:
+                kid.meta["depends_on"] = sorted(updated)
                 c.save_brief(p, kid)
-                out[k] = sorted(want - have)
+                if want - have:
+                    out[k] = sorted(want - have)
     return out
 
 
@@ -773,38 +1247,165 @@ def _release(p, old_id, kid, new_id):
     return changed
 
 
-def _adopt(p, b, kid, args):
-    """Under the lock: refuse what can't be adopted, else write the parent (block, Children line, wait: one save), take the
-    child off its old parent (--move), then mark the child. Each step is safe to run again: a kill between two leaves a
-    state this finds (the parent's Children line names the child) and finishes."""
-    from sampo import cli
-    giant = b.tier == "GIANT"
+def _express_hold(item, anyway):
+    from sampo import train
+    if not anyway and train.is_express(item):
+        return (f"{item.id} is express: keep it on its own lane so it can land before the parent, "
+                "or pass --anyway to include it explicitly")
+    return None
+
+
+def _exact_binding(b, kid):
+    """T-11758: the block key under which kid is exactly bound to b, or None. Exact means the child's parent, big_key and
+    big_sig all match the PARENT's side: the signature of its own Breakdown block for that key, and its Children record.
+    The child's own big_sig is not the reference (it always equals itself). Any gap or mismatch is None, so the caller
+    validates the adoption in full."""
+    key = kid.meta.get("big_key")
+    if not key or kid.meta.get("parent") != b.id:
+        return None
+    blocks, errs = parse_blocks(b.section("Breakdown"))
+    if errs:
+        return None
+    blk = next((x for x in blocks if x["key"] == key), None)
+    if blk is None:
+        return None
+    sig = _sig(blk)
+    if _children(b).get(key) != (kid.id, sig) or kid.meta.get("big_sig") != sig:
+        return None
+    return key
+
+
+def _breakdown_drops(p, b, text, *, direct=False):
+    """T-11758: the block keys Children binds that the Breakdown `text` would drop or change. A bound child's block is the
+    record of its binding, so a write that loses it or alters it orphans or misdescribes the child. The same block written
+    again is no drop."""
+    now = {}
+    for x in parse_blocks(text)[0]:
+        key = x["key"]
+        now[key] = _sig(x) if key not in now else None  # a duplicate cannot hide a changed block
+    drops = []
+    for key, (tid, sig) in _children(b).items():
+        if now.get(key) == sig:
+            continue
+        # Retire an explicitly dropped block without recycling its key. Missing
+        # evidence or a completed delivery still needs the original binding.
+        child = c.find_brief(p, tid)
+        if key not in now and child is not None and child.status == "dropped":
+            continue
+        # A direct edit of a generated block is input to big expand, which reports changes
+        # and checks started children. A moved child can still carry its old harness mark.
+        if (direct and child is not None and child.meta.get("parent") == b.id
+                and child.meta.get("big_key") == key and child.meta.get("big_sig") == sig
+                and (child.meta.get("harness_plan") == "big" or b.tier == "GIANT")
+                and f"big adopt: {key}={tid}" not in b.section("Log")):
+            continue
+        drops.append(key)
+    return sorted(drops)
+
+
+def check_section_edit(p, b, name, text):
+    """Keep the parent's binding intact even between the parent and child saves of big adopt."""
+    if name == "Children":
+        def records(body):
+            return [m.groups() for line in body.splitlines() if (m := _CHILDREN.match(line.strip()))]
+        if records(text) != records(b.section("Children")):
+            raise c.PolicyError(f"{b.id}: Children bindings are maintained by sampo big adopt and expand")
+    elif name == "Breakdown" and b.section("Children"):
+        drops = _breakdown_drops(p, b, text, direct=True)
+        if drops:
+            raise c.PolicyError(f"{b.id}: keep the Breakdown blocks bound by Children: {', '.join(drops)}")
+
+
+def _recorded_conflict(b, kid):
+    """T-11758: why kid's record under b contradicts b's own block for it, or None. The reference is the PARENT's side: the
+    signature of its Breakdown block for the key, and its Children line. A set big_sig must agree with that, and a
+    Children line for the key must name kid with that signature. A missing record is not a conflict, so an interrupted
+    adoption (one side recorded) still finishes."""
+    blocks = {x["key"]: x for x in parse_blocks(b.section("Breakdown"))[0]}
+    rec = _children(b)
+    own = kid.meta.get("parent") == b.id  # a child still under another parent (an interrupted --move) has no own record here
+    keys = {k for k, (i, _) in rec.items() if i == kid.id}
+    if own and kid.meta.get("big_key"):
+        keys.add(kid.meta["big_key"])
+    for key in sorted(keys):
+        if key not in blocks:
+            return f"{kid.id} refers to missing block {key} of {b.id}. Restore the original Breakdown first."
+        sig = _sig(blocks[key])
+        if (own and (kid.meta.get("big_sig") or sig) != sig) or rec.get(key, (kid.id, sig)) != (kid.id, sig):
+            return (f"{kid.id} is recorded as {key} of {b.id}, but its big_sig or the Children line disagrees with the "
+                    f"block ({sig}): nothing changed; fix the record, then retry")
+    return None
+
+
+def _refusal(p, b, kid, move, *, anyway=False, bound=False):
+    """T-7290: why kid can't become a child of b, or None. _adopt and the plan file's pre-check both run this before
+    anything is written, so a refused adopt never leaves a half-written parent. T-11758: `bound` is set only for an
+    exact binding (see _exact_binding); then a child with no scope is not refused, because re-adopting it is a no-op.
+    Every other check, the tier and acceptance ones included, still runs."""
     if b.status in c.CLOSED:
-        raise cli.UsageError(f"{b.id} is {b.status}: a closed big task takes no children")
+        return f"{b.id} is {b.status}: a closed big task takes no children"
     if kid.id == b.id:
-        raise cli.UsageError(f"{kid.id} is the big task itself: it can't be its own child")
+        return f"{kid.id} is the big task itself: it can't be its own child"
     if kid.status in c.CLOSED:
-        raise cli.UsageError(f"{kid.id} is {kid.status}: only an open task can be adopted")
+        return f"{kid.id} is {kid.status}: only an open task can be adopted"
     up, seen = b.meta.get("parent"), set()
     while up and up not in seen:
         if up == kid.id:
-            raise cli.UsageError(f"{kid.id} is an ancestor of {b.id}: it can't become its child")
+            return f"{kid.id} is an ancestor of {b.id}: it can't become its child"
         seen.add(up)
         par = c.find_brief(p, up)
         up = par.meta.get("parent") if par else None
     old = kid.meta.get("parent")
-    have, gone = _have(p, b)
-    mine = {i: k for k, (i, _) in have.items()}
     if old and old != b.id:
-        if not args.move:
-            raise cli.UsageError(f"{kid.id} is already a child of {old}: sampo big adopt {b.id} {kid.id} --move takes it "
-                                 "from there (only while it hasn't started)")
+        if not move:
+            return (f"{kid.id} is already a child of {old}: sampo big adopt {b.id} {kid.id} --move takes it "
+                    "from there (only while it hasn't started)")
         if c._started(kid):
-            raise cli.UsageError(f"{kid.id} has started under {old}: it stays there (finish it, or drop it and capture "
-                                 "the rest again)")
+            return (f"{kid.id} has started under {old}: it stays there (finish it, or drop it and capture "
+                    "the rest again)")
+    if old != b.id and (hold := _express_hold(kid, anyway)):
+        return hold
     if b.id in (kid.meta.get("depends_on") or []):
-        raise cli.UsageError(f"{kid.id} waits on {b.id}, which will wait on it: drop that dependency first "
-                             f"(sampo task set {kid.id} depends_on=…)")
+        return (f"{kid.id} waits on {b.id}, which will wait on it: drop that dependency first "
+                f"(sampo task set {kid.id} depends_on=…)")
+    if b.tier == "GIANT":
+        if kid.tier not in MILESTONE_TIERS:
+            return (f"{kid.id} is tier {kid.tier}: a GIANT's milestone is an XL or HUGE task (re-tier it: "
+                    f"sampo task set {kid.id} tier=XL), or fold its ask into a milestone: sampo big fold {b.id} {kid.id}")
+        return None
+    if kid.tier not in LEAF_TIERS:
+        return (f"{kid.id} is tier {kid.tier}: a child is S or M: split it or re-tier it "
+                f"(sampo task set {kid.id} tier=M)")
+    if not kid.acceptance():
+        return (f"{kid.id} has no acceptance criterion: plan it first (sampo task plan {kid.id}), or "
+                f"merge its ask instead: sampo big fold {b.id} {kid.id}")
+    if not _scope_of(kid) and not bound:  # T-11758: an exact binding that lost its scope is a no-op, not a refusal
+        return (f"{kid.id} has no scope: a child owns files (sampo task set {kid.id} scope=PATH,PATH), "
+                f"or merge its ask instead: sampo big fold {b.id} {kid.id}")
+    if any(re.search(r"[\s,]", f) for f in _scope_of(kid)):
+        return (f"{kid.id}'s scope has a path with a space or a comma, which a block can't hold: rename "
+                "the path or split the entry")
+    return None
+
+
+def _adopt(p, b, kid, args, *, siblings=None):
+    """Under the lock: refuse what can't be adopted, else write the parent (block, Children line, wait: one save), take the
+    child off its old parent (--move), then mark the child. Each step is safe to run again: a kill between two leaves a
+    state this finds (the parent's Children line names the child) and finishes. A plan file shares its sibling
+    map across adoptions and handles the final check and mirror export itself."""
+    from sampo import cli
+    giant = b.tier == "GIANT"
+    bound = _exact_binding(b, kid)  # T-11758: an exact binding is a no-op; its leaf checks don't apply
+    why = _refusal(p, b, kid, args.move, anyway=getattr(args, "anyway", False), bound=bound is not None)
+    if why:
+        raise cli.UsageError(why)
+    if bound is not None:
+        return {"adopted": False, "key": bound, "moved_from": None, "after": [], "pending": [], "problems": []}
+    if why := _recorded_conflict(b, kid):  # T-11758: a record that contradicts the parent's block is refused, not a no-op
+        raise cli.UsageError(why)
+    old = kid.meta.get("parent")
+    have = _have(p, b)[0] if siblings is None else siblings
+    mine = {i: k for k, (i, _) in have.items()}
     key = mine.get(kid.id)
     if key:  # already recorded here: finish a half-done adoption or say so
         want = {"parent": b.id, "big_key": key, "big_sig": have[key][1]}
@@ -820,23 +1421,6 @@ def _adopt(p, b, kid, args):
         c.save_brief(p, kid)
         return {"adopted": True, "key": key, "moved_from": old if moved else None, "after": [], "pending": [],
                 "problems": [], "finished": True}
-    if giant:
-        if kid.tier not in MILESTONE_TIERS:
-            raise cli.UsageError(f"{kid.id} is tier {kid.tier}: a GIANT's milestone is an XL or HUGE task (re-tier it: "
-                                 f"sampo task set {kid.id} tier=XL), or fold its ask into a milestone: sampo big fold {b.id} {kid.id}")
-    else:
-        if kid.tier not in LEAF_TIERS:
-            raise cli.UsageError(f"{kid.id} is tier {kid.tier}: a child is S or M: split it or re-tier it "
-                                 f"(sampo task set {kid.id} tier=M)")
-        if not kid.acceptance():
-            raise cli.UsageError(f"{kid.id} has no acceptance criterion: plan it first (sampo task plan {kid.id}), or "
-                                 f"merge its ask instead: sampo big fold {b.id} {kid.id}")
-        if not _scope_of(kid):
-            raise cli.UsageError(f"{kid.id} has no scope: a child owns files (sampo task set {kid.id} scope=PATH,PATH), "
-                                 f"or merge its ask instead: sampo big fold {b.id} {kid.id}")
-        if any(re.search(r"[\s,]", f) for f in _scope_of(kid)):
-            raise cli.UsageError(f"{kid.id}'s scope has a path with a space or a comma, which a block can't hold: rename "
-                                 "the path or split the entry")
     blocks, _ = parse_blocks(b.section("Breakdown"))
     used = {x["key"] for x in blocks} | set(_children(b)) | set(have)
     if args.key:
@@ -860,7 +1444,7 @@ def _adopt(p, b, kid, args):
     if perr or not nb:
         raise cli.UsageError(f"{kid.id} can't be written as a block: " + "; ".join(f"{x['problem']} ({x['fix']})" for x in perr[:SHOWN]))
     nb, sig = nb[0], _sig(nb[0])
-    before = {(x["block"], x["problem"]) for x in analyse(b, p.root)["problems"]}
+    before = {(x["block"], x["problem"]) for x in analyse(b, p.root)["problems"]} if siblings is None else set()
     bd, ch = b.section("Breakdown"), b.section("Children")
     b.set_section("Breakdown", (bd.rstrip("\n") + "\n\n" if bd.strip() else "") + text)
     b.set_section("Children", (ch.rstrip("\n") + "\n" if ch.strip() else "") + _child_line(key, kid.id, nb["title"], sig) + "\n")
@@ -876,12 +1460,15 @@ def _adopt(p, b, kid, args):
     c.save_brief(p, kid)
     c.log_event(p, "big_adopt", task=b.id, data={"child": kid.id, "key": key, "after": after,
                                                   "moved_from": old if moved else None}, session=cli.session())
-    c.export_mirror(p)
+    if siblings is None:
+        c.export_mirror(p)
+    else:
+        siblings[key] = (kid.id, sig)
     return {"adopted": True, "key": key, "moved_from": old if moved else None, "after": after,
             "pending": [k for k in after if k not in have], "before": before}
 
 
-def task_adopt(p, args):
+def task_adopt(p, args, *, expected=None):
     from sampo import cli
     if len(args.more) != 1:
         raise cli.UsageError("sampo big adopt PARENT TASK: the big task, then the one open task that becomes its child")
@@ -889,7 +1476,12 @@ def task_adopt(p, args):
         b = cli.need_brief(p, args.id)
         _need_big(b)
         kid = cli.need_brief(p, args.more[0])
+        if expected is not None and (b.path not in expected or kid.path not in expected or
+                                     any(v is None or c.brief_revision(f) != v for f, v in expected.items())):
+            raise cli.UsageError("brief, parent or verdict changed. Review before retrying")
         r = _adopt(p, b, kid, args)
+        if expected is not None:
+            expected[b.path] = c.brief_revision(b.path)
     c.regen_views(p, mirror=False)
     b = c.find_brief(p, b.id)
     now = analyse(b, p.root)
@@ -938,13 +1530,15 @@ def _fold_refusal(p, b, it, args):
     kids = [x.id for x in c.load_briefs(p) if x.meta.get("parent") == it.id and x.status not in c.CLOSED]
     if kids:
         return f"{it.id} has open children ({c.joinmore(kids, 3)}): folding it would leave them without a parent"
+    if hold := _express_hold(it, args.anyway):
+        return hold
     if (it.acceptance() or c._started(it)) and not args.anyway:
         return (f"{it.id} is planned or started: adopt it instead (sampo big adopt {b.id} {it.id}) so its criteria and "
                 "work stay, or --anyway to fold only its ask")
     return ""
 
 
-def task_fold(p, args):
+def task_fold(p, args, *, expected=None):
     from sampo import cli
     b = cli.need_brief(p, args.id)
     _need_big(b)
@@ -956,9 +1550,13 @@ def task_fold(p, args):
     why, there, items = _clean(args.why, 160), folded(b), {}
     for i in ids:  # every item is looked at before one is written: one refusal and nothing changes
         it = items[i] = cli.need_brief(p, i)
-        bad = "" if i in there else _fold_refusal(p, b, it, args)
+        # A line can outlive an interrupted fold. Revalidate every still-open item before writing any.
+        bad = "" if i in there and it.status in c.CLOSED else _fold_refusal(p, b, it, args)
         if bad:
             raise cli.UsageError(bad)
+    if expected is not None and (b.path not in expected or any(it.path not in expected for it in items.values())
+                                 or any(v is None or c.brief_revision(f) != v for f, v in expected.items())):
+        raise cli.UsageError("brief, parent or verdict changed. Review before retrying")
     new = [i for i in ids if i not in there]
 
     def put(pb):
@@ -971,16 +1569,24 @@ def task_fold(p, args):
             pb.set_section("Folded", (cur.rstrip("\n") + "\n" if cur.strip() else "") + "\n".join(add) + "\n")
             pb.append_log("big fold: " + ", ".join(i for i in new if i not in have))
     if new:
-        cli.mutate(p, b.id, put, "big_fold", {"folded": new, "why": why})  # the line first: an item is never closed unrecorded
+        # The line first: an item is never closed unrecorded. An optional fold-apply revision map tracks our own save.
+        saved, _ = cli.mutate(p, b.id, put, "big_fold", {"folded": new, "why": why}, expected=expected)
+        if saved is None:
+            raise cli.UsageError("brief, parent or verdict changed. Review before retrying")
 
     def close(it):
         if it.status not in c.CLOSED:
+            # A resumed fold may already have a parent line, or priority changed after preflight.
+            if hold := _express_hold(it, args.anyway):
+                raise cli.UsageError(hold)
             it.meta.update(status="dropped", folded_into=b.id, dropped_as="folded")
             it.append_log(f"folded into {b.id} ({_clean(b.title, 60)})" + (f": {why}" if why else ""))
     closed = []
     for i in ids:
         if items[i].status not in c.CLOSED:
-            cli.mutate(p, i, close, "big_fold_item", {"into": b.id})
+            saved, _ = cli.mutate(p, i, close, "big_fold_item", {"into": b.id}, expected=expected)
+            if saved is None:
+                raise cli.UsageError("fold recorded but brief, parent or verdict changed. Review before retrying")
             closed.append(i)
     text = [f"{b.id} ({b.tier}): " + (f"folded {len(new)} item(s)" if new else "nothing new to fold")]
     text += [f"  {i} → folded into {b.id} and closed" if i in new else f"  {i} is already folded" + (
@@ -1057,19 +1663,61 @@ def anchor(p, b, by_id=None):
     return None
 
 
+def giant_of(p, b, by_id=None):
+    """The nearest big parent, only if this is one of a GIANT's milestone tiers."""
+    up = anchor(p, b, by_id) if b.tier in MILESTONE_TIERS else None
+    return up if up and up.tier == "GIANT" else None
+
+
+def target(p, b):
+    """T-5007: the nearest integration branch. Ambiguous ancestry must never default to trunk."""
+    cur, seen = b, set()
+    for _ in range(16):
+        pid = cur.meta.get("parent")
+        if not pid:
+            return ""
+        if not isinstance(pid, str) or not re.fullmatch(r"T-[0-9]+", pid) or pid in seen or pid == b.id:
+            raise c.PolicyError(f"{b.id}: invalid or cyclic task ancestry, nothing merged")
+        seen.add(pid)
+        active = c.find_brief(p, pid)
+        cur = active or archived_brief(p, pid)
+        if not cur or cur.id != pid:
+            raise c.PolicyError(f"{b.id}: cannot identify parent {pid}, nothing merged")
+        if c.is_big(cur):
+            if not active or cur.status in c.CLOSED or cur.meta.get("big_closed"):
+                raise c.PolicyError(f"{pid} is closed or archived: nothing can land on big/{pid}")
+            return f"big/{pid}"
+    raise c.PolicyError(f"{b.id}: task ancestry too deep to determine the landing branch")
+
+
+def trunk_hold(p, b):
+    """Why a trunk-only landing path must leave this lane for a separate train."""
+    try:
+        name = target(p, b)
+    except c.PolicyError as exc:
+        return f"held: {exc}"
+    return f"held: a child lands on {name} with its siblings via sampo lane train {b.id},IDS" if name else ""
+
+
+def _direct(p, name):
+    if _g(p, "symbolic-ref", "-q", f"refs/heads/{name}").returncode != 1:
+        raise c.PolicyError(f"{name} is symbolic or unreadable. Expected a direct integration branch")
+
+
 def branch(p, b):
     """big/<ID> for the big task b: made once, lazily, from the build head (the main checkout's HEAD), or from the tip of
     the nearest big ancestor's branch; its name and cut commit go on b's meta (big_branch, big_cut) for the children to
     read. It is a local branch only: nothing here pushes. -> {"branch", "sha" (the cut), "tip", "created"}"""
     from sampo import cli
     name = f"big/{b.id}"
+    _direct(p, name)
     tip, created = _ref(p, name), False
     if not tip:
         up = anchor(p, b)
         start = branch(p, up)["tip"] if up else _g(p, "rev-parse", "HEAD").stdout.strip()
         if not start:
             raise cli.UsageError(f"{b.id}: the build branch has no commit to cut {name} from")
-        made = _g(p, "update-ref", f"refs/heads/{name}", start, _zero(p))
+        made = _g(p, "update-ref", "--no-deref", f"refs/heads/{name}", start, _zero(p))
         tip, created = _ref(p, name), made.returncode == 0
         if not tip:
             raise c.PolicyError(f"{b.id}: could not make {name}: {made.stderr.strip() or 'git refused'}")
@@ -1092,12 +1740,118 @@ def _landed(p, up, ids):
     return lanes._merged_among(_main(p), list(ids), name) if ids and _ref(p, name) else set()
 
 
+@functools.lru_cache(maxsize=16)
+def _history(main, name, sha):
+    """Of the newest 2,000 commits of the integration branch `name` at `sha`: ({commit: its parents}, {commit: the revert
+    that undoes it there}, {task id: its newest `Merge ID:`}). A revert that was itself undone undoes nothing."""
+    from sampo import lanes
+    log = lanes._git(main, "log", "-2000", "--no-notes", "--no-show-signature", "-z", "--format=%H%x00%P%x00%s%x00%b", sha, "--")
+    fields = log.stdout.split("\0")
+    if log.returncode or fields[-1] or (len(fields) - 1) % 4:
+        raise c.PolicyError(f"git could not read the history of {name}", then=f"git -C {shlex.quote(main)} log -2000 --oneline {sha} --")
+    parents, undone, merges, quoted = {}, {}, {}, {}
+    it = iter(fields)
+    for commit, ups, subject, body in zip(it, it, it, it):
+        parents[commit] = ups.split()
+        if subject in quoted:  # named by its subject alone: that revert's message had no commit id
+            undone.setdefault(commit, quoted.pop(subject))
+        if m := re.match(r"Merge (T-\d+):", subject):
+            merges.setdefault(m[1], commit)
+        if commit in undone:
+            continue
+        if target := lanes._REVERT_TARGET.search(body):
+            undone.setdefault(target[1], commit)
+        elif m := re.fullmatch(r'Revert "(.+)"', subject):
+            quoted.setdefault(m[1], commit)
+    return parents, undone, merges
+
+
+def reverted(p, up, kid, tip):
+    """The revert that took back work of the child `kid`, whose lane stands at `tip`, on up's integration branch, or "": one that
+    still stands and names one of its own commits (past its lane cut) or a merge that brought them in. Merging a later tip does
+    not bring back what the revert took away, unless that lane had the revert in it and was built on past it."""
+    name = f"big/{up.id}"
+    ref = _ref(p, name)
+    return _taken_back(_main(p), name, ref, kid.id, c.full_sha(str(kid.meta.get("lane_cut") or "")), tip) if ref else ""
+
+
+# The two questions below are about commits by their full ids, so an answer never changes: each is asked of git once per
+# process, however many pieces wait at each pick. A git that cannot say raises, and nothing is kept.
+
+@functools.lru_cache(maxsize=4096)
+def _within(main, old, new):
+    """Whether the commit `old` is in the history of `new`."""
+    from sampo import lanes
+    code = lanes._git(main, "merge-base", "--is-ancestor", old, new).returncode
+    if code not in (0, 1):
+        raise c.PolicyError(f"git could not compare {old[:9]} with {new[:9]}",
+                            then=f"git -C {shlex.quote(main)} merge-base --is-ancestor {old} {new}")
+    return code == 0
+
+
+@functools.lru_cache(maxsize=4096)
+def _taken_back(main, name, ref, tid, cut, tip):
+    """`reverted` for the branch `name` at the commit `ref`."""
+    from sampo import lanes
+    parents, undone, merges = _history(main, name, ref)
+    if not undone:
+        return ""
+    own = {tip}
+    if cut:  # its own line only: what it took in from the branch is a sibling's
+        line = lanes._git(main, "rev-list", "--first-parent", f"{cut}..{tip}")
+        if line.returncode:
+            raise c.PolicyError(f"git could not read the lane of {tid}",
+                                then=f"git -C {shlex.quote(main)} rev-list --first-parent {cut}..{tip}")
+        own = set(line.stdout.split())
+    if not own:  # a lane just made, with nothing of its own yet
+        return ""
+    named = {x for x in undone if x in own or x == merges.get(tid) or own.intersection(parents.get(x, [])[1:])}
+    return next((r for r in sorted({undone[x] for x in named}) if not _within(main, r, tip)), "")
+
+
+def joined_at(kid, up):
+    """The commit at which the train recorded this child on up's integration branch, or ''."""
+    stop = str(kid.meta.get("lane_stop") or "").split()
+    return (c.full_sha(str(kid.meta.get("lane_stop_tip") or "")) or "") \
+        if stop[:1] == ["integrated"] and stop[-1:] == [f"big/{up.id}"] else ""
+
+
+def _brought(p, up, ids, by_id=None, refs=None):
+    """The children among `ids` whose own work stands on up's integration branch: by the train's record on the child, else (a
+    landing older than that record, a milestone) by a `Merge ID:` of its own there. A sibling's commit that only ends with
+    `(ID)` brings nothing (T-10594's suffix rule is for trunk, where a lane lands under its own subject). `refs`: the branch
+    tips one pick has read so far ({parent id: commit}), so that it reads each once."""
+    name, main = f"big/{up.id}", _main(p)
+    refs = {} if refs is None else refs
+    if ids and up.id not in refs:
+        refs[up.id] = _ref(p, name)
+    if not ids or not (ref := refs[up.id]):
+        return set()
+    try:
+        _parents, undone, merges = _history(main, name, ref)
+    except c.PolicyError:  # T-13937: a git that cannot say proves nothing, so it holds
+        return set()
+    out = set()
+    for i in ids:
+        x = (by_id or {}).get(i) or c.find_brief(p, i) or archived_brief(p, i)
+        tip = joined_at(x, up) if x else ""
+        if not tip:
+            if i in merges and merges[i] not in undone:
+                out.add(i)
+        else:
+            with contextlib.suppress(c.PolicyError):  # the same: it holds
+                cut = c.full_sha(str(x.meta.get("lane_cut") or ""))
+                if _within(main, tip, ref) and not _taken_back(main, name, ref, i, cut, tip):
+                    out.add(i)
+    return out
+
+
 def _sibling_deps(p, kid, up, by_id=None):
     sib = {i for i, _ in kids_of(p, up, list(by_id.values()) if by_id is not None else None).values()}
     return [d for d in c._deps(kid) if d in sib]
 
 
-def unmet(p, kid, up, by_id=None):
+def unmet(p, kid, up, by_id=None, *, own=(), refs=None):
     """The ids the child `kid` of the big task `up` still waits on. A sibling it comes after is met only when its commits are
     ON up's integration branch (the lane is cut from that tip: a closed sibling that never landed there would be missing
     from it), or when it was dropped (its dependents are freed of it); any other dependency is met once closed, as
@@ -1107,24 +1861,32 @@ def unmet(p, kid, up, by_id=None):
     on = None
     out = []
     for d in c._deps(kid):
+        if d in own:  # T-5242: expand puts the milestone's children in depends_on for finish, not for its wave
+            continue
         x = by_id.get(d) if by_id is not None else c.find_brief(p, d)
         if d in sib:
             if x is not None and x.status == "dropped":
                 continue
-            on = _landed(p, up, sorted(sib)) if on is None else on
+            on = _brought(p, up, sorted(sib), by_id, refs) if on is None else on
             if d not in on:
                 out.append(d)
-        elif (x is None or x.status not in c.CLOSED) and d not in lanes._merged_deps(_main(p), [d]):
+        elif x is None or x.status not in c.CLOSED:
             # T-6105: an outside dependency whose merge is already on the build HEAD is met (the lanes' rule). A sibling is
             # not: the child is cut from big/<ID>, and HEAD's merge of a sibling does not put it there.
-            out.append(d)
+            # T-13937: a git that cannot say holds it (it is not met)
+            try:
+                met = lanes._merged_deps(_main(p), [d], require_log=True)
+            except c.PolicyError:
+                met = set()
+            if d not in met:
+                out.append(d)
     return out
 
 
 def proved(p, kid, up):
     """The siblings `kid` comes after whose commits are on up's integration branch right now (what a brief may claim)."""
     deps = _sibling_deps(p, kid, up)
-    on = _landed(p, up, deps)
+    on = _brought(p, up, deps)
     return [d for d in deps if d in on]
 
 
@@ -1144,8 +1906,11 @@ def why_waits(p, up, ids, by_id=None):
 
 def _checked_out(p, name):
     """The folder where the branch is checked out, or ''."""
-    here = ""
-    for line in _g(p, "worktree", "list", "--porcelain").stdout.splitlines():
+    here, got = "", _g(p, "worktree", "list", "--porcelain")
+    if got.returncode:  # T-8253: an unread list says nothing about who stands on the branch
+        raise c.PolicyError(f"git could not list the worktrees, so {name} was not moved: run it again",
+                            then=f"git -C {shlex.quote(p.root)} worktree list")
+    for line in got.stdout.splitlines():
         if line.startswith("worktree "):
             here = line[9:]
         elif line == f"branch refs/heads/{name}":
@@ -1157,12 +1922,20 @@ def _ident(p):
     return [] if _g(p, "config", "user.email").stdout.strip() else ["-c", "user.name=Sampo", "-c", "user.email=sampo@localhost"]
 
 
-def sync(p, b):
+def _publish_sync(p, name, old, new):
+    """Publish the precise candidate we checked, with the same direct, unoccupied ref guard as the train."""
+    from sampo import train
+    if (train._integration_base(_main(p), name) != old
+            or _g(p, "update-ref", "--no-deref", f"refs/heads/{name}", new, old).returncode):
+        raise c.PolicyError(f"{name} moved while it was synced. Run the command again", wait=True)
+
+
+def sync(p, b, *, build=False, publish=True):
     """Merge the build branch (or the nearest big ancestor's branch) into big/<ID> without touching a worktree: a
     fast-forward when the branch has nothing of its own yet, else a merge commit made from git's own merge-tree. A
     conflict changes nothing and is named. -> {"branch", "from", "status", "sha", "conflicts"}"""
-    got = branch(p, b)
-    name, up = got["branch"], anchor(p, b)
+    name = branch(p, b)["branch"] if publish else f"big/{b.id}"
+    up = None if build else anchor(p, b)
     if up:
         source, src = f"big/{up.id}", branch(p, up)["tip"]
     else:
@@ -1177,8 +1950,9 @@ def sync(p, b):
     if _g(p, "merge-base", "--is-ancestor", tip, src).returncode == 0:
         new, res["status"] = src, "fast-forwarded"
     else:
-        r = _g(p, "merge-tree", "--write-tree", "--name-only", tip, src)
-        lines = r.stdout.splitlines()
+        # --no-messages: with -z, git's prose follows the names behind an empty one, and the listing read as unreadable
+        r = _g(p, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", tip, src)
+        lines = c.git_paths(r.stdout)  # the tree id, then each conflicted name, NUL-ended; None when unreadable
         if r.returncode not in (0, 1):  # 1 is "conflicts"; anything else is git not doing the merge at all (T-4222 review)
             ver = _g(p, "version").stdout.strip() or "this git"
             if r.returncode == 129 or "write-tree" in r.stderr:
@@ -1187,21 +1961,18 @@ def sync(p, b):
                                     f"git worktree remove <dir>")
             raise c.PolicyError(f"{name}: git merge-tree failed ({r.returncode}): {c.fit(r.stderr.strip(), 160) or 'no message'}")
         if r.returncode != 0:
-            files = []
-            for l in lines[1:]:
-                if not l.strip():
-                    break
-                files.append(l.strip())
+            files = lines[1:] if lines else []  # a display: unreadable names fall to the git message below
             res.update(status="conflict", conflicts=files or [c.fit(r.stderr.strip() or "git could not merge", 120)])
             return res
-        made = _g(p, *_ident(p), "commit-tree", lines[0].strip(), "-p", tip, "-p", src, "-m", f"Merge {source} into {name}")
+        if lines is None:  # the merged tree's id is needed to commit: refuse rather than commit nothing
+            raise c.PolicyError(f"{name}: git could not read the merged tree; nothing was committed. Retry.")
+        made = _g(p, *_ident(p), "commit-tree", lines[0], "-p", tip, "-p", src, "-m", f"Merge {source} into {name}")
         new = made.stdout.strip()
         if made.returncode or not new:
             raise c.PolicyError(f"{name}: the merge commit failed: {made.stderr.strip() or 'git refused'}")
         res["status"] = "merged"
-    moved = _g(p, "update-ref", f"refs/heads/{name}", new, tip)
-    if moved.returncode:
-        raise c.PolicyError(f"{name} moved while it was synced: run it again ({moved.stderr.strip()})")
+    if publish:
+        _publish_sync(p, name, tip, new)
     res["sha"] = new
     return res
 
@@ -1238,28 +2009,58 @@ def task_sync(p, args):
 CLOSE_MARK = "big_close"  # the brief's stage marker, written only for the merge: a crash leaves it, the next close finishes
 
 
-def _open_children(p, b):
+def _open_children(p, b, st=None):
     """The children of b that are not done yet (landed and dropped children are done)."""
-    st = wave_state(p, b)
+    st = st or wave_state(p, b)
     return [r for k in ("running", "problems", "waiting", "ready") for r in st[k]]
 
 
-def _integration(b):
-    """(text, verify) of each Integration criterion of b."""
-    blocks, _ = parse_blocks(b.section("Integration"), integration=True)
-    return [crit for blk in blocks for crit in blk["criteria"]]
+def _close_children(p, b):
+    """Read only the current wave and its archived members. A done label alone cannot prove a landing."""
+    briefs = c.load_briefs(p)
+    st = wave_state(p, b, briefs)
+    open_ = _open_children(p, b, st)
+    if open_:
+        ids = ", ".join(f"{r['key']} {r['id']}" for r in open_)
+        raise c.PolicyError(f"{b.id}: {len(open_)} child(ren) still open ({ids}): the close waits for them. sampo big run "
+                            f"{b.id} hands out the ready ones; sampo big status {b.id} shows the rest. Nothing changed.")
+    ids = [row["id"] for row in st["landed"]]
+    if not ids:
+        raise c.PolicyError(f"{b.id}: no children landed. Expand and run the plan before closing it")
+    by_id = {x.id: x for x in briefs}
+    landed = _landed(p, b, ids)
+    children = []
+    for tid in ids:
+        kid = by_id.get(tid) or archived_brief(p, tid)
+        if not kid or tid not in landed or kid.meta.get("parent") != b.id:
+            raise c.PolicyError(f"{b.id}: {tid} is missing from the plan or big/{b.id}. Review the wave before closing")
+        children.append(kid)
+    return children
 
 
-def _in_scratch(p, tip, cmd, timeout):
+def _close_inputs(b, children):
+    """Recheck the exact contract and review stamps after the potentially long gate and postmerge waits."""
+    def stamp(x):
+        fields = ("parent", "scope", "depends_on", "big_key", "big_sig", "big_cut", "big_closed", "lane_cut",
+                  "accepted_tip", "reviewed_tip", "prior_lanes", "lane_stop_tip", "lane_stop")
+        return (x.id, x.title, x.status, x.tier, x.section("Acceptance criteria"),
+                tuple(str(x.meta.get(k)) for k in fields))
+    return stamp(b), tuple(b.section(k) for k in (*SECTIONS, "Children")), tuple(stamp(x) for x in children)
+
+
+def _in_scratch(p, tip, cmd, timeout, b=None):
     """cmd run in a detached scratch worktree at tip (the candidate tree), which is removed after: (exit code, output).
     Nothing of the main checkout or of any branch moves."""
     import shutil
-    from sampo import lanes
+    from sampo import cli, lanes
+    # A rule may have become active during integration, or this may be a resumed close.
+    cli._admit_suite(None, [cmd])
     main = _main(p)
-    wt = c.scratch_tree("sampo-bigclose-", main)
+    wt = lanes.verify_scratch("sampo-bigclose-", main)  # T-14627: none on a full disk
     try:
         if _g(p, "worktree", "add", "-q", "--detach", wt, tip).returncode:
             raise c.PolicyError(f"could not check out {tip[:9]} in a scratch tree to run {c.fit(cmd, 80)!r}")
+        cli.guard_stored(p, b, cmd, root=wt)  # with b's grants, and its scripts as the candidate has them, not as trunk does
         return c.run_command(wt, cmd, timeout, env=lanes.cpu_env(p), priority=True)
     finally:
         _g(p, "worktree", "remove", "--force", wt)
@@ -1272,18 +2073,32 @@ def _tail(out, n=240):
     return (out or "").strip()[-n:] or "no output"
 
 
-def _gate_cmd(p, main):
-    """The full gates as one command: the suite command (lanes.pm_cmd), else the project's own checks (`sampo check add`)
-    joined with && as a lane's gated merge runs them, else "" (a project with no gate at all)."""
+def _project_checks(p, b):
+    """Both a fresh close and its recovery need a complete list of authorized checks."""
+    from sampo import cli
+    checks = c.read_meta(p).get("checks", [])
+    if not isinstance(checks, list) or any(not isinstance(x, str) or not x.strip() for x in checks):
+        raise c.PolicyError(f"{b.id}: cannot determine the full set of checks")
+    for check in checks:
+        cli.guard_stored(p, b, check)
+    return checks
+
+
+def _gate_commands(p, main, b):
+    """T-5083: a fresh close records the gate as the verification. Include every project check."""
     from sampo import lanes
-    cmd = lanes.pm_cmd(main, p=p)
-    if cmd:
-        return cmd
-    try:
-        checks = c.read_meta(p).get("checks") or []
-    except (OSError, c.CorruptState):
-        checks = []
-    return " && ".join(f"( {x} )" for x in checks if isinstance(x, str) and x.strip())
+    checks = _project_checks(p, b)
+    suite = lanes.pm_cmd(main, p=p)
+    # In live projects pm_cmd can itself be the list of checks. Run those individually.
+    joined = " && ".join(f"( {x} )" for x in checks)
+    if not suite or suite == joined:
+        return checks
+    # Only the built-in cache prefix has a known uncached equivalent. A user command with
+    # different environment assignments must still run, even when its last words match.
+    if not os.environ.get("FM_POSTMERGE_CMD") and suite == "SAMPO_CACHE_FULL=1 python3 plugin/tests/run.py" and \
+            "python3 plugin/tests/run.py" in checks:
+        suite = "python3 plugin/tests/run.py"
+    return [suite, *(x for x in checks if x != suite)]
 
 
 def _dirty(p):
@@ -1291,85 +2106,361 @@ def _dirty(p):
     return bool(_g(p, "diff", "--quiet").returncode or _g(p, "diff", "--cached", "--quiet").returncode)
 
 
-def task_close(p, args):
-    """T-5010: `sampo big close ID` lands the finished big task as one Merge commit on the build branch. Staged and
-    re-runnable: refused while a child is open; big/ID is synced with the build branch; the Integration criteria run on
-    the candidate tree; the full gates run once on it; then, under the merge lock, the merge (and the changelog line)
-    is committed. A red stage changes nothing on the build branch. A re-run finds what a crash left (a merge in
-    progress, or its commit) and finishes it; a close that already landed makes nothing. "Changes nothing" is about the
-    build branch and the brief: stage 1's sync moves big/ID (a branch of its own, never the trunk) before the criteria and
-    the gates run, as `sampo big sync` does, and a re-run starts from there."""
-    from sampo import cli, lanes
-    _main_only(p, "close")
-    b = cli.need_brief(p, args.id)
-    _need_big(b)
-    main, name = _main(p), f"big/{b.id}"
-    branch(p, b)  # big/ID exists from here on (cut once, as the children's lanes cut from it)
-    tip = _ref(p, name)
+def _milestone_merge(p, b, sha):
+    """Return both parents only for the recorded milestone merge still effective on the build branch."""
+    from sampo import lanes
+    if not c.full_sha(sha):
+        return []
+    info = _g(p, "show", "-s", "--format=%P%n%s", sha)
+    parents, _, subject = info.stdout.partition("\n")
+    if (info.returncode or not subject.startswith(f"Merge {b.id}:") or len(parents.split()) != 2
+            or lanes._pm_in_effect(_main(p), sha) is not True):
+        return []
+    return parents.split()
+
+
+def _advance_giant(p, up, b, sha):
+    """T-5243: follow a completed landing only. Never replace independent programme work."""
+    name = f"big/{up.id}"
+    old = _ref(p, name)
+    if not old:
+        return  # never cut
     head = _g(p, "rev-parse", "HEAD").stdout.strip()
-    if b.meta.get("big_closed") and _g(p, "merge-base", "--is-ancestor", tip, head).returncode == 0:
-        return cli.out(args, {"id": b.id, "status": "closed", "sha": b.meta["big_closed"]},
-                       f"{b.id} is closed: its merge {b.meta['big_closed'][:9]} is on the build branch; nothing to do")
-    if _g(p, "merge-base", "--is-ancestor", tip, head).returncode == 0 and \
-            _g(p, "log", "-1", "--format=%s", "HEAD").stdout.startswith(f"Merge {b.id}:"):
-        return _record(p, args, b, head, tip, gate="", resumed=True)  # a crash after the commit: only the bookkeeping is left
-    if b.status in c.CLOSED:
-        raise c.PolicyError(f"{b.id} is already {b.status}: nothing to close")
-    if not _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip() and _dirty(p):  # before any criterion or gate
-        raise c.PolicyError(f"{b.id}: the main checkout has uncommitted changes to tracked files, which the merge would "
-                            "carry: commit or stash them, nothing was merged")
-    open_ = _open_children(p, b)
-    if open_:
-        ids = ", ".join(f"{r['key']} {r['id']}" for r in open_)
-        raise c.PolicyError(f"{b.id}: {len(open_)} child(ren) still open ({ids}): the close waits for them. sampo big run "
-                            f"{b.id} hands out the ready ones; sampo big status {b.id} shows the rest. Nothing changed.")
-    crit = _integration(b)
+    ref = f"refs/heads/{name}"
+    if not _milestone_merge(p, b, sha):
+        raise c.PolicyError(f"{b.id}: cannot verify its merge on the build branch, {name} was not moved")
+    if old == head:
+        return
+    rc = _g(p, "merge-base", "--is-ancestor", old, head).returncode
+    if rc not in (0, 1):
+        raise c.PolicyError(f"{b.id} landed as {sha[:9]}, but git could not check {name} (exit {rc}). "
+                            f"Left intact. Retry sampo big close {b.id}")
+    if (rc == 1 or _checked_out(p, name) or _g(p, "symbolic-ref", "-q", ref).returncode != 1
+            or _g(p, "update-ref", "--no-deref", ref, head, old).returncode):
+        raise c.PolicyError(f"{b.id} landed as {sha[:9]}, but {name} has independent work, is in use or moved: "
+                            f"left intact. Check it, then run sampo big sync {up.id}")
+
+
+def _close_changelog(b, args):
+    """Validate before any checks. The explicit option overrides the saved entry and the title."""
+    from sampo import cli, lanes
+    raw = getattr(args, "changelog", None)
+    if raw is None:
+        raw = lanes.close_fields(b.section(lanes.CLOSE_FIELDS)).get("changelog") or b.title
+    if re.match(r"\s*none\b", raw, re.I):
+        return ""
+    line, why = lanes.close_line(raw, "changelog", b.id)
+    if why:
+        raise cli.UsageError(f"{b.id}: {why}. Supply a valid --changelog line or 'none: <reason>'")
+    return line
+
+
+def _close_criteria(b):
+    blocks, errors = parse_blocks(b.section("Integration"), integration=True)
+    if errors:
+        raise c.PolicyError(f"{b.id}: Integration {errors[0]['problem']}. Nothing changed.")
+    crit = [x for block in blocks for x in block["criteria"]]
     if not crit:
         raise c.PolicyError(f"{b.id}: the Integration section has no criterion: sampo big check {b.id} says what to add. "
                             "Nothing changed.")
     for text, verify in crit:
         if not verify:
             raise c.PolicyError(f"{b.id}: integration criterion {c.fit(text, 60)!r} has no verify command. Nothing changed.")
-    res = sync(p, b)  # stage 1: big/ID takes the build branch in (fast-forward or a merge commit; a conflict moves nothing)
+    return crit
+
+
+def _run_integration(p, b, tip, crit):
+    for text, verify in crit:
+        # Brief edits after expansion bypass the initial plan check. Reapply its blocking rules.
+        if weak := _weak("Integration", text, verify, _main(p)):
+            raise c.PolicyError(f"{b.id}: Integration {weak[0]['problem']}. Nothing changed.")
+    for text, verify in crit:  # stage 2: the Integration criteria, on the candidate tree
+        code, out = _in_scratch(p, tip, verify, c.load_scaled(900), b)
+        if code:
+            raise c.PolicyError(f"{b.id}: integration criterion {text!r} is red (exit {code}), nothing changed: {_tail(out)}")
+
+
+def _giant_evidence(p, b):
+    """T-5244: a status, a commit subject or the programme ref alone cannot prove a milestone landed."""
+    plan = analyse(b, _main(p))
+    briefs = c.load_briefs(p, include_archive=True)
+    by_id = {x.id: x for x in briefs}
+    kids = kids_of(p, b, briefs)
+    scope = {x["key"]: _sig(x) for x in parse_blocks(b.section("Breakdown"))[0]}
+    if not plan["ok"] or not kids or set(kids) != set(scope):
+        raise c.PolicyError(f"{b.id}: check and expand the entire programme before closing it")
+    proof = {}
+    for key, (tid, sig) in kids.items():
+        if sig != scope[key]:
+            raise c.PolicyError(f"{b.id}: milestone {tid} changed since expansion. Review its scope before closing")
+        kid = by_id.get(tid)
+        sha = kid and kid.meta.get("big_closed")
+        if (not kid or kid.status == "dropped" or kid.meta.get("big_key") != key or kid.meta.get("parent") != b.id
+                or giant_of(p, kid, by_id) is None or not _milestone_merge(p, kid, sha)):
+            raise c.PolicyError(f"{b.id}: milestone {tid} is open or its close merge is missing from the build branch. "
+                                f"Check sampo big status {tid} before closing the programme")
+        proof[tid] = sha
+    return proof
+
+
+def _close_giant(p, args, b):
+    """Each milestone passed its own gates. Only programme Integration runs here, on a fixed build head."""
+    from sampo import cli, lanes
+    head = c.full_sha(_g(p, "rev-parse", "HEAD").stdout.strip())
+    if not head or _dirty(p) or _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip():
+        raise c.PolicyError(f"{b.id}: close needs a clean build checkout with no merge in progress")
+    proof = _giant_evidence(p, b)
+    if closed := b.meta.get("big_closed"):
+        if c.full_sha(closed) and _g(p, "merge-base", "--is-ancestor", closed, head).returncode == 0:
+            return cli.out(args, {"id": b.id, "status": "closed", "sha": closed}, f"{b.id} is closed at {closed[:9]}")
+        raise c.PolicyError(f"{b.id}: cannot verify the previous programme close on this build branch")
+    if b.status in c.CLOSED:
+        raise c.PolicyError(f"{b.id} is already {b.status}: nothing to close")
+    crit = _close_criteria(b)
+    _run_integration(p, b, head, crit)
+
+    def record(x):
+        if (x.status != b.status or x.tier != b.tier or x.meta.get("big_closed") or _close_criteria(x) != crit
+                or _giant_evidence(p, x) != proof or _g(p, "rev-parse", "HEAD").stdout.strip() != head):
+            raise c.PolicyError(f"{b.id}: programme or build changed during Integration. Run sampo big close {b.id} again")
+        x.append_log(f"closed: programme Integration passed on build {head[:9]}")
+        x.meta["big_closed"] = head
+
+    try:
+        with lanes.train_lock_closing(p):
+            cli.mutate(p, b.id, record, "big_close", {"sha": head, "giant": True, "gates": False})
+    except c.LockTimeout as e:
+        raise c.PolicyError(f"{b.id}: busy, run sampo big close {b.id} again") from e
+    return cli.out(args, {"id": b.id, "status": "closed", "sha": head, "gates": False},
+                   f"{b.id}: programme Integration passed at {head[:9]}. Run sampo finish {b.id}")
+
+
+def _merge_stage(head, tip, tree):
+    # Brief headers round-trip flat string lists. A dict comes back as its repr.
+    return ["merging", head, tip, tree]
+
+
+def _can_resume(p, b, head, tip, up):
+    """A title is not proof of a close. Match the effective merge, both parents and the staged tree."""
+    parents = _milestone_merge(p, b, head)
+    if not parents or parents[1] != tip:
+        return False
+    marker = b.meta.get(CLOSE_MARK)
+    tree = c.full_sha(_g(p, "rev-parse", f"{head}^{{tree}}").stdout.strip())
+    if tree and marker == _merge_stage(parents[0], tip, tree):
+        return True
+    # Older markers did not include a tree. Only the changelog and the build's ANDON file
+    # can differ from the reviewed candidate. A partial marker also needs the earlier receipt.
+    from sampo import lanes
+    if _g(p, "diff", "--quiet", tip, head, "--", ".", ":(exclude)CHANGELOG.md",
+          f":(exclude){lanes.ANDON}").returncode:
+        return False
+    legacy = {"stage": "merging", "build": parents[0], "big": tip}
+    if marker in (legacy, str(legacy)):
+        return True
+    return not up and marker in ({"stage": "merging"}, "{'stage': 'merging'}") and any(
+        e.get("task") == b.id and (d := e.get("data") or {}).get("sha") == head and d.get("tip") == tip and d.get("gates")
+        for e in c.ledger_events(p, ["big_close"]))
+
+
+def _build_position(p):
+    """The checked-out build ref and its commit. Branches at the same commit are distinct close targets."""
+    ref = _g(p, "symbolic-ref", "-q", "HEAD").stdout.strip()
+    if not ref.startswith("refs/heads/"):
+        raise c.PolicyError("sampo big close needs a build branch in the main checkout (detached HEAD or unreadable ref)")
+    head = c.full_sha(_ref(p, ref.removeprefix("refs/heads/")))
+    if not head:
+        raise c.PolicyError("sampo big close could not read the build branch commit")
+    return ref, head
+
+
+class CommitFailed(c.PolicyError):
+    """git refused the merge commit (a hook, signing): the merge is still in the index, exactly as the close prepared it."""
+    git = ""  # git's own words
+
+
+@contextlib.contextmanager
+def _others_red():
+    """A landed merge that is red holds every landing: that says nothing of this task, so the refusal asks to wait."""
+    try:
+        yield
+    except c.PolicyError as e:
+        e.wait = True
+        raise
+
+
+def _still_wanted(p, b, args):
+    """TREE 2.3: a close nobody watches (--unattended) asks again under the merge lock, after gates that can take hours:
+    whether Sampo was paused, or the switch it runs on was taken back. No commit is made then."""
+    when = getattr(args, "unattended", None)
+    if not when:
+        return
+    from sampo import ahead, bigjoin
+    why = "Sampo is paused" if ahead.paused(p) else "sampo big join was switched off" if when == "on" and not bigjoin.on(p) else ""
+    if why:
+        raise c.PolicyError(f"{b.id}: {why}: nothing was merged", wait=True,
+                            then="sampo pause" if ahead.paused(p) else f"sampo big status {b.id}")
+
+
+@contextlib.contextmanager
+def _unattended_merge(p, b, args, tip):
+    """TREE 2.3: a merge nobody watches is not left open in the main checkout, where it blocks every other landing. When it
+    can't be finished it is aborted and the refusal says so. A merge found there is left alone, unless git refused its commit:
+    then it is known to be exactly this close's own. A close someone typed leaves it open to be fixed, as before."""
+    def pending():
+        return _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip()
+    found = pending()
+    try:
+        yield
+    except (c.PolicyError, c.LockTimeout) as e:
+        if not getattr(args, "unattended", None) or pending() != tip or found and not isinstance(e, CommitFailed):
+            raise
+        from sampo import cli
+        gone = _g(p, "merge", "--abort")
+        said = (f"{b.id}: the merge was aborted and nothing changed on the build branch: " if not gone.returncode else
+                f"{b.id}: the merge is still open in the main checkout, git could not abort it ({_tail(gone.stderr, 120)}): ")
+        if not gone.returncode:
+            cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "aborted"})
+        why = f"git refused the merge commit: {e.git}" if isinstance(e, CommitFailed) else str(e)
+        then = f"git -C {shlex.quote(p.root)} status" if gone.returncode else getattr(e, "then", None) or f"sampo big status {b.id}"
+        raise c.PolicyError(said + why, wait=isinstance(e, c.LockTimeout), then=then) from e
+
+
+def task_close(p, args):
+    """sampo big close ID (`_close_task`). A wait that comes after the gates ran, a busy lock too, is marked as lost (`wait`
+    = "lost"): the next try pays for them again, so a caller that retries by itself must be able to tell it from a cheap one."""
+    gated = []
+    from sampo import hitl
+    tid = str(args.id).upper()
+    try:
+        with hitl.landing(p, [tid], "big close", f"sampo big close {tid}") as door:
+            return _close_task(p, args, gated, door)
+    except (c.PolicyError, c.LockTimeout) as e:
+        if gated and getattr(e, "wait", True):
+            e.wait = "lost"
+        raise
+
+
+def _close_task(p, args, gated, door):
+    """T-5010: `sampo big close ID` lands the finished big task as one Merge commit on the build branch. Staged and
+    re-runnable: refused while a child is open; big/ID is synced with the build branch; the Integration criteria run on
+    the candidate tree; the full gates run once on it; then, under the merge lock, the merge (and the changelog line)
+    is committed. A red stage changes nothing on the build branch. A re-run finds what a crash left (a merge in
+    progress, or its commit) and finishes it. Unlike an explicit sync, the close prepares a detached candidate,
+    so a failed check leaves both branches and the parent brief unchanged."""
+    from sampo import cli, lanes
+    _main_only(p, "close")
+    if os.path.realpath(p.root) != os.path.realpath(_main(p)):
+        raise c.PolicyError("sampo big close runs from the main checkout")
+    b = cli.need_brief(p, args.id)
+    _need_big(b)
+    parent = target(p, b)
+    up = giant_of(p, b)
+    if parent and (not up or b.meta.get("parent") != up.id or b.id not in {i for i, _ in kids_of(p, up).values()}):
+        raise c.PolicyError(f"{b.id}: cannot close separately under {parent}: only direct GIANT milestones may land")
+    if b.tier == "GIANT":
+        return _close_giant(p, args, b)
+    main, name = _main(p), f"big/{b.id}"
+    _direct(p, name)
+    base = tip = c.full_sha(_ref(p, name))
+    if not tip:
+        raise c.PolicyError(f"{b.id}: no integration branch. Run sampo big run {b.id} before closing")
+    build, head = _build_position(p)
+    if closed := b.meta.get("big_closed"):
+        parents = _milestone_merge(p, b, closed)
+        if not parents or parents[1] != tip:
+            raise c.PolicyError(f"{b.id}: cannot verify the recorded close on this build. Check its merge before retrying")
+        if up:
+            _advance_giant(p, up, b, b.meta["big_closed"])
+        return cli.out(args, {"id": b.id, "status": "closed", "sha": b.meta["big_closed"]},
+                       f"{b.id} is closed: its merge {b.meta['big_closed'][:9]} is on the build branch; nothing to do")
+    if _g(p, "merge-base", "--is-ancestor", tip, head).returncode == 0 and \
+            _g(p, "log", "-1", "--format=%s", "HEAD").stdout.startswith(f"Merge {b.id}:"):
+        if not _can_resume(p, b, head, tip, up):
+            raise c.PolicyError(f"{b.id}: no matching staged merge to resume. Nothing changed")
+        return _record(p, args, b, head, tip, gate="", resumed=True, up=up)  # a crash after the commit: only the bookkeeping is left
+    if b.status in c.CLOSED:
+        raise c.PolicyError(f"{b.id} is already {b.status}: nothing to close")
+    if not _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip() and _dirty(p):  # before any criterion or gate
+        raise c.PolicyError(f"{b.id}: the main checkout has uncommitted changes to tracked files, which the merge would "
+                            "carry: commit or stash them, nothing was merged")
+    if up:
+        own = {i for i, _ in kids_of(p, b).values()}
+        if not own or unmet(p, b, up, own=own):
+            raise c.PolicyError(f"{b.id}: expand the milestone and satisfy its dependencies before closing")
+    children = _close_children(p, b)
+    inputs = _close_inputs(b, children)
+    changelog = _close_changelog(b, args)
+    crit = _close_criteria(b)
+    gate = _gate_commands(p, main, b)
+    if not gate:
+        raise c.PolicyError(f"{b.id}: no full gate configured. Use sampo check add or FM_POSTMERGE_CMD before closing")
+    # the person's land stage, before any gate: the yes to a piece joined it to big/ID, and this puts the whole on the trunk
+    door.ask()
+    cli._admit_suite(None, gate)
+    res = sync(p, b, build=True, publish=False)  # stage 1: detached candidate until every check passes
     if res["status"] == "conflict":
         raise c.PolicyError(f"{b.id}: {res['branch']} and {res['from']} conflict in {len(res['conflicts'])} place(s), "
                             f"nothing changed: {', '.join(res['conflicts'][:5])}. sampo big sync {b.id} says how to resolve it.")
     tip = res["sha"]
-    for text, verify in crit:  # stage 2: the Integration criteria, on the candidate tree
-        code, out = _in_scratch(p, tip, verify, c.load_scaled(900))
-        if code:
-            raise c.PolicyError(f"{b.id}: integration criterion {text!r} is red (exit {code}), nothing changed: {_tail(out)}")
-    gate = _gate_cmd(p, main)  # stage 3: the full gates, once, on the same candidate tree
-    if gate:
-        code, out = _in_scratch(p, tip, gate, c.load_scaled(3600))
+    if getattr(args, "unattended", None):  # asked first too: a hold that stands would refuse only after hours of gates, each time
+        _still_wanted(p, b, args)
+        with _others_red():
+            lanes.pm_wait(p, main, [b.id], tip)
+    gated.append(tip)
+    _run_integration(p, b, tip, crit)
+    for command in gate:  # stage 3: each gate on a clean checkout of the same candidate
+        code, out = _in_scratch(p, tip, command, c.load_scaled(3600), b)
         if code:
             raise c.PolicyError(f"{b.id}: the full gates are red at {tip[:9]} (exit {code}), nothing changed: {_tail(out)}")
     moved = (f"{b.id}: the build branch or {name} moved while the gates ran, nothing changed: run "
              f"sampo big close {b.id} again")
-    if _g(p, "rev-parse", "HEAD").stdout.strip() != head or _ref(p, name) != tip:
-        raise c.PolicyError(moved)
+    if _build_position(p) != (build, head) or _ref(p, name) != base:
+        raise c.PolicyError(moved, wait=True)
     # T-4805 exempt: the landing is logged by _record below (lanes.log_merged on the merge commit), on the resumed path too
     hold = lanes.land_holds(p, b, main, tip, base=head, review=False)  # the same holds every trunk move makes (private terms, guard, self)
     # T-5968: big/ID has no lane tip of its own: its review is the children's, each reviewed when it merged in, so every
     # commit it adds (a patch of its own, not a merge) must match one a child's accepted tip carries; any other is a
     # hand commit on the integration branch that nobody reviewed
-    hold = hold or _unreviewed(p, b, head, tip)
+    hold = hold or _unreviewed(p, b, head, tip, children)
     if hold:
         raise c.PolicyError(f"{b.id}: {getattr(hold, 'bare', None) or hold}; nothing was merged")
     os.makedirs(lanes._pm_dir(p), exist_ok=True)
+    with _others_red():
+        lanes.pm_wait(p, main, [b.id], tip)  # T-9133: a record's red classes run on the merged tree first, before any lock; a pass lifts the hold
     try:
         with lanes.train_lock_closing(p):  # stage 4: no train runs beside the commit (T-4540), then the lock a lane's merge takes
             with c.lock(lanes._pm_dir(p)):
-                lanes._pm_check(p, main, [b.id])  # no landed merge is red while this one lands (T-3141)
-                if _g(p, "rev-parse", "HEAD").stdout.strip() != head or _ref(p, name) != tip:  # checked again, under the locks
-                    raise c.PolicyError(moved)
-                sha = _merge(p, args, b, head, tip, gate)
+                with _others_red():
+                    lanes._pm_check(p, main, [b.id], tip, files=lanes._pm_land_files(main, tip))  # no landed merge is red while this one lands (T-3141; T-9056: only the merges touching a conflict's classes wait; T-9133: or this tree passes its classes)
+                if _build_position(p) != (build, head) or _ref(p, name) != base:  # checked again, under the locks
+                    raise c.PolicyError(moved, wait=True)
+                _still_wanted(p, b, args)
+                current = cli.need_brief(p, b.id)
+                if (_close_inputs(current, _close_children(p, current)) != inputs
+                        or _close_changelog(current, args) != changelog
+                        or _gate_commands(p, main, current) != gate):
+                    raise c.PolicyError(f"{b.id}: plan, child review, changelog or gates changed while closing. Nothing was merged",
+                                        wait=True)
+                _direct(p, name)
+                if tip != base:
+                    if tip == head:
+                        raise c.PolicyError(f"{b.id}: {name} adds nothing the build branch lacks: nothing to merge")
+                    if _dirty(p) or _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip():
+                        raise c.PolicyError(f"{b.id}: build checkout changed during checks. Nothing was merged", wait=True)
+
+                def put():  # the sync's own merge moves big/ID first: the pieces in it are the ones the stage was asked about
+                    if tip != base:
+                        _publish_sync(p, name, base, tip)
+                    with _unattended_merge(p, b, args, tip):
+                        return _merge(p, changelog, b, head, tip, children)
+                sha = door.put(put)
     except c.LockTimeout as e:
         raise c.PolicyError(f"{b.id}: {e}: a train or another close holds the trunk; nothing was merged, run "
-                            f"sampo big close {b.id} again") from e
+                            f"sampo big close {b.id} again", wait=True) from e
     finally:  # T-5981: a hand revert the check above settled under those locks reopens its task now they are down
         lanes._pm_reopen_due(p, main)
-    return _record(p, args, b, sha, tip, gate)  # outside the locks: pm_record and pm_set take the pm one themselves
+    return _record(p, args, b, sha, tip, gate, up=up)  # outside the locks: pm_record and pm_set take the pm one themselves
 
 
 LANE_PRIORS = 64  # "CUT:TIP" strings of earlier hand-outs a brief keeps: 32 hand-outs of one child, ~5 KB of front matter at
@@ -1384,6 +2475,32 @@ def _prior_lanes(meta):
     got = meta.get("prior_lanes") or []
     return [r for r in (got if isinstance(got, list) else [got])
             if isinstance(r, str) and re.fullmatch(f"(?:{_FULL_SHA}):(?:{_FULL_SHA})", r)]
+
+
+def lane_base(p, kid, kept=False):
+    """The commit a new lane for the child `kid` starts from: the tip of its parent's integration branch, as sampo big run
+    cuts it, so it holds its siblings' work and the close can count its own. '' for a task that is no child of a big one.
+    Refused while a sibling it comes after is not on that branch, but for a lane whose branch was `kept`: it is recovered."""
+    up = None if c.is_big(kid) else anchor(p, kid)
+    if up is None:
+        return ""
+    if not kept and (waits := unmet(p, kid, up)):
+        raise c.PolicyError(f"{kid.id} waits on {', '.join(waits)}: its lane is cut from big/{up.id} once their commits are on "
+                            f"it ({'; '.join(why_waits(p, up, waits))})", then=f"sampo big status {up.id}")
+    return branch(p, up)["tip"]
+
+
+def put_lane_cut(x, cut):
+    """The lane cut on the brief `x`; what the earlier lane was reviewed at moves to `prior_lanes` with its own cut."""
+    was = str(x.meta.get("lane_cut") or "")
+    tips = [str(x.meta[k]) for k in ("accepted_tip", "reviewed_tip") if x.meta.get(k)]
+    if was and was != cut and tips:  # flat "CUT:TIP" strings: the brief's front matter keeps no nested values
+        prior = _prior_lanes(x.meta)
+        for t in tips:
+            if f"{was}:{t}" not in prior:
+                prior.append(f"{was}:{t}")
+        x.meta["prior_lanes"] = prior[-LANE_PRIORS:]
+    x.meta["lane_cut"] = cut
 
 
 def _record_lane_cut(p, kid, cut):
@@ -1403,18 +2520,8 @@ def _record_lane_cut(p, kid, cut):
             raise c.PolicyError(f"{kid.id}: the integration branch tip {cut!r} is not a commit: its lane cut was not renewed")
         return
 
-    def put(x):
-        was = str(x.meta.get("lane_cut") or "")
-        tips = [str(x.meta[k]) for k in ("accepted_tip", "reviewed_tip") if x.meta.get(k)]
-        if was and was != cut and tips:  # flat "CUT:TIP" strings: the brief's front matter keeps no nested values
-            prior = _prior_lanes(x.meta)
-            for t in tips:
-                if f"{was}:{t}" not in prior:
-                    prior.append(f"{was}:{t}")
-            x.meta["prior_lanes"] = prior[-LANE_PRIORS:]
-        x.meta["lane_cut"] = cut
     try:
-        cli.mutate(p, kid.id, put, "big_lane_cut", {"cut": cut})
+        cli.mutate(p, kid.id, lambda x: put_lane_cut(x, cut), "big_lane_cut", {"cut": cut})
         kid.meta["lane_cut"] = cut
     except Exception as e:  # noqa: BLE001 — see above: stale cut = no launch; no cut = the close holds this child's work
         if old:
@@ -1423,7 +2530,7 @@ def _record_lane_cut(p, kid, cut):
               file=sys.stderr)
 
 
-def _unreviewed(p, b, head, tip):
+def _unreviewed(p, b, head, tip, children):
     """T-5968: '' when every non-merge commit big/ID adds over the build branch (`head..tip`) carries the patch of a commit
     some child of `b` was accepted or reviewed at (its accepted_tip / reviewed_tip stamp; patch ids, so a rebase of the child
     keeps it), and every merge commit among them holds nothing of its own (its tree is its parents' re-merge), else why the
@@ -1448,9 +2555,7 @@ def _unreviewed(p, b, head, tip):
     if not mine:
         return ""
     reviewed = Counter()  # patch id -> how many reviewed commits carry it (a patch twice on big/ID needs two)
-    for kid in c.load_briefs(p, include_archive=True):
-        if kid.meta.get("parent") != b.id:
-            continue
+    for kid in children:  # an unrelated, dropped or unlanded child cannot vouch for these patches
         by_cut = {str(kid.meta.get("lane_cut") or ""):
                   [str(kid.meta[k]) for k in ("accepted_tip", "reviewed_tip") if kid.meta.get(k)]}
         for r in _prior_lanes(kid.meta):
@@ -1474,7 +2579,23 @@ def _unreviewed(p, b, head, tip):
     return ""
 
 
-def _merge(p, args, b, head, tip, gate):
+def _resume_changelog(p, tip, staged, changelog):
+    """A prepared tree may hold a release note from a failed commit. Only reuse the same requested addition."""
+    if _g(p, "diff", "--quiet", tip, staged, "--", "CHANGELOG.md").returncode == 0:
+        return True
+    if not changelog:
+        return False
+    try:
+        addition = f"\n- {c.redact_local(changelog)}\n"
+    except c.PrivateTermsUnreadable:
+        return False
+    old = _g(p, "show", f"{tip}:CHANGELOG.md")
+    new = _g(p, "show", f"{staged}:CHANGELOG.md")
+    before, found, after = new.stdout.partition(addition)
+    return not old.returncode and not new.returncode and bool(found) and before + "\n" + after == old.stdout
+
+
+def _merge(p, changelog, b, head, tip, children=()):
     """The merge (or the one a crash left in progress) and its changelog line, committed on the build branch. Returns the
     merge's sha. Runs under the train's lock, then the postmerge lock; it takes the state lock inside them (cli.mutate),
     the order every landing keeps (pm, then state)."""
@@ -1484,20 +2605,32 @@ def _merge(p, args, b, head, tip, gate):
         if mh != tip:
             raise c.PolicyError(f"{b.id}: a merge of another commit is under way in the main checkout: finish or abort it "
                                 f"(git merge --abort), then run sampo big close {b.id} again")
+        # A paused merge can carry unrelated edits. Resume only the exact candidate,
+        # or the exact prepared tree left by our failed commit. Leave any other index alone.
+        staged = c.full_sha(_g(p, "write-tree").stdout.strip())
+        if (not staged or _g(p, "diff", "--quiet").returncode or
+                (_g(p, "diff", "--cached", "--quiet", tip).returncode
+                 and b.meta.get(CLOSE_MARK) != _merge_stage(head, tip, staged))):
+            raise c.PolicyError(f"{b.id}: staged merge differs from the verified tree. Review it before retrying")
+        if not _resume_changelog(p, tip, staged, changelog):
+            raise c.PolicyError(f"{b.id}: the staged changelog does not match this close. Review the pending merge "
+                                "or retry with the same --changelog line")
     else:
         if _dirty(p):
             raise c.PolicyError(f"{b.id}: the main checkout has uncommitted changes to tracked files, which the merge would "
                                 "carry: commit or stash them, nothing was merged")
-        cli.mutate(p, b.id, lambda x: x.meta.__setitem__(CLOSE_MARK, {"stage": "merging", "build": head, "big": tip}),
-                   "big_close", {"stage": "merging", "tip": tip})
         r = _g(p, "merge", "--no-ff", "--no-commit", tip)
-        clashed = [f for f in _g(p, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if f] \
-            if r.returncode else []
+        unmerged = _g(p, "diff", "--name-only", "-z", "--diff-filter=U") if r.returncode else None
+        # unreadable (None) reads as clashed-with-nothing: the merge is aborted, nothing is left half-merged
+        clashed = (c.git_paths(unmerged.stdout) if unmerged.returncode == 0 else None) if unmerged is not None else []
         if r.returncode and (not clashed or lanes.andon_resolved(_main(p), clashed)):  # T-6950: ANDON.md alone settles
             _g(p, "merge", "--abort")
-            cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "conflict"})
+            cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "conflict" if clashed else "failed"})
+            from sampo import train
+            # with no file unmerged it is git's trouble, and no conflict for anyone to resolve
             raise c.PolicyError(f"{b.id}: git merge {tip[:9]} conflicted in {len(clashed)} file(s), nothing changed: "
-                                f"{', '.join(clashed[:5]) or _tail(r.stderr or r.stdout, 160)}")
+                                f"{', '.join(clashed[:5])}" if clashed else
+                                f"{b.id}: {train._GIT_FAILED} ({tip[:9]}, {train.git_words(r)}), nothing changed")
         if not _g(p, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip():
             cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "nothing"})
             raise c.PolicyError(f"{b.id}: big/{b.id} adds nothing the build branch lacks: nothing to merge")
@@ -1507,37 +2640,94 @@ def _merge(p, args, b, head, tip, gate):
         cli.mutate(p, b.id, lambda x: x.meta.pop(CLOSE_MARK, None), "big_close", {"stage": "andon"})
         raise c.PolicyError(f"{b.id}: big/{b.id} changes ANDON.md and git refused to keep the build branch's copy, "
                             "so nothing changed")
-    cli._changelog_line(p, b, {"changelog": getattr(args, "changelog", None) or ""})  # T-3500: the task's one line, once
-    _g(p, "add", "--", "CHANGELOG.md")
+    # Never stage an untracked local changelog or follow a symlink. A tracked changelog
+    # gets the one close line (T-3500) and is the only file we add to the tested candidate.
+    if _g(p, "ls-tree", tip, "--", "CHANGELOG.md").stdout.startswith(("100644 ", "100755 ")):
+        cli._changelog_line(p, b, {"changelog": changelog})
+        if _g(p, "add", "--", "CHANGELOG.md").returncode:
+            raise c.PolicyError(f"{b.id}: could not stage the changelog. Review the pending merge")
+    tree = c.full_sha(_g(p, "write-tree").stdout.strip())
+    if not tree:
+        raise c.PolicyError(f"{b.id}: could not read the pending merge tree")
+    cli.mutate(p, b.id, lambda x: x.meta.__setitem__(CLOSE_MARK, _merge_stage(head, tip, tree)),
+               "big_close", {"stage": "merging", "tip": tip, "tree": tree})
     try:  # T-5033: the title may hold a private term; unreadable, the commit says the id alone (nothing private)
         msg = c.redact_local(f"Merge {b.id}: {b.title}")
     except c.PrivateTermsUnreadable:
         msg = f"Merge {b.id}: title withheld"  # the colon form: the landing stays visible to _merged_among
+    # T-4224: the parent gets one build merge. Record only the ids whose work is present,
+    # in the plan's order. Do not copy the children's potentially private titles into git.
+    if children:
+        msg += "\n\nChildren: " + ", ".join(x.id for x in children)
     r = _g(p, *_ident(p), "commit", "-q", "-m", msg)
     if r.returncode:
-        raise c.PolicyError(f"{b.id}: the merge commit failed, the merge is still in progress: "
-                            f"{(r.stderr or r.stdout).strip()[:300]}. Fix it and run sampo big close {b.id} again.")
-    return _g(p, "rev-parse", "HEAD").stdout.strip()
+        said = (r.stderr or r.stdout).strip()[:300] or f"exit {r.returncode}, no message"
+        failed = CommitFailed(f"{b.id}: the merge commit failed, the merge is still in progress: "
+                              f"{said}. Fix it and run sampo big close {b.id} again.")
+        failed.git = said
+        raise failed
+    made = _g(p, "show", "-s", "--format=%H %T %P", "HEAD")
+    sha, _, shape = made.stdout.strip().partition(" ")
+    if made.returncode or not c.full_sha(sha) or shape != f"{tree} {head} {tip}":
+        raise c.PolicyError(f"{b.id}: the merge commit does not match its staged tree and parents. Check the build branch")
+    return sha
 
 
-def _record(p, args, b, sha, tip, gate, resumed=False):
+def _resume_checks_only(p, main, b, sha, tip, up, checks):
+    """A project with checks alone has no PM runner. Recover its gates on the committed merge."""
+    from sampo import cli, lanes
+    if not checks:
+        raise c.PolicyError(f"{b.id}: restore the full gate before resuming the close")
+    build, head = _build_position(p)
+    path = os.path.join(lanes._pm_dir(p), sha + ".json")
+
+    def current():
+        now = cli.need_brief(p, b.id)
+        if (os.path.lexists(path) or lanes.pm_cmd(main, p=p) or _project_checks(p, now) != checks
+                or head != sha or _build_position(p) != (build, sha) or _ref(p, f"big/{b.id}") != tip
+                or not _can_resume(p, now, sha, tip, up)):
+            raise c.PolicyError(f"{b.id}: cannot confirm a checks-only close on this merge. Review the gates and retry")
+
+    cli._admit_suite(None, checks)
+    for cmd in checks:
+        current()
+        code, out = _in_scratch(p, sha, cmd, c.load_scaled(3600), b)
+        if code:
+            raise c.PolicyError(f"{b.id}: gates are red on the landed merge {sha[:9]} (exit {code}): {_tail(out)}")
+    current()
+
+
+def _record(p, args, b, sha, tip, gate, resumed=False, *, up=None):
     """The bookkeeping after the merge commit: the landing is logged, its verify is recorded green when the gates ran on
     this tree (they ran on the candidate, which differs only by the CHANGELOG line that code trees skip), and the brief
     takes the merge as big_closed, which a second close reads as done. `resumed`: a re-run found the commit and made only
-    this; the crashed close's gate result is not known, so the verify is spawned on the merge, not set green."""
+    this. Check the merge again, synchronously when there is no post-merge runner."""
     from sampo import cli, lanes
     main = _main(p)
+    checks = _project_checks(p, b) if resumed else []
+    checks_only = resumed and not lanes.pm_cmd(main, p=p)
+    if checks_only:
+        _resume_checks_only(p, main, b, sha, tip, up, checks)
+        gate = checks
     lanes.log_merged(p, b.id, main, sha, tip)
-    lanes.pm_record(p, sha, b.id, main, spawn=resumed)  # a fresh close: no second suite, the gates above are its run
-    if gate and not resumed and lanes.pm_records(p).get(sha):
-        lanes.pm_set(p, sha, state="green", note=f"the full gates ran on {tip[:9]} at the close (T-5010)")
+    pending = None
+    if not checks_only:
+        behind = lanes.pm_owed(p, main, checks) if resumed else []
+        pending = lanes.pm_record(p, sha, b.id, main, spawn=resumed, behind=behind, big_close=True)
+    if gate and not resumed and pending:
+        # An existing runner can claim the new record immediately. Never sign its work or newly owed checks.
+        lanes.pm_set(p, sha, expected=pending, state="green", note=f"the full gates ran on {tip[:9]} at the close (T-5010)")
     cli.mutate(p, b.id, lambda x: (x.append_log(f"closed: big/{b.id} ({tip[:9]}) merged into the build branch as {sha[:9]}"),
                                      x.meta.pop(CLOSE_MARK, None), x.meta.update(big_closed=sha)),
                "big_close", {"sha": sha, "tip": tip, "gates": bool(gate), "resumed": resumed})
+    if up:
+        _advance_giant(p, up, b, sha)
     text = f"{b.id}: big/{b.id} ({tip[:9]}) merged into the build branch as {sha[:9]}"
-    if resumed:
-        text += ("; found after a crash with its commit made: only the bookkeeping was finished, and the post-merge verify "
-                 "runs on it now (the crashed close's gate result is not known)")
+    if checks_only:
+        text += ". Found its commit after a crash and ran every configured check on the landed merge."
+    elif resumed:
+        text += (". Found its commit after a crash and finished the bookkeeping. "
+                 "Post-merge verification still requires the checks the original close owed.")
     elif not gate:
         text += "; no gate ran: this project has no suite command or checks (FM_POSTMERGE_CMD, plugin/tests/run.py, sampo check add)"
     return cli.out(args, {"id": b.id, "status": "closed", "sha": sha, "tip": tip, "gates": bool(gate), "resumed": resumed}, text)
@@ -1564,6 +2754,28 @@ def _problem_row(parent, kid, row, reason, retry):
         f"drop: sampo task drop {kid.id} \"<why>\" (its dependents are then free of it)"]}
 
 
+def milestone_need(p, kid, briefs=None, own=None):
+    """A milestone needs planning, its own child wave, or its staged close."""
+    if briefs is None:
+        briefs = c.load_briefs(p, include_archive=True)
+    if own is None:
+        own = {i for i, _ in kids_of(p, kid, briefs).values()}
+    if not own:
+        return "plan"
+    active = {x.id: x for x in briefs}
+    pending = {i for i in own if i not in active or active[i].status not in c.CLOSED}
+    for i in pending - active.keys():
+        archived = archived_brief(p, i)
+        if archived and archived.status in c.CLOSED:
+            pending.remove(i)
+    return "wave" if pending - _landed(p, kid, pending) else "close"
+
+
+def _milestone_action(row):
+    verb = "run" if row["need"] == "wave" else row["need"]
+    return f"{row['id']}: {row['need']} (sampo big {verb} {row['id']})"
+
+
 def wave_state(p, b, briefs=None):
     """Where each child of the expanded big task b stands, read-only: landed (closed, or its work is on b's integration
     branch), running (a builder out, or a lane open), problems (blocked, parked by a conflict or a refusal, its builder
@@ -1583,6 +2795,8 @@ def wave_state(p, b, briefs=None):
         if kid is None and kid_id in c.archived_ids(p):  # an archived child: landed work, read from its file
             kid = archived_brief(p, kid_id)
         row = {"id": kid_id, "key": key, "title": kid.title if kid else ""}
+        milestone = b.tier == "GIANT" and kid and (up := giant_of(p, kid, by_id)) and up.id == b.id
+        own = {i for i, _ in kids_of(p, kid, briefs).values()} if milestone else set()
         if kid is None:
             out["problems"].append({**row, "reason": "its brief is missing", "choices": [
                 f"re-plan: remove {key}'s line from {b.id}'s Children, then sampo big expand {b.id}"]})
@@ -1604,12 +2818,14 @@ def wave_state(p, b, briefs=None):
         elif kid_id in dormant:
             out["problems"].append(_problem_row(b, kid, row, f"its lane is stalled ({lanes.STALL_QUIET_H} h without a change)",
                                                 f"sampo lane recover {kid_id}"))
-        elif (kid_id in working or kid_id in merging or kid.meta.get("lane") or kid.status in ("active", "verifying")
-              or c.held_elsewhere(kid)):
+        elif (kid_id in working or kid_id in merging or kid.meta.get("lane") or c.held_elsewhere(kid)
+              or (not milestone and kid.status in ("active", "verifying"))):
             out["running"].append({**row, "state": "waits on a merge" if kid_id in merging else "working"})
-        elif waits := unmet(p, kid, b, by_id):
+        elif waits := unmet(p, kid, b, by_id, own=own):
             out["waiting"].append({**row, "waits": waits, "why": why_waits(p, b, waits, by_id)})
         else:
+            if b.tier == "GIANT":
+                row["need"] = milestone_need(p, kid, briefs, own)
             out["ready"].append(row)
     cap = lanes.builders_cap(p)
     # a dropped child built nothing: it is reported on its own, and a parent whose children were all dropped has landed nothing
@@ -1711,8 +2927,8 @@ def _hand_out(p, args):
         lines += [f"  {x['id']}: {x['launch'] or '(dry run: no brief written)'}  [{x['key']}: {x['title']}]" for x in wave]
         lines += [f"  note: {w}" for x in wave for w in x.get("warnings") or []]
     elif giant and wave_rows:
-        lines.append(f"{b.id}: plan these milestones, each as a big task of its own (sampo focus ID, sampo big plan ID):")
-        lines += [f"  {x['id']}: {x['title']}" for x in wave_rows]
+        lines.append(f"{b.id}: next for each ready milestone:")
+        lines += [f"  {_milestone_action(x)}: {x['title']}" for x in wave_rows]
     elif not (st["running"] or st["problems"] or st["waiting"] or next_wave or cut_failed):
         lines.append(f"{b.id}: nothing to launch")
     if next_wave:
@@ -1748,8 +2964,7 @@ def wave_line(p, b, briefs=None):
     if st["all_landed"]:
         return f"{b.id}: every child that was built is done: close the parent, sampo big close {b.id}"
     if b.tier == "GIANT" and st["ready"]:
-        return (f"{b.id}: plan the milestone(s) {c.joinmore([x['id'] for x in st['ready']], 4)}: sampo focus ID, then sampo big "
-                f"plan ID" + bad)
+        return f"{b.id}: " + c.joinmore([_milestone_action(x) for x in st["ready"]], 4) + bad
     if n:
         who = f"these {n} builders" if n > 1 else "this builder"
         return (f"{b.id}: launch {who} in one message: sampo big run {b.id} writes each brief and prints the Agent calls"
@@ -1762,10 +2977,52 @@ def wave_line(p, b, briefs=None):
     return ""
 
 
+def review_range(p, b):
+    """(base, tip, words) of everything the integration branch big/<ID> gained: from its cut, or from the last point the
+    build branch was merged into it (so a sync's merge is not the wave's work), to its tip. Raises UsageError when there is
+    no branch or nothing on it. Reads refs only: it never cuts the branch."""
+    from sampo import cli
+    name = f"big/{b.id}"
+    tip = _ref(p, name)
+    if not tip:
+        raise cli.UsageError(f"{b.id} has no integration branch yet ({name}): sampo big run {b.id} cuts it with the first wave")
+    up = anchor(p, b)
+    src = _ref(p, f"big/{up.id}") if up else _g(p, "rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.strip()
+    # the recorded cut as a full commit id: it is text in the task's meta, so a git option must never reach merge-base or diff
+    cut = str(b.meta.get("big_cut") or "")
+    cut = _g(p, "rev-parse", "--verify", "-q", "--end-of-options", f"{cut}^{{commit}}").stdout.strip() if cut else ""
+    base = _g(p, "merge-base", src, tip).stdout.strip() if src else ""
+    if not base or base == tip:  # the build head is the branch itself, or unrelated to it: the recorded cut
+        base = cut or base
+    if not base:
+        raise cli.UsageError(f"{b.id}: {name} has no cut point on record and shares no history with the build head")
+    trees = [_g(p, "rev-parse", "--verify", "-q", f"{x}^{{tree}}").stdout.strip() for x in (base, tip)]
+    if trees[0] == trees[1]:
+        raise cli.UsageError(f"{name} holds nothing since its cut yet: no child has landed on it (sampo big status {b.id})")
+    return base, tip, f"{name} at {tip[:9]}"
+
+
+def task_review(p, args):
+    """sampo big review ID: one audit brief, in `sampo audit prep`'s format, for the combined diff of the big task's
+    integration branch: one reviewer pass per wave, not one per child (T-5008). No model call."""
+    import argparse
+    from sampo import cli
+    b = cli.need_brief(p, args.id)
+    if not c.is_big(b):
+        raise cli.UsageError(f"{b.id} is tier {b.tier}, not a big task ({', '.join(c.BIG_TIERS)}): sampo audit prep {b.id}")
+    given = dict(vars(args), action="prep", base=None, forge=False, split=False, lens=getattr(args, "lens", None),
+                 note=list(getattr(args, "note", None) or []), big_range=review_range(p, b))
+    return cli.cmd_audit(argparse.Namespace(**given))
+
+
 def cmd_big(args):
     from sampo import cli, bigview
     p = cli.resolve(args)
+    if args.action == "join":
+        from sampo import bigjoin
+        return bigjoin.cmd(p, args)
     fn = {"plan": task_plan, "check": task_check, "expand": task_expand, "run": task_run, "sync": task_sync,
+          "review": task_review,
           "status": bigview.task_status, "estimate": bigview.task_estimate, "report": bigview.task_report,
           "adopt": task_adopt, "fold": task_fold, "close": task_close}[args.action]
     if not args.id and args.action != "status":  # T-4223: only status takes no ID (--all)

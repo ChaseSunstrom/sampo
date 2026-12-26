@@ -38,14 +38,6 @@ Prior art: fm checkpoint, git reflog, editor undo history.
 Better by: it arms itself only where history shows harm, so it costs nothing elsewhere.
 Novelty: 3
 ### Lessons scored by harm, not hits (autoimmunity check)
-A recalled lesson that precedes worse outcomes (a revert
-or a later fix on the file it was shown for) is flagged for retirement.
-Prior art: fm recall --lessons counts times shown, never recalled and recurred (T-0617).
-Better by: it scores a lesson by what followed it, not by how often it was shown.
-Novelty: 3
-Queued for the user, not built: compositional guard checks across calls (T-2561) and a polymorphic guard per
-install (T-2562). Both are blocked with their reason. Designing them means enumerating guard-bypass forms, which a
-standing safety hold (T-1937, T-1928) bars Foreman from doing on its own. They wait for the user's decision.
 
 ## Approaches
 1. Spike idea 1 in a lane: pair PermissionRequest with PostToolUse by tool_use_id in a small store, compute latencies

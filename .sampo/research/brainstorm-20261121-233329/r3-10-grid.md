@@ -15,9 +15,6 @@ Earlier rounds covered most "missing" and "slow" cells for visibility and nudges
 
 ## Ideas
 
-- **Give card calls their own guard grant class** — SECURITY — value 5 — effort M — risk med — category: unattended × hooks × unsafe
-  Why: T-5379's guard hard-denies ordinary commands in unattended sessions, and cards were never exercised there. Without a grant, the best card path is blocked in the drive. Assumption: the guard keys on argv words.
-  Done when: an unattended-session test calls `sampo card call` and `sampo mcp` card tools without a denial, while the guard still denies a look-alike command.
 
 - **Tag every card call with its provenance** — FIX — value 4 — effort S — risk low — category: user × Board × wrong
   Why: no `calls.jsonl` exists, and the only calls come from tests and the bench. The CPU-peak bug (438 cores) shows how a metric can read healthy while measuring the wrong thing. Tags: real, bench, test, shadow, drive.

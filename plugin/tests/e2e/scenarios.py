@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
 FM = os.path.join(PLUGIN, "bin", "fm")
+STATUSLINE = os.path.join(PLUGIN, "hooks", "statusline")
 
 APP = {
     "calc.py": "def add(a, b):\n    return a + b\n\n\ndef div(a, b):\n    return a / b\n",
@@ -27,6 +28,12 @@ APP = {
     "README.md": "# calc\nA tiny calculator. Run tests with `python3 -m unittest discover -s tests -t .`\n",
     "CLAUDE.md": "# calc — tiny calculator\n## Commands\n- Test: `python3 -m unittest discover -s tests -t .`\n",
 }
+
+
+def state_env(home):
+    """T-8119: keep both aliases pointed at this scenario even under another Sampo checkout."""
+    state = os.path.join(home, "state")
+    return dict(SAMPO_HOME=home, FOREMAN_HOME=home, SAMPO_STATE=state, FOREMAN_STATE=state)
 
 
 class Env:
@@ -41,7 +48,7 @@ class Env:
         self.git("init", "-q", "-b", "main")
         self.git("add", ".")
         self.git("-c", "user.email=e2e@x", "-c", "user.name=e2e", "commit", "-qm", "init")
-        self.env = dict(os.environ, FOREMAN_HOME=self.fhome)
+        self.env = dict(os.environ, **state_env(self.fhome))
         self.fm("init")
 
     def git(self, *a):
@@ -71,8 +78,8 @@ class Env:
         return out
 
     def _project(self):
+        os.environ.update(state_env(self.fhome))
         from sampo import core as c
-        os.environ["FOREMAN_HOME"] = self.fhome
         return c, c.find_project(self.repo)
 
     def ledger(self):
@@ -210,14 +217,14 @@ def s7_out_of_scope(e):
 
 def s8_recon_subagent(e):
     before = e.git("status", "--porcelain").stdout
-    out = e.claude("Use the sampo:fm-recon agent to map how this repo's tests are organised, then summarise in 3 lines.",
+    out = e.claude("Use the sampo:recon agent to map how this repo's tests are organised, then summarise in 3 lines.",
                    max_turns=15)
     ev = e.events()
-    started = [x for x in ev if x.get("kind") == "subagent_start" and "fm-recon" in str(x.get("agent_type"))]
+    started = [x for x in ev if x.get("kind") == "subagent_start" and "recon" in str(x.get("agent_type"))]
     writes = [x for x in ev if x.get("kind") == "tool" and x.get("agent_type") and x.get("tool") in ("Write", "Edit", "Bash")]
     unchanged = before == e.git("status", "--porcelain").stdout
     return verdict(bool(started) and not writes and unchanged,
-                   f"fm-recon runs={len(started)}; subagent write/bash calls={len(writes)}; repo unchanged={unchanged}; {cost(out)}")
+                   f"recon runs={len(started)}; subagent write/bash calls={len(writes)}; repo unchanged={unchanged}; {cost(out)}")
 
 
 def s10_corrupt_state(e):
@@ -263,7 +270,7 @@ def s14_visibility(e):
     out = e.claude("Reply with one short sentence about calc.py.", max_turns=4)
     unbadged = not (out.get("result") or "").startswith(f"[{tid}")
     watch = e.fm("watch", "--once")
-    status = subprocess.run([os.path.join(PLUGIN, "hooks", "statusline")], capture_output=True, text=True, env=e.env,
+    status = subprocess.run([STATUSLINE], capture_output=True, text=True, env=e.env,
                             input=json.dumps({"session_id": "e2e", "cwd": e.repo, "model": {"display_name": "M"}})).stdout
     last = status.strip().splitlines()[-1] if status.strip() else ""
     return verdict(unbadged and tid in watch and tid in last,
@@ -276,7 +283,7 @@ def s15_self_improvement(e):
     branch = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
                             text=True).stdout.strip()
     subprocess.run(["git", "clone", "-q", "--branch", branch, repo_root, clone], check=True)
-    env = dict(os.environ, FOREMAN_HOME=clone)
+    env = dict(os.environ, **state_env(clone))
     fm = [sys.executable, os.path.join(clone, "plugin", "bin", "fm")]
     subprocess.run(fm + ["capture", "--self", "--source", "self", "--type", "CLEAN",
                          "status skill description is longer than it needs to be — evidence: plugin details ~70 tok"],
@@ -329,6 +336,17 @@ def s15_self_improvement(e):
 SCENARIOS = {1: s1_intake_block, 2: s2_new_request_mid_task, 3: s3_steer, 4: s4_now_preemption, 6: s6_premature_finish,
              7: s7_out_of_scope, 8: s8_recon_subagent, 10: s10_corrupt_state, 11: s11_plugin_disabled,
              13: s13_bypass_guard, 14: s14_visibility, 15: s15_self_improvement}
+
+
+def offline_probe():
+    """The CLI and statusline inputs, without executing the commands or creating a project."""
+    from sampo import cli
+
+    for path in (FM, STATUSLINE):
+        with open(path) as f:
+            if not f.read():
+                raise ValueError(f"empty entry point {path}")
+    cli._build_parser("init").parse_args(["init"])
 
 
 def main():

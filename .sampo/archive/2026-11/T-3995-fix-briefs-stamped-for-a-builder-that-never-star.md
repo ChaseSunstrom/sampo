@@ -19,9 +19,9 @@ verified: strong
 lane_stop: merged 2026-11-08T21:27:56Z
 lane_verified: 0dbaef61253c286139a0c5d911039212d4cbd499
 ---
-# FIX: briefs stamped for a builder that never started count as working builders forever: T-3290, T-3291 and T-3292 (planned, no lane, stamped 2026-11-06) filled the cap of 2 and refused every builder for two days
+# FIX: briefs stamped for a builder that never started count as working builders forever: T-3290, T-3291 and T-3292 (planned, no lane, stamped 2026-11-06) filled the cap of N and refused every builder for two days
 ## Raw request
-> FIX: briefs stamped for a builder that never started count as working builders forever: T-3290, T-3291 and T-3292 (planned, no lane, stamped 2026-11-06) filled the cap of 2 and refused every builder for two days
+> FIX: briefs stamped for a builder that never started count as working builders forever: T-3290, T-3291 and T-3292 (planned, no lane, stamped 2026-11-06) filled the cap of N and refused every builder for two days
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

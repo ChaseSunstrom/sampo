@@ -101,9 +101,9 @@ Start with a role map, not four new files:
 | Role | Canonical source | Gap or action |
 |---|---|---|
 | Constitution | `AGENTS.md` | Link existing contribution rules |
-| Map | `docs/architecture.md` | Add ownership and "find X" table |
-| Status | `docs/roadmap.md` | Add blockers and delete-zone section |
-| History | `docs/adr/README.md` | Use ADRs for durable decisions; Git for routine changes |
+| Map | the architecture doc in docs | Add ownership and "find X" table |
+| Status | the roadmap doc in docs | Add blockers and delete-zone section |
+| History | the ADR index in docs/adr | Use ADRs for durable decisions; Git for routine changes |
 
 Useful sections to add only when missing:
 

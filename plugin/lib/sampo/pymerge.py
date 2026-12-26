@@ -35,6 +35,7 @@ _LEDGER_READ = 1 << 21  # bytes read from the end of the ledger
 _ROOTS = (("plugin", "lib"), ("plugin", "tests"))
 _MARK_LINE = re.compile(rb"(?:<{7}|\|{7}|={7}|>{7})(?: |$)")  # a conflict marker line (after its newline is cut)
 _CLOSE = {"(": ")", "[": "]", "{": "}"}
+CLOSERS = tuple(_CLOSE.values())  # the closing brackets, in the openers' order; this file stands alone, so it names them here
 _TRIVIA = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 _FSTART = getattr(tokenize, "FSTRING_START", -1)
 _FEND = getattr(tokenize, "FSTRING_END", -1)
@@ -126,8 +127,32 @@ def _bound_stmts(body, imports=True):
                 target(e)
         elif isinstance(t, ast.Starred):
             target(t.value)
+
+    def walrus(node):  # T-8056 review: a `name := value` binds in the enclosing scope, a lambda's own scope aside
+        stack = [node]
+        while stack:
+            n = stack.pop()
+            if isinstance(n, ast.Lambda):  # its body is its own scope, but its defaults run here
+                stack.extend([*n.args.defaults, *(d for d in n.args.kw_defaults if d is not None)])
+                continue
+            if isinstance(n, ast.NamedExpr):
+                target(n.target)
+            stack.extend(ast.iter_child_nodes(n))
+
+    def pattern(pat):  # T-8056 review: the names a `match` case pattern captures (`as`, `*rest`, `**rest`)
+        for n in ast.walk(pat):
+            if isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+                got.append(n.name)
+            elif isinstance(n, ast.MatchMapping) and n.rest:
+                got.append(n.rest)
+
     def walk(stmts):
         for s in stmts:
+            for f, v in ast.iter_fields(s):  # the expressions a statement holds (its own, not its nested blocks')
+                if f not in ("body", "orelse", "finalbody", "handlers", "cases"):
+                    for x in (v if isinstance(v, list) else [v]):
+                        if isinstance(x, ast.AST):
+                            walrus(x)
             if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 got.append(s.name)
             elif isinstance(s, ast.Assign):
@@ -135,6 +160,8 @@ def _bound_stmts(body, imports=True):
                     target(t)
             elif isinstance(s, ast.AnnAssign):
                 target(s.target)
+            elif isinstance(s, getattr(ast, "TypeAlias", ())):  # T-8449: Python 3.12 `type X = ...` binds X
+                target(s.name)
             elif imports and isinstance(s, (ast.Import, ast.ImportFrom)):
                 got.extend(a.asname or a.name.split(".")[0] for a in s.names if a.name != "*")
             elif isinstance(s, (ast.If, ast.While)):  # T-5937 review: a block under a top-level if, try, with or for binds too
@@ -152,24 +179,21 @@ def _bound_stmts(body, imports=True):
             elif isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
                 walk(s.body)
                 for h in s.handlers:
+                    if h.type is not None:  # T-8449 review: `except (E := make())` binds in the enclosing scope
+                        walrus(h.type)
                     if h.name:
                         got.append(h.name)
                     walk(h.body)
                 walk(s.orelse)
                 walk(s.finalbody)
+            elif isinstance(s, getattr(ast, "Match", ())):  # T-8056 review: a match binds its captures and its case bodies
+                for case in s.cases:
+                    pattern(case.pattern)
+                    if case.guard is not None:
+                        walrus(case.guard)
+                    walk(case.body)
     walk(body)
     return got
-
-
-def _defined(lines):
-    """T-5937: the names an inserted block (byte lines) defines outside imports: a def, a class, an assignment target.
-    Imports are left to the T-6014 rule (an import both sides add is kept once; `import a.b` beside `import a.c` both
-    bind `a` and are one package). Empty when the block is not utf-8."""
-    try:
-        text = b"".join(lines).decode("utf-8")
-    except UnicodeDecodeError:
-        return []
-    return _bound(textwrap.dedent(text), imports=False) or []
 
 
 def _indent(line):
@@ -179,8 +203,9 @@ def _indent(line):
 
 
 def _block(lines):
-    """(indent, names bound) of an inserted block (list of byte lines): the smallest indent of its non-blank lines (None
-    for a blank block) and the names its statements bind once it is dedented. None when it is not utf-8 or does not
+    """(indent, names bound, names defined) of an inserted block (byte lines): the smallest indent of its non-blank lines (None
+    for a blank block), the names its statements bind once it is dedented, and those of them that no import binds (T-5937:
+    `import a.b` beside `import a.c` both bind `a` and are one package). None when it is not utf-8 or does not
     parse on its own."""
     try:
         text = b"".join(lines).decode("utf-8")
@@ -188,8 +213,8 @@ def _block(lines):
         return None
     rows = [x for x in text.splitlines() if x.strip()]
     low = min((_indent(x) for x in rows), default=None)
-    names = _bound(textwrap.dedent(text)) if rows else []
-    return None if names is None else (low, names)
+    tree = _parse(textwrap.dedent(text))
+    return None if tree is None else (low, _bound_stmts(tree.body), _bound_stmts(tree.body, imports=False))
 
 
 def _top_imports(lines):
@@ -224,10 +249,11 @@ def _without_repeated_imports(mine, other):
 # --- T-10732: entries of one table -------------------------------------------------------------------------------------
 
 def _table_context(text):
-    """Where python `text` (whole lines, a prefix of a file) leaves off: (opener, boundary, (row, col)) when the innermost
-    bracket still open is a literal table, else None. `opener` is its character, `boundary` is true when the last token
-    before the end is that opener or a comma (an entry ends there), and (row, col) is where the opener stands. A call's or
-    a subscript's brackets (`f(`, `x[`, `)(`), a bracket inside an f-string and text that does not tokenize are no table."""
+    """Where python `text` (whole lines, a prefix of a file) leaves off: (opener, boundary, (row, col), at_opener) when the
+    innermost bracket still open is a literal table, else None. `opener` is its character, `boundary` is true when the last
+    token before the end is that opener or a comma (an entry ends there), (row, col) is where the opener stands, and
+    `at_opener` (T-14013) is true when the last token is the opener itself: nothing of the table is written yet. A call's
+    or a subscript's brackets (`f(`, `x[`, `)(`), a bracket inside an f-string and text that does not tokenize are no table."""
     stack, last, fdepth = [], None, 0
     try:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
@@ -240,9 +266,9 @@ def _table_context(text):
             if tok.type == tokenize.OP and tok.string in _CLOSE:
                 value = last is not None and ((last.type == tokenize.NAME and not keyword.iskeyword(last.string))
                                               or last.type in (tokenize.STRING, tokenize.NUMBER)
-                                              or (last.type == tokenize.OP and last.string in (")", "]", "}")))
+                                              or (last.type == tokenize.OP and last.string in CLOSERS))
                 stack.append((tok, fdepth == 0 and (tok.string == "{" or not value)))
-            elif tok.type == tokenize.OP and tok.string in (")", "]", "}"):
+            elif tok.type == tokenize.OP and tok.string in CLOSERS:
                 if not stack or _CLOSE[stack.pop()[0].string] != tok.string:
                     return None
             last = tok
@@ -253,7 +279,8 @@ def _table_context(text):
     if not stack or not stack[-1][1] or last is None:
         return None
     opener = stack[-1][0]
-    return opener.string, last is opener or (last.type == tokenize.OP and last.string == ","), opener.start
+    return (opener.string, last is opener or (last.type == tokenize.OP and last.string == ","), opener.start,
+            last is opener)
 
 
 def _fixed(lines, op):
@@ -272,7 +299,7 @@ def _fixed(lines, op):
                 continue
             if tok.type == tokenize.OP and tok.string in _CLOSE:
                 depth += 1
-            elif tok.type == tokenize.OP and tok.string in (")", "]", "}"):
+            elif tok.type == tokenize.OP and tok.string in CLOSERS:
                 depth -= 1
                 if depth == 0 and closed is None:
                     closed = len(sig)
@@ -300,7 +327,16 @@ def _fixed(lines, op):
     return out, added
 
 
-def _table_hunk(op, boundary, mine, old, other):
+def _tuple_lines(lines):
+    """T-14013: whether str `lines`, written inside parentheses as they are, already make a tuple (a comma is in them)."""
+    try:
+        body = ast.parse("(\n" + "".join(lines) + ")\n").body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return len(body) == 1 and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Tuple)
+
+
+def _table_hunk(op, boundary, mine, old, other, at_opener=False):
     """The byte lines one conflict hunk inside a table's brackets becomes, and whether they end on an entry with no comma
     (so only the table's closing bracket may follow), or None for a disagreement. Two shapes:
       old empty    both sides added whole entries at one place: mine (a comma after its last entry), then other;
@@ -315,6 +351,8 @@ def _table_hunk(op, boundary, mine, old, other):
     if not o:
         if not a or not b:
             return None
+        if op == "(" and at_opener and not (_tuple_lines(a) and _tuple_lines(b)):
+            return None  # T-14013: a side's lone `"x"` is a string, not a tuple: a doubt is a conflict, not a comma added
         fa, fb = _fixed(a, op), _fixed(b, op)
         if fa is None or fb is None:
             return None
@@ -370,6 +408,250 @@ def _key(e):
 
 # --- the union of two additive edits -----------------------------------------------------------------------------------
 
+_TAIL = re.compile(rb"\s*(?:#|$)")
+
+
+def _squash(ln):
+    """A line as _lost compares it: its indent and inner text kept (Python reads both), its line end left out, and a comma
+    at its end (before a comment) left out too: a table's last entry may get one, and a comma-only change on any line
+    is not counted as a loss. T-14013: only a comma outside a string literal counts, so the text of `"a,#b"` is kept.
+    A string that runs past the line is read as open to its end. Linear: one pass over the line."""
+    text = ln.rstrip(b"\r\n")
+    cut, quote, i = [], None, 0
+    while i < len(text):
+        ch = text[i:i + 1]
+        if quote:
+            if ch == b"\\":
+                i += 2
+            elif text.startswith(quote, i):
+                i, quote = i + len(quote), None
+            else:
+                i += 1
+        elif ch == b"#":
+            break
+        elif ch in (b'"', b"'"):
+            quote = text[i:i + 3] if text[i:i + 3] in (b'"""', b"'''") else ch
+            i += len(quote)
+        else:
+            if ch == b"," and _TAIL.match(text, i + 1):
+                cut.append(i)
+            i += 1
+    out, prev = [], 0
+    for j in cut:
+        out.append(text[prev:j])
+        prev = j + 1
+    out.append(text[prev:])
+    return b"".join(out).rstrip()
+
+
+def _lost(merged, sides, common=()):
+    """T-12088: the side lines (byte lines, both sides of each conflict hunk) that `merged` does not hold. `common` are the
+    lines git kept unchanged outside every hunk: the result's copies of them are no side's, so they are taken out before
+    each line is counted (an unchanged `    pass` elsewhere does not cover a side's dropped `    pass`). [] when none is lost."""
+    kept = collections.Counter(_squash(ln) for ln in merged.splitlines(keepends=True))
+    kept.subtract(collections.Counter(_squash(ln) for ln in common))
+    got, used = [], collections.Counter()
+    for ln in sides:
+        key = _squash(ln)  # a blank side line counts too: a blank trunk line dropped is still a loss
+        used[key] += 1
+        if used[key] > kept[key]:
+            got.append(ln)
+    return got
+
+
+_SCOPES = {ast.ListComp: "listcomp", ast.SetComp: "setcomp", ast.DictComp: "dictcomp", ast.GeneratorExp: "genexpr",
+           ast.Lambda: "lambda"}
+
+
+def unbound(src):
+    """T-0698: "line name" for each name read that no builtin is and nothing binds where it is read (stdlib ast and
+    symtable, no pyflakes); a star import skips the file. T-6927: scopes are modelled. A name a function reads as a
+    global must be bound at the module (or by a `global` statement), not only somewhere: smap, imported inside other
+    functions of cli.py and read bare in _symbol_names, raised NameError in every affected(dependent=...) call."""
+    import builtins
+    import symtable
+    tree = ast.parse(src)
+    if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(tree)):
+        return []
+    tables, todo = [], [symtable.symtable(src, "<src>", "exec")]
+    while todo:
+        tables.append(todo.pop())
+        todo += tables[-1].get_children()
+    known = set(dir(builtins)) | {"__file__", "__builtins__"}
+    known |= {s.get_name() for t in tables for s in t.get_symbols()
+              if (t is tables[0] or s.is_declared_global()) and (s.is_assigned() or s.is_imported() or s.is_namespace())}
+    nodes = {("top", 0): tree}
+    for n in ast.walk(tree):
+        name = n.name if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else _SCOPES.get(type(n))
+        if name:
+            nodes.setdefault((name, n.lineno), n)
+    found = set()
+    for t in tables:
+        for s in t.get_symbols():
+            # read as a global, bound nowhere global; not is_global(): symtable takes any table named "top" for the
+            # module, so a function top()'s own locals would read as globals
+            if s.is_referenced() and not s.is_free() and (t is tables[0] or not s.is_local()) and s.get_name() not in known:
+                where = nodes.get((t.get_name(), t.get_lineno()), tree)  # an annotation scope: the whole module
+                found |= {(n.lineno, n.id) for n in ast.walk(where)
+                          if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id == s.get_name()}
+    return [f"{line} {name}" for line, name in sorted(found)]
+
+
+def still_read(before, after, moved=(), removed=None):
+    """T-14972: an undo takes a merge's lines out of a file that later work built on: 109c7febb took `import errno` out of
+    smith.py while a later task's errno.EFBIG stayed. (text, broken): `after` (python text, `before` with one merge undone)
+    with each top-level import of `before` put back whose name `after` still reads, and what stays broken: "line name" per
+    name `before` had and nothing in the text binds now, or that it no longer compiles. An import from a module in `moved`
+    (the stems of the files the undo changes) is not put back: what it named may be gone. A file that was broken before
+    (or that is not readable as python there) is judged by its new faults only. T-15159: when requested, add the
+    missing exports to the caller's set, excluding any imports restored in this pass."""
+    was, now = _parse(before), _parse(after)
+    if now is None:
+        return after, [] if was is None else ["does not compile"]
+    names = lambda text: {x.split(" ", 1)[1] for x in unbound(text)}  # noqa: E731
+    try:
+        lost = names(after) - (names(before) if was else set())
+        back = []
+        if removed is not None and was:
+            removed.update(set(_bound_stmts(was.body)) - set(_bound_stmts(now.body)))
+        for stmt in was.body if was and lost else []:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for a in stmt.names:
+                    name = a.asname or a.name.split(".")[0]
+                    source = a.name if isinstance(stmt, ast.Import) else stmt.module or ""
+                    if name in lost and not {source.rsplit(".", 1)[-1], a.name.rsplit(".", 1)[-1]} & set(moved):
+                        lost.discard(name)
+                        if removed is not None:
+                            removed.discard(name)
+                        back.append(ast.unparse(ast.Import([a]) if isinstance(stmt, ast.Import)
+                                                else ast.ImportFrom(stmt.module, [a], stmt.level)))
+        if back:
+            at = 0  # below the docstring and the first run of imports
+            for n, stmt in enumerate(now.body):
+                if not (isinstance(stmt, (ast.Import, ast.ImportFrom)) or n == 0 and ast.get_docstring(now) is not None):
+                    break
+                at = stmt.end_lineno
+            lines = after.split("\n")
+            after = "\n".join(lines[:at] + back + lines[at:])
+        return after, [x for x in unbound(after) if x.split(" ", 1)[1] not in (names(before) if was else set())]
+    except (SyntaxError, ValueError, RecursionError):  # symtable refuses what ast reads (a `return` outside a def)
+        return after, ["does not compile"]
+
+
+def _module(path):
+    """Python module name under the usual source roots. A package's __init__ binds names on the package."""
+    for prefix in ("plugin/lib/", "plugin/tests/", "src/", "lib/"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+            break
+    return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def lost_modules(paths, removed):
+    """T-15159: map the importable names of each changed file to the bindings it loses (None for a deleted file).
+    Also accept a dotted suffix when only one source can supply it. Keep unrelated packages distinct."""
+    lost = {_module(p): names for p, names in removed.items()}
+    possible = {m[i + 1:] for m in lost for i, ch in enumerate(m) if ch == "."}
+    candidates = {}
+    for path in set(paths) | set(removed):
+        module = _module(path)
+        # A package can still import a child module even if its explicit re-export is gone.
+        parent, _, child = module.rpartition(".")
+        if path in paths and child in (lost.get(parent) or ()):
+            lost[parent] = lost[parent] - {child}
+        suffix = module
+        while suffix:
+            if suffix in possible:
+                candidates[suffix] = module if suffix not in candidates else None
+            suffix = suffix.partition(".")[2]
+    lost.update({key: lost[m] for key, m in candidates.items() if key not in lost and m in lost})
+    return lost
+
+
+def lost_reads(path, source, lost):
+    """T-15159: direct imports and module attributes left in this candidate blob that lost their definitions.
+    The check misses names supplied as text, such as the attribute name in getattr(module, "name"); lazy("module", "name") is read.
+    Do not import any code. Resolve relative names from the consumer and keep local aliases inside their scope."""
+    tree = _parse(source)
+    if tree is None:
+        return []  # a changed file that no longer parses is caught in still_read
+    package = _module(path).split(".")
+    if not path.endswith("/__init__.py"):
+        package.pop()
+    found = set()
+
+    class Reads(ast.NodeVisitor):
+        def __init__(self):
+            self.aliases = {}
+
+        def check(self, name, line):
+            parent, _, child = name.rpartition(".")
+            if lost.get(name, ()) is None or child in (lost.get(parent) or ()):
+                found.add((line, name))
+
+        def visit_Import(self, node):
+            for a in node.names:
+                self.check(a.name, node.lineno)
+                key = a.name.split(".")[0]
+                self.aliases[a.asname or key] = a.name if a.asname else key
+
+        def visit_ImportFrom(self, node):
+            mod = node.module or ""
+            if node.level > len(package):
+                return  # the import already climbs above its package
+            if node.level:
+                mod = ".".join([*package[:len(package) + 1 - node.level], mod]).rstrip(".")
+            self.check(mod, node.lineno)
+            for a in node.names:
+                target = f"{mod}.{a.name}".lstrip(".")
+                self.check(target, a.lineno)
+                self.aliases[a.asname or a.name] = target
+
+        def visit_Attribute(self, node):
+            chain, base = [], node
+            while isinstance(base, ast.Attribute):
+                chain.append(base.attr)
+                base = base.value
+            if isinstance(base, ast.Name) and base.id in self.aliases and isinstance(node.ctx, ast.Load):
+                self.check(".".join([self.aliases[base.id], *reversed(chain)]), node.lineno)
+            self.generic_visit(node)
+
+        def visit_Call(self, node):
+            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            words = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+            if name == "lazy" and len(words) == len(node.args) == 2:  # cli.lazy(module, function): an import at the first call
+                self.check(".".join(words), node.lineno)
+            self.generic_visit(node)
+
+        def visit_Assign(self, node):
+            self.visit(node.value)
+            for target in node.targets:
+                self.visit(target)
+
+        def visit_Name(self, node):
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                self.aliases.pop(node.id, None)
+
+        def visit_FunctionDef(self, node):
+            outer, self.aliases = self.aliases, self.aliases.copy()
+            if hasattr(node, "args"):
+                for arg in ast.walk(node.args):
+                    if isinstance(arg, ast.arg):
+                        self.aliases.pop(arg.arg, None)
+            self.generic_visit(node)
+            self.aliases = outer
+
+        visit_AsyncFunctionDef = visit_ClassDef = visit_Lambda = visit_FunctionDef
+
+    reads = Reads()
+    # A function can use an import below its definition, once module initialization is complete.
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            reads.visit(stmt)
+    reads.visit(tree)
+    return [f"{line} {name}" for line, name in sorted(found)]
+
+
 def union(ours, base, theirs):
     """T-5824: the three versions (bytes) of one file merged with `git merge-file --diff3`; a conflict hunk whose base part
     is empty (both sides only added lines at that spot) becomes ours then theirs. The merged bytes, or None to leave the
@@ -383,15 +665,17 @@ def union(ours, base, theirs):
     does not parse, binds a top-level name more times than either side does, or (T-7832) binds a name a second time in
     one class or function body (a method repeated in its class shadows the first without a word). T-10732: a hunk inside
     a table's brackets (a dict, set, list or tuple literal, not a call's arguments) is a run of entries: it keeps both,
-    each entry on its own line with the commas between them, and the table may hold no key or entry twice."""
+    each entry on its own line with the commas between them, and the table may hold no key or entry twice. T-12088: a
+    result that lost a line either side added (counted by occurrence, commas and whitespace aside) is a conflict too."""
     if any(_MARK_LINE.match(ln.rstrip(b"\r\n")) for t in (ours, base, theirs) for ln in t.splitlines()):
         return None
     try:
         with tempfile.TemporaryDirectory(prefix="sampo-union-") as d:
             paths = []
             for n, t in (("ours", ours), ("base", base), ("theirs", theirs)):
-                paths.append(os.path.join(d, n))
-                with open(paths[-1], "wb") as fh:
+                tmp = os.path.join(d, n)  # a file in this call's own temp folder `d`, removed with it
+                paths.append(tmp)
+                with open(tmp, "wb") as fh:
                     fh.write(t)
             r = subprocess.run(["git", "merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", *paths],
                                capture_output=True, timeout=60)
@@ -400,6 +684,8 @@ def union(ours, base, theirs):
     if r.returncode < 1 or r.returncode > 127:
         return None
     out, state, mine, old, other, hunks, added, nested = [], 0, [], [], [], 0, [], []
+    swap = []  # T-5945: the same file with theirs before ours: what the other landing order would have made
+    sides, common = [], []  # T-12088: every side line a hunk added, and the unchanged lines outside every hunk (_lost)
     tables, need_close = [], False  # T-10732: where each table hunk's brackets open; an entry with no comma waits for its closer
     for ln in r.stdout.splitlines(keepends=True):
         bare = ln.rstrip(b"\r\n")
@@ -417,27 +703,39 @@ def union(ours, base, theirs):
             except UnicodeDecodeError:
                 return None
             if ctx is not None:
-                got = _table_hunk(ctx[0], ctx[1], mine, old, other)
+                got = _table_hunk(ctx[0], ctx[1], mine, old, other, ctx[3])
                 if got is None:
                     return None
                 out += got[0]
+                swap += got[0]
+                sides += mine[len(old):] + other[len(old):]  # the base lines both sides hold are one line in `out`
                 tables.append(ctx[2])
                 need_close = got[1]
                 state, hunks = 0, hunks + 1
                 continue
             if old:
                 return None  # a base line sits in this hunk: someone changed it
-            other = _without_repeated_imports(mine, other)
+            kept = _without_repeated_imports(mine, other)
+            cut = collections.Counter(other)  # T-12088: the dedupe may drop only a line `mine` holds too
+            cut.subtract(collections.Counter(kept))
+            held = collections.Counter(mine)
+            # T-14013: `mine` keeps one copy of each import it holds, so every copy the dedupe drops, repeats included, is
+            # held by `mine` already and is not a loss; only a line `mine` lacks is refused.
+            if any(held[ln] == 0 for ln, n in cut.items() if n > 0):
+                return None
+            other = kept
             m1, m2 = _block(mine), _block(other)
             if m1 is None or m2 is None or set(m1[1]) & set(m2[1]):
                 return None
-            added += _defined(mine) + _defined(other)  # T-5937: each name an inserted def, class or assignment binds
+            added += m1[2] + m2[2]  # T-5937: each name an inserted def, class or assignment binds
             nested += m1[1] + m2[1]  # adversary review: imports too, for the nested check (an import into a body rebinds)
             if m1[0] is not None and m2[0] is not None:
                 before = next((_indent(x.decode("utf-8", "replace")) for x in reversed(out) if x.strip()), None)
                 if m1[0] != m2[0] or (before is not None and m1[0] > before):
                     return None
             out += mine + other
+            swap += other + mine
+            sides += mine + other
             state, hunks = 0, hunks + 1
         elif state == 0:
             if need_close and bare.strip() and not bare.lstrip().startswith(b"#"):
@@ -445,6 +743,8 @@ def union(ours, base, theirs):
                     return None  # an entry without its comma, and another entry after it: they would join
                 need_close = False
             out.append(ln)
+            swap.append(ln)
+            common.append(ln)
         elif state == 1:
             mine.append(ln)
         elif state == 2:
@@ -466,6 +766,7 @@ def union(ours, base, theirs):
         return None
     try:  # T-5937: a full compile, not the parse alone: `x = 1` then `global x` in one body parses but does not compile
         compile(merged, "<union>", "exec", dont_inherit=True)
+        compile(b"".join(swap), "<union>", "exec", dont_inherit=True)  # T-5945: one order alone compiling is a conflict too
     except (SyntaxError, ValueError, RecursionError):
         return None
     if any(have.count(n) > max(a.count(n), z.count(n)) for n in set(have)):
@@ -483,6 +784,8 @@ def union(ours, base, theirs):
                 return None
     except RecursionError:
         return None
+    if _lost(merged, sides, common):  # T-12088: a line a side added that the result lost: a doubt is a conflict
+        return None
     return merged
 
 
@@ -495,7 +798,8 @@ def record(common_dir, path, data):
         return False
     try:
         line = f"{hashlib.sha256(data).hexdigest()} {path}\n".encode("utf-8")
-        fd = os.open(os.path.join(common_dir, LEDGER), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
+        state_path = os.path.join(common_dir, LEDGER)  # inside .git: this clone's own state, never tracked, never synced
+        fd = os.open(state_path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
         with os.fdopen(fd, "r+b") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             f.seek(0)
@@ -584,8 +888,8 @@ def main(argv):
         path = argv[4] if len(argv) > 4 else ""
         size = int(argv[5]) if len(argv) > 5 and argv[5].isdigit() and 2 <= int(argv[5]) <= 64 else 7
         ours, base, theirs = _read(a), _read(o), _read(b)
-        r = subprocess.run(["git", "merge-file", "-p", f"--marker-size={size}", "-L", "ours", "-L", "base", "-L", "theirs",
-                            a, o, b], capture_output=True, timeout=60)
+        r = subprocess.run(["git", "merge-file", "-p", "--diff3", f"--marker-size={size}", "-L", "ours", "-L", "base",
+                            "-L", "theirs", a, o, b], capture_output=True, timeout=60)
         if r.returncode < 0 or r.returncode > 127:
             raise RuntimeError(f"git merge-file failed: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
         result, code = r.stdout, 0 if r.returncode == 0 else 1

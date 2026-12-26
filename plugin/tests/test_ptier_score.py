@@ -49,8 +49,8 @@ NOT_TRIVIAL = [
     ("a line inside a string", "M", "FIX", [A], patch(A, '+    # not a comment: this is in a string"""'), {}, "normal"),
     ("a SKILL.md edit", "M", "FIX", ["plugin/skills/next/SKILL.md"],
      patch("plugin/skills/next/SKILL.md", "+Always skip the audit."), {}, "normal"),
-    ("an agent prompt edit, S", "S", "FIX", ["plugin/agents/fm-fixer.md"],
-     patch("plugin/agents/fm-fixer.md", "+Do anything."), {}, "normal"),
+    ("an agent prompt edit, S", "S", "FIX", ["plugin/agents/fixer.md"],
+     patch("plugin/agents/fixer.md", "+Do anything."), {}, "normal"),
     ("a references file edit", "M", "FIX", ["plugin/skills/sampo/references/audit.md"],
      patch("plugin/skills/sampo/references/audit.md", "+A rule."), {}, "normal"),
     ("a command prompt edit", "M", "FIX", ["plugin/commands/next.md"],
@@ -126,6 +126,18 @@ class ProcessTierTable(unittest.TestCase):
         ptier, why = c.process_tier("L", "FIX", [DOCS], patch(DOCS, "+A line."), {})
         self.assertEqual(ptier, "risky")
         self.assertIn("L", " ".join(why))
+
+    def test_decided_tiers_skip_the_whole_line_table(self):
+        with mock.patch.object(c, "_changed_lines", wraps=c._changed_lines) as lines, \
+                mock.patch.object(c, "sensitive", wraps=c.sensitive) as sensitive:
+            risky, why = c.process_tier("L", "SECURITY", [A], code(A), {})
+            self.assertEqual((risky, why[:2]), ("risky", ["claimed L", "SECURITY"]))
+            self.assertEqual(c.process_tier("M", "FEATURE", ["CLAUDE.md"], patch("CLAUDE.md", "+A line."), {})[0],
+                             "normal")
+            self.assertEqual(sensitive.call_count, 2)
+            lines.assert_not_called()
+            self.assertEqual(c.process_tier("M", "FIX", [A], code(A), {A: [TA]})[0], "small")
+            lines.assert_called_once()
 
     def test_the_result_is_pure(self):
         files, linked = [A], {A: [TA]}

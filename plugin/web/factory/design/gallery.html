@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Factory design system: Sight glass</title>
+<link rel="icon" type="image/svg+xml" href="mark.svg">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<link rel="stylesheet" href="gallery.css">
+<script src="motion.js" defer></script>
+<script src="gallery.js" defer></script>
+</head>
+<body class="fx-root">
+<a class="g-skip fx-button" href="#g-main">Skip to the gallery</a>
+
+<nav class="fx-nav" data-fx-component="nav" aria-label="Factory">
+  <div class="fx-nav-title"><img src="mark.svg" alt="" width="24" height="24">Factory</div>
+  <a href="#g-top" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg><span>Overview</span></a>
+  <a href="#g-queue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-linecap="round" stroke-width="3"/></svg><span>Tasks</span></a>
+  <a href="#g-lanes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 7h18M3 12h18M3 17h18"/><path d="M7 5v14" opacity=".5"/></svg><span>Lanes</span></a>
+  <a href="#g-events"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>Ledger</span></a>
+  <a href="#g-areas"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="9" r="4.5"/><circle cx="16" cy="9" r="4.5"/><circle cx="12" cy="15.5" r="4.5"/></svg><span>Areas</span></a>
+  <a href="#g-parts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Parts</span></a>
+</nav>
+
+<main class="g-main" id="g-main" tabindex="-1">
+  <header class="g-head" id="g-top">
+    <div>
+      <p class="fx-kicker">Factory · design system</p>
+      <h1>Sight glass</h1>
+      <p class="g-lede" data-g="recorded">Loading the sample data…</p>
+      <details class="g-more"><summary>What this data is</summary><p class="fx-muted" data-g="source"></p></details>
+      <noscript><p class="fx-muted g-lede">The gallery fills from sample data with JavaScript; with it off, nothing is shown in its place.</p></noscript>
+    </div>
+    <div class="g-actions">
+      <button class="fx-button" type="button" data-g="theme">Light</button>
+      <button class="fx-button" type="button" data-g="cmd">Command bar <span class="fx-kbd">Ctrl K</span></button>
+      <button class="fx-button" type="button" data-kind="primary" data-g="demo">Run the demo</button>
+    </div>
+  </header>
+
+  <section class="g-grid g-stats" aria-label="Counters">
+    <article class="fx-panel fx-card fx-arrive" data-fx-component="card" data-area="tasks" data-lift>
+      <div class="fx-card-top"><span class="fx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></span><p class="fx-kicker">Queued</p></div>
+      <span class="fx-counter" data-fx-component="counter" data-g="queued" aria-hidden="true">—</span><span class="fx-sr" data-fx-says></span>
+      <span class="fx-unit">tasks waiting</span>
+      <span class="fx-chip" data-state="warn" data-g="queued-by"></span>
+    </article>
+    <article class="fx-panel fx-card fx-arrive" data-fx-component="card" data-area="tasks" data-lift>
+      <div class="fx-card-top"><span class="fx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M8 12.5l2.8 2.8L16 9.5"/></svg></span><p class="fx-kicker">Closed today</p></div>
+      <span class="fx-counter" data-fx-component="counter" data-g="today" aria-hidden="true">—</span><span class="fx-sr" data-fx-says></span>
+      <span class="fx-delta" data-g="today-vs"></span>
+      <div class="fx-spark" data-fx-component="spark" data-g="spark" aria-hidden="true"></div>
+    </article>
+    <article class="fx-panel fx-card fx-arrive" data-fx-component="card" data-area="tasks" data-lift>
+      <div class="fx-card-top"><span class="fx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 17l5-5 4 4 7-8"/><path d="M15 8h5v5"/></svg></span><p class="fx-kicker">Closed in 10 days</p></div>
+      <span class="fx-counter" data-fx-component="counter" data-g="tenday" aria-hidden="true">—</span><span class="fx-sr" data-fx-says></span>
+      <span class="fx-unit">tasks</span>
+      <span class="fx-chip" data-state="ok" data-g="tenday-avg"></span>
+    </article>
+    <article class="fx-panel fx-card fx-arrive" data-fx-component="card" data-area="lanes" data-lift>
+      <div class="fx-card-top"><span class="fx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h18M3 12h18M3 17h18"/></svg></span><p class="fx-kicker">Lanes run</p></div>
+      <span class="fx-counter" data-fx-component="counter" data-g="lanes" aria-hidden="true">—</span><span class="fx-sr" data-fx-says></span>
+      <span class="fx-unit">tasks with a run</span>
+      <span class="fx-chip" data-state="live" data-g="lanes-last"></span>
+    </article>
+  </section>
+
+  <section class="g-grid g-section" aria-label="Closes and machines">
+    <article class="fx-panel fx-arrive g-span-2" data-fx-component="panel" data-area="tasks" aria-labelledby="g-chart-h">
+      <div class="fx-panel-head"><h2 class="fx-kicker" id="g-chart-h">Closed per day</h2><span class="fx-chip" data-state="ok" data-g="chart-range"></span></div>
+      <figure class="fx-chart" data-fx-component="chart">
+        <div class="fx-chart-plot fx-skel" role="img" data-g="chart-plot"></div>
+        <div class="fx-chart-axis" data-g="chart-axis" aria-hidden="true"></div>
+        <figcaption class="fx-sr" data-g="chart-text"></figcaption>
+      </figure>
+    </article>
+  </section>
+
+  <section class="g-grid g-section" aria-label="Lanes, queue and ledger">
+    <article class="fx-panel fx-arrive g-span-2" data-fx-component="panel" data-area="lanes" id="g-lanes" aria-labelledby="g-lanes-h">
+      <div class="fx-panel-head"><h2 class="fx-kicker" id="g-lanes-h">Lane runs</h2><span class="fx-mono fx-muted" data-g="lanes-range"></span></div>
+      <div class="fx-bars" data-fx-component="bars" data-g="bars"></div>
+    </article>
+    <article class="fx-panel fx-arrive g-span-2" data-fx-component="panel" id="g-events" aria-labelledby="g-events-h">
+      <div class="fx-panel-head"><h2 class="fx-kicker" id="g-events-h">Ledger</h2><span class="fx-mono fx-muted" data-g="events-range"></span></div>
+      <ol class="fx-timeline" data-fx-component="timeline" data-g="events"></ol>
+    </article>
+    <article class="fx-panel fx-arrive g-span-4" data-fx-component="panel" data-area="tasks" id="g-queue" aria-labelledby="g-queue-h">
+      <div class="fx-panel-head">
+        <h2 class="fx-kicker" id="g-queue-h">Queue</h2>
+        <div class="g-ring-row">
+          <span class="fx-mono fx-muted" data-g="queue-count"></span>
+          <div class="fx-ring" data-fx-component="ring" data-g="ring-queue" role="img" aria-label="Steps done across the first queued tasks">
+            <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="fx-ring-track" cx="60" cy="60" r="50"/><circle class="fx-ring-arc" cx="60" cy="60" r="50" data-g="ring-arc" stroke-dasharray="0 314"/></svg>
+            <span class="fx-ring-value" data-g="ring-value">—</span>
+          </div>
+        </div>
+      </div>
+      <table class="fx-table" data-fx-component="table">
+        <thead><tr><th scope="col" class="g-c-id">ID</th><th scope="col">Task</th><th scope="col" class="g-c-type g-wide">Kind</th><th scope="col" class="g-c-status">Status</th><th scope="col" class="g-c-steps g-wide">Steps</th></tr></thead>
+        <tbody data-g="queue"></tbody>
+      </table>
+    </article>
+  </section>
+
+  <section class="g-grid g-section" aria-label="Areas and parts">
+    <article class="fx-panel fx-arrive g-span-2" data-fx-component="panel" id="g-areas" aria-labelledby="g-areas-h">
+      <div class="fx-panel-head"><h2 class="fx-kicker" id="g-areas-h">Areas</h2><span class="fx-mono fx-muted">one accent each, in both themes</span></div>
+      <div class="fx-swatches" data-fx-component="swatch">
+        <div class="fx-swatch" data-area="tasks"><div class="fx-swatch-chip"></div><b>Tasks</b><span data-g="sw-tasks"></span></div>
+        <div class="fx-swatch" data-area="lanes"><div class="fx-swatch-chip"></div><b>Lanes</b><span data-g="sw-lanes"></span></div>
+        <div class="fx-swatch" data-area="trains"><div class="fx-swatch-chip"></div><b>Trains</b><span data-g="sw-trains"></span></div>
+        <div class="fx-swatch" data-area="costs"><div class="fx-swatch-chip"></div><b>Costs</b><span data-g="sw-costs"></span></div>
+        <div class="fx-swatch" data-area="deploy"><div class="fx-swatch-chip"></div><b>Deployments</b><span data-g="sw-deploy"></span></div>
+        <div class="fx-swatch" data-area="machines"><div class="fx-swatch-chip"></div><b>Machines</b><span data-g="sw-machines"></span></div>
+      </div>
+    </article>
+    <article class="fx-panel fx-arrive g-span-2" data-fx-component="panel" id="g-parts" aria-labelledby="g-parts-h">
+      <div class="fx-panel-head"><h2 class="fx-kicker" id="g-parts-h">Parts</h2></div>
+      <div class="g-row">
+        <button class="fx-button" data-fx-component="button" type="button" data-g="toast">Show a toast</button>
+        <button class="fx-button" data-kind="quiet" type="button" data-g="sheet">Open a sheet</button>
+      </div>
+      <div class="g-row g-chips" data-g="chips">
+        <span class="fx-chip" data-fx-component="chip" data-state="ok">done</span>
+        <span class="fx-chip" data-state="live">active</span>
+        <span class="fx-chip" data-state="warn">planned</span>
+        <span class="fx-chip" data-state="error">blocked</span>
+      </div>
+    </article>
+  </section>
+</main>
+
+<div class="fx-scrim" data-g="scrim"></div>
+<aside class="fx-sheet" data-fx-component="sheet" data-area="tasks" role="dialog" aria-modal="true" aria-labelledby="g-sheet-h" data-g="sheet-el">
+  <div class="fx-sheet-head">
+    <div><p class="fx-kicker" data-g="sheet-id"></p><h2 id="g-sheet-h" tabindex="-1" data-g="sheet-title"></h2></div>
+    <button class="fx-button" type="button" data-kind="quiet" data-g="sheet-close">Close</button>
+  </div>
+  <dl data-g="sheet-facts"></dl>
+  <section aria-labelledby="g-sheet-ev"><h3 class="fx-kicker" id="g-sheet-ev">From the ledger</h3><ol class="fx-timeline" data-g="sheet-events"></ol></section>
+</aside>
+
+<div class="fx-cmd" data-fx-component="cmd" data-g="cmd-el">
+  <div class="fx-cmd-box" role="dialog" aria-modal="true" aria-label="Command bar">
+    <input type="text" role="combobox" aria-expanded="true" aria-controls="g-cmd-list" aria-autocomplete="list" placeholder="Search tasks, views and actions" autocomplete="off" spellcheck="false" data-g="cmd-input">
+    <ul role="listbox" id="g-cmd-list" aria-label="Results" data-g="cmd-list"></ul>
+    <p class="fx-cmd-empty" data-g="cmd-empty" hidden>Nothing matches.</p>
+  </div>
+</div>
+
+<div class="fx-toasts" data-fx-region="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

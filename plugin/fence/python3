@@ -1,0 +1,105 @@
+#!/bin/sh
+# T-13242: an interpreter Claude runs (python3, python, python3.N, perl, node, ruby, php, lua, bun, deno ...: each name is a link to
+# this file). It starts the real interpreter of that name inside the write fence (fence.py). The guard puts this folder first on
+# PATH for Bash and Monitor commands that run code, in bypassPermissions only (plugin/lib/sampo/hooks.py). Fail closed:
+# when the fence cannot run, the interpreter is refused and nothing runs.
+# Two links stand in folders of their own, since they are no interpreter's name. at/run NAME ARGS (T-6374): the interpreter is named by
+# its path, or searched on the PATH that the line itself set. cli/sampo and cli/fm (T-14716): the guard read the whole line as plain
+# calls of the CLI, which then runs in the caller's environment.
+# EDGES3: the tools this file asks (id, ls, getent) are the system's, never the caller's: their answers say which interpreter is
+# trusted, and they run before the fence does. The caller's PATH is only searched, and goes to the interpreter as it was
+unset -f cd pwd read echo printf id ls getent [ test
+callers=${PATH-/usr/local/bin:/usr/bin:/bin}
+PATH=/usr/bin:/bin
+here=$(cd "${0%/*}" && pwd -P) || exit 126
+name=${0##*/}
+case $here in */fence/at|*/fence/cli) fence=${here%/*} ;; *) fence=$here ;; esac
+
+uid=$(id -u)
+
+# T-14282: owned by root or this user, and not writable by its group or others (ls -L follows a link). 65534 is how a
+# user namespace shows host root (fence.py's root_parent reads it the same way); its mode rule still holds
+trusted() {  # read, not set --: the caller's positional parameters ($1 is the name being searched) must stay
+  line=$(ls -Ldn -- "$1" 2>/dev/null) || return 1
+  IFS=' ' read -r mode links owner group rest <<EOF
+$line
+EOF
+  case $mode in ????????w*) return 1 ;; esac
+  case $mode in ?????w*) own_group "$group" || return 1 ;; esac  # S-04: a umask 002 venv is the user's own group's
+  [ "$owner" = 0 ] || [ "$owner" = 65534 ] || [ "$owner" = "$uid" ]
+}
+
+# S-04 (T-14282): a group write is the user's own when the group is the user's primary group and no account but the user
+# is listed in it (fence.py _own_group reads the same rule). GR-1: and the group carries the user's own name (a directory
+# service may hide the accounts of a shared one); a tool that fails or an empty list is no proof that nobody else is in it
+own_group() {
+  [ "$1" = "$(id -g)" ] || return 1
+  me=$(id -un) && [ -n "$me" ] || return 1
+  entry=$(getent group "$1") && [ "${entry%%:*}" = "$me" ] || return 1
+  case ${entry##*:} in ''|"$me") ;; *) return 1 ;; esac
+  # an account whose primary group it is (group lists only the supplementary members)
+  accounts=$(getent passwd) && [ -n "$accounts" ] || return 1
+  while IFS=: read -r who _ _ primary _; do
+    [ "$primary" != "$1" ] || [ "$who" = "$me" ] || return 1
+  done <<EOF
+$accounts
+EOF
+}
+
+# first executable of the given name on PATH outside this folder (not this file). T-14282: a relative entry (the
+# empty one too: the cwd) is never searched, and a folder or file a stranger can write is skipped. S-04: a relative
+# entry is named on stderr when it is skipped, so the run's missing packages have a reason
+find_beyond() {
+  oldifs=$IFS
+  IFS=:
+  found=
+  for d in $callers; do
+    case $d in /*) ;; *) echo "Sampo fence: PATH entry '$d' is relative and is not searched (give its absolute path)" >&2; continue ;; esac
+    [ "$d" != "$fence" ] && [ "$d" != "$fence/cli" ] && [ -x "$d/$1" ] && ! [ "$d/$1" -ef "$0" ] && trusted "$d" && trusted "$d/$1" &&
+      { found=$d/$1; break; }
+  done
+  IFS=$oldifs
+  printf '%s' "$found"
+}
+
+# T-6374: the Python that builds the fence runs outside it, so it is the system's own where there is one (named by its version: an old
+# python3 lacks what fence.py needs), and the caller's only where there is none: a line may set PATH to a folder it just filled
+system_python() {
+  for f in /usr/bin/python3.[1-9][0-9] /usr/bin/python3.9 /usr/local/bin/python3.[1-9][0-9]; do
+    [ -x "$f" ] && trusted "${f%/*}" && trusted "$f" && { printf '%s' "$f"; return; }
+  done
+  find_beyond python3
+}
+
+case $here in
+*/fence/at)
+  case $1 in --config=*) FOREMAN_FENCE_LOGINS=${1#--config=}; export FOREMAN_FENCE_LOGINS; shift ;; esac
+  [ $# -gt 0 ] || { echo "usage: run INTERPRETER [ARGS...]" >&2; exit 2; }
+  name=$1
+  shift
+  [ "$name" -ef "$0" ] && name=${name##*/}  # one of this folder's own links by its path: the name is searched, as it is there
+  case $name in
+  */*)
+    case $name in /*) real=$name ;; *) real=$(pwd)/$name ;; esac
+    [ -e "$real" ] || { echo "Sampo fence: $name: no such file" >&2; exit 127; }
+    [ -x "$real" ] && trusted "${real%/*}" && trusted "$real" ||
+      { echo "Sampo fence: refused: $name is not an executable that only its owner or root can change" >&2; exit 126; } ;;
+  *) real=$(find_beyond "$name") ;;
+  esac ;;
+*/fence/cli)
+  callers=${callers#"$here:"}
+  real=$(find_beyond "$name")
+  if [ -n "$real" ] && ! [ "$real" -ef "$fence/../bin/$name" ]; then  # another program of that name: as if this link were not there
+    PATH=$callers
+    exec "$real" "$@"
+  fi
+  cli=$real
+  [ -z "$cli" ] || real=$(find_beyond python3) ;;
+*) real=$(find_beyond "$name") ;;
+esac
+[ -n "$real" ] || { echo "Sampo fence: no $name beyond the fence folder" >&2; exit 127; }
+helper=$(system_python)
+[ -n "$helper" ] || { echo "Sampo fence: no python3 to run the fence; refused (fail closed)" >&2; exit 126; }
+PATH=$callers
+case $here in */fence/cli) exec "$helper" -I -S "$fence/fence.py" --plain "$real" "$cli" "$@" ;; esac
+exec "$helper" -I -S "$fence/fence.py" "$real" "$@"

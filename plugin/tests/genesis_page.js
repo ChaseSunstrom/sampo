@@ -112,6 +112,38 @@ async function catalogue() {
   res.down = says(/didn't load \(503\)/) && E("cat-retry").hidden === false;
   console.log(JSON.stringify(res));
 }
+// T-5182: `genesis_page.js DIR grounding`: the Grounding select filters the kept moons with the other filters; a drawn moon's
+// block shows as a badge; rows with no ground or no draw still render; hostile text stays text
+async function grounding() {
+  const bad = "<img src=x onerror=alert(1)>", G = ["new", "partial", "built", "", undefined], tiers = ["extreme", "high"];
+  CAT = Array.from({length: 1200}, (_, i) => {
+    const r = {id: "M-" + String(i + 1).padStart(4, "0"), title: "Moon " + i + (i === 3 ? " " + bad : ""), today: "Today " + i, with_this: "With " + i,
+      grid: "user", tier: tiers[Math.floor(i / 600)], wild: 3, family: "", lead: false, drawn: i % 4 === 0 ? "M-07" : null};
+    if (G[i % 5] !== undefined) r.ground = G[i % 5];  // a row with no ground at all is still a row
+    return r;
+  });
+  const S = {funnel: {generated: 1200, write: {}, dups: {}, rejected: {}, merged: 0, kept: 1200, pending: 0}, families: [], families_total: 0,
+    catalogue: {file: "moons-catalogue.json", total: 1200}};
+  const s = await page({moons_scale: S}), says = re => texts.some(t => re.test(t)), E = id => lastEls[id];
+  const fire = async (id, v, type) => { texts.length = 0; E(id).value = v; E(id).h[type || "input"](); await new Promise(r => setTimeout(r, 250)); };
+  const res = {select: !!E("cat-ground") && E("cat-ground").value === "", markup: s.html.includes("onerror")};
+  res.any = says(/Showing 1.50 of 1,200 kept moons/) && E("cat-rows").children.length === 50;
+  res.queued = texts.filter(t => t === "queued").length === 37;  // 13 of the first 50 are drawn; the other 37 still render
+  res.bare = texts.some(t => t === "Moon 3 " + bad) && !s.html.includes("onerror");  // a hostile title lands as text, never markup
+  await fire("cat-ground", "new", "change");
+  res.new = says(/of 240 kept moons/) && texts.filter(t => t === "new").length === 50 && !texts.includes("partial") && !texts.includes("built");
+  res.badge = texts.filter(t => t === "M-07").length === 13;  // every drawn moon of the 50 shows its block
+  await fire("cat-tier", "extreme", "change");
+  res.tier = says(/of 120 kept moons/);  // new and in the extreme tier: rows 1..600 with ground new
+  await fire("cat-grid", "sampo", "change");
+  res.grid = says(/No kept moon matches/);  // the grid filter still combines: no sampo row here, so nothing matches
+  await fire("cat-grid", "", "change"); await fire("cat-tier", "", "change");
+  await fire("cat-ground", "partial", "change");
+  res.partial = says(/of 240 kept moons/) && texts.filter(t => t === "partial").length === 50;
+  await fire("cat-ground", "", "change");
+  res.reset = says(/Showing 1.50 of 1,200 kept moons/);
+  console.log(JSON.stringify(res));
+}
 // T-3266: `genesis_page.js DIR kalevala` prints what the Kalevala view did with the export's kalevala block: hostile text,
 // an unscored gen-0 tower, an improving one, a stuck one, a gen and an act; then #tower=api; then no block; then a damaged one
 async function kalevala() {
@@ -153,8 +185,16 @@ async function kalevala() {
     none: says(n, /Kalevala hasn't opened a tower yet/), error: says(e, /manifest doesn't parse: x/)}));
 }
 (async () => {
+  if (process.argv[3] === "say") {
+    const action = "Try fm genesis spec, sampo genesis check, sampo  genesis-like and fm\t genesis. " +
+      "Keep sampo genesis2. Also fm decide, fmcheck.run and Foreman.";
+    const s = await page({kalevala: {towers: [], gens: [], acts: [], halted: "foreman"}, next: {action}});
+    return console.log(JSON.stringify({actions: s.texts.filter(text => text.startsWith("Try ")),
+      arm: s.texts.some(text => text.startsWith("Halted: sampo ·"))}));
+  }
   if (process.argv[3] === "scale") return scale();
   if (process.argv[3] === "catalogue") return catalogue();
+  if (process.argv[3] === "grounding") return grounding();
   if (process.argv[3] === "kalevala") return kalevala();
   const bad = "<img src=x onerror=alert(1)>";
   const a = await page({scorecard: [null, 7, {n: 1, name: "Initiative", state: "partial", closed: 2, graded: 4, why: bad}]});

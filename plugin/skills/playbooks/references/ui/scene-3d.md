@@ -143,6 +143,36 @@ Showpieces, no FILE (`--out PATH`): `sampo scene metaballs --seed 2` (T-1848), a
 
 Example: `references/ui/templates/scene.html`: the strict 3D template itself (sampo new scene): poster first, a text twin, every survival clause. The site's Gallery shows it.
 
+## Effect cards
+
+Runnable files written for Sampo, raw WebGL2 with no library and no network fetch; each keeps the nine survival clauses of `scene.html`, and the site's Effects page runs them.
+
+### Effect: Ink cursor trail (WebGL)
+Technique: two render-target textures swap each frame; one pass fades the old density by a fixed step and stamps a soft capsule from the last pointer position to the new one, and a second pass thresholds the density into ink with a grained edge.
+Template: `references/ui/templates/effect-ink-trail.html`
+Budget: two textures at canvas size, two draw calls a frame, dpr capped at 2 (1.5 on touch), per-frame allocation none, and no frames while offscreen or the tab is hidden.
+Fallback: the poster (one inked stroke on paper) stays under no WebGL2, a lost context or a failure; reduced motion draws one still signature and takes no input.
+
+### Effect: 3D object hero that turns with scroll and pointer
+Technique: a faceted gem and a thin ring are raymarched as distance fields in one fragment shader, and the page's own scroll position, read from one rect on a passive listener, becomes a yaw that an eased value follows, with the pointer adding a small tilt.
+Template: `references/ui/templates/effect-scroll-hero.html`
+Budget: one full-screen draw, 56 march steps, the loop sleeps once the object has settled, dpr capped at 2 (1.5 on touch), per-frame allocation none, and no frames while offscreen or the tab is hidden.
+Fallback: the poster (the same gem and ring, flat) shows under no WebGL2 or a failure; reduced motion swaps the angle in place with no easing.
+
+The three.js route: with a model to show, use `three.js` in a project bundle, `OrbitControls` replaced by the same scroll-to-yaw line (`group.rotation.y = progress * Math.PI * 2`), and the same survival clauses around it. This template has no CDN script and does not vendor the library; its shader is inline, so one file runs offline and the page never waits on a host.
+
+### Effect: Shader image reveal and hover distortion
+Technique: two pictures are painted once into 2D canvases and uploaded as textures, and the fragment shader shows the first while a noisy circle around the pointer opens onto the second, with a ripple whose strength follows the pointer's speed.
+Template: `references/ui/templates/effect-shader-reveal.html`
+Budget: two 512 px textures uploaded once (again only on a colour-scheme change), one draw a frame, dpr capped at 2 (1.5 on touch), per-frame allocation none, and no frames while offscreen or the tab is hidden.
+Fallback: the poster (the first picture, flat) shows under no WebGL2 or a failure; reduced motion removes the ripple and the loop, and the circle opens at once and closes on leave.
+
+### Effect: Particle field that forms words
+Technique: each word is drawn into a 2D canvas and sampled into a seeded list of points, a few thousand particles chase those points on a damped spring in typed arrays made once, the pointer pushes them away, and WebGL draws them as round points.
+Template: `references/ui/templates/effect-particle-words.html`
+Budget: 2,600 particles (1,500 on touch), one buffer update and one draw a frame, dpr capped at 2 (1.5 on touch), per-frame allocation none, and no frames while offscreen or the tab is hidden.
+Fallback: the poster (the first word as a dotted outline) shows under no WebGL2 or a failure; reduced motion puts every particle on its point at once, so the word is still and complete.
+
 ## UI contract
 
 - motion: the scene holds a still frame under reduced motion, or the poster stands in.

@@ -19,11 +19,31 @@
     "why": "from a brief's accepted_at to its lane_landed event; 30 min is a starting value, provisional until the numbers are seen (T-5709)"
   },
   {
+    "name": "landing_throughput",
+    "label": "lanes per train-hour",
+    "reader": "landing_throughput",
+    "target": 49.6,
+    "unit": "lanes landed per train-hour, 7 days (land_train events)",
+    "higher_is_worse": false,
+    "provisional": true,
+    "why": "The requested rate doubles the Nov 22 baseline of 24.8. Count every train's time, including empty trains. Alongside the rate, report the fraction of attempted trains that landed a lane and the share of all distinct trunk tips landed in seven days with a retained, complete uncached suite pass on that exact commit since landing. Missing proof leaves a tip unmeasured. This historical share cannot authorize a merge. The rate remains provisional until the baseline method is known (T-10604)."
+  },
+  {
+    "name": "rework_per_lane",
+    "label": "recorded rework events",
+    "reader": "rework_per_lane",
+    "target": 3,
+    "unit": "events per landed lane, 14 days",
+    "higher_is_worse": true,
+    "provisional": true,
+    "why": "T-7043 routes the third event to a different plan. Count recoveries, change asks, pilot changes and train reds through landing, including lanes with none. The provisional comparison uses that routing threshold until measured."
+  },
+  {
     "name": "rework_rounds",
     "label": "builder rework rounds",
     "reader": "rework_rounds",
     "target": 1.5,
-    "unit": "review rounds per landed lane, 14 days",
+    "unit": "review rounds per landed lane, 14 days (precheck returns shown separately)",
     "higher_is_worse": true,
     "why": "per reviewed lane, the distinct lane trees an audit prep was briefed on plus each changes_asked on a tree no prep covers (T-5972: a round sent by message writes no prep); a lane with no prep and no ask is left out of the divisor. A clean lane is one round, so the target is 1.5 (a strict over-target on 1.0 would read every clean lane as rework): an average over 1.5 means builders return with findings a self-review should have caught"
   },
@@ -50,10 +70,12 @@
     "name": "lead_context",
     "label": "lead context per turn",
     "reader": "lead_context",
-    "target": 100000,
+    "target": null,
+    "target_share_of": "lead_window",
+    "target_share": 0.5,
     "unit": "cache-read tokens per lead turn, median over 3 days",
     "higher_is_worse": true,
-    "why": "the standing context the lead re-reads on every reply (cost.lead_cache_read's figure): a session that grows past the target is one the user had to compact or restart (T-5973)"
+    "why": "the standing context the lead re-reads on every reply (cost.lead_cache_read's figure): a session that grows past the target is one the user had to compact or restart (T-5973). T-14634: half the configured lead window (setup.LEAD_WINDOW, 750K), the share 100K was of the 200K window it was set for"
   },
   {
     "name": "compactions",
@@ -113,11 +135,39 @@
   },
   {
     "name": "turn_waste",
-    "label": "wasted lead turns per day (top cause)",
+    "label": "daily lost-turn events (top cause)",
     "reader": "turn_waste",
     "target": 2,
-    "unit": "turns in one day behind the worst wasted-turn class (a cause and its verb)",
+    "unit": "events in 24 hours for the leading cause",
     "higher_is_worse": true,
-    "why": "the turn_waste ledger rows (refused command, guard refusal, hook timeout, retried command, workaround script): the most turns one class (cause and verb) cost in the last day; 3 or more files a discovered task whose note names the class, so Sampo finds what wastes turns before the user does (T-5731, T-5709)"
+    "why": "Count the turn_waste ledger events for each cause across all tools and verbs. Three events for one cause trigger a discovered task. One turn can produce several events (T-5731, T-14673)."
+  },
+  {
+    "name": "allin_per_lane",
+    "label": "all-in USD per landed lane vs its 7-day median",
+    "reader": "allin_per_lane",
+    "target": 1.2,
+    "unit": "x the 7-day median of all-in USD per landed lane (1.2 = a 20 percent rise)",
+    "higher_is_worse": true,
+    "why": "T-9657: the all-in bill (sampo cost --all-in: every transcript family, each message priced once) per landed lane on the last day, over the trailing 7-day median; a rise of 20 percent files one FIX naming the bucket that grew most, so a per-unit win that hides a rising total is caught (the ratchet)"
+  },
+  {
+    "name": "conflicts_per_lane",
+    "label": "conflicts per landed lane (7 days)",
+    "reader": "conflicts_per_lane",
+    "target": 0.05,
+    "unit": "conflicts per landed lane: share of the landed lanes that hit a merge conflict (0.05 = 5 percent)",
+    "higher_is_worse": true,
+    "why": "T-10735, K-9B44EB: conflict-free lanes. Two lanes that each change one table or add a function at one place used to conflict at merge and wait for a resolver; 34 percent of landed lanes did on 2026-12-04 (65 of 194). The target is under 5 percent, so the additive merge driver (T-10732) and the claim and fold work it waits on are measured by the same number, not by a claim that they work"
+  },
+  {
+    "name": "foresight_replay",
+    "label": "foresight false alarms per day",
+    "reader": "foresight_replay",
+    "target": 1,
+    "unit": "predictions a day the held-out saved turns did not come true (the catch rate is in the note)",
+    "higher_is_worse": true,
+    "provisional": true,
+    "why": "T-5568: the current foresight prompt re-run on held-out saved turns (ahead replay, local model only, cached by prompt and snapshot digest); a prediction that matches no steer that followed is a false alarm"
   }
 ]

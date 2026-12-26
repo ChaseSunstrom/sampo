@@ -12,14 +12,16 @@ from sampo import core as c
 
 GUARD = "plugin/lib/sampo/guard.py"
 OTHER = "plugin/lib/sampo/other.py"
-NAMES = lambda *paths: "PATHS = %r\n" % (list(paths),)  # noqa: E731  a test whose string constants name these paths
+# T-10996: a fixture module declares its scope (a header naming a path the tree lacks), so it is no whole-repo rule test
+DECLARED = "# map-links: plugin/lib/sampo/declared.py\n"
+NAMES = lambda *paths: DECLARED + "PATHS = %r\n" % (list(paths),)  # noqa: E731  a test whose string constants name these paths
 
 
 class Fixture(ForemanTestCase):
     FILES = {".gitignore": ".venv/\n", GUARD: "N = 1\n", OTHER: "N = 1\n", "plugin/lib/sampo/third.py": "N = 1\n",
              "plugin/tests/test_reader.py": NAMES(GUARD),
              "plugin/tests/test_unrelated.py": NAMES(OTHER),
-             "plugin/tests/test_prose.py": f'"""Reads {GUARD} in prose."""\n# and {GUARD} in a comment\nN = 1\n',
+             "plugin/tests/test_prose.py": f'{DECLARED}"""Reads {GUARD} in prose."""\n# and {GUARD} in a comment\nN = 1\n',
              "plugin/tests/test_missing.py": NAMES("plugin/lib/sampo/gone.py", "plugin/lib/guard.py")}
 
     def put(self, files):
@@ -60,6 +62,19 @@ class Fixture(ForemanTestCase):
 
 
 class TextEdges(Fixture):
+    def test_nested_documentation_and_actual_uses_need_only_one_walk(self):
+        import ast
+        from unittest import mock
+        from sampo import cli
+        text = ('"module"\nX = "read"\nclass Used:\n    "class"\n    def f(self):\n        "function"\n'
+                '        return "read"\n    async def g(self):\n        "async"\n        return "module"\n')
+        with mock.patch.object(ast, "walk", wraps=ast.walk) as walk:
+            actual = cli._strings(text, docstrings=False)
+        self.assertEqual(actual, ["read", "read", "module"])
+        self.assertEqual(walk.call_count, 1)
+        self.assertCountEqual(cli._strings(text), ["module", "read", "class", "function", "read", "async", "module"])
+        self.assertEqual(cli._strings("def broken(", docstrings=False), [])
+
     def test_a_test_gets_an_edge_to_each_plugin_path_its_string_constants_name(self):
         got = self.edges()
         self.assertIn(("plugin/tests/test_reader.py", GUARD), got)

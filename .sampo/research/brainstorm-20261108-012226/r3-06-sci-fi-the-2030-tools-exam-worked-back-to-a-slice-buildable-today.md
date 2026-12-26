@@ -20,9 +20,6 @@
   Why: the classifier plan splits path, rename and missing-tool, but a missing printer, USB device, 2FA token or license key needs a human. Standing intent says the user's only job is a yes, so that need should be named in one line with the fallback running.
   Done when: the classifier arm labels at least 90% of the planted physical-need stderr set as `hands`, none of them as `missing-tool`, and each yes card carries a named fallback.
 
-- **Trap attestations whose subject does not match the artifact** — SECURITY — value 4 — effort M — risk med — category: tool-grant
-  Why: the plan already has provenance on each grant (source, version, hash), and T-2373 is blocked with no adversarial evidence. A valid-looking signature or SLSA-style attestation for the wrong package or digest is the 2030 typosquat, and it can be replayed through the guard with a benign twin.
-  Done when: the guard replay shows 0 false allows over the mismatched-subject traps and 0 false refusals over their correctly attested twins.
 
 - **Propagate advisory revocations to calling cards** — FEATURE — value 3 — effort M — risk low — category: shelf
   Why: assumption: a built or granted tool can become unsafe after it is proven. The plan has promotion and retirement by use, but nothing retires by advisory.

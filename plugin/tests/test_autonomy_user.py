@@ -2,10 +2,12 @@
 answers from the record (T-0439), non-urgent asks wait in one deadline-defaulted digest (T-0461), and fm capture
 --from-file takes a log, a paste or a screenshot (T-0477)."""
 import os
+import unittest
 
 from helpers import ForemanTestCase, read_text
 
 from sampo import core as c
+from sampo import loop
 
 
 class _Base(ForemanTestCase):
@@ -233,3 +235,35 @@ class CaptureFromFile(_Base):
         for args in ((), ("--from-file", os.path.join(self.tmp, "nope.log")), ("--from-file", self.tmp)):
             r = self.fm("capture", *args, check=False)
             self.assertEqual(r.returncode, 1, args)
+
+
+class LoopBatch(unittest.TestCase):  # T-5705, T-6422: effort on product, class sweeps
+    def test_effort_balance(self):
+        even = ["FEATURE", "FIX", "FEATURE", "FIX"]
+        self.assertTrue(loop.effort_balance(even)["ok"])
+        micro = ["PERF"] * 3 + ["FEATURE"]
+        self.assertFalse(loop.effort_balance(micro)["ok"])  # analysis-paralysis: perf work crowds out product work
+        self.assertEqual(loop.effort_balance([])["product"], 0.0)
+
+    def test_logic_error_class(self):
+        fix = {"id": "T-9", "scope": ["plugin/lib/sampo/away.py"]}
+        open_tasks = [{"id": "T-10", "scope": ["plugin/lib/sampo/away.py"]}, {"id": "T-11", "scope": ["docs/a.md"]}]
+        self.assertEqual(loop.sweep_class(fix, open_tasks), ["T-10"])  # the same module: the class to sweep in this round
+        self.assertEqual(loop.sweep_class(fix, []), [])
+        root = {"id": "T-9", "scope": ["README.md"]}  # a root-level file is no module: nothing else shares its class
+        self.assertEqual(loop.sweep_class(root, [{"id": "T-10", "scope": ["setup.cfg"]}]), [])
+
+    def test_fix_brief_names_its_open_module_siblings(self):  # T-6422: the builder's brief names them; nothing else does
+        from types import SimpleNamespace as N
+        from sampo import lanes
+        def brief(tid, kind, scope, status="planned"):
+            return N(id=tid, type=kind, status=status, meta={"scope": scope})
+        briefs = [brief("T-9", "FIX", ["plugin/lib/sampo/away.py"]), brief("T-10", "FEATURE", ["plugin/lib/sampo/x.py"]),
+                  brief("T-11", "FIX", ["plugin/lib/sampo/away.py::fn"], status="done"),
+                  brief("T-12", "FIX", ["plugin/lib/sampo/y.py"])]
+        fix = briefs[0]
+        out = lanes.class_sweep_lines(fix, briefs)
+        self.assertEqual(out[0].split("(")[1].split(")")[0], "T-10, T-12")  # open, same directory; the done T-11 is not named
+        self.assertEqual(lanes.class_sweep_lines(brief("T-13", "FIX", ["README.md"]), [brief("T-14", "FIX", ["setup.cfg"])]), [])
+        self.assertEqual(lanes.class_sweep_lines(brief("T-15", "FEATURE", ["plugin/lib/sampo/away.py"]), briefs), [])
+        self.assertEqual(lanes.class_sweep_lines(fix, []), [])

@@ -65,6 +65,18 @@ class Decision(ForemanTestCase):
         self.assertNotIn("b7k2", text)
 
 
+    def test_a_monitor_is_never_called_stuck(self):  # T-10934: it stays on by design
+        now = 10_000.0
+        since = {"m1": now - 2000, "b7k2": now - 1900}
+        text = hooks.wait_wake({"m1": now - 2000}, armed_at=now - 2000, turn_at=None, now=now, kinds={"m1": "monitor"})
+        self.assertIn("leave it running", text)
+        self.assertIn("queued work", text)
+        self.assertNotRegex(text, r"(?i)stuck|TaskStop|never ends")
+        both = hooks.wait_wake(since, armed_at=now - 2000, turn_at=None, now=now, kinds={"m1": "monitor"})
+        self.assertIn("b7k2", both)
+        self.assertNotIn("m1", both, "a real stall is named alone")
+
+
 class Entry(ForemanTestCase):
     def stop_hooks(self):
         with open(os.path.join(PLUGIN, "hooks", "hooks.json")) as f:
@@ -93,7 +105,7 @@ class Timer(ForemanTestCase):
         self.fm("init")
         self.p = c.find_project(self.repo)
 
-    def arm(self, since=None, at=None, turn_at=None, sid=SID, kinds=None):
+    def arm(self, since=None, at=None, turn_at=None, sid=SID, kinds=None, returns_to=None):
         """The drive state a Stop leaves: gate.json's drive[sid] with its wait_jobs (and turn_at, as a prompt writes)."""
         gate = os.path.join(self.p.dir, "gate.json")
         try:
@@ -103,6 +115,8 @@ class Timer(ForemanTestCase):
             g = {}
         d = g.setdefault("drive", {}).setdefault(sid, {"count": 0})
         d["wait_jobs"] = {"since": since or {}, "at": at if at is not None else time.time()}
+        if returns_to is not None:
+            d["wait_jobs"]["returns_to"] = returns_to
         if kinds is not None:
             d["wait_jobs"]["kinds"] = kinds
         if turn_at is not None:
@@ -152,6 +166,41 @@ class Timer(ForemanTestCase):
         self.assertIn("b7k2", err)
         self.assertEqual(len(err.strip().splitlines()), 1)
 
+    def test_escape_cancels_an_already_armed_timer(self):
+        self.arm(since={"b7k2": time.time() - 10})
+        self.hook("Interrupt", {"session_id": SID, "source": "user", "reason": "stop"})
+        self.assertEqual(self.run_timer(limit=2), (0, "", ""))
+
+    def test_a_stuck_job_returns_to_the_active_task(self):
+        self.arm(since={"b7k2": time.time() - 10}, returns_to="T-14453")
+        code, out, err = self.run_timer(limit=2)
+        self.assertEqual(code, 2, err)
+        self.assertIn("return to T-14453 (sampo next)", err)
+
+    def wakes(self):
+        with open(os.path.join(c.state_dir(), "events.jsonl"), encoding="utf-8") as f:
+            return [row for x in f if (row := json.loads(x)).get("kind") == "wait_wake"]
+
+    def test_a_wake_leaves_one_row_naming_what_woke_it(self):
+        self.arm(since={"b7k2": time.time() - 10}, returns_to="T-14453")
+        code, out, err = self.run_timer(limit=2)
+        self.assertEqual(code, 2, err)
+        rows = self.wakes()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual((rows[0]["why"], rows[0]["jobs"], rows[0]["session_id"]), ("stuck", ["b7k2"], SID))
+        self.assertEqual(rows[0]["returns_to"], "T-14453")
+
+    def test_a_combined_wake_names_both_reasons_in_one_bounded_row(self):
+        self.event({"kind": "subagent_stop", "agent_id": "a1", "session_id": "other"})
+        self.arm(since={k: time.time() - 20 for k in ("a1", "b1", "b2", "b3", "b4")}, kinds={"a1": "builder"})
+        code, out, err = self.run_timer(limit=1)
+        self.assertEqual(code, 2, err)
+        rows = self.wakes()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["why"], "ended_and_stuck")
+        self.assertEqual(len(rows[0]["jobs"]), 3)
+        self.assertEqual(rows[0]["jobs"][0], "a1")
+
     def test_it_sleeps_until_the_deadline_in_one_call(self):
         self.arm(since={"b7k2": time.time()})
         t0 = time.monotonic()
@@ -185,6 +234,7 @@ class Timer(ForemanTestCase):
         self.assertEqual(code, 2)
         self.assertIn("n1", err)
         self.assertNotIn("b7k2", err)
+        self.assertEqual([row["jobs"] for row in self.wakes()], [["b7k2"], ["n1"]])
 
     def test_a_wait_state_older_than_this_stop_is_not_trusted(self):
         """The drive writes wait_jobs at every Stop that reaches it; one from an earlier Stop says nothing of this one."""
@@ -218,6 +268,7 @@ class Timer(ForemanTestCase):
         code, out, err = self.run_timer(limit=1)
         self.assertEqual(code, 2, err)
         self.assertIn("a1 finished, and its notification did not come here", err)
+        self.assertEqual([r["why"] for r in self.wakes()], ["ended"])
 
     def test_a_builder_whose_start_fell_out_of_the_tail_is_not_called_ended(self):  # T-6311: unseen is not ended
         self.arm(since={"a2": time.time() - 5}, kinds={"a2": "builder"})
@@ -263,6 +314,7 @@ class Timer(ForemanTestCase):
         self.assertEqual(code, 2, err)
         self.assertLess(time.monotonic() - released, 5, "a land that ends wakes at once, not at its deadline")
         self.assertIn("land that held the checkout has ended", err)
+        self.assertEqual([r["why"] for r in self.wakes()], ["train_end"])
 
     def test_a_broken_state_or_payload_never_wakes_or_fails(self):
         c.write_atomic(os.path.join(self.p.dir, "gate.json"), "{not json")
@@ -302,6 +354,22 @@ class BuilderWindow(ForemanTestCase):  # T-6311: the builder waits read the matc
 class DriveWrites(ForemanTestCase):
     """The Stop hook leaves the waited jobs where the timer reads them (the engine's list, a non-agent job)."""
 
+    def test_a_monitor_is_known_by_the_engines_list_or_by_its_start(self):  # T-10934
+        self.fm("init")
+        tid = json.loads(self.fm("task", "new", "Fix login", "--type", "FIX", "--tier", "S", "--json").stdout)["id"]
+        self.fm("task", "step", tid, "add", "reproduce")
+        self.fm("task", "ac", tid, "add", "works", "--verify", "pytest")
+        self.fm("focus", tid)
+        self.hook("PostToolUse", {"tool_name": "Monitor", "session_id": SID, "tool_input": {"command": "tail -f x.log"},
+                                  "tool_response": "Monitor started (task m2, timeout 300000ms)"})
+        self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": "Watching.", "session_id": SID,
+                           "background_tasks": [{"id": "m1", "type": "monitor", "command": "tail -f x.log"},
+                                                {"id": "m2", "type": "shell"}, {"id": "b7k2", "type": "shell"}]})
+        with open(os.path.join(c.find_project(self.repo).dir, "gate.json")) as f:
+            w = json.load(f)["drive"][SID]["wait_jobs"]
+        self.assertEqual(sorted(w["since"]), ["b7k2", "m1", "m2"], "each still holds the drive for its first 20 minutes")
+        self.assertEqual(w["kinds"], {"m1": "monitor", "m2": "monitor"})
+
     def test_the_stop_that_waits_records_the_non_agent_jobs(self):
         self.fm("init")
         tid = json.loads(self.fm("task", "new", "Fix login", "--type", "FIX", "--tier", "S", "--json").stdout)["id"]
@@ -316,6 +384,7 @@ class DriveWrites(ForemanTestCase):
         p = c.find_project(self.repo)
         with open(os.path.join(p.dir, "gate.json")) as f:
             w = json.load(f)["drive"][SID]["wait_jobs"]
+        self.assertEqual(w["returns_to"], tid)
         self.assertEqual(sorted(w["since"]), ["b7k2"], "a subagent is work that ends: never timed")
         self.assertLessEqual(abs(w["at"] - time.time()), 60)
 
@@ -330,10 +399,10 @@ class TaskWaitScan(ForemanTestCase):  # T-5380/T-5554: sampo task wait polls a f
         self.p = c.find_project(self.repo)
         self.d = cli._bg_dir(self.p, self.tid)
         os.makedirs(self.d, exist_ok=True)
-        self.run = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        self.addCleanup(self.run.kill)
+        self.sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(self.reap_sleeper)
         self.base = os.path.join(self.d, "1")
-        c.write_atomic(self.base + ".json", json.dumps({"pid": self.run.pid, "start": cli._bg_start(self.run.pid),
+        c.write_atomic(self.base + ".json", json.dumps({"pid": self.sleeper.pid, "start": cli._bg_start(self.sleeper.pid),
                                                         "cmd": "slow", "step": 1, "started": time.time()}))
         old = time.time() - 60  # a folder that has been quiet for a while: its mtime is settled, not racy
         os.utime(self.d, (old, old))
@@ -352,6 +421,10 @@ class TaskWaitScan(ForemanTestCase):  # T-5380/T-5554: sampo task wait polls a f
             code = cli.task_wait(self.p, argparse.Namespace(id=self.tid, timeout=timeout))
         return code, time.monotonic() - t0, scans
 
+    def reap_sleeper(self):
+        self.sleeper.kill()
+        self.assertIsNotNone(self.sleeper.wait(timeout=5))
+
     def test_a_waiter_does_not_rescan_an_unchanged_folder(self):
         code, took, scans = self.wait(timeout=6.5)  # the loop polls every 0.5 s: ~13 polls, past the 5 s relist backstop
         self.assertEqual(code, 124, "the run still runs at the timeout")
@@ -360,9 +433,9 @@ class TaskWaitScan(ForemanTestCase):  # T-5380/T-5554: sampo task wait polls a f
     def test_a_run_that_ends_is_seen_within_one_poll(self):
         def finish():
             time.sleep(0.3)
-            c.write_atomic(self.base + ".exit", "0\n")
             c.write_atomic(self.base + ".log", "ok\n")
-            self.run.kill()
+            self.sleeper.kill()
+            c.write_atomic(self.base + ".exit", "0\n")
         import threading
         threading.Thread(target=finish, daemon=True).start()
         code, took, _ = self.wait(timeout=10)

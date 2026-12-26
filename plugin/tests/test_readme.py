@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import unittest
 import urllib.request
 
@@ -124,10 +125,202 @@ class Privacy(unittest.TestCase):
                      "Source on github.com, docs at react.dev", "Version 1.2.3.4 of 10 items", "0.0.0.0:80"):
             self.assertEqual(self.kinds(text), [], text)
 
+    def test_a_private_term_with_a_quote_is_found_in_a_record_set(self):  # T-8415: scanned raw, not as escaped JSON
+        from unittest import mock
+        with mock.patch.object(readme.c, "private_terms", return_value=['pilot "alpha" box']):
+            hits = readme._record_hits({"board.png": {"cmd": 'sampo readme shots --fixture \'pilot "alpha" box\''}})
+        self.assertIn("private", [k for k, _ in hits])
+
     def test_a_shown_value_never_holds_a_secret(self):
         token = "sk-ant-" + "a1b2" * 6
         for kind, shown in readme.private_hits("key " + token + " at /home/alice/x"):
             self.assertNotIn(token[8:], shown, kind)
+
+
+class LiveSurface(SampoTestCase):  # T-3870: a Sampo board, pane or live page is shot only from a fixture
+    def test_a_sampo_surface_by_cmd_or_url_is_recognised(self):
+        for cmd in ("sampo watch --web", "cd x && sampo board --once", "sampo pane 2",
+                    "fm board", "fm watch --web", "~/.local/bin/sampo watch", "plugin/bin/sampo board",
+                    "sampo --project x watch"):  # T-3870 review: the other ways to start the same surface
+            self.assertTrue(readme.sampo_surface(cmd=cmd), cmd)
+        for cmd in ("python3 -m http.server 0", "sampo readme check", "echo sampo watchers", "fm readme check"):
+            self.assertFalse(readme.sampo_surface(cmd=cmd), cmd)
+        self.assertTrue(readme.sampo_surface(url="http://127.0.0.1:8123/?t=abc"))
+        self.assertTrue(readme.sampo_surface(url="http://127.0.0.1:8123/api/state?project=x"))
+        self.assertFalse(readme.sampo_surface(url="http://localhost:3000/docs"))
+
+    def test_a_live_shot_without_a_fixture_is_refused_and_writes_nothing(self):
+        from unittest import mock
+        from sampo import shot
+        out = os.path.join(self.repo, "shots-out")
+        with mock.patch.object(shot, "find_browser", return_value=(None, "no browser here")):
+            for fixture in (None, "fixtures/invented.json"):  # a fixture's name does not change what the command reads
+                with self.assertRaisesRegex(RuntimeError, "only from a recording"):
+                    readme.shots(self.repo, cmd="sampo watch --web", out=out, fixture=fixture)
+        self.assertFalse(os.path.exists(out))
+
+    def test_a_fixture_alone_feeds_the_live_page_that_is_shot_and_reads_no_project(self):
+        from unittest import mock
+        from sampo import live, shot
+        snap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "live", "snap-5.json")
+        with open(snap, encoding="utf-8") as f:
+            want = json.load(f)
+        seen = {}
+
+        def route(b, base, route, *a):
+            with urllib.request.urlopen(base + "api/state?project=all", timeout=10) as r:
+                seen["state"] = json.load(r)
+            kit = seen["state"]["board"].pop("kit")
+            for e in kit:  # every picture the board asks for is drawn from the recording
+                with urllib.request.urlopen(f"{base}api/panel?project=x&key={e['key']}&scheme=dark&h={e['hash']}", timeout=20) as r:
+                    self.assertIn(b"<svg", r.read())
+            seen["panels"] = [e["key"] for e in kit]
+            with urllib.request.urlopen(base, timeout=10) as r:
+                seen["page"] = r.read().decode()
+            with self.assertRaises(OSError):  # a 404: this machine's sessions are no part of a recording
+                urllib.request.urlopen(base + "api/machine", timeout=10)
+            seen["base"] = base
+
+        with mock.patch.object(shot, "find_browser", return_value=("/browser", None)), \
+                mock.patch.object(shot, "shared"), mock.patch.object(readme, "_route", route), \
+                mock.patch.object(live, "snapshot", side_effect=AssertionError("a real project was read")), \
+                mock.patch.object(live, "snapshot_all", side_effect=AssertionError("the real projects were read")):
+            readme.shots(self.repo, fixture=snap, out=os.path.join(self.repo, "shots-out"))
+            with self.assertRaisesRegex(RuntimeError, "--fixture: .*can't be read"):
+                readme.shots(self.repo, fixture="none.json")
+        want["board"].pop("kit", None)
+        self.assertEqual(seen["state"], want)
+        self.assertIn("lanes", seen["panels"])
+        self.assertIn("/static/live.js", seen["page"])
+        with self.assertRaises(OSError):  # stopped with the shots
+            urllib.request.urlopen(seen["base"], timeout=3)
+
+    @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
+    def test_the_recorded_page_shows_its_pictures_in_a_browser(self):
+        from sampo import live, shot
+        path, why = shot.find_browser("test")
+        self.assertTrue(path, why)
+        snap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "live", "snap-5.json")
+        with live.recorded(snap) as url:
+            b = shot.shared(path, (1440, 900), 1, reduced=True)
+            try:
+                found = {"errors": {}, "more": 0}
+                shot._log_errors(b, found)
+                shot.load(b, url)
+                drawn = readme._drawn(b, "!!document.querySelector('img.bd-picture')", 20)
+            finally:
+                b.close()
+        self.assertTrue(drawn, str(found)[:2000])
+
+    @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
+    def test_a_full_page_shot_waits_for_the_pictures_of_its_last_height(self):  # T-5174 review: all 24 cards came out blank
+        from unittest import mock
+        from sampo import live, shot
+        path, why = shot.find_browser("test")
+        self.assertTrue(path, why)
+        snap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "live", "snap-3.json")
+        cards = ("(() => { const c = [...document.querySelectorAll('.bd-p:not([hidden]) .bd-c')], ok = i => i && i.complete && i.naturalWidth;"
+                 "return {cards: c.length, drawn: c.filter(x => ok(x.querySelector('img.bd-picture'))).length,"
+                 " loading: document.querySelectorAll('[data-loading]').length, tall: innerHeight}; })()")
+        with live.recorded(snap) as url:
+            b = shot.shared(path, (1440, 900), 1, reduced=True)
+            try:
+                shot.load(b, url + "#view=board")
+                self.assertTrue(readme._drawn(b, "!!document.querySelector('img.bd-picture')", 20))
+                call, seen = shot.Browser.call, []
+
+                def spy(self, method, *a, **k):
+                    if method == "Page.captureScreenshot":
+                        seen.append(call(self, "Runtime.evaluate", self.sid, expression=cards, returnByValue=True)["result"]["value"])
+                    return call(self, method, *a, **k)
+                with mock.patch.object(shot.Browser, "call", spy):
+                    _, note = b.full()
+            finally:
+                b.close()
+        self.assertGreater(seen[0]["tall"], 900)
+        self.assertGreater(seen[0]["cards"], 14)
+        self.assertEqual((seen[0]["drawn"], seen[0]["loading"], note), (seen[0]["cards"], 0, None), seen[0])
+
+
+class AiTells(unittest.TestCase):  # T-12164: the humanizer pass's phrase check, in prose only, and only for --prose
+    def test_a_tell_in_prose_is_one_finding(self):
+        found = readme.prose_tells("We should delve into this.\n", "NOTE.md")
+        self.assertEqual([f["file"] for f in found], ["NOTE.md:1"])
+        self.assertIn("an AI-writing tell:", found[0]["problem"])
+
+    def test_the_same_phrase_in_a_fence_or_inline_code_is_no_finding(self):
+        self.assertEqual(readme.prose_tells("```\nWe should delve into this.\n```\n"), [])
+        self.assertEqual(readme.prose_tells("Run `delve` first.\n"), [])
+
+    def test_prose_plus_fence_gives_exactly_one(self):
+        doc = "We should delve into this.\n\n```\nwe delve\n```\n"
+        self.assertEqual(len(readme.prose_tells(doc)), 1)
+
+    def test_only_the_prose_check_adds_the_tells(self):
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "report.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("We should delve into this.\n")
+        self.assertEqual(readme.check_prose(path)["findings"], [])
+        self.assertEqual(len(readme.check_prose(path, tells=True)["findings"]), 1)
+
+
+class LaunchGuard(SampoTestCase):
+    def test_a_blocked_command_never_reaches_the_screenshot_process(self):
+        from unittest import mock
+        with mock.patch.object(readme.subprocess, "Popen", side_effect=AssertionError("unexpected launch")) as launch:
+            with self.assertRaises(c.PolicyError):
+                readme.App("rm -rf ~", self.repo)
+            launch.assert_not_called()
+
+    def found(self, script, route=lambda *a, **k: None):
+        """readme.shots of a found start command, the browser left out: `script` is the app's own Python."""
+        from unittest import mock
+        from sampo import shot
+        write(self.repo, "app.py", script)
+        with mock.patch.object(shot, "find_browser", return_value=("/bin/browser", "")), \
+                mock.patch.object(shot, "shared", return_value=mock.Mock()) as shared, \
+                mock.patch.object(readme, "_route", side_effect=route) as shoot:
+            try:
+                readme.shots(self.repo, cmd="python3 app.py", found=True, routes=["/"], out=os.path.join(self.tmp, "out"), timeout=20)
+            finally:
+                self.opened, self.routes = shared.call_count, shoot.call_count
+
+    SERVE = ("import http.server, os, sys, threading\n"
+             "s = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)\n"
+             "print(f'http://127.0.0.1:{s.server_address[1]}/', flush=True)\n")
+
+    def test_a_found_apps_own_page_is_shot(self):
+        self.found(self.SERVE + "s.serve_forever()\n")
+        self.assertEqual((self.opened, self.routes), (1, 1))
+
+    def test_another_programs_page_is_never_shot_as_the_found_apps(self):  # Django names its address before it finds the port taken
+        import http.server
+        import threading
+        other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        named = f"print('Starting at http://127.0.0.1:{other.server_address[1]}/', flush=True)\n"
+        for tail in ("raise SystemExit(1)\n", "import time; time.sleep(30)\n"):  # it exits, or it stays and serves nothing
+            with self.subTest(tail=tail), self.assertRaisesRegex(RuntimeError, "another program"):
+                self.found(named + tail)
+            self.assertEqual((self.opened, self.routes), (0, 0))
+
+    def test_a_found_app_that_ends_during_the_shots_gives_none(self):
+        dies = self.SERVE + "threading.Thread(target=s.serve_forever, daemon=True).start()\nimport time; time.sleep(2)\nos._exit(1)\n"
+        with self.assertRaisesRegex(RuntimeError, "stopped"):
+            self.found(dies, route=lambda *a, **k: time.sleep(4))
+        self.assertEqual(self.routes, 1)
+
+    def test_a_found_app_is_not_started_when_the_taken_ports_are_unknown(self):
+        from unittest import mock
+        with mock.patch.object(readme, "listening", return_value=None), \
+                mock.patch.object(readme, "App", side_effect=AssertionError("started")), self.assertRaisesRegex(RuntimeError, "ports"):
+            self.found(self.SERVE)
 
 
 @unittest.skipUnless(headless_chrome(), "no headless Chromium here")
@@ -211,6 +404,24 @@ SPEC = {"title": "How the demo works",
 
 
 class Diagram(SampoTestCase):
+    def test_a_private_filename_is_not_used_as_an_unscreened_diagram_title(self):
+        self.fm("init")
+        write(c.state_dir(), c.PRIVATE_TERMS, '["hiddenprefix"]')
+        spec = {k: v for k, v in SPEC.items() if k not in ("name", "title")}
+        write(self.repo, "hiddenprefix.json", json.dumps(spec))
+        with self.assertRaisesRegex(ValueError, "private text"):
+            readme.diagram(self.repo, os.path.join(self.repo, "hiddenprefix.json"))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "docs", "assets", "diagrams")))
+
+    def test_a_quoted_private_label_is_refused_before_the_diagram_is_written(self):
+        self.fm("init")
+        term = 'secret"box'
+        write(c.state_dir(), c.PRIVATE_TERMS, json.dumps([term]))
+        got = self.draw(dict(SPEC, title=term), check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("private text", got.stdout + got.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "docs", "assets", "diagrams")))
+
     def draw(self, spec=SPEC, check=True):
         write(self.repo, "arch.json", json.dumps(spec))
         return self.fm("readme", "diagram", "arch.json", check=check)
@@ -487,6 +698,43 @@ class Routing(SampoTestCase):
         self.assertNotIn("readme-visuals", edit("docs/README.md"), "it has images already")
 
 
+class EditorialRules(unittest.TestCase):  # T-12170: diagram-design's editorial rules, ported, and the code they name
+    SKILL = os.path.join(PLUGIN, "skills", "readme-visuals")
+
+    def rules(self):
+        text = open(os.path.join(self.SKILL, "references", "procedure.md"), encoding="utf-8").read()
+        m = re.search(r"(?ms)^## Editorial diagram rules\n(.*?)(?=^## |\Z)", text)
+        self.assertIsNotNone(m, "procedure.md has an '## Editorial diagram rules' section")
+        return m.group(1)
+
+    def test_step_3_of_the_stub_points_at_the_rules(self):
+        body = open(os.path.join(self.SKILL, "SKILL.md"), encoding="utf-8").read()
+        step3 = re.search(r"(?m)^3\. .*$", body).group(0)
+        self.assertIn("Editorial diagram rules", step3)
+
+    def test_the_rules_name_the_treatment_the_panel_kit_draws_and_the_kit_names_the_rules(self):
+        from sampo import panels
+        rules = self.rules()
+        self.assertIn("`--treatment editorial`", rules)
+        self.assertIn("_editorial", rules)
+        self.assertIn("editorial diagram rules", panels._editorial.__doc__)
+        named = set(re.findall(r"`(\w+)`", rules)) & {"sketch", "isometric", "blueprint", "flat", "editorial", "shaded"}
+        self.assertTrue(named <= set(panels.TREATMENTS), named - set(panels.TREATMENTS))
+        self.assertIn("shaded", named, "the rules say which treatment a diagram never takes")
+
+    def test_the_label_lengths_the_rules_quote_are_the_ones_the_diagram_cuts_at(self):
+        rules = self.rules()
+        self.assertEqual(readme._cut.__defaults__, (36,))
+        self.assertIn("36 characters", rules)
+        self.assertIn("…", readme._cut("x" * 40))
+
+    def test_every_sampo_command_the_rules_name_is_real(self):
+        from test_docs import sampo_mention_problems
+        rules = self.rules()
+        self.assertIn("`sampo readme diagram", rules)
+        self.assertEqual(sampo_mention_problems(rules), [])
+
+
 class ShotsHome(SampoTestCase):  # T-8002: the record a public copy ships names this machine's home folder as ~
     def test_a_record_names_the_home_folder_as_tilde_and_keeps_the_shot_names(self):
         home = os.path.expanduser("~").rstrip("/")
@@ -501,6 +749,28 @@ class ShotsHome(SampoTestCase):  # T-8002: the record a public copy ships names 
         self.assertEqual("~/proj/shot.png", rec["home-desktop.png"]["path"])
         self.assertIn("sampo readme shots ~/proj ", rec["home-desktop.png"]["cmd"])
         self.assertNotIn(home, text, "no home folder in the public record")
+
+    def test_write_records_carries_no_home_path_from_an_earlier_run_or_this_one(self):
+        """T-8014 review: the shots.json record a public copy ships is live-tested for its home path: an earlier run's
+        record (kept because its shot file is still on disk) and this run's record both read the home folder as ~."""
+        home = os.path.expanduser("~").rstrip("/")
+        out = os.path.join(self.tmp, "screens")
+        os.makedirs(out)
+        with open(os.path.join(out, "old-desktop.png"), "wb") as f:
+            f.write(b"")
+        old = {"old-desktop.png": {"route": "/", "path": f"{home}/old/shot.png", "full": True,
+                                   "cmd": f"sampo readme shots {home}/old --routes / --size 1440x900"}}
+        with open(os.path.join(out, readme.RECORD), "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        readme._write_records(out, {"new-phone.png": {"route": "/", "path": f"{home}/new/shot.png", "full": False,
+                                                      "cmd": f"sampo readme shots {home}/new --routes / --size 390x844"}})
+        with open(os.path.join(out, readme.RECORD), encoding="utf-8") as f:
+            text = f.read()
+        rec = json.loads(text)
+        self.assertEqual(sorted(rec), ["new-phone.png", "old-desktop.png"])
+        self.assertEqual("~/old/shot.png", rec["old-desktop.png"]["path"])
+        self.assertEqual("~/new/shot.png", rec["new-phone.png"]["path"])
+        self.assertNotIn(home, text, "no home folder in the public record, from either run")
 
 
 if __name__ == "__main__":

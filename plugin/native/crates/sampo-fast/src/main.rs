@@ -2,7 +2,7 @@
 //! `sampo-fast --hook <plugin>/hooks/hook PreToolUse`.
 //!
 //! It only ever says "allow, silently": for the calls it can prove the Python hook (hooks/hook → sampo.hooks) lets
-//! through with no output and no state change but its timing line, it appends that same `hook_ms` line to
+//! through with no output, it mirrors the lead's empty read markers and appends the same `hook_ms` line to
 //! events.jsonl (plus `"fast": true`) and exits 0. Every other call — another event or tool, odd input, a test knob
 //! in the environment, a Python source changed since the build, any branch that reads more state than it mirrors —
 //! goes to hooks/hook by exec, with the same argv, env and stdin bytes. It never blocks, prints or writes anything
@@ -13,10 +13,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 include!(concat!(env!("OUT_DIR"), "/stamps.rs")); // WATCHED: (path under plugin/, size, mtime s, mtime ns)
 
@@ -48,8 +50,13 @@ const OUTWARD: [&str; 6] = [
 ];
 const SCHEDULERS: [&str; 3] = ["CronCreate", "RemoteTrigger", "ScheduleWakeup"];
 const OUTWARD_MCP: &str = "mcp__claude_ai_Claude_Docs__";
-const READS: [&str; 9] = [
-    "export",
+// T-10547: an outward tool's own reads, per tool; any other call of one is a send
+const READ_ACTIONS: [(&str, &[&str]); 3] = [
+    ("Artifact", &["list", "read"]),
+    ("ArtifactComments", &["list"]),
+    ("ArtifactData", &["get", "list", "query"]),
+];
+const READ_MCP: [&str; 8] = [
     "get",
     "guide",
     "list",
@@ -59,6 +66,8 @@ const READS: [&str; 9] = [
     "quickstart",
     "read",
 ];
+const PROMPT_MAX: usize = 300; // T-3900: spawn.PROMPT_MAX
+const HELD_SCAN: u64 = 2 << 20; // T-3900: budget.HELD_SCAN
 const DOCS_TOOLS: [&str; 8] = [
     "batch", "create", "delete", "export", "guide", "query", "read", "update",
 ];
@@ -74,29 +83,39 @@ const MS_EPOCH: f64 = 1e11; // T-4669: budget.MS_EPOCH
                             // sha1[:12] of each mirrored Python function's source (_run_body: less the other events' else branch; _pre_tool_use: up to
                             // its GUARDED check; hooks/hook: its event parse and dispatch). T-5731: _run's hook watch (_watch_hook/_unwatch_hook)
                             // acts only on a call still running at 4.5 s, which a fast-path answer never is; a dead call's marker is swept by the
-                            // next PreToolUse Python answers, so leaving it to Python changes no answer and loses no row
-const MIRRORS: [(&str, &str); 36] = [
-    ("hooks.run", "e9a5910273f5"),
-    ("hooks._run", "eb973d02be8f"),
-    ("hooks._run_body", "9c3667d205ae"),
-    ("hooks._pre_tool_use", "e2caf44919c8"), // T-5686: the new Bash-only tree stamp; Bash is Python's here, no answer changes
+                            // next PreToolUse Python answers or at Stop, SubagentStop or SessionEnd, all handled in Python (T-9219).
+const MIRRORS: [(&str, &str); 49] = [
+    ("proccpu.own_cpu_ms", "d38444d33f39"),
+    ("hooks.run", "4346c405092a"),
+    // T-14791: Python scopes its children's lock wait in _run. Native success
+    // has no child or wait. defer execs the original hook with the caller's env.
+    ("hooks._run", "19d6e37d10d7"),
+    ("hooks._run_body", "37ea932b2072"), // T-14107: SubagentStop return_ms stays with Python like PostToolUse, whose grant answer is Python's too.
+    ("hooks._pre_tool_use", "21f10ebd7f32"), // T-13192: Sampo's own MCP tools are judged first there, and the match in allow() hands every mcp__ name but Claude Docs' to Python. T-15149: the word on a Sonnet or Opus call turned into Haiku; agent_ok defers each call that names either, or no model. T-6983: a rewritten Read carries the streak's note; both are Python's answers (rewrite_due and scout_silent defer them). K37 (T-14453): the Agent branch's admission, which spawn_room mirrors; T-5081: the builder disk hold, agent_ok defers every builder; T-5686: the new Bash-only tree stamp; Bash is Python's here, no answer changes; re-pinned to trunk's truth by T-10928 (the head drifted since T-3571)
+    ("hooks._scout_slots", "4d97798c564e"),
+    ("hooks._investigation_note", "6e892c826c7c"),
+    ("hooks._job_owner", "3c44ad841c59"),
     ("hooks._credential_like", "08fce2b10d8f"),
     ("hooks._credential_read", "6ed174ed2226"),
-    ("hooks._outline_first", "a2870fe5cde5"),
-    ("hooks._outward_denial", "051bba6801d7"),
-    ("hooks._event", "6440afe94c6e"),
+    ("hooks._non_source_outline", "90c0ea341de4"),
+    ("hooks._outward_denial", "372531582cb8"),
+    ("hooks._event", "5ec494f3e247"),
     ("hooks._rev", "7ee872410ee6"),
     ("hooks._cwd", "5dfb7c01da10"),
     ("hooks._read_seen_path", "4cf87b735872"),
     ("hooks._read_range", "c870b278e040"),
     ("hooks._read_load", "e6fafb156a62"),
-    ("hooks._read_dedupe", "bb922080ff44"),
-    ("budget.check_subagent", "4575be89ca9a"),
-    ("budget.subagent_pause", "db886e7c4033"),
-    ("budget.rate_limits", "37cdc34daf37"),
-    ("budget._recent_snaps", "fa6247e38a3c"),
-    ("core.mirror_env", "e3ea72852a4e"),
-    ("core.state_dir", "097be350d697"),
+    ("hooks._read_dedupe", "ceea3e14c2a5"),
+    ("hooks._admission_denial", "e2772e9f0a06"), // K37 (T-14453): the spawn bars; agent_ok's spawn_room mirrors them
+    ("core._memory_stall", "b0aa124c260e"),
+    ("core._mem_available_mb", "874af77b034f"), // K37: spawn_room reads MemAvailable the same way
+    ("core._mem_env_number", "208035c3f42b"),   // K37: any override set defers to Python
+    ("core._env_number", "4c44df2816f2"),       // K37: reads the SAMPO_ and FOREMAN_ pair
+    ("budget.subagent_pause", "69e836ec0106"), // T-7630: the subagent gate agent_ok mirrors (check_subagent was its twin); T-3848: no 5-hour rule
+    ("budget.rate_limits", "0c35e8261e57"),    // T-3848: reads the weekly window only
+    ("budget._recent_snaps", "590c75dbf710"),
+    ("core.mirror_env", "713ce38caac1"),
+    ("core.state_dir", "432ed86e6ffa"), // Python budgets the copy only after the unwritable default defers below
     ("core.foreman_home", "ba2f19682ef6"),
     ("core.state_fallbacks", "ec57b57bbbae"),
     ("core.gettempdir", "c30d095e6f0f"),
@@ -106,12 +125,17 @@ const MIRRORS: [(&str, &str); 36] = [
     ("core.now", "bde6d34a80ab"),
     ("core.clock", "6c9ac7951406"),
     ("core.host_load", "b2109cf9e763"),
-    ("core.append_line", "f4d2c835d3b8"),
+    ("core.append_line", "203cea68a799"), // T-13954: nofollow is opt-in, unused for the hook events mirrored here
     ("core.find_project", "10122dfacd1b"),
     ("core._project", "5f97218e3254"),
     ("core.projects_dir", "576df9fb905e"),
-    ("core.read_meta", "484af8e8f5ba"),
-    ("hooks/hook", "66e8f167df00"),
+    ("core.read_meta", "ce98598be9b4"),
+    ("hooks/hook", "21c545770c72"), // T-10928: TOOL_EVENT names the skill-shell gate, so a broken install refuses it
+    ("hooks._is_read", "1e144ddf8cd4"),
+    ("hooks._reuse_note", "7d2a44de7bfd"), // T-3900: started_a_subagent leaves every call it could note to Python
+    ("budget.session_snapshots", "85f49eefc9dc"),
+    ("budget._session_subagents", "90ef468cd111"),
+    ("core.worker_log", "e4f8798e9d58"), // T-7979: knobs defers when a worker folder is named
 ];
 
 type Obj = Map<String, Value>;
@@ -200,6 +224,8 @@ fn allow(hook: &Path, rest: &[OsString], raw: &[u8], t0: Instant) -> bool {
         return false;
     };
     let ok = match tool.as_str() {
+        // T-6151: Python owns measured builder holds. Native may never approve past one.
+        "Read" if fenv("LANE_TOKEN_BUDGET").as_deref() == Some("1") => None,
         "Read" => read_ok(&pl, &state),
         "Agent" | "Task" => agent_ok(&pl, &state),
         t if SCHEDULERS.contains(&t) => None,
@@ -220,6 +246,10 @@ fn allow(hook: &Path, rest: &[OsString], raw: &[u8], t0: Instant) -> bool {
     let Some(rev) = ok.and_then(|_| rev(hook)) else {
         return false;
     };
+    // Last, after all other checks. A deferred call must never count twice.
+    if !scout_silent(&pl, &state, tool) {
+        return false;
+    }
     log(&state, tool, &rev, t0);
     true
 }
@@ -234,18 +264,23 @@ fn knobs() -> bool {
         "NOW",
         "HOST",
         "FAULT_LANE",
+        "WORKER_SESSIONS",
         "STATE",
         "HOME",
         "STATE_FALLBACK",
     ];
     fenv("FAST").as_deref() == Some("0")
         || ["NOW", "HOST", "FAULT_LANE"].iter().any(|k| set(k))
+        || set("WORKER_SESSIONS") // T-7979: a worker's rows go in its own folder (core.worker_log)
         || std::env::var_os("SAMPO_HOOK_MODULES").is_some_and(|v| !v.is_empty())
         || std::env::var_os("PYTHON_CPU_COUNT").is_some()
         // T-6533 review: a headless pilot session's reads are scoped by hooks._headless_scope_denial, which this file doesn't
         // mirror: any value of either marker name (core.headless_pilot reads FOREMAN_'s, a SAMPO_ one may be mirrored to it)
         || std::env::var_os("FOREMAN_PILOT_HEADLESS").is_some()
         || std::env::var_os("SAMPO_PILOT_HEADLESS").is_some()
+        // T-6535: an audit reviewer's reads are scoped there too (core.audit_review)
+        || std::env::var_os("FOREMAN_AUDIT_REVIEW").is_some()
+        || std::env::var_os("SAMPO_AUDIT_REVIEW").is_some()
         || names
             .iter()
             .any(|k| raw(&format!("SAMPO_{k}")) || raw(&format!("FOREMAN_{k}")))
@@ -254,11 +289,39 @@ fn knobs() -> bool {
             .any(|k| raw(k))
 }
 
-/// FOREMAN_<k>, with SAMPO_<k> winning when set at all (core.mirror_env); None when unset or not UTF-8.
+/// Keep core.mirror_env's restriction even when the aliases conflict.
 fn fenv(k: &str) -> Option<String> {
-    match std::env::var_os(format!("SAMPO_{k}")) {
+    merged_env(k, std::env::var_os(format!("SAMPO_{k}")), || {
+        std::env::var(format!("FOREMAN_{k}")).ok()
+    })
+}
+
+fn merged_env(
+    k: &str,
+    new: Option<OsString>,
+    old: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match new {
+        Some(v) if k == "LOCAL_ONLY" => match old() {
+            Some(flag) if flag == "1" => Some(flag),
+            _ => v.into_string().ok(),
+        },
         Some(v) => v.into_string().ok(),
-        None => std::env::var(format!("FOREMAN_{k}")).ok(),
+        None => old(),
+    }
+}
+
+#[test]
+fn only_the_local_model_restriction_overrides_normal_alias_precedence() {
+    for (key, new, old, expected) in [
+        ("LOCAL_ONLY", "0", "1", "1"),
+        ("LOCAL_ONLY", "", "1", "1"),
+        ("LOCAL_ONLY", "1", "0", "1"),
+        ("LOCAL_ONLY", "0", "0", "0"),
+        ("FAST", "0", "1", "0"),
+    ] {
+        let result = merged_env(key, Some(new.into()), || Some(old.into()));
+        assert_eq!(result.as_deref(), Some(expected));
     }
 }
 
@@ -278,8 +341,83 @@ fn fresh(hook: &Path) -> bool {
 
 // ---------------------------------------------------------------- the tools
 
-/// hooks._pre_tool_use's Read branch: _credential_read finds nothing and _outline_first and _big_read_rewrite (T-5597)
-/// would not answer; where either could answer, it defers to Python.
+/// T-6309. Mirror hooks._scout_slots and the silent cases of _investigation_note.
+/// First two Reads each claim an empty file. Python owns the third claim, the note
+/// and resets. Later reads skip file creation while the third marker remains.
+fn scout_silent(pl: &Obj, state: &Path, tool: &str) -> bool {
+    if truthy(pl.get("agent_id"))
+        || truthy(pl.get("agent_type"))
+        || pl
+            .get("transcript_path")
+            .and_then(Value::as_str)
+            .is_some_and(|p| {
+                p.trim_end_matches('/')
+                    .chars()
+                    .take(4096)
+                    .collect::<String>()
+                    .contains("/subagents/")
+            })
+        || fenv("QUIET").is_some_and(|s| !s.is_empty() && s != "0")
+        || fenv("WORKER_OF").is_some_and(|s| !s.is_empty())
+        || fenv("DRIVE_TASK").is_some_and(|s| !s.is_empty())
+        || fenv("ONEOFF").as_deref() == Some("1")
+        || std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref() == Ok("sdk-cli")
+    {
+        return true;
+    }
+    let Some(sid) = pl.get("session_id").and_then(Value::as_str) else {
+        return true;
+    };
+    match word(sid) {
+        None => return false,
+        Some(false) => return true,
+        Some(true) => {}
+    }
+    let dir = state.join("sessions");
+    if dir.is_symlink() {
+        return true;
+    }
+    let slot = |n| dir.join(format!("{sid}.scout{n}"));
+    if tool != "Read" {
+        return matches!(slot(1).symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
+    }
+    if slot(3).symlink_metadata().is_ok() || !state.join("projects").is_dir() {
+        return true;
+    }
+    // Python can briefly silence this optional suggestion for a lane, lite
+    // or unmanaged cwd. All other checks have already run before this point.
+    if let Some(here) = cwd(pl).and_then(|p| fs::metadata(p).ok()) {
+        let quiet = dir.join(format!("{sid}.scout-off-{}-{}", here.dev(), here.ino()));
+        if quiet.symlink_metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|d| d.as_secs() < 60)
+        }) {
+            return true;
+        }
+    }
+    if !dir.is_dir() && fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    for n in [1, 2] {
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(slot(n))
+        {
+            Ok(_) => return true,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// hooks._pre_tool_use's Read branch: _credential_read finds nothing and _non_source_outline and _big_read_rewrite
+/// (T-5597) would not answer; where either could answer, it defers to Python.
 ///
 /// T-6064: and _read_dedupe, which only has something to say once PostToolUse recorded a Read for this session and agent
 /// (the store sessions/<sid>.readseen-<who>.json). T-6085: with that file there, the Read is Python's only when the store
@@ -297,16 +435,19 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
         _ => return None,
     };
     let mut real_path = None;
+    let mut target = None;
     if !path.is_empty() {
         if path.contains('\0') || path.starts_with('~') {
             return None;
         }
+        // T-6182: the file Python's gate counts: a relative path under the call's cwd (Python's _read_target)
         let joined = py_join(&cwd(pl)?, path);
         let real = fs::canonicalize(&joined).ok()?;
         if cred_like(&joined) || cred_like(real.to_str()?) {
             return None;
         }
         real_path = Some(real);
+        target = Some(joined);
     }
     let sid = text_or(pl.get("session_id"), "")?;
     let who = text_or(pl.get("agent_id"), "main")?;
@@ -330,7 +471,11 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
     {
         return Some(());
     }
-    let Ok(m) = fs::metadata(path) else {
+    // an empty path has no file to count (metadata of "" failed before T-6182 too): allowed
+    let Some(target) = target else {
+        return Some(());
+    };
+    let Ok(m) = fs::metadata(&target) else {
         return Some(());
     };
     // T-5597: a subagent's whole Read over SUB_READ_BYTES may be Python's rewrite (a trailer, or a decline): defer it
@@ -346,7 +491,7 @@ fn read_ok(pl: &Obj, state: &Path) -> Option<()> {
         return None; // too long to count here: Python's gate counts it
     }
     let mut buf = Vec::new();
-    match File::open(path).and_then(|f| f.take(5_000_000).read_to_end(&mut buf)) {
+    match File::open(&target).and_then(|f| f.take(5_000_000).read_to_end(&mut buf)) {
         Ok(_) => {
             let n = newlines(&buf) as u64;
             if rewrite_due && n > READ_SHOWN {
@@ -480,13 +625,19 @@ fn untyped_type(t: &str) -> bool {
     matches!(name, "" | "general-purpose")
 }
 
-/// budget.check_subagent: no pause; a pace near the bar is Python's (weekly_lean needs the project).
+/// budget.subagent_pause: no pause here; a pace near the bar is Python's (weekly_lean needs the project).
 fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
-    // T-5774: _isolation_denial (T-5681) refuses an fm-fixer or fm-resolver launch without isolation "worktree": this
+    // T-5774: _isolation_denial (T-5681) refuses a fixer or resolver launch without isolation "worktree": this
     // file doesn't mirror it, so any launch naming either goes to Python
     if let Some(Value::Object(ti)) = pl.get("tool_input") {
         if let Some(Value::String(t)) = ti.get("subagent_type") {
-            if t.contains("fm-fixer") || t.contains("fm-resolver") {
+            if t.contains("fixer") || t.contains("resolver") {
+                return None;
+            }
+            // T-5081: lanes.cargo_hold (the Rust-lane disk hold) runs in Python's Agent branch, so every builder
+            // launch goes there, in either spelling of the type
+            let name = t.trim().to_lowercase();
+            if matches!(name.rsplit(':').next(), Some("fm-builder" | "builder")) {
                 return None;
             }
         }
@@ -538,7 +689,99 @@ fn agent_ok(pl: &Obj, state: &Path) -> Option<()> {
             return None;
         }
     }
+    // K37 (T-14453): hooks._admission_denial's bars come first in Python's Agent branch: a launch on a host short of memory
+    // or over the load bar is refused there, so the native path leaves it to Python too
+    if !spawn_room() {
+        return None;
+    }
+    // T-3900: hooks._reuse_note may name a subagent this session already runs, for a short prompt
+    let short =
+        matches!(ti.get("prompt"), Some(Value::String(p)) if p.chars().count() <= PROMPT_MAX);
+    if short && started_a_subagent(pl, state) {
+        return None;
+    }
     Some(())
+}
+
+/// T-3900: true when the end of events.jsonl that budget._session_subagents reads names a subagent this session started
+/// (still running or not: Python tells), or can't be read.
+fn started_a_subagent(pl: &Obj, state: &Path) -> bool {
+    let Some(Value::String(sid)) = pl.get("session_id") else {
+        return false;
+    };
+    let Ok(key) = serde_json::to_string(sid) else {
+        return true;
+    };
+    let mut f = match File::open(state.join("events.jsonl")) {
+        Ok(f) => f,
+        Err(e) => return e.kind() != ErrorKind::NotFound,
+    };
+    let mut data = Vec::new();
+    let read = f
+        .seek(SeekFrom::End(0))
+        .and_then(|size| f.seek(SeekFrom::Start(size.saturating_sub(HELD_SCAN))))
+        .and_then(|_| f.take(HELD_SCAN).read_to_end(&mut data));
+    let has = |line: &[u8], word: &[u8]| line.windows(word.len()).any(|w| w == word);
+    read.is_err()
+        || data
+            .split(|&b| b == b'\n')
+            .any(|line| has(line, b"subagent_start") && has(line, key.as_bytes()))
+}
+
+/// K37 (T-14453): the spawn bars hooks._admission_denial reads, mirrored: MemAvailable at least SPAWN_MEM_GB, and the
+/// 1-minute load at most SPAWN_LOAD_PER_CPU per online CPU (os.cpu_count). Any non-empty SAMPO_SPAWN_* or FOREMAN_SPAWN_*
+/// override is Python's, since its value is not mirrored here; so is any reading that fails. Files and the load only.
+const MEM_PSI_BAR: f64 = 10.0; // core.MEM_PSI_BAR
+const SPAWN_MEM_GB: f64 = 10.0; // K37: hooks.SPAWN_MEM_GB
+const SPAWN_LOAD_PER_CPU: f64 = 3.0; // K37: hooks.SPAWN_LOAD_PER_CPU
+
+fn spawn_room() -> bool {
+    for k in [
+        "SAMPO_MEM_PSI_BAR",
+        "FOREMAN_MEM_PSI_BAR",
+        "SAMPO_SPAWN_MEM_GB",
+        "FOREMAN_SPAWN_MEM_GB",
+        "SAMPO_SPAWN_LOAD_PER_CPU",
+        "FOREMAN_SPAWN_LOAD_PER_CPU",
+    ] {
+        if std::env::var_os(k).is_some_and(|v| !v.is_empty()) {
+            return false;
+        }
+    }
+    let Ok(mem) = fs::read_to_string("/proc/meminfo") else {
+        return false;
+    };
+    let Some(avail_kb) = mem
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|v| v.parse::<f64>().ok())
+    else {
+        return false;
+    };
+    // Defer to Python on the same full-stall threshold as lane starts.
+    // Overrides always defer above. Kernels without PSI still use memory and load.
+    if let Ok(pressure) = fs::read_to_string("/proc/pressure/memory") {
+        let full = pressure.lines().find_map(|l| l.strip_prefix("full "));
+        let avg = full.and_then(|line| {
+            line.split_whitespace()
+                .find_map(|field| field.strip_prefix("avg10="))
+        });
+        if avg
+            .and_then(|v| v.parse::<f64>().ok())
+            .is_some_and(|v| v > MEM_PSI_BAR)
+        {
+            return false;
+        }
+    }
+    // Use the same libc calls as os.getloadavg and os.cpu_count. /proc/loadavg rounds to
+    // two decimals and could admit a launch just over the bar.
+    let mut loads = [0f64; 3];
+    let cpus = unsafe { sysconf(SC_NPROCESSORS_ONLN) };
+    if cpus < 1 || unsafe { getloadavg(loads.as_mut_ptr(), 3) } < 1 {
+        return false;
+    }
+    avail_kb / 1024.0 >= SPAWN_MEM_GB * 1024.0 && loads[0] <= SPAWN_LOAD_PER_CPU * cpus as f64
 }
 
 /// T-8478: true when a project's usage_stop is below the default 80 (Python decides: its pace bounds move down), or a meta
@@ -568,7 +811,7 @@ fn usage_stop_set(state: &Path) -> bool {
     false
 }
 
-/// budget._limits()[0]: (five_hour, seven_day, week_gone) of the newest snapshot that has any; None defers.
+/// budget._limits()[0]: (five_hour (never read, T-3848), seven_day, week_gone) of the newest snapshot that has any; None defers.
 /// T-4669: a reset above MS_EPOCH is milliseconds; a passed reset reads 0; a window whose snapshot is over READ_STALE_S old is unknown.
 fn rate_limits(state: &Path) -> Option<(Option<f64>, Option<f64>, Option<f64>)> {
     let now = SystemTime::now()
@@ -594,8 +837,9 @@ fn rate_limits(state: &Path) -> Option<(Option<f64>, Option<f64>, Option<f64>)> 
             _ => continue, // .get on a list: AttributeError, the next snapshot
         };
         let mut out = [None, None, None];
-        for (i, k) in ["five_hour", "seven_day"].iter().enumerate() {
-            let w = match rl.and_then(|m| m.get(*k)) {
+        // T-3848: only the weekly window is read (slot 0, the five-hour one, stays None as budget's WINDOWS does)
+        for (i, k) in [(1usize, "seven_day")] {
+            let w = match rl.and_then(|m| m.get(k)) {
                 v if !truthy(v) => None,
                 Some(Value::Object(m)) => Some(m),
                 _ => continue 'snaps,
@@ -640,10 +884,14 @@ fn recent_snaps(state: &Path) -> Option<Vec<PathBuf>> {
         let e = e.ok()?;
         let name = e.file_name();
         let name = name.to_str()?;
-        if name.starts_with('.') || !name.ends_with(".json") {
+        // T-7313: budget.session_snapshots: a dotted stem (<sid>.readseen-<who>.json) is a side file, not a snapshot
+        let stem = name.strip_suffix(".json");
+        if stem.map_or(true, |stem| stem.contains('.')) {
             continue;
         }
-        let m = fs::metadata(e.path()).ok()?; // Python's getmtime would raise
+        let Ok(m) = fs::metadata(e.path()) else {
+            continue; // removed since the listing: Python skips it too
+        };
         snaps.push((m.mtime() as f64 + m.mtime_nsec() as f64 * 1e-9, e.path()));
     }
     snaps.sort_by(|a, b| a.0.total_cmp(&b.0)); // stable, as sorted(): ties keep the listing's order
@@ -660,7 +908,8 @@ fn recent_snaps(state: &Path) -> Option<Vec<PathBuf>> {
     )
 }
 
-/// hooks._outward_denial is None: a read action, or no project Python could find is sensitive (or unreadable).
+/// hooks._is_read, or a send on a machine with no Sampo project. T-10547: a send with a project here is Python's, which reads
+/// whether the project is sensitive and whether its active task may send at all.
 fn outward_ok(pl: &Obj, tool: &str, state: &Path) -> Option<()> {
     let action = match pl.get("tool_input") {
         Some(Value::Object(m)) => match m.get("action") {
@@ -669,34 +918,21 @@ fn outward_ok(pl: &Obj, tool: &str, state: &Path) -> Option<()> {
         },
         _ => "",
     };
-    if READS.contains(&action)
-        || tool
-            .strip_prefix(OUTWARD_MCP)
-            .is_some_and(|t| READS.contains(&t))
-    {
+    let read = match tool.strip_prefix(OUTWARD_MCP) {
+        Some(t) => READ_MCP.contains(&t),
+        None => READ_ACTIONS
+            .iter()
+            .any(|(t, actions)| *t == tool && actions.contains(&action)),
+    };
+    if read {
         return Some(());
     }
     cwd(pl)?; // find_project(_cwd(pl)) raises on a cwd that isn't a string
-    let dir = match fs::read_dir(state.join("projects")) {
-        Ok(d) => d,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Some(()),
-        Err(_) => return None,
-    };
-    for e in dir {
-        match fs::read(e.ok()?.path().join("meta.json")) {
-            Ok(data) => {
-                let Value::Object(meta) = serde_json::from_slice::<Value>(&data).ok()? else {
-                    return None;
-                };
-                if truthy(meta.get("sensitive")) {
-                    return None;
-                }
-            }
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(_) => return None,
-        }
+    match fs::read_dir(state.join("projects")) {
+        Ok(mut d) => d.next().is_none().then_some(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(()),
+        Err(_) => None,
     }
-    Some(())
 }
 
 fn truthy(v: Option<&Value>) -> bool {
@@ -791,10 +1027,54 @@ fn state_dir() -> Option<PathBuf> {
     for alt in alts {
         match fs::symlink_metadata(alt.join(".foreman-state.json")) {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Ok(_) if another_homes(&alt, &default) => {}
             _ => return None, // a marker may move the state: Python's to follow
         }
     }
     (writable(&default) || fenv("STATE_FALLBACK").as_deref() == Some("0")).then_some(default)
+}
+
+/// core.state_dir follows a fallback's marker only when it names this home's own state folder (core._marker_default). True
+/// only when the marker surely names another one: it and its folder are ours, no links, writable by no one else, and it
+/// reads as an object whose "default" is an absolute path that is not `default` under any spelling. Two markers that tests
+/// had left for homes long gone handed every call to Python from 2026-11-16 on. Anything in doubt is false: Python's.
+fn another_homes(alt: &Path, default: &Path) -> bool {
+    let marker = alt.join(".foreman-state.json");
+    let ours = |p: &Path, file: bool| {
+        fs::symlink_metadata(p).is_ok_and(|m| {
+            let kind = m.file_type();
+            (if file {
+                kind.is_file() && m.len() <= 65536
+            } else {
+                kind.is_dir()
+            }) && m.uid() == unsafe { getuid() }
+                && m.mode() & 0o022 == 0
+        })
+    };
+    if !ours(alt, false) || !ours(&marker, true) {
+        return false;
+    }
+    let Some(Value::Object(rec)) = fs::read_to_string(&marker)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return false;
+    };
+    let Some(named) = rec
+        .get("default")
+        .and_then(Value::as_str)
+        .filter(|n| n.starts_with('/'))
+    else {
+        return false;
+    };
+    let (Some(a), Some(b)) = (abspath(named), default.to_str().and_then(abspath)) else {
+        return false;
+    };
+    a != b
+        && match fs::canonicalize(named) {
+            Ok(real) => fs::canonicalize(default).is_ok_and(|d| d != real),
+            Err(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        }
 }
 
 /// os.path.expanduser("~"): HOME without its trailing slashes.
@@ -849,7 +1129,9 @@ fn writable(p: &Path) -> bool {
 
 extern "C" {
     fn getuid() -> u32;
+    fn clock() -> std::ffi::c_long;
     fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+    fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
     fn getloadavg(loads: *mut f64, n: std::ffi::c_int) -> std::ffi::c_int;
     fn sysconf(name: std::ffi::c_int) -> std::ffi::c_long;
 }
@@ -889,8 +1171,10 @@ fn rev(hook: &Path) -> Option<String> {
 /// hooks.run's hook_ms line, appended as core.append_line does; a failure is ignored, as hooks._event does.
 fn log(state: &Path, tool: &str, rev: &str, t0: Instant) {
     let ms = pyround(t0.elapsed().as_secs_f64() * 1000.0, 1);
+    // T-5106: POSIX clock() reports process CPU in millionths of a second on Linux and macOS.
+    let cpu = pyround(unsafe { clock() }.max(0) as f64 / 1000.0, 3);
     let mut line = format!(
-        "{{\"ts\": \"{}\", \"kind\": \"hook_ms\", \"event\": \"PreToolUse\", \"ms\": {ms}, \"rev\": \"{rev}\", \"tool\": \"{tool}\"",
+        "{{\"ts\": \"{}\", \"kind\": \"hook_ms\", \"event\": \"PreToolUse\", \"ms\": {ms}, \"cpu\": {cpu}, \"rev\": \"{rev}\", \"tool\": \"{tool}\"",
         now()
     );
     let mut la = [0f64; 3];
@@ -903,13 +1187,18 @@ fn log(state: &Path, tool: &str, rev: &str, t0: Instant) {
         .and_then(|_| append(&state.join("events.jsonl"), line.as_bytes()));
 }
 
-/// core.append_line: one write; a torn last line gets its newline first.
+/// core.append_line: one write; a torn last line gets its newline first. T-3918: the tail check and the write hold an
+/// exclusive flock, polled for up to 5 s (core._flock_wait); a lock still busy at the deadline is written over, as before.
 fn append(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut f = OpenOptions::new()
         .read(true)
         .append(true)
         .create(true)
         .open(path)?;
+    if f.metadata()?.uid() != unsafe { getuid() } {
+        return Err(ErrorKind::PermissionDenied.into()); // T-13998: a log another user owns is not appended to
+    }
+    lock_wait(&f); // released when f closes, after the write
     let size = f.metadata()?.len();
     let mut last = *b"\n";
     if size > 0 {
@@ -917,6 +1206,30 @@ fn append(path: &Path, data: &[u8]) -> io::Result<()> {
     }
     let lead: &[u8] = if last[0] == b'\n' { b"" } else { b"\n" };
     f.write_all(&[lead, data].concat())
+}
+
+const LOCK_EX: std::ffi::c_int = 2;
+const LOCK_NB: std::ffi::c_int = 4;
+
+/// core._flock_wait: an exclusive flock on f, polled for up to 5 s with pauses from 0.5 ms doubling to 10 ms. False
+/// when it was not taken (a lock still busy at the deadline, or a file system with no flock).
+fn lock_wait(f: &File) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut pause = Duration::from_micros(500);
+    loop {
+        if unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+            return true;
+        }
+        if io::Error::last_os_error().kind() != ErrorKind::WouldBlock {
+            return false;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        thread::sleep(pause.min(left));
+        pause = (pause * 2).min(Duration::from_millis(10));
+    }
 }
 
 /// round(x, n) printed as Python's repr prints the result (never an exponent at these sizes).
@@ -961,7 +1274,10 @@ fn consts() {
         .collect();
     let out = serde_json::json!({
         "cred_dirs": list(&CRED_DIRS), "cred_files": list(&CRED_FILES), "outward": list(&OUTWARD),
-        "schedulers": list(&SCHEDULERS), "outward_mcp": OUTWARD_MCP, "reads": list(&READS),
+        "schedulers": list(&SCHEDULERS), "outward_mcp": OUTWARD_MCP, "read_mcp": list(&READ_MCP),
+        "read_actions": READ_ACTIONS.iter().map(|(t, a)| (t.to_string(), list(a))).collect::<Obj>(),
+        "prompt_max": PROMPT_MAX, "held_scan": HELD_SCAN,
+        "mem_psi_bar": MEM_PSI_BAR, "spawn_mem_gb": SPAWN_MEM_GB, "spawn_load_per_cpu": SPAWN_LOAD_PER_CPU,
         "outline_lines": OUTLINE_LINES, "snap_span": SNAP_SPAN as u64, "pace_floor": PACE_FLOOR as u64,
         "untimed": false, "watched": list(&WATCHED.map(|w| w.0)), "mirrors": mirrors,
     });

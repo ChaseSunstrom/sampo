@@ -17,6 +17,8 @@ from sampo import core as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CASE = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue({n})\n"
+# T-10996: a module that declares its scope (a header naming a path the tree lacks) is no whole-repo rule test
+DECLARED = "# map-links: plugin/lib/declared.py\n"
 
 
 class Narrow(ForemanTestCase):
@@ -87,16 +89,28 @@ class Narrow(ForemanTestCase):
         self.assertEqual(got, ["test_c.py", "test_d.py", "test_e.py", "test_support.py"])
 
     def test_a_new_test_module_still_brings_the_repo_shape_rules(self):
-        self.seed({"plugin/tests/test_a.py": CASE.format(n="1"), "plugin/tests/test_suite_hygiene.py": CASE.format(n="1")})
+        self.seed({"plugin/tests/test_a.py": DECLARED + CASE.format(n="1"),
+                   "plugin/tests/test_suite_hygiene.py": CASE.format(n="1")})
         self.focus()
         self.write("plugin/tests/test_new.py", CASE.format(n="1"))
         self.assertEqual(self.names(), ["test_new.py", "test_suite_hygiene.py"])
-        self.write("plugin/tests/test_a.py", CASE.format(n="9"))
+        self.write("plugin/tests/test_a.py", DECLARED + CASE.format(n="9"))
         self.git("add", "-A")
         self.git("commit", "-qm", "the new one lands")
         self.fm("task", "new", "second", "--type", "FIX", "--tier", "S", "--ac", "a :: true", "--step", "s", "--focus")
-        self.write("plugin/tests/test_a.py", CASE.format(n="10"))
+        self.write("plugin/tests/test_a.py", DECLARED + CASE.format(n="10"))
         self.assertEqual(self.names(), ["test_a.py"], "an existing module changed: that module only")
+
+    def test_a_lib_change_brings_the_kill_shape_test_though_no_link_names_it(self):  # T-8267
+        # the real test_killguard imports sampo.killsafe, so the map links it to that file alone; a changed lib module
+        # that gains a raw os.killpg must still run it (its TheShape scan reads every lib module)
+        self.seed({"plugin/lib/sampo/killsafe.py": "X = 1\n", "plugin/lib/sampo/other.py": "Y = 1\n",
+                   "plugin/tests/test_killguard.py": "import unittest\nfrom sampo import killsafe\n\n\nclass T(unittest.TestCase):\n"
+                                                     "    def test_it(self):\n        self.assertTrue(killsafe)\n",
+                   "plugin/tests/test_a.py": DECLARED + CASE.format(n="1")})
+        self.focus()
+        self.write("plugin/lib/sampo/other.py", "import os\nos.killpg(1, 9)\n")
+        self.assertIn("test_killguard.py", self.names())
 
     def test_a_source_change_still_brings_what_ran_it(self):
         self.seed({"plugin/lib/mod.py": "X = 1\n", "plugin/tests/test_a.py": CASE.format(n="1"),
@@ -110,8 +124,9 @@ class Narrow(ForemanTestCase):
         """T-4822: reading is the truth (the run cache records each file a class read, through a computed path or a
         listing too), so a change to one agent .md file runs the classes that read it, never one that read another."""
         self.seed({"plugin/agents/fm-x.md": "# x\n", "plugin/agents/fm-y.md": "# y\n",
-                   "plugin/tests/test_a.py": CASE.format(n="1"), "plugin/tests/test_b.py": CASE.format(n="1"),
-                   "plugin/tests/test_c.py": CASE.format(n="1")})
+                   "plugin/tests/test_a.py": DECLARED + CASE.format(n="1"),
+                   "plugin/tests/test_b.py": DECLARED + CASE.format(n="1"),
+                   "plugin/tests/test_c.py": DECLARED + CASE.format(n="1")})
         self.record(**{"test_a.T": ["*", "plugin/agents/fm-x.md", "plugin/tests/test_a.py"],
                        "test_b.T": ["*", "plugin/agents/fm-x.md", "plugin/tests/test_b.py"],
                        "test_c.T": ["*", "plugin/agents/fm-y.md", "plugin/tests/test_c.py"]})
@@ -122,6 +137,7 @@ class Narrow(ForemanTestCase):
 
 class Close(ForemanTestCase):
     """A close of a test-only change after a train's gate pass that ran that module."""
+    RUNS_TEST_RUNNER = True
 
     def setUp(self):
         super().setUp()

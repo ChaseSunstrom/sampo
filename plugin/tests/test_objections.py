@@ -49,6 +49,17 @@ class Objections(ForemanTestCase):
         self.finding("docs/guide.md: the write lock is never released")
         self.assertEqual(objections.likely(self.p, ["other/x.py"], "unblock the blockade\n", "T-9999"), [])
 
+    def test_class_of_routed_through_the_classifiers_answers(self):  # T-7827: "race" inside "trace" made a race of a docs nit
+        from sampo import lanes
+        nit, race = "the stack trace is printed twice in the guide", "two sessions write the file at once and one is lost"
+        self.finding(f"docs/guide.md: {nit}")
+        self.finding(f"MEDIUM lib/far.py:3 {race}", task="T-9002")
+        diff = "with self.lock:\n    self.race = 1\n"
+        self.assertEqual(objections.likely(self.p, ["other/x.py"], diff, "T-9999"), [], "no keyword starts a word of either")
+        lanes._classes_save(self.p, {lanes._finding_key(race): "race", lanes._finding_key(nit): "docs"}, 0)
+        rows = objections.likely(self.p, ["other/x.py"], diff, "T-9999")
+        self.assertEqual([(r["file"], r["why"]) for r in rows], [("lib/far.py", "class: race / lock (a cue in the diff)")])
+
     def test_nothing_on_record_is_an_empty_list(self):
         self.assertEqual(objections.likely(self.p, ["lib/app.py"], "x = 1\n", "T-9999"), [])
 

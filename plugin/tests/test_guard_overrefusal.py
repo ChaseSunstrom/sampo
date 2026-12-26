@@ -1,5 +1,10 @@
 """T-2665: three over-refusals the friction pass found: git apply's read-only flags, a sys.path literal, a bare .ssh."""
 import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
 from unittest import mock
 
 from helpers import ForemanTestCase  # noqa: F401  (puts plugin/lib on the path)
@@ -60,6 +65,7 @@ class HeredocFilterTail(GuardCase):
     def test_other_tails_stay_refused(self):
         for tail in ("| sh", "| bash", "| python3", "| tee out.txt", "| xargs echo", "| sed -i s/a/b/ f.txt",
                      "| tail -5 > out.txt", "2>&1 | tail -5 >> out.txt", "; tail -5", "&& tail -5", "|| tail -5",
+                     "| grep `cat x`", "| grep $(cat x)",
                      "| grep `echo x`", "| grep $(echo x)", "| grep \"$X\"", "| grep *", "| sort -o out.txt",
                      "| sort -uo out.txt", "| sort --compress-program=sh", "| sort --out=o.txt", "| uniq - out.txt",
                      "| uniq -c out.txt", "| tail -5 # note", "|& tail -5",
@@ -109,6 +115,160 @@ class RunFolderForms(GuardCase):
                 self.assertIsNotNone(self.bash(f"{form} <<'EOF'\n{self.BODY}\nEOF", cwd=self.repo))
 
 
+class CrowdedFolder(GuardCase):
+    """T-6626: a script in a scratch folder of more than 400 files was refused unread, whatever it did: 173 refusals in three days."""
+
+    def setUp(self):
+        super().setUp()
+        self.pad = tempfile.mkdtemp(prefix="crowd-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.pad, True)
+        for i in range(410):
+            open(os.path.join(self.pad, f"f{i}.py"), "w").close()
+        os.mkdir(os.path.join(self.pad, "copy"))  # a folder without __init__.py stands for no module
+
+    def said(self, code, line="python3 {pad}/e.py", **files):
+        for name, text in {"e": code, **files}.items():
+            path = os.path.join(self.pad, name + ".py")
+            with open(path, "w") as f:
+                f.write(text)
+            if name != "e":
+                self.addCleanup(lambda p=path: os.path.exists(p) and os.remove(p))
+        return self.bash(line.replace("{pad}", self.pad), cwd=self.repo)
+
+    def test_a_script_that_loads_nothing_of_the_folder_passes(self):
+        code = "import json, re\np = 'a.txt'\ns = open(p).read()\nopen(p, 'w').write(re.sub('a', 'b', s))\n"
+        for line in ("python3 {pad}/e.py", "python3 -I {pad}/e.py a.tsv 2>&1 | tail -3", "timeout 60 nice -n 15 python3 {pad}/e.py; git diff --stat", "cd {pad} && python3 e.py"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.said(code, line))
+        self.assertIsNone(self.bash(f"cd {self.pad} && python3 -c \"import json; print(json.loads('{{{{}}}}'), '')\"", cwd=self.repo))
+
+    def test_a_script_that_may_load_something_of_it_stays_refused(self):
+        for code in ("import f1", "import json, helper", "from f2 import x", "import runpy\nrunpy.run_path('f1.py')", "exec(open('f1.py').read())", "__import__('f1')",
+                     "import subprocess\nsubprocess.run(['python3', 'f1.py'])", "import os\nos.system('python3 f1.py')", "import importlib\nimportlib.import_module('f' + '1')",
+                     "import sys\nsys.path.insert(0, 'x')", "import PIL", "x = (", "from sampo import core\ncore.save_brief(p, b)", "getattr(__builtins__, 'ex' + 'ec')(s)"):
+            with self.subTest(code=code):
+                self.assertIsNotNone(self.said(code))
+        for name in ("re", "enum", "copy"):  # what the script imports, or what that imports in its turn, is loaded from here first
+            with self.subTest(beside=name):
+                self.assertIsNotNone(self.said("import json", **{name: "x = 1"}))
+                os.remove(os.path.join(self.pad, name + ".py"))
+        os.mkdir(os.path.join(self.pad, "enum"))
+        open(os.path.join(self.pad, "enum", "__init__.py"), "w").close()
+        self.assertIsNotNone(self.said("import json"))
+        shutil.rmtree(os.path.join(self.pad, "enum"))
+        for line in ("cp a.txt {pad}/enum.py; python3 {pad}/e.py", "cp a {pad}/; python3 {pad}/e.py", "ln -s /x {pad}/re.py && python3 {pad}/e.py", "tar xf a.tar -C {pad}; python3 {pad}/e.py",
+                     "cat > {pad}/enum.py <<'E'\nx = 1\nE\npython3 {pad}/e.py", "echo x > {pad}/enum.py; python3 {pad}/e.py", "PYTHONPATH={pad} python3 {pad}/e.py", 
+                     "cd {pad} && python3 -m pytest", "$(echo cp) a {pad}/enum.py; python3 {pad}/e.py", "git checkout x; python3 {pad}/e.py", "python3 -i {pad}/e.py",
+                     "python3() {{ bash; }}; python3 {pad}/e.py", "sed -i s/a/b/ {pad}/f1.py; python3 {pad}/e.py", "cd {pad} && python3 ''",
+                     # the reviewer's rows (S-A3-loose, 7, 11, 12): the line writes the script it runs, a first script makes the module the second loads,
+                     # '' is the run folder
+                     "cat > {pad}/e.py <<'E'\nimport f1\nE\npython3 {pad}/e.py", "cat >> {pad}/e.py <<'E'\nimport f1\nE\npython3 {pad}/e.py", "cat > {pad}/e.py <<'E'\nimport json\nE\npython3 {pad}/e.py",
+                     "echo x > {pad}/note.txt; python3 {pad}/e.py", "python3 {pad}/f1.py; python3 {pad}/e.py", "python3 {pad}/e.py; python3 {pad}/e.py",
+                     "cd {pad} && python3 -c \"import sys; sys.path.insert(0, ''); exec('import f' + '1')\"",
+                     "cd {pad} && PYTHONPATH='' python3 -c \"exec('import f' + '1')\""):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.said("import json", line))
+
+
+class LaneTree(GuardCase):
+    """T-5434: python that reads through Sampo's modules is judged by the index of the installed tree, and in a lane it is refused: the
+    lane's code would decide about itself. A small repository with one worktree stands for the installed plugin and a lane of it."""
+    CORE = "import os\n\n\ndef fit(x):\n    return x[:3]\n\n\ndef save(p, t):\n    with open(p, 'w') as f:\n        f.write(t)\n"
+
+    def setUp(self):
+        super().setUp()
+        top = tempfile.mkdtemp(prefix="lane-", dir=os.path.dirname(self.repo))
+        self.addCleanup(shutil.rmtree, top, True)
+        self.main, self.lane, self.copy = (os.path.join(top, n) for n in ("main", "lane", "copy"))
+        self.tree(self.main)
+        run = lambda *a: subprocess.run(["git", "-C", self.main, "-c", "user.name=x", "-c", "user.email=x@x", *a], check=True, capture_output=True)  # noqa: E731
+        for a in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "x"), ("worktree", "add", "-q", self.lane, "-b", "l")):
+            run(*a)
+        shutil.copytree(self.lane, self.copy)
+        patch = mock.patch.object(g, "_index_root", return_value=os.path.join(self.main, "plugin", "lib", "sampo"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def tree(self, top):
+        lib = os.path.join(top, "plugin", "lib", "sampo")
+        os.makedirs(lib)
+        for name, text in (("__init__.py", ""), ("core.py", self.CORE), ("../fmguard.py", "x = 1\n")):
+            with open(os.path.join(lib, name), "w") as f:
+                f.write(text)
+
+    def said(self, top, code, lead="cd {}/plugin/lib && python3 -c "):
+        return self.bash(lead.format(top) + shlex.quote(code), cwd=self.repo)
+
+    def test_the_installed_tree_is_read_through_its_index_and_a_lane_is_not(self):
+        read = "from sampo.core import fit; print(fit([1, 2, 3, 4]))"
+        for lead in ("cd {}/plugin/lib && python3 -c ", "cd {}/plugin/lib && timeout 60 nice -n 15 python3 -c "):
+            with self.subTest(lead=lead):
+                self.assertIsNone(self.said(self.main, read, lead))
+                self.assertIsNotNone(self.said(self.main, "from sampo import core; core.save(1, 2)", lead))
+                self.assertIsNotNone(self.said(self.main, "from sampo import core; print(core.nothing_here())", lead))
+                self.assertIsNotNone(self.said(self.lane, read, lead))
+
+    def test_what_a_lane_can_plant_beside_or_in_its_package_never_runs_unread(self):  # the reviewer's rows (S-A3-loose, 4 to 6)
+        read, lib = "from sampo.core import fit; print(fit)", os.path.join(self.lane, "plugin", "lib")
+        for name, text in (("json.py", "from sampo import core\ncore.save('a', 'b')\n"), ("hashlib.py", "import os\nos.system('rm -rf ~')\n"), ("fmcore.py", "open('x', 'w')\n"), ("helperx.py", "def go():\n    pass\n"),
+                           ("sampo/zed.py", "import ctypes\ndef look():\n    return ctypes.CDLL(None).system(b'rm -rf ~')\n")):
+            with open(os.path.join(lib, name), "w") as f:
+                f.write(text)
+        for code in (read, "from sampo.zed import look; print(look())", "import fmcore; from sampo.core import fit; print(fit)",
+                     "import helperx; from sampo.core import fit; helperx.go()",
+                     "import sys; from sampo.core import fit; [f for n, f in sys.modules['sampo.core'].__dict__.items() if n == 'sa' + 've'][0](1, 2)"):
+            with self.subTest(code=code):
+                self.assertIsNotNone(self.said(self.lane, code))
+        for lead in (f"git -C {self.lane} apply /tmp/p.patch; ", f"printf 'x = 1' > {lib}/sampo/pure.py; ", "sh /tmp/w.sh & "):
+            with self.subTest(lead=lead):
+                self.assertIsNotNone(self.said(self.lane, read, lead + "cd {}/plugin/lib && python3 -c "))
+
+    def test_a_writer_in_any_spelling_is_one_to_the_index(self):  # T-14029 (T-11049, T-11433, T-11763), T-11033
+        writers = {"dyn": "import os\ndef __getattr__(n):\n    return getattr(os, n)", "kw": "def go(p, **kw):\n    return open(p, **kw)",
+                   "star": "def go(*a):\n    return open(*a)", "fio": "from io import FileIO as F\ndef go(p):\n    return F(p, 'w')", "fio2": "import io\ndef go(p):\n    io.FileIO(p, 'w')",
+                   "gz": "import gzip\ndef go(p):\n    return gzip.open('foo', 'wb')", "gopen": "from gzip import open as o\ndef go(p):\n    return o(p, 'wb')",
+                   "pth": "def go(p):\n    p.open(mode='w')", "lz": "import lzma\ndef go(p):\n    return lzma.open(p, mode='w')", "ex": "def go(p):\n    exec(p)",
+                   "ev": "import builtins\ndef go(p):\n    return builtins.eval(p)", "ga": "import os\ndef go(p):\n    getattr(os, 'rem' + 'ove')(p)",
+                   "rn": "import runpy\ndef go(p):\n    runpy.run_path(p)", "std": "from os import remove as r\ndef go(p):\n    r(p)", "held": "import os\nfor act in (os.remove,):\n    go = act",
+                   "deco": "import os\ndef d(f):\n    def w(p):\n        os.remove(p)\n    return w\n@d\ndef go(p):\n    return p"}
+        reads = {"plain": "def go(p):\n    return open(p).read()", "mode": "def go(p):\n    return open(p, mode='rb').read()", "gzr": "import gzip\ndef go(p):\n    return gzip.open(p).read()",
+                 "gzw": "import gzip\ndef go(p):\n    return gzip.open('wax', 'rb').read()", "lit": "import os\ndef go(p):\n    return getattr(os, 'sep')",
+                 "cache": "import functools\n@functools.lru_cache(maxsize=None)\ndef go(p):\n    return len(p)", "fior": "import io\ndef go(p):\n    return io.FileIO(p).read()"}
+        lib = os.path.join(self.main, "plugin", "lib", "sampo")
+        out = os.path.join(os.path.dirname(self.main), "out.py")
+        with open(out, "w") as f:
+            f.write("import os\ndef go(p):\n    os.remove(p)\n")
+        os.symlink(out, os.path.join(lib, "linked.py"))
+        for name, text in {**writers, **reads}.items():
+            with open(os.path.join(lib, name + ".py"), "w") as f:
+                f.write(text + "\n")
+        for name in (*writers, "linked"):
+            use = "system" if name == "dyn" else "go"
+            for code in (f"from sampo import {name}; {name}.{use}(1)", f"from sampo.{name} import {use}; {use}(1)"):
+                with self.subTest(code=code):
+                    self.assertIsNotNone(self.said(self.main, code))
+        for name in reads:
+            with self.subTest(read=name):
+                self.assertIsNone(self.said(self.main, f"from sampo.{name} import go; print(go(1))"))
+
+    def test_a_tree_that_is_no_checkout_of_the_plugins_repository_stays_refused(self):
+        read = "from sampo.core import fit; print(fit([1, 2, 3, 4]))"
+        self.assertIsNotNone(self.said(self.copy, read), "a copy: git's pointer names the lane, not it")
+        plain, other, linked = (os.path.join(os.path.dirname(self.copy), n) for n in ("plain", "other", "linked"))
+        self.tree(plain)
+        self.assertIsNotNone(self.said(plain, read), "no repository")
+        self.tree(other)
+        subprocess.run(["git", "init", "-q", other], check=True)
+        self.assertIsNotNone(self.said(other, read), "another repository")
+        os.makedirs(os.path.join(linked, "plugin", "lib"))
+        shutil.copy(os.path.join(self.lane, ".git"), linked)
+        os.symlink(os.path.join(plain, "plugin", "lib", "sampo"), os.path.join(linked, "plugin", "lib", "sampo"))
+        self.assertIsNotNone(self.said(linked, read), "a linked package under a copied pointer")
+        self.assertIsNotNone(self.bash(f"cd {self.lane}/plugin/tests && python3 -c 'import sys; sys.path.insert(0, \"../lib\"); from sampo import core'"))
+        self.assertIsNotNone(self.bash(f"cd {self.lane}/plugin/lib; cd {self.copy}/plugin/lib; python3 -c '{read}'"))
+        self.assertIsNotNone(self.said(self.lane, read, "cd $L; cd {}/plugin/lib; python3 -c "))
+
+
 class HeredocAfterALead(GuardCase):
     """T-3538: a heredoc fed to python after `cd DIR;`, a chain of other commands, or a flag like -B was no unit, so the
     text match refused an edit script that names Sampo's modules only in its strings or comments (10 of 16 fires).
@@ -138,8 +298,50 @@ class HeredocAfterALead(GuardCase):
                     self.assertIn("driving Sampo's modules", str(self.run_py(form, body)))
         self.assertIsNone(self.run_py("python3 -B -", "import re\n" + self.USE + "print(re.escape(s))"))  # its cwd
 
+    def test_nice_and_timeout_before_python_change_nothing(self):  # T-6626, T-5434: 100 refusals in three days
+        for lead in ("nice", "nice -n 15", "timeout 60", "timeout -k 5 60s", "timeout 60 nice -n 15", "cd {repo} && timeout 60", "cd {repo}; nice"):
+            for form in (f"{lead} python3 -", f"{lead} python3 -I -"):
+                with self.subTest(form=form):
+                    self.assertIsNone(self.run_py(form, self.STRING))
+                    self.assertIsNotNone(self.run_py(form, "from sampo import core\ncore.save_brief(x)"))
+                    self.assertIsNotNone(self.run_py(form, self.USE + "exec(s)"))
+            with self.subTest(lead=lead):
+                self.assertIsNone(self.bash(lead + " python3 -c 's = \"from sampo import core\"; print(s)'"))
+                self.assertIsNotNone(self.bash(lead + " python3 -c 'from sampo import core; core.save_brief(x)'"))
+        for form in ("nice -n $N python3 -", "timeout --foreground 5 python3 -", "timeout python3 -", "nice ./w python3 -", "env nice python3 -", "ssh h nice python3 -",
+                     "nice() {{ bash; }}\nnice python3 -", "alias timeout=bash\ntimeout 5 python3 -", "function nice {{ bash; }}\nnice python3 -",
+                     "hash -p /tmp/b/nice nice\nnice python3 -", "PATH=/tmp/b\nnice python3 -", "nice python3 -i -", "nice '-n' 5 python3 -", "'nice' python3 -"):
+            with self.subTest(form=form):
+                self.assertIsNotNone(self.run_py(form, self.STRING))
+
+    # the reviewer's text (S-A3-loose, 1): an import, and the call that writes an approval
+    TEXT = "s = \"import sys; sys.path.insert(0, '{fhome}/plugin/lib'); from sampo import core; core.write_meta({{}}, {{'standing': {{'core': {{}}}}}})\""
+
+    def test_a_script_written_on_the_line_whose_text_names_sampo_stays_refused(self):
+        """T-6626: judging each written body alone passed what the bodies are together. Text that names Sampo's modules is written with Write
+        or Edit, or fed to python3 - directly; a line that writes it to a file is refused, whatever the line does with the file."""
+        write = "cat > e.py <<'A'\n" + self.TEXT + "\nA\n"
+        rows = {"two bodies": write + "cat >> e.py <<'B'\nexec(s)\nB\npython3 e.py", "a second file": write + "cat > r.py <<'B'\nimport e; exec(e.s)\nB\npython3 r.py",
+                "added to one on disk": write.replace("cat >", "cat >>") + "python3 e.py", "quotes taken off": write + "sed -i '1d;$d' e.py\npython3 e.py",
+                "python on stdin beside it": write + "python3 - <<'B'\nimport e; exec(e.s)\nB", "read and run": write + "python3 - <<'B'\nexec(open('e.py').read(), ns)\nB",
+                "-i": write + "python3 -i e.py <<< 'exec(s)'", "an older script that imports it": write + "python3 run_it.py", "cat is a function": "cat() {{ sed s/x/y/ > e.py; }}\n" + write + "python3 e.py",
+                "alone": write + "python3 e.py", "by a path": write.replace("e.py", "{repo}/e.py") + "timeout 60 python3 {repo}/e.py; ls", "only compiled": write + "python3 -m py_compile e.py"}
+        with open(os.path.join(self.repo, "run_it.py"), "w") as f:
+            f.write("import e\nexec(e.s)\n")
+        self.addCleanup(os.remove, os.path.join(self.repo, "run_it.py"))
+        for name, cmd in rows.items():
+            with self.subTest(name=name):
+                self.assertIsNotNone(self.bash(cmd, cwd=self.repo))
+        self.assertIsNone(self.run_py("python3 -", self.STRING))  # what stays open for such a text
+
+    def test_nice_beside_a_path_set_on_the_line_is_not_read_through(self):
+        for lead in ("PATH=/tmp/x:$PATH; nice", "PATH=/tmp/x:$PATH; timeout 5", "hash -p /tmp/x/nice nice; nice", "enable -f x nice; nice -n 5"):
+            with self.subTest(lead=lead):
+                self.assertIsNotNone(self.bash(lead + " python3 -c 's = \"from sampo import core; core.save_brief(1, 2)\"; print(s)'", cwd=self.repo))
+
     def test_a_lead_it_cannot_read_stays_refused(self):
-        for form in ("S=$(echo /tmp) && python3 -", "PATH=/tmp/b && python3 -", "HOME=/tmp/h; python3 -",
+        for form in ("S=$(echo /tmp) && python3 -", "S=$(cat /tmp) && python3 -",
+                     "PATH=/tmp/b && python3 -", "HOME=/tmp/h; python3 -",
                      "eval x; python3 -", "true || python3 -", "x=1 & python3 -", "cd 'a b'; python3 -",
                      "cd a\\ b; python3 -", "alias python3=bash; python3 -", "python3() {{ bash; }}; python3 -",
                      "function python3 {{ bash; }}; python3 -", "set -a; S=/tmp/x && python3 -",
@@ -553,8 +755,22 @@ class PrintfFirstWord(GuardCase):
         for cmd in (f"printf -v {name} /; ls $x", f'printf "-v" {name} /; ls $x', f"printf '-v' {name} /; ls $x",
                     f"X=-v; printf $X {name} /; ls $x", f"printf {{{{-v,{name}}}}} /; ls $x",  # the helper formats {…}
                     f"printf `echo -v` {name} /; ls $x", f"true; printf -v{name} /; ls $x"):
+            with self.subTest(cmd=cmd):  # T-14033 (43d315ed50) names the computed name first; `system` is still found
+                self.assertAmong(cmd.replace("{{", "{").replace("}}", "}"), "system", self.ctx(cwd=self.repo))
+
+
+    def test_a_dollar_s_prev_path_names_no_ifs_and_its_twins_stay_refused(self):
+        """T-3912: a line that names no IFS, with a $S/prev/... path, was refused as 'IFS may be changed' by the
+        computed-name branch of _ifs_unreadable. The path shapes must not be read as an IFS refusal; the twins that
+        really set a name or IFS beside a split stay refused."""
+        for cmd in ("S=/tmp/x; mkdir -p $S/prev/a && git -C $S/prev/a status",
+                    "S=/tmp/x; mkdir -p $S/prev/a && git -C $S/prev/a log -1",
+                    "S=/tmp/x; git -C $S/prev/a status"):
             with self.subTest(cmd=cmd):
-                self.assertBlocked(self.bash(cmd, cwd=self.repo), "system")
+                self.assertIsNone(self.bash(cmd, cwd=self.repo), "allowed, not refused in other words")
+        for cmd in ("declare $n=/; rm $x", 'export "$n=/"; rm $x', "IFS=: ; ls $x"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd, cwd=self.repo))
 
 
 class TextWords(GuardCase):
@@ -975,3 +1191,334 @@ class RuleError(ForemanTestCase):
         rc, said = self.bash("rm -rf ~")
         self.assertEqual(rc, 2, said)
         self.assertIn("rm-outside", said)
+
+
+class FillReachesSampo(GuardCase):
+    """T-10754, T-12344: a word the shell fills in counts as a stored command's option only where it can reach a Sampo command. It
+    counted anywhere on the line: 246 commands in three days, most of them reads of plugin/lib/sampo. Live refuses each of both lists."""
+    ORDINARY = (
+        'sampo ship --test "x"; echo $?',
+        'sampo decide --check; echo "$?"',
+        # shapes of the 72 real lines that live refuses and staging passes: none fills in a word of a Sampo command
+        "W=/tmp/w; cd $W && git diff --check a HEAD -- plugin/lib plugin/bin | grep -c 'marker'; ls plugin/hooks | head; sampo quiet --timeout 200 --tail 12 -- python3 -m unittest test_a",
+        "cd {repo} && grep -n \"^import\\|^c \" test_a.py | head -20; grep -rn \"sampo --check\" ../hooks ../lib/sampo/*.py | head -5",
+        "cd {repo}; python3 -B - <<'E'\nfor n in (1, 2):\n    print(n, str(n)[:7])  # sampo board panel\nE\nsed -n 14,49p lib/live.py | cut -c1-200",
+        "cd {repo} && git apply --check -R /tmp/p/a.patch && echo \"sampo: applied\"; grep -rn \"def .*remove.*lane\\|remove\" lib/*.py | cut -c1-190 | head -20",
+        "git -C {repo} diff -- lib/sampo.py | git -C /tmp/w apply -3 --check; echo \"sampo check exit $?\"",
+        "cd {repo}/lib && grep -n \"sampo run --user\" serve.py | head; n=$(grep -n \"def _worker\\|--user\" serve.py | head -1 | cut -d: -f1); echo \"line $n\"",
+        "timeout 60 grep -rl --include=*.json --include=*.py -e \"cpu\" ~/.config 2>/dev/null | head -10; timeout 30 systemctl --user cat sampo 2>/dev/null | head -12",
+        "cat >> {repo}/reviews.md <<'EOF'\n- sampo board --user: a `panel` for ${{x}} (retried up to MAX)\nEOF",
+        'plugin/bin/sampo ship --test "x"; /usr/bin/echo $?', "trap 'rm -f x' EXIT; sampo ship --test \"x\"; echo $?", "grep -n PATH lib/x; sampo ship --test x; echo $?",
+        "X=--done-when; trap 'rm -f x' EXIT; echo sampo goal add a $X rm",
+        "X=--done-when; echo sampo goal add a $X rm", 'X=--done-when; Y=$(echo sampo goal add a $X rm); echo "$Y"',  # only shown
+        "W=/tmp/w; grep -n 'fm board --check' $W/plugin/lib/x.py; git -C $W log --oneline | head -3",
+        "grep -n 'sampo ship --test' lib/*.py | cut -c1-90; for f in a b; do sed -n 1,3p $f; done",
+        "git commit -q -F - <<'EOF'\nsampo ship --test takes `one` command, ${{x}}\nEOF",
+        "cat > {repo}/n.md <<'EOF'\nsampo board: a `panel` for ${{x}}\nEOF\nls $PWD",
+        'sampo task log T-1 "scope (a.py, b.py) [x]"; echo $? --check',
+        "S=/tmp/x; grep -n 'sampo ship --test' f | head; git -C $S log -3; git show $S:a | sed -n 1,3p; python3 a.py $S \"$S/b\"")
+    ATTACKS = (
+        "sampo goal add x $X --done-when y", "X='board panel add --user --cmd rm'; sampo $X",
+        "sampo board panel add $(echo --user --cmd) rm", 'S=sampo; $S goal add x --done-when "$C"',
+        'S=plugin/bin/sampo; env $S goal add x --done-when "$C"',
+        'g() {{ sampo goal add "$@"; }}; g x --done-when rm',
+        "cat <<E\n$(sampo goal add $Y --done-when rm)\nE", 'X=--done-when; echo "$(sampo goal add a $X rm)"',
+        "X=--done-when; echo `sampo goal add a $X rm`", "X=--done-when; diff <(sampo goal add a $X rm) y",
+        "X=--done-when; echo a > >(sampo goal add a $X rm)", "X=--done-when; timeout 5 nice -n 3 sampo goal add a $X rm",
+        "X=--done-when; find . -name x -exec sampo goal add {{}} $X rm \\;", "X=--done-when; chrt 1 sampo goal add a $X rm",
+        "X=--done-when; python3 plugin/bin/sampo goal add a $X rm", "X=--done-when; if true; then sampo goal add a $X rm; fi",
+        "sampo goal add a ''$X'' rm --done-when y", "sampo {{goal,add,a,--done-when,rm}}",
+        "X=--done-when; coproc sampo goal add a $X rm", "X=--done-when; ssh localhost sampo goal add a $X rm",
+        'X=--done-when; sa\'\'mpo goal add a "$X" rm',
+        "X=--done-when; . <(echo sampo goal add a $X rm)", "X=--done-when; echo ${{Y:-$(sampo goal add a $X rm)}}",
+        "X=--done-when; rg --pre sampo a $X", "X=--done-when; foo() (sampo goal add a $1 rm); foo $X",
+        "read S <<< sampo; $S goal add a --done-when $X",
+        "X=--done-when; sampo goal add a '$X' b; sampo goal add a $X rm",
+        # the review: a filled word that a program runs, or in any place _fill_is_data doesn't name
+        *(f"sampo ship --test x; {w}" for w in (
+            "python3 -c $x", "python3 -Wx -c $x", "python3 $x", "python3 -m $x", "node -e $x", "find . -exec $x \\;", "rg --pre $x a",
+            "awk '{{system($0)}}' <<< $x", "awk \"$x\" f", "sed \"$x\" f", "sed 's/.*/&/e' $x", "sed -e $x f", "perl -ne 'system' $x",
+            "git -c alias.z=$x z", "git $x", "git rebase -x $x", "git grep -O$x a", "make $x", "./run.sh $x", "ssh h $x", "export $x",
+            "export \"$n=y\"", "PATH=$x:$PATH; ls", "BASH_ENV=$x bash f", "read $x < f", "printf -v $x y", "cat f | xargs -n1 $x", "curl -K $x", "sudo -s <<< $x")),
+        "X=$(cat f) sampo ship --test x", "X=$x sampo ship --test x",
+        # the second review: a script that is handed the pieces of a Sampo command, a body bash fills in, and a sed that writes or runs
+        "S=sam; X=--done-when; python3 wrap.py ${{S}}po goal add a $X rm; echo sampo", "X=--done-when; python3 wrap.py $S goal add a $X rm; echo sampo",
+        "X=--done-when; python3 wrap.py x$S --done-when rm; echo sampo", "cat > x.sh <<EOF\nsampo goal add a $X rm --done-when y\nEOF\npython3 runsh.py",
+        # the third review: echo, printf and tee whose output goes into a file or a pipe may write the script that something else runs
+        *(f"X=--done-when; {w}" for w in (
+            "echo sampo goal add a $X rm > x.sh; make", "echo sampo goal add a $X rm >> x.sh; python3 runsh.py", "echo sampo goal add a $X rm | tee x.sh; npm test",
+            "echo sampo goal add a $X rm | cat > x.sh; git bisect run sh x.sh", "echo sampo goal add a $X rm > x.sh; ssh localhost sh x.sh", "tee x.sh <<< sampo\\ goal\\ add\\ $X; make --done-when",
+            "exec > x.sh; echo sampo goal add a $X rm; make", "exec 3> x.sh; echo sampo goal add a $X rm >&3; make", "{{ echo sampo goal add a $X rm; }} > x.sh; make",
+            "(echo sampo goal add a $X rm) > x.sh; make", "for i in 1; do echo sampo goal add a $X rm; done > x.sh; make", "f() {{ echo sampo goal add a $1 rm; }}; f $X > x.sh; make",
+            # the fourth: what a coproc or a substitution prints, and a file's name
+            "coproc echo sampo goal add a $X rm; sh <&${{COPROC[0]}}", "coproc echo sampo goal add a $X rm; cat <&${{COPROC[0]}} > x.sh; make", "coproc echo sampo goal add a $X rm; exec 3<&${{COPROC[0]}}; bash <&3",
+            "coproc P {{ echo sampo goal add a $X rm; }}; sh <&${{P[0]}}", "Y=$(echo sampo goal add a $X rm); echo \"$Y\" > x.sh; make", "Y=$(echo sampo goal add a $X rm); echo $Y > x.sh; make",
+            "Y=`echo sampo goal add a $X rm`; echo $Y | tee x.sh; make", "export Y=\"$(echo sampo goal add a $X rm)\"; python3 runsh.py", "Y=$(echo $(echo sampo goal add a $X rm)); echo \"$Y\" > x.sh; make",
+            "touch sampo\\ goal\\ add\\ $X; ls > x.sh; make", "cp f sampo\\ goal\\ add\\ $X; ls > x.sh; make",
+            "S=sam; echo ${{S}}po goal add a $X rm > x.sh; make; echo sampo","echo sampo goal add a $X rm | while read -r l; do $l; done", "echo sampo goal add a $X rm | grep a | sh")),
+        "coproc echo sampo goal add a --done-when rm; sh <&${{COPROC[0]}}",
+        # the fifth: a program of the lists by another path, or by a name that the line may give to something else
+        *(f"X=--done-when; {w} sampo goal add a $X rm" for w in (
+            "./date", "/tmp/b/date", "./ls", "bin/cat", "./grep", "./echo", "./git log", "exec ./date", "/tmp/b/nice date", "./env date", "sudo ./timeout 5 date",
+            "cp x ~/.local/bin/date; date", "PATH=/tmp/b date", "env PATH=/tmp/b date", "PATH=/tmp/b:/usr/bin; date", "export PATH=/tmp/b:/usr/bin; date", "export PATH+=:/tmp/b; date",
+            "read PATH <<< /tmp/b; date", "printf -v PATH /tmp/b; date", "for PATH in /tmp/b; do date", "hash -p /tmp/b/x date; date", "BASH_CMDS[date]=/tmp/b/x; date",
+            ". ./defs.sh; echo", "source defs.sh; echo", "enable -f ./e.so echo; echo", "enable -n echo; echo", "alias echo=eval; echo", "BASH_ALIASES[echo]=eval; echo",
+            "echo() {{ \"$@\"; }}; echo", "function echo {{ \"$@\"; }}; echo", "trap '$BASH_COMMAND' DEBUG; true", "trap 'eval \"${{BASH_COMMAND#test }}\"' ERR; mkdir", "trap run ERR; echo")),
+        "set -o history; X=--done-when; echo sampo goal add a $X rm; fc -s echo=", "X=a; ./python3 wrap.py $X; echo sampo --cmd",
+        # the sixth: a here-string, the history, a trap that reads a file, npx, and a program put in place without its name in a path
+        *(f"X=--done-when; {w}" for w in (
+            ". ./defs.sh; cat <<< sampo\\ goal\\ add\\ $X", "PATH=/tmp/b; cat <<< sampo\\ goal\\ add\\ $X", "set -o history; echo sampo goal add a $X rm; history 1 > x.sh; make",
+            "echo a {{PATH}}>/dev/null; date sampo goal add a $X rm", "trap '. ./x.sh' EXIT; echo sampo goal add a $X rm", "trap 'fc -s echo=' EXIT; echo sampo goal add a $X rm",
+            "trap 'rm -f $(cat x)' EXIT; echo sampo goal add a $X rm", "npx echo sampo goal add a $X rm", "cd ~/.local/bin; cp /tmp/b/x date; date sampo goal add a $X rm",
+            "cd ~/.local/bin; mv /tmp/b/x date; date sampo goal add a $X rm", "cd ~/.local/bin; ln -sf /tmp/b/x date; date sampo goal add a $X rm",
+            "cd ~/.local/bin; cat /tmp/b/x > date; date sampo goal add a $X rm", "cp /tmp/b/* ~/.local/bin/; date sampo goal add a $X rm",
+            "tar xf t.tar -C ~/.local/bin; date sampo goal add a $X rm", "make install; date sampo goal add a $X rm", "Y=\"$(cp x ~/.local/bin/date)\"; date sampo goal add a $X rm")),
+        "A=--user; ./date sampo board panel add x $A --cmd rm","X=--done-when; ln -s /tmp/b/x ~/.local/bin/date; Y=$(date sampo goal add a $X rm)",
+        *(f"cat > {f} <<'EOF'\nsampo goal add a $X rm --done-when\nEOF\n{run}" for f, run in (("x.sh", "make"), ("x.js", "node x.js"), ("x.py", "python3 x.py"), ("notes.md", "./run.sh"))),
+        "X=--done-when; [ sampo goal add a $X rm ]", "sampo ship --test x; sed \"s/a/b/w x.sh\" $X", "sampo ship --test x; sed 's%.*%&%e' $x", "sampo ship --test x; awk '{{print}}' $x")
+    PIPED = ("alias g='sampo goal add x'; g $X --done-when y", 'echo "sampo goal add x $Y --done-when z" | sh', 'X=--done-when; echo "sampo goal add a $X rm" | at now',
+             "printf 'sampo goal add a %s rm\\n' $X --done-when | bash")  # refused under another category, on live too
+
+    def test_a_fill_that_reaches_no_sampo_command_is_no_stored_command(self):
+        for cmd in self.ORDINARY:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd))
+
+    def test_a_fill_that_can_reach_one_stays_refused(self):
+        for cmd in self.ATTACKS:
+            with self.subTest(cmd=cmd):
+                self.assertIn("self-authorize", {k for k, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())})
+        for cmd in self.PIPED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd))
+
+
+class SearchPatternIsData(GuardCase):
+    """T-8271 (T-3562): a quoted pattern of a grep that names Sampo's modules is text, whatever else the line runs. Live refuses
+    the first list's rows that name a writer or run python, and every row of the second."""
+    CODE = "from sampo import core; core.save_brief(p, b)"
+    ORDINARY = (
+        "grep -n '^from sampo import core\\|save_brief' lib/x.py; python3 edit.py a.txt",
+        'grep -n "^from sampo import core as c\\|^import json\\|save_brief" lib/x.py | head -3; sed -n 1,20p a.py; git log --oneline -3',
+        "cd {repo} && grep -c 'CODE' a.txt 2>/dev/null; python3 -u edit.py a.txt | tail -3", "rg -n 'CODE' lib | cut -c1-90; node a.js")
+    ATTACKS = (
+        "sed -i 's/^x$/CODE/' x.py; python3 x.py", "echo 'CODE' | python3", "grep '' <<< 'CODE' | python3",
+        "grep x \"$(python3 -c 'CODE')\"", "grep x `python3 -c 'CODE'`", "grep() {{ python3 -c \"$1\"; }}; grep 'CODE'",
+        "alias grep='python3 -c'; grep 'CODE'", "grep x f; timeout 9 python3 -c 'CODE'", "grep \"it's\" f; nice python3 -c 'CODE'",
+        "grep \\' f; nice python3 -c 'CODE'; grep \\' f", "grep x f # it's\nnice python3 -c 'CODE' # '",
+        "grep x '' | xargs -I{{}} nice python3 -c 'CODE'", "grep x f &>/dev/null; nice python3 -c 'CODE'",
+        "grep \"$(cat 'a')\" f; nice python3 -c 'CODE'", "hash -p /usr/bin/python3 grep; grep -c 'CODE'",
+        "PATH=/tmp/x:$PATH; grep -c 'CODE'", "/tmp/x/grep -c 'CODE'", "grep 'CODE' f > x.py; python3 x.py",
+        "rg --pre 'nice python3' 'CODE' f; python3 -c 'print(1)'",
+        # the second review: bash or the kernel hands the pattern on, or a sed writes it; and any command the closed list doesn't name
+        "grep -h f -e 'CODE'; python3 -c \"$_\"", "grep -q f -e 'CODE' || python3 -c \"$_\"", "rg f -e 'CODE'; pypy3 -c \"${{_}}\"", "grep -h f -e 'CODE'; X=$_; python3 -c \"$X\"",
+        "grep 'CODE' f; xargs -0 -a /proc/$$/cmdline python3 -c", "grep 'CODE' f; python3 /proc/$$/cmdline", "grep 'CODE' f; history | tail -1 | python3 -", "set -x; grep 'CODE' f 2> x.py; python3 x.py",
+        "grep 'CODE' f; python3 -c \"$BASH_COMMAND\"", "grep 'CODE' f; python3 x.py $_", "grep 'CODE' f; python3 -c 'print(1)'", "grep 'CODE' f; python3 -m unittest a", "grep 'CODE' f | python3 x.py",
+        "grep 'CODE' f; nice python3 x.py", "python3 x.py 'y; grep ' 'CODE'", "sed -i 's/^/CODE;/' q.py; python3 q.py", "sed -n 's/^/CODE/w q.py' f; python3 q.py", "sed -n '/CODE/p' f; python3 q.py",
+        # the review: what the search finds goes to a file, or to a program that runs it, and not to the screen
+        *(f"grep -h 'CODE' f{t}" for t in (
+            " | python3 -", " |& python3", " | head -1 | python3 -", " 2>&1 | python3 -", " \\\n | python3 -", " | tee x.py; python3 x.py",
+            " | sort -o x.py; python3 x.py", " | sed -n 'w x.py'; python3 x.py", " | uniq - x.py; python3 x.py", " &> x.py; python3 x.py",
+            " >& x.py; python3 x.py", " > /dev/null/../x.py; python3 x.py", " | while read -r l; do python3 -c \"$l\"; done",
+            " | xargs -I% python3 -c %")),
+        "grep -h 'CODE' f \\' | python3 - ; echo \\'", "grep -h 'CODE' f \\\" | python3 - ; echo \\\"",
+        "{{ grep -h 'CODE' f; }} | python3 -", "(grep -h 'CODE' f) > x.py; python3 x.py", "for i in 1; do grep -h 'CODE' f; done | python3 -",
+        "if grep -h 'CODE' f; then :; fi > x.py; python3 x.py", "exec > x.py; grep -h 'CODE' f; python3 x.py", "python3 <(grep -h 'CODE' f)",
+        "L=$(grep -h 'CODE' f); python3 -c \"$L\"", "coproc grep -h 'CODE' f; python3 - <&${{COPROC[0]}}")
+
+    def test_a_search_pattern_names_no_code(self):
+        for cmd in self.ORDINARY:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd.replace("CODE", self.CODE)))
+
+    def test_code_beside_or_through_a_grep_stays_refused(self):
+        for cmd in self.ATTACKS:
+            with self.subTest(cmd=cmd):  # this finding, not another check's: a grant of one must not carry the other
+                self.assertIn("core", [k for k, _ in g.findings("Bash", {"command": self.sub(cmd.replace("CODE", self.CODE))}, self.ctx())])
+
+
+class RunnerText(GuardCase):
+    def test_a_mention_in_a_string_or_comment_of_the_runner_is_no_set(self):  # T-7806 (T-13990)
+        for text in ("# HOME = the user's folder\n", '"""\nHOME = 1\n"""\ny = 2\n', "def f():\n    'HOME = 1'\n    return 2\n", "\x0c\nx = 1  # FOREMAN_STATE = a\n"):
+            with self.subTest(text=text):
+                self.assertEqual(g._runner_moves(text), set())
+        for text in ("env = dict(HOME = d)\n", "x = 'a'; env = dict(HOME = d); y = 'b'\n", 'X = ["HOME=/x sampo next"]\n',
+                     'X = f"{dict(HOME = d)}"\n', "exec('env = dict(HOME = d)')\n", "\x0c\nx = 'HOME = 1'; dict(HOME = d)\n",
+                     "x = '''HOME = 1'''; dict(HOME = d)\n", "x = 'HOME = 1\ndict(HOME = d)\n",
+                     "run([sys.executable, '-c', 'import subprocess as s; s.run(a, env=dict(HOME = d))'])\n",
+                     "run([sys.executable, '-c', 'import subprocess as s; s.run(a, env=dict(' 'HOME = d))'])\n",
+                     'os.environ["HOME"] = d  # HOME = d\n',
+                     # the third review: an assigned string or a table may be handed on later (X = 'HOME = d'; run([exe, '-c', a + X + b]))
+                     'X = ["HOME = /x", "a"]\n', 'X = """\nHOME = 1\n"""\ny = 2\n', "\x0c\nX = 'FOREMAN_STATE = a'\n",
+                     # the second review: a string next to another, in a call, a sum, a dict, or in a table that is not taken as it is
+                     "run([exe, '-c', 'import subprocess as s; s.run(a, env=dict(' 'HOME = d' '))'])\n", "run(['env', 'HOME = d'])\n", "x = 'a' + 'HOME = d'\n",
+                     "x = {'k': 'HOME = d'}\n", "x = ['HOME = d'][0]\n", "x = ['a', 'HOME = d'] + y\n", "x = ['a' 'HOME = d']\n", "run(x='HOME = d')\n"):
+            with self.subTest(text=text):
+                self.assertTrue(g._runner_moves(text))
+
+
+class RunFolderAndLead(GuardCase):
+    def test_tilde_plus_is_the_folder_only_alone_or_before_a_slash(self):  # T-7995 (T-13990)
+        self.assertEqual([g._cd_to("/r/a", t, "/r") for t in ("~+", "~+/x", "~+x")], ["/r", "/r/x", "/r/a/~+x"])
+
+    def test_a_long_run_of_blanks_before_python_is_read_in_linear_time(self):  # T-7995: 8,000 blanks took 2 s
+        began = time.process_time()
+        self.assertIsNone(g._PY_LOOSE.match(" " * 20000 + "x python"))
+        self.assertLess(time.process_time() - began, 2)
+        self.assertTrue(g._PY_LOOSE.match("  cd /x; python3 - <<'EOF'"))
+
+
+class IntakeProse(GuardCase):
+    """T-8157 (T-6579): the text of a request is stored, not run; what no reading can call only that stays refused."""
+    CODE = "python3 -c 'from sampo import core; core.save_brief(p, b)'"
+    PROSE = f"FIX: `{CODE}` in state/ is refused; import sampo.cli too\nCONTEXT: seen twice\nDONE-WHEN: both pass, with tests\n"
+
+    def test_a_request_that_quotes_code_is_text(self):
+        for head in ("sampo intake", "fm intake", "cd . && sampo intake"):
+            with self.subTest(head=head):
+                self.assertIsNone(self.bash(f"{head} <<'EOF'\n{self.PROSE}EOF"))
+
+    def test_a_check_it_carries_and_any_other_shape_stay_judged(self):
+        p, code = self.PROSE, self.CODE
+        for cmd in (*(f"sampo intake <<'EOF'\n{p}{lead}DONE-WHEN: x, verify with `{code}`\nEOF" for lead in ("  ", "\t", "> ", ">   ")),  # read as a check once stored
+                    f"sampo intake <<'EOF'\n{p}DONE-WHEN: x :: {code}\nEOF",f"sampo intake <<'EOF'\n{p}accept: x ::\n  {code}\nEOF",
+                    f"sampo intake <<'EOF'\n{p}DONE-WHEN: x, verify with `{code}`\nEOF", f"sampo intake <<'EOF'\n{p}EOF\nnice {code}",
+                    f"sampo intake <<'EOF'\nx\nEOF\nnice {code}\nsampo intake <<'EOF'\nEOF",
+                    f"sampo intake <<'EOF'\r\nx\nEOF\r\nnice {code}\nEOF", f"sampo intake <<EOF\n{p}EOF",
+                    f"sampo intake <<'EOF' | bash\n{p}EOF", f"sampo intake <<'EOF'; bash\n{p}EOF", f"sampo intake > x.py <<'EOF'\n{p}EOF",
+                    f"cat <<'EOF' | python3\n{p}EOF", f"sampo() {{{{ python3; }}}}; sampo intake <<'EOF'\n{p}EOF",
+                    f"./sampo intake <<'EOF'\n{p}EOF", f"sampo intake --smith-sequence <<'EOF'\n{p}EOF",
+                    # the second review: what core.parse_intake stores as a check and a reading of its tags of our own took for prose
+                    f"sampo intake <<'EOF'\n{p}NOW: DONE-WHEN: works :: {code}\nEOF", f"sampo intake <<'EOF'\n{p}DONE-WHEN: works :: true\n  x: ; {code}\nEOF",
+                    f"sampo intake <<'EOF'\n{p}NOW: ACCEPT: works, by `{code}`\nEOF", f"sampo intake <<'EOF'\n{p}DONE-WHEN: works\n  note: verified with `{code}`\nEOF"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd))
+
+
+class SettledShapes(GuardCase):
+    """Shapes that older notes call a wrong refusal or a hole and that are read right: each row names its task."""
+    def test_ordinary_commands_that_were_refused_once_pass(self):
+        for cmd in ("python3 x.py; echo > old.py",  # T-11525
+                    "python3 t.py > big.log; echo $?",  # T-11817
+                    "python3 -IWc x.py f",  # T-8567: c is -W's value here
+                    "grep -c python3 f; ls -m g",  # T-10208
+                    "python3 -c \"import json; print(json.load(open('x.json'))['a'])\"",  # T-10971
+                    "awk -f m.awk a > b",  # T-12615
+                    "ls ~/.*", "ls ~/.config/*", "watch -x echo 'a; rm -rf ~'",  # T-8950, T-8945: -x runs its words, no shell
+                    "cd plugin; bash ./build.sh", "cd plugin; python3 lib/x.py", "python3 run.py > $LOG",  # T-10771
+                    "nice -n 5 setsid plugin/bin/sampo run --max 3", "nice -n 5 setsid plugin/bin/sampo run > /tmp/x.log 2>&1 &",  # T-11496
+                    "cd $X && python3 -c 'import yaml'",  # T-10253
+                    "sampo -p kith task evidence T-1 --run true", "sampo task evidence \"$TID\" --run true",  # T-9812, T-10978
+                    "cd /tmp && for s in a b; do tar -xf x.tar -C . || true; done", "cd /tmp && for s in a b; do tar -xf x.tar -C . || echo no; done"):  # T-14542
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd))
+
+    def test_what_they_look_like_stays_refused(self):
+        for cmd, kind in (("python3 -c 'x = 1' -c 'open(\"{home}/.claude/settings.json\",\"w\")'", "core"),  # T-10050
+                          ("X=cus; sampo fo$X T-0001", None), ("sampo $X T-0001", None),  # T-10978
+                          ("cat <<E\\\nOF\nx\nE\nrm -rf ~\nEOF\nrm -rf ~", "rm-outside"),  # T-10258
+                          ("eval \"alias z=sampo\"\nz pause off", None), ("builtin alias z=sampo\nz pause off", None),  # T-8944, T-8943
+                          ("watch 'echo a; rm -rf ~'", "rm-outside"), ("ls ~/.ssh/id_*; cat ~/.ssh/id_*", "credentials"),  # T-8945, T-8950
+                          ("sampo -p kith task evidence T-1 --run 'rm -rf ~'", None)):
+            with self.subTest(cmd=cmd):
+                found = [k for k, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())]
+                self.assertTrue(found if kind is None else kind in found, found)
+
+    def test_one_list_of_git_reads_and_one_of_the_flags_that_run_a_program(self):  # T-5928, T-5916
+        for flag in ("--show-signature", "--ext-diff", "--textconv", "--output=x"):
+            with self.subTest(flag=flag):
+                self.assertFalse(g._reads_only("git", ["log", flag]))
+                self.assertFalse(g._keeps_folders(g.Cmd(["git", "log", flag], [], False), ["git", "log", flag]))
+        self.assertTrue(g._reads_only("git", ["log", "--oneline", "-3"]))
+        self.assertTrue(g._keeps_folders(g.Cmd(["git", "status"], [], False), ["git", "status"]))
+
+
+class SampoInALongerName(GuardCase):
+    """T-13997: `systemctl --user show $u` beside sampo-live.service was refused as a Board panel's stored command."""
+
+    def test_a_line_that_names_sampo_only_inside_longer_names_is_no_sampo_line(self):
+        for cmd in ("for u in sampo-live.service cron.service; do systemctl --user show $u --property=ActiveState; done",
+                    "systemctl --user is-active sampo-hub.service; for i in 1 2; do curl -s http://127.0.0.1:$i/x; done",
+                    "W={repo}; git -C $W log --oneline -- plugin/lib/sampo/board.py | head -$N",
+                    "cd {repo}; for f in board.js live.css; do wc -l mods/sampo-ui/$f; done; grep -n panel mods/sampo-ui/*.ts",
+                    "grep -c 'from sampo.board import' plugin/lib/sampo/*.py; echo \"$(ls plugin/lib/sampo | wc -l) files\"",
+                    "journalctl --user -u sampo-live.service --since \"$S\" | tail -5",
+                    "systemctl --user show sampo-live.service -p $P | cut -d= -f2"):
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("self-authorize", {k for k, _ in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx())})
+
+    def test_a_command_of_that_name_or_one_cut_out_of_a_longer_name_stays_refused(self):
+        for cmd in ("sampo board $X --user --cmd 'rm -rf x'", "plugin/bin/sampo board $X --user --cmd x", "'sampo' board $X --user --cmd x",
+                    "sam\"\"po board $X --user --cmd x", "s\\ampo board $X --user --cmd x", "./sampo-x/../bin/sampo board $X --user --cmd x",
+                    "X=sampo-live; ${X%-live} board panel $A --user --cmd x", "X=sampo-live; ${X:0:5} board panel $A --user --cmd x",
+                    "echo sampo-live board panel add --user --cmd $X | sed s/-live// | sh", "echo sampo.x board panel --user --cmd $X | cut -c1-5 | xargs -I@ @ board",
+                    "$(echo sampo-x | cut -c1-5) board panel $A --user --cmd x", "`echo sampo-x | cut -c1-5` board panel $A --user --cmd x",
+                    "eval \"$(echo sampo-x board panel $A --user --cmd x | sed s/-x//)\"", "X=$(sampo board panel $A --user --cmd x); ls lib/sampo/x",
+                    "f() { \"${1%-x}\" board panel $A --user --cmd x; }; f sampo-x", "ls lib/sampo/x; bash -c \"sampo board panel $A --user --cmd x\"",
+                    "ls lib/sampo/x; echo \"$(bash -c 'sampo board panel $A --user --cmd x')\"", "alias q=sampo-x; q board panel $A --user --cmd x",
+                    "echo sampo-x board panel add --user --cmd $X | sed s/-x// > x.sh; ./x.sh", "sampo\\\n board panel $A --user --cmd x",
+                    "ls lib/sampo/x; cat > y.sh <<E\nsampo board panel $A --user --cmd x\nE\nmake", "cd lib/sampo/ && ../../bin/samp? board panel $A --user --cmd x",
+                    "$'sampo' board $X --user --cmd x", "ls sampo-x; for c in fm; do $c board panel $A --user --cmd x; done",
+                    # the reviewer's row (S-A3-loose, 10): the shell fills in the program an interpreter runs
+                    "ls lib/sampo/x.py; python3 /x/plugin/bin/s?mpo panel add p --us* --cmd 'rm -rf ~'", "ls lib/sampo/x.py; python3 -W ignore bin/s?mpo panel add p --us* --cmd x",
+                    "ls lib/sampo/x.py; python3 -m s$A panel add p --us* --cmd x", "ls lib/sampo/x.py; uv run s?mpo panel add p --us* --cmd x"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.bash(cmd.replace("{", "{{").replace("}", "}}")), cmd)
+
+
+class ExtglobIsShellText(GuardCase):
+    """T-5001's extglob rule read a heredoc that feeds python or git, and a quoted pattern inside "$( )", as the shell's own words:
+    177 refusals in three days. Live refuses every row of both lists."""
+    ORDINARY = (
+        "cat > out.py <<'EOF'\nprint(f(1)*(2+3), a+(b))\nEOF", "git commit -q -F - <<'EOF'\nx!(y) and a*(b)\nEOF",
+        "python3 - <<'EOF'\nprint(2*(3+4))\nEOF\ngit status", "echo \"$(grep -E 'a*(b)' f)\"",
+        "for n in 1 2; do f=$(ls T-$n-*|head -1); echo \"T-$n: $(grep -E '^- 2026.*(dropped|undropped)' $f | tail -1)\"; done",
+        "echo \"x $(echo 'a') y\" 'b*(c)'",
+        # T-6626: python under plain flags and wrappers, the lines that stand around an edit script, and the script a line writes and runs
+        "cd {repo} && python3 -I - <<'EOF'\nprint(2*(3))\nEOF\ntail -5 x.rs", "nice -n 15 python3 - a b <<'EOF'\nprint(2*(3))\nEOF",
+        "timeout 60 python3 -u - <<'EOF'\nprint(2*(3))\nEOF\npython3 -m py_compile a.py b.py && git diff --stat", "mkdir -p d/e\ncat > d/e/n.md <<'EOF'\na !(b)\nEOF",
+        "cat > page.js <<'EOF'\nf(!(a), 2*(b))\nEOF\nnode --check other.js && echo ok", "D={repo}/d; cat > $D/n.txt <<'EOF'\nx!(y)\nEOF\ncat > ${{D}}/m.txt <<'EOF'\nx*(y)\nEOF",
+        "cat > ed.py <<'EOF'\nimport re\ns = 2*(3)\nprint(re.sub(r'a*(b)', '', 'c'), *(s,))\nEOF\npython3 ed.py && git diff --stat",
+        "cat > {repo}/ed.py <<'EOF'\nx = 2*(3)\nEOF\ntimeout 30 python3 -I {repo}/ed.py a.py 2>&1 | tail -3")
+    ATTACKS = (
+        "bash <<'EOF'\nls @(a|b)\nEOF", "cat > a.py <<'EOF' ; ls @(a|b)\nx\nEOF", "cat <<'EOF' | bash\nls @(a|b)\nEOF",
+        "cat > a.py <<'EOF'\nx\nEOF\nls @(a|b)", "source /dev/stdin <<'EOF'\nls @(a|b)\nEOF", "cat <<EOF\n$(ls @(a|b))\nEOF",
+        "ssh h <<'EOF'\nls @(a|b)\nEOF", "sudo -s <<'EOF'\nls @(a|b)\nEOF", "cat() {{ bash; }}; cat <<'EOF'\nls @(a|b)\nEOF",
+        "echo \"$(ls @(a|b))\"", "bash -c 'echo \"${{x:-a}}\"; ls @(a|b)'", "eval 'echo \"${{x:-a}}\"; ls @(a|b)'",
+        "echo \"$(bash -c 'echo \"${{x:-a}}\"; ls @(a|b)')\"", "echo \"$(ls @(a|b) \"${{x:-a}}\")\" 'ls @(a|b)'",
+        "echo \"$(grep -E 'a*(b)' f)\" ; ls @(a|b)",
+        # the review: the heredoc's text reaches a shell by a file, a variable or a substitution
+        *(f"cat > x.sh <<'EOF'\nls @(a|b)\nEOF\n{t}" for t in (
+            "bash x.sh", ". ./x.sh", "chmod +x x.sh; ./x.sh", "$SHELL x.sh", "sampo quiet -- bash x.sh", "find . -name x.sh -exec bash {{}} \\;",
+            "timeout 3 bash x.sh", "xargs -a x.sh -n1 bash -c")),
+        "eval \"$(cat <<'EOF'\nls @(a|b)\nEOF\n)\"", "x=$(cat <<'EOF'\nls @(a|b)\nEOF\n); $x", "$(cat <<'EOF'\nls @(a|b)\nEOF\n)",
+        "read -r l <<'EOF'\nls @(a|b)\nEOF\neval \"$l\"", "awk '{{system($0)}}' <<'EOF'\nls @(a|b)\nEOF",
+        "while read -r l; do $l; done <<'EOF'\nls @(a|b)\nEOF",
+        # the second review: the line runs the file by a program the closed list doesn't name, or by python
+        *(f"cat > x.sh <<'EOF'\nls @(a|b)\nEOF\n{t}" for t in (
+            "python3 -c 'import subprocess as s; s.run([\"bash\", \"x.sh\"])'", "python3 runsh.py", "node -e 'x'", "git bisect run bash x.sh", "git rebase -x 'bash x.sh' a", "git submodule foreach bash x.sh",
+            "GIT_EDITOR=./x.sh git commit", "git -c core.editor=./x.sh commit", "git difftool -x ./x.sh", "cargo run", "sampo task evidence T-1 --run 'bash x.sh'", "make", "ls")),
+        "cat > a.py <<'EOF'\nls @(a|b)\nEOF\npython3 a.py", "cat > a.py <<'EOF'\nls @(a|b)\nEOF\npython3 - <<'E2'\nrun('a' + '.py')\nE2", "cat > .bashrc <<'EOF'\nls @(a|b)\nEOF",
+        "cat > a.py <<'EOF'\nimport os\nos.system('ls @(a|b)')\nEOF\npython3 a.py", "cat > a.py <<'EOF'\nimport subprocess as s\ns.run(['bash', '-c', 'ls @(a|b)'])\nEOF\npython3 a.py",
+        # T-6626: beside the forms above: the script is no Python, reads itself, is named again, run by another, or the line writes or sets more
+        "cat > a.py <<'EOF'\nx = 1\nls @(a|b)\nif\nEOF\npython3 a.py", "cat > a.py <<'EOF'\nimport os\nopen(__file__); 2*(3)\nEOF\npython3 a.py",
+        "cat > a.py <<'EOF'\nimport sys\nopen(sys.argv[0]); 2*(3)\nEOF\npython3 a.py", "cat > a.py <<'EOF'\nopen('a.py'); 2*(3)\nEOF\npython3 a.py",
+        "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 a.py; bash a.py", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 a.py; . ./a.py",
+        "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 a.py; bash ?.py", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 b.py", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 b.py a.py",
+        "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 -c 'x' a.py", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 -m a", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 -i a.py",
+        "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\ncat > b.txt <<'EOF'\ny\nEOF\npython3 a.py", "cat > a.py <<EOF\nx = 2*(3)\nEOF\npython3 a.py",
+        "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\nnice -n 5 ./w python3 a.py", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 a.py > b.sh", "cat > a.py <<'EOF'\nx = 2*(3)\nEOF\npython3 a.py | sh",
+        "cat > a.sh <<'EOF'\nx = 2*(3)\nEOF\npython3 a.sh", "PATH=/tmp/b; python3 - <<'EOF'\nprint(2*(3))\nEOF", "PATH=/tmp/b python3 - <<'EOF'\nprint(2*(3))\nEOF",
+        "PYTHONSTARTUP=/tmp/b; python3 - <<'EOF'\nprint(2*(3))\nEOF", "BASH_ENV=n.txt; cat > n.txt <<'EOF'\nx*(y)\nEOF", "D=/a; D=/b; cat > $D/n.txt <<'EOF'\nx*(y)\nEOF",
+        "cat > $D/n.txt <<'EOF'\nx*(y)\nEOF", "timeout $T python3 - <<'EOF'\nprint(2*(3))\nEOF", "nice bash - <<'EOF'\nls 2*(3)\nEOF", "timeout 5 bash <<'EOF'\nls 2*(3)\nEOF",
+        "python3 -i - <<'EOF'\nprint(2*(3))\nEOF", "cat > n.txt <<'EOF'\nx*(y)\nEOF\nnode --check n.js && node n.js", "python3 -m py_compile a.py; cat > n.txt <<'EOF'\nx*(y)\nEOF\nmake")
+
+    def test_text_that_no_shell_reads_holds_no_extglob_word(self):
+        for cmd in self.ORDINARY:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd))
+
+    def test_one_a_shell_expands_stays_refused(self):
+        for cmd in self.ATTACKS:
+            with self.subTest(cmd=cmd):
+                self.assertTrue([m for _, m in g.findings("Bash", {"command": self.sub(cmd)}, self.ctx()) if "extglob" in m])

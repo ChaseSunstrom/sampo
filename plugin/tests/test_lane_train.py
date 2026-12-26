@@ -7,6 +7,7 @@ import datetime
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -15,10 +16,10 @@ import types
 import unittest
 from unittest import mock
 
-from helpers import ForemanTestCase
+from helpers import KEY_SHIM, ForemanTestCase
 
 from sampo import core as c
-from sampo import cli, lanes, pilotsig, train
+from sampo import cli, eco, lanes, pilotsig, train
 
 first = lambda text: json.JSONDecoder().raw_decode(text)[0]  # noqa: E731
 
@@ -29,6 +30,52 @@ RED_OUT = ('python3 -c "import sys; print(\'FAIL: test_it (test_red.\' + \'Red.t
 class PluginTestReason(ForemanTestCase):
     """T-4703: a train's left-out line for a red `claude plugin test` gate names the gate only: its output names no class
     _red reads, and the first error sat above the last 15 lines the reason keeps."""
+
+    def test_plugin_totals_expose_a_masked_failure_or_an_empty_run(self):
+        red = " 266 pass\n 10 fail\nRan 276 tests across 14 files. [39.27s]\n"
+        empty = " 0 pass\n 0 fail\nRan 0 tests across 0 files. [1ms]\n"
+        green = " 1 pass\n 0 fail\nRan 1 test across 1 file. [0.5ms]\n"
+        for report in (red, red.replace("\n", "\r\n"), green + red, "\t1 fail\nRan 1 test across 1 file."):
+            self.assertTrue(c.failed_summary(report))
+            self.assertEqual(c.judged(0, report)[0], 1)
+        self.assertEqual(c.judged(0, empty)[0], 5)
+        for report in (green, green + empty, "a report\n 10 fail\nin the last month\n", "1 failed operation"):
+            self.assertEqual(c.judged(0, report), (0, report))
+        self.assertEqual(c.judged(23, red), (23, red))
+
+    def test_precheck_keeps_the_first_case_and_its_assertion_in_the_failed_step(self):
+        cmd = "claude plugin test mods/sampo-ui"
+        out = ("(fail) missing wait state [1ms]\n AssertionError: not visible\n"
+               " Expected: visible\n Received: hidden\n(fail) other check\n Error: different\n"
+               + "(pass) unrelated check\n" * 20 + " 20 pass\n 2 fail\nRan 22 tests across 2 files.")
+        brief = types.SimpleNamespace(id="T-0001", meta={}, verify_cmds=lambda: [(2, cmd)])
+        runs = []
+        with mock.patch.object(c, "run_command", return_value=(1, out)), self.assertRaises(lanes.CriterionRed) as red:
+            lanes._verify(brief, runs=runs, where=self.repo, load_wait=False)
+        self.assertEqual(runs[0][:2], (2, cmd))
+        self.assertIn("2 fail", runs[0][2])
+        self.assertFalse(c.passing_result(runs[0][2]))
+        for text in (str(red.exception), runs[0][2]):
+            self.assertIn("missing wait state", text)
+            self.assertIn("Expected: visible", text)
+            self.assertNotIn("different", text)
+        self.assertIn("other check", str(red.exception))
+        self.assertNotIn("unrelated check", runs[0][2])
+
+    def test_current_mod_format_preserves_the_case_and_concrete_assertion(self):
+        out = ("tests/demo.test.tsx:\n(pass) a pass [2ms]\n(fail) a failing shape [0.97ms]\n"
+               "  AssertionError: expect(received).toEqual()\n\n  Expected: 2\n  Received: 1\n"
+               "(fail) an error [0.18ms]\n  Error: missing palette\n" + "(pass) final pass\n" * 20)
+        row = dict(cmd="claude plugin test mods/sampo-ui", exit=1, affected=[], failing=[], out=out,
+                   tail=out.splitlines()[-15:])
+        why = train._why_red(row)
+        for part in ("a failing shape", "AssertionError", "Expected: 2", "Received: 1"):
+            self.assertIn(part, why)
+        errors = train.mod_failures(out)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("missing palette", errors[1])
+        self.assertNotIn("pass", " ".join(errors))
+        self.assertNotIn("missing palette", errors[0])
 
     def test_plugin_test_reason_names_the_first_error_above_the_tail(self):
         out = "running hooks\n  ✗ hooks.test_guard\n    AssertionError: guard said no\n" + "  ok line\n" * 20
@@ -48,11 +95,75 @@ class PluginTestReason(ForemanTestCase):
         self.assertIn("AssertionError: guard said no", why)
 
 
+class CriterionRetry(unittest.TestCase):
+    """T-6673: the trial and train must finish their own remaining criteria after a green retry."""
+
+    def test_lane_merge_flake_retries_in_the_trial_and_stops_at_the_next_failure(self):
+        import tempfile
+        cmds = [(1, "first"), (3, "flaky"), (5, "later"), (7, "last")]
+        b = types.SimpleNamespace(id="T-0001", meta={}, verify_cmds=lambda: cmds)
+        replies = [(0, ""), (1, "transient"), (0, ""), (1, "later failed")]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(c, "load_scaled", return_value=30), \
+                mock.patch.object(c, "run_command", side_effect=replies) as run, self.assertRaises(lanes.CriterionRed) as red:
+            lanes._verify_once(b, None, where=root, load_wait=False)
+        self.assertEqual([call.args[:2] for call in run.call_args_list],
+                         [(root, cmd) for cmd in ("first", "flaky", "flaky", "later")])
+        self.assertEqual(red.exception.n, 5)
+        self.assertIn("trial merge with trunk", str(red.exception))
+
+    def test_a_red_criterion_left_out_after_retry_keeps_its_names_and_tail_and_skips_covered_commands(self):
+        import tempfile
+        cmds = [(1, "first"), (3, "flaky"), (4, "covered"), (7, "later")]
+        output = ("FAIL: test_one (test_red.First.test_one)\nERROR: test_two (test_red.Second.test_two)\n"
+                  "  failed class: test_red.First\n" + "detail\n" * 24 + "AssertionError: missing field\nlast diagnostic\n")
+        replies = [(0, ""), (1, "transient"), (0, ""), (1, output)]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(c, "read_meta", return_value={}), \
+                mock.patch.object(train, "_covered", return_value={4: ("covered", ["test_covered.py"])}), \
+                mock.patch.object(lanes, "_lane_tree", return_value=None), mock.patch.object(c, "load_scaled", return_value=30), \
+                mock.patch.object(c, "run_command", side_effect=replies) as run, mock.patch.object(train, "_probe") as probe, \
+                mock.patch.object(train, "_quarantine", return_value=(None, "")), mock.patch.object(c, "worktree_id"):
+            b = types.SimpleNamespace(id="T-0001", meta={"lane": root}, verify_cmds=lambda: cmds)
+            why, _ = train._check(types.SimpleNamespace(root=root), root, "base", b, "tip", False)
+        self.assertEqual([call.args[1] for call in run.call_args_list], ["first", "flaky", "flaky", "later"])
+        probe.assert_not_called()
+        headline = why.splitlines()[0]
+        self.assertIn("criterion 7 is red", headline)
+        self.assertIn("test_red.First, test_red.Second", headline)
+        self.assertEqual(headline.count("test_red.First"), 1)
+        self.assertIn("AssertionError: missing field", why)
+        self.assertIn("last diagnostic", why)
+        self.assertNotIn("transient", why)
+
+    def test_plugin_test_reason_names_an_early_failure_even_without_a_plugin_case_marker(self):
+        output = "AssertionError: missing control\nFAIL: palette has focus\n" + "unrelated output\n" * 25
+        reason = train._why_red(dict(cmd="claude plugin test mods/demo", failing=[], out=output,
+                                    tail=output.splitlines()[-15:]))
+        self.assertIn("palette has focus", reason.splitlines()[0])
+        self.assertIn("AssertionError: missing control", reason.splitlines()[0])
+
+    def test_plugin_test_reason_keeps_the_second_failed_case_above_a_long_passing_tail(self):
+        import tempfile
+        cmd = "claude plugin test mods/demo"
+        output = ("(fail) missing menu\n  AssertionError: expected trigger\n"
+                  "(fail) missing dialog\n  AssertionError: expected button\n" + "(pass) next case\n" * 30)
+        b = types.SimpleNamespace(id="T-0001", meta={}, verify_cmds=lambda: [(1, cmd)])
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(c, "load_scaled", return_value=30), \
+                mock.patch.object(c, "run_command", return_value=(1, output)), self.assertRaises(lanes.CriterionRed) as red:
+            lanes._verify(b, where=root, load_wait=False)
+        reason = str(red.exception)
+        self.assertIn("missing menu", reason)
+        self.assertIn("expected trigger", reason)
+        self.assertIn("missing dialog", reason)
+        self.assertNotIn("expected button", reason)
+        self.assertNotIn("next case", reason)
+
+
 class TrainCase(ForemanTestCase):
     """The fixtures: an initialised repo with one gate that counts its runs and fails when BREAK exists."""
     def setUp(self):
         super().setUp()
         self.unreviewed_ids = set()  # T-5968: lanes made with reviewed=False: train() leaves them as they are
+        self.unchecked_ids = set()  # T-4963: and those made with checked=False, or with a check of their own (LandCase)
         self.fm("init")
         self.runs = os.path.join(self.tmp, "gate-runs")
         self.fm("check", "add", f"echo x >> {self.runs}; test ! -e BREAK -o -e FIX.txt")
@@ -60,21 +171,38 @@ class TrainCase(ForemanTestCase):
     def git(self, *args, cwd=None):
         return subprocess.run(["git", "-C", cwd or self.repo, *args], capture_output=True, text=True).stdout.strip()
 
+    def assert_red_merge(self, tid, path):
+        rows = c.ledger_events(c.find_project(self.repo), ("lane_train_red",))
+        (sha,) = [r["data"]["merge"] for r in rows if r["task"] == tid]
+        self.assertIn(path, self.git("diff", "--name-only", sha + "^1", sha).splitlines())
+
     def gate_runs(self):
-        return len(open(self.runs).read().split()) if os.path.exists(self.runs) else 0
+        if not os.path.exists(self.runs):
+            return 0
+        with open(self.runs) as runs:
+            return len(runs.read().split())
 
     def stamp_accepted(self, tid, path=None):
-        """T-5968: the lane as `sampo lane accept` leaves it: its accepted_tip stamped at the tip it has now (every path to a
-        trunk holds a lane with no review at its tip, lanes.review_hold)."""
+        """A fresh review cannot refresh an older affected check."""
+        return self._stamp_tip(tid, path, reviewed=True, checked=False)
+
+    def _stamp_tip(self, tid, path, *, reviewed, checked):
         p = c.find_project(self.repo)
         b = c.find_brief(p, tid)
-        tip = self.git("rev-parse", "HEAD", cwd=path or b.meta["lane"])
-        b.meta["accepted_tip"] = tip
+        tip = self._mark_tip(b, path, reviewed=reviewed, checked=checked)
         c.save_brief(p, b)
-        self.unreviewed_ids.discard(tid)
         return tip
 
-    def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True, bare=False):
+    def _mark_tip(self, b, path, *, reviewed, checked):
+        tip = self.git("rev-parse", "HEAD", cwd=path or b.meta["lane"])
+        if reviewed:
+            b.meta["accepted_tip"] = tip
+            self.unreviewed_ids.discard(b.id)
+        if checked:
+            b.meta.update(check_state="green", check_tip=tip)
+        return tip
+
+    def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True, bare=False, step=None, *, checked=True):
         """A lane worktree with a task and one commit writing `name` (dated `when`, else now); its task id. T-5968: it is
         accepted at that commit unless `reviewed=False` (the review hold's own tests). T-9061: its subject names the task
         as a builder's does, so its close line is derived; `bare=True` keeps the plain 'lane N' subject (no close line)."""
@@ -85,32 +213,437 @@ class TrainCase(ForemanTestCase):
                                "makes. 2) do less: say it in the help. fails if: the close still refuses. 3) relax the "
                                "close. fails if: an unaudited change lands. Choice 1 (80%): the rule is already code."]
                 if tier != "S" else [])  # M/L plan gate
+        if step is None:
+            step = "s" if tier == "S" else f"edit {name}: apply the lane change"
         tid = first(self.fm("task", "new", f"Lane {n}", "--type", "FEATURE", "--tier", tier, "--ac", f"ok :: {ac}",
-                            *plan, "--step", "s", "--json", "--focus", cwd=path).stdout)["id"]
+                            *plan, "--step", step, "--json", "--focus", cwd=path).stdout)["id"]
         os.makedirs(os.path.dirname(os.path.join(path, name)), exist_ok=True)  # T-5735: a lane may write a nested path
         with open(os.path.join(path, name), "w") as f:
             f.write(text or f"{n}\n")
-        self.git("add", name, cwd=path)
-        subject = f"lane {n}" if bare else f"lane {n} ({tid})"  # T-9061: fm-builder's "<what> (<ID>)" subject
+        self.git("add", "-f", name, cwd=path)  # T-8609: -f, so a lane can commit a note the exclude hides (ANDON.md)
+        subject = f"lane {n}" if bare else f"lane {n} ({tid})"  # T-9061: builder's "<what> (<ID>)" subject
         subprocess.run(["git", "-C", path, "commit", "-qm", subject], check=True, capture_output=True,
                        env=dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when) if when else None)
-        if reviewed:
-            self.stamp_accepted(tid, path)
-        else:
+        # Simulate both green inputs at this fixture commit with one write. The land fixtures use their own evidence.
+        if reviewed or checked:
+            self._stamp_tip(tid, path, reviewed=reviewed, checked=checked)
+        if not reviewed:
             self.unreviewed_ids.add(tid)
+        if not checked:
+            self.unchecked_ids.add(tid)
         return tid
+
+    def untitle(self, tid):
+        """T-12816: the brief's '# ' title blanked to '.', so no CHANGELOG line derives from it: a close with no other
+        close field is then refused, as a lane with no derivable line is."""
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.preamble = re.sub(r"(?m)^# .*$", "# .", b.preamble, count=1)
+        c.save_brief(p, b)
 
     def train(self, *ids, check=True, env=None):
         for tid in ids:  # T-5968: a test that commits to a lane after making it still trains a lane its review covers
             if tid not in self.unreviewed_ids:
-                self.stamp_accepted(tid)
+                self._stamp_tip(tid, None, reviewed=True, checked=tid not in self.unchecked_ids)  # T-4963: and its check
         return self.fm("lane", "train", ",".join(ids), check=check, env=env)
 
     def meta(self, tid):
         return json.loads(self.fm("task", "show", tid, "--json").stdout)["meta"]
 
 
+class TrainInterruption(TrainCase):
+    """Cut the publisher process itself. An exception would still run the lock and worktree cleanup."""
+
+    def interrupt(self, phase, expected):
+        import sys
+        from pathlib import Path
+        from helpers import FM
+
+        ids = (self.lane(1, "same.txt", "one\n", ac="grep -qx one same.txt", step="write same.txt"),
+               self.lane(2, "same.txt", "two\n", ac="grep -qx two same.txt", step="write same.txt"),
+               self.lane(3, "d.txt", "three\n", ac="grep -qx three d.txt", step="write d.txt"))
+        base = self.git("rev-parse", "HEAD")
+        tips = [self.git("rev-parse", f"foreman/lane{i}") for i in (1, 2, 3)]
+        args = ["lane", "train", ",".join(ids)]
+        child = """
+import os, runpy, sys
+lib, phase = sys.argv[1:3]
+sys.path.insert(0, lib)
+sys.argv = sys.argv[3:]
+from sampo import train
+
+def claimed(*args, **kwargs):
+    os._exit(81)
+
+forward = train._fast_forward
+def cut(*args, **kwargs):
+    if phase == 'marked':
+        os._exit(82)
+    result = forward(*args, **kwargs)
+    if result[0].returncode == 0:
+        os._exit(83)
+    return result
+
+if phase == 'claimed':
+    train._run_held = claimed
+else:
+    train._fast_forward = cut
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        env = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1")
+        self._isolate_state(env)
+        lib = str(Path(FM).resolve().parents[1] / "lib")
+        run = subprocess.run([sys.executable, "-B", "-c", child, lib, phase, FM, *args], cwd=self.repo, env=env,
+                             timeout=90, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(run.returncode, expected, run.stdout[-1000:])
+        stopped = self.git("rev-parse", "HEAD")
+        self.assertEqual(stopped == base, phase != "published")
+        for i, tid in enumerate(ids):
+            meta = self.meta(tid)
+            self.assertNotEqual(meta["status"], "done")
+            self.assertEqual(meta.get("lane_stop", "").startswith("merged "), phase != "claimed" and i != 1)
+
+        # Resume twice in fresh processes. TrainCase.train would refresh the acceptance stamps.
+        previous = stopped if phase == "published" else None
+        for _ in range(2):
+            self.fm(*args, real_state=True)
+            head = self.git("rev-parse", "HEAD")
+            if previous:
+                self.assertEqual(head, previous)
+            previous = head
+            # One merge per independent tip, including the first replay after a pre-publication cut.
+            self.assertEqual(self.git("rev-list", "--first-parent", "--count", f"{base}..{head}"), "2")
+            for i, tip in enumerate(tips):
+                self.assertEqual(self.git("merge-base", head, tip) == tip, i != 1)
+            self.assertEqual((Path(self.repo) / "same.txt").read_text(), "one\n")
+            self.assertEqual((Path(self.repo) / "d.txt").read_text(), "three\n")
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            conflict = self.meta(ids[1])
+            self.assertNotEqual(conflict["status"], "done")
+            self.assertFalse(conflict.get("lane_stop", "").startswith("merged "))
+
+    def test_resume_after_train_lock(self):
+        self.interrupt("claimed", 81)
+
+    def test_resume_after_marks_before_fast_forward(self):
+        self.interrupt("marked", 82)
+
+    def test_resume_after_fast_forward(self):
+        self.interrupt("published", 83)
+
+
+class PlantedRedSettles(TrainCase):
+    """T-14437: a real train and a behind-verify pass in a disposable repository."""
+
+    def plant(self, classes):
+        self.p = c.find_project(self.repo)
+        tid = first(self.fm("task", "new", "Earlier merge", "--type", "FEATURE", "--tier", "S",
+                            "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
+        self.git("commit", "--allow-empty", "-qm", "earlier change")
+        self.sha = self.git("rev-parse", "HEAD")
+        self.since = int(c.clock().timestamp())
+        env = mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": RED_OUT, "FM_POSTMERGE_RERUN": RED_OUT})
+        env.start()
+        self.addCleanup(env.stop)
+        lanes.pm_record(self.p, self.sha, tid, self.repo, spawn=False)
+        lanes.pm_set(self.p, self.sha, state="conflict", classes=classes, reached_all=["plugin/tests/test_red.py"],
+                     red_at=c.iso(self.since))
+
+    def test_unrelated_lane_merges_while_conflict_is_held(self):
+        self.plant(["suite exit 1"])
+        tid = self.lane(1, "other.txt")
+        r = self.train(tid, check=False, env={"FOREMAN_NO_BACKGROUND": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.git("show", "HEAD:other.txt"), "1")
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "conflict")
+        with self.assertRaises(c.PolicyError):
+            lanes._pm_check(self.p, self.repo, files=["plugin/tests/test_red.py"])
+
+    def test_planted_red_settles_within_15_min(self):
+        self.plant(["test_red.Red"])
+        lanes.pm_run(self.p, self.repo)
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "conflict")
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.since + 601)}):
+            self.assertTrue(lanes.pm_conflict_due(self.p, self.repo))
+            lanes.pm_run(self.p, self.repo)
+        row = lanes.pm_records(self.p)[self.sha]
+        self.assertEqual(row["state"], "inherited", row)
+        self.assertLess(c.parse_ts(row["quarantined_at"]).timestamp() - self.since, 900)
+        self.assertEqual(lanes.trunk_red_owner(self.p, row["classes"]), row["fix"])
+
+    def test_conflict_files_a_task_or_quarantines(self):
+        self.plant(["test_red.Red"])
+        with mock.patch.dict(os.environ, {"FOREMAN_NOW": c.iso(self.since + 601)}):
+            lanes.pm_run(self.p, self.repo)
+            lanes.pm_run(self.p, self.repo)
+        row = lanes.pm_records(self.p)[self.sha]
+        self.assertEqual(row["state"], "inherited", row)
+        self.assertEqual(lanes.trunk_red_owners(self.p, ["test_red.Red"]), [(row["fix"], 1)])
+        self.assertEqual(c.find_brief(self.p, row["fix"]).meta["type"], "FIX")
+
+    def rebuild_conflict(self, check):
+        # The earlier revert applied at HEAD after the follow-up restored the file. It cannot
+        # be replayed at the requeued intermediate change, which modified that same file.
+        self.p = c.find_project(self.repo)
+        task = cli._create(self.p, "Requeued change", "FEATURE", "S", "done", raw="Requeued change", net=False)
+        commits = []
+        for value in ("original", "modified", "original"):
+            with open(os.path.join(self.repo, "result.txt"), "w") as f:
+                f.write(value)
+            self.git("add", "result.txt")
+            self.git("commit", "-qm", value)
+            commits.append(self.git("rev-parse", "HEAD"))
+        earlier, self.sha, _ = commits
+        self.git("revert", "--no-edit", earlier)
+        head = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(head, commits[-1])
+        with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": check, "FM_POSTMERGE_RERUN": check}):
+            lanes.pm_record(self.p, self.sha, task.id, self.repo, spawn=False)
+            lanes.pm_set(self.p, self.sha, after_reverts=[earlier], requeued=True)
+            lanes.pm_verify(self.p, self.repo, self.sha)
+            lanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(c.find_brief(self.p, task.id).status, "done")
+        return [b for b in c.load_briefs(self.p) if b.meta["type"] == "FIX"]
+
+    def test_a_failed_rebuild_that_still_holds_the_train_files_one_fix(self):
+        fixes = self.rebuild_conflict(RED_OUT)
+        row = lanes.pm_records(self.p)[self.sha]
+        self.assertEqual(row["state"], "conflict", row)
+        with self.assertRaises(c.PolicyError):
+            lanes._pm_check(self.p, self.repo, files=["other.txt"])
+        self.assertEqual(len(fixes), 1)
+        request = fixes[0].section("Raw request")
+        for ident in (row["task"], self.sha[:9], row["after_reverts"][0][:9]):
+            self.assertIn(ident, request)
+
+    def test_a_failed_rebuild_settled_on_green_trunk_files_no_fix(self):
+        self.assertEqual(self.rebuild_conflict("true"), [])
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "settled")
+
+    def test_a_failed_rebuild_capture_cannot_release_the_hold(self):
+        with mock.patch("sampo.eco.capture_once", side_effect=OSError("no space")):
+            self.assertEqual(self.rebuild_conflict(RED_OUT), [])
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "conflict")
+        self.assertTrue(c.ledger_events(self.p, ["postmerge_capture_failed"]))
+
+    def test_a_rebuild_reset_during_settlement_files_no_fix(self):
+        def reset(p, main, sha):
+            lanes.pm_reset(p, sha)
+            return False
+        with mock.patch.object(lanes, "_pm_settle", side_effect=reset):
+            self.assertEqual(self.rebuild_conflict(RED_OUT), [])
+        self.assertEqual(lanes.pm_records(self.p)[self.sha]["state"], "reverted")
+
+    def culprit_history(self, trailer=""):
+        """Model 52946de740 (side tip) and a552cdf922 (integration) in a private Git history.
+        A later task encounters the red. Its change and the unrelated parent must survive."""
+        self.p = c.find_project(self.repo)
+        env = mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": "python3 -m unittest test_red.Red",
+                                           "FM_POSTMERGE_RERUN": "python3 -m unittest {classes}"})
+        env.start()
+        self.addCleanup(env.stop)
+
+        def commit(path, text, subject):
+            with open(os.path.join(self.repo, path), "w", encoding="utf8") as f:
+                f.write(text)
+            self.git("add", path)
+            self.git("commit", "-qm", subject)
+            return self.git("rev-parse", "HEAD")
+
+        base, author, observer = [cli._create(self.p, title, "FIX", "S", "done", raw=title, net=False).id
+                                  for title in ("Green base", "Change result", "Unrelated work")]
+        commit("calc.py", "def result(): return 1\n", "baseline")
+        green = commit("test_red.py", "import unittest, calc\nclass Red(unittest.TestCase):\n"
+                       "    def test_result(self): self.assertEqual(calc.result(), 1)\n", "passing test")
+        lanes.pm_record(self.p, green, base, self.repo, spawn=False)
+        lanes.pm_set(self.p, green, state="green")
+        main = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "topic")
+        side = commit("calc.py", "def result(): return 0\n", f"Review change ({author})")
+        self.git("checkout", "-q", main)
+        parent = commit("before.txt", "before\n", "independent work")
+        self.git("merge", "--no-ff", "-q", "-m", f"Merge {author}: change result" + trailer, "topic")
+        merged = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.git("show", "-s", "--format=%P", merged).split(), [parent, side])
+        lanes.pm_record(self.p, merged, author, self.repo, spawn=False)
+        commit("after.txt", "after\n", "intervening work")
+        newest = commit("other.py", "other = 1\n", f"Unrelated change ({observer})")
+        lanes.pm_record(self.p, newest, observer, self.repo, spawn=False)
+        lanes.pm_set(self.p, newest, state="conflict", classes=["test_red.Red"],
+                     red_at=c.iso(c.clock().timestamp() - lanes.CONFLICT_HOLD_S - 1))
+        return merged, author, newest, observer
+
+    def test_bisect_reads_the_author_from_the_integrating_record_without_a_trailer(self):
+        merged, author, newest, observer = self.culprit_history()
+        self.assertTrue(lanes.pm_quarantine(self.p, self.repo, newest))
+        records = lanes.pm_records(self.p)
+        self.assertEqual(records[merged]["state"], "pending", "a bisect alone cannot order a revert")
+        report = c.ledger_events(self.p, ["trunk_red_bisect"])[-1]["data"]
+        self.assertEqual((report["culprit"], report["lane"]), (merged, author))
+        self.assertEqual(records[newest]["culprit_task"], author)
+        self.assertIn(f"the lane {author}", c.find_brief(self.p, records[newest]["fix"]).section("Raw request"))
+
+    def test_bisect_cannot_redirect_the_revert_by_a_conflicting_trailer(self):
+        merged, author, newest, observer = self.culprit_history("\n\nSampo-Task: T-9999")
+        self.assertTrue(lanes.pm_quarantine(self.p, self.repo, newest))
+        records = lanes.pm_records(self.p)
+        self.assertEqual(records[newest]["culprit"], merged)
+        self.assertFalse(records[newest].get("culprit_task"))
+        self.assertFalse(c.ledger_events(self.p, ["trunk_red_bisect"])[-1]["data"]["lane"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), newest)
+        self.assertEqual(c.find_brief(self.p, author).status, "done")
+
+
+    def test_a_different_signature_in_the_same_class_keeps_the_hold(self):
+        merged, author, newest, observer = self.culprit_history()
+        self.assertTrue(lanes.pm_quarantine(self.p, self.repo, newest))
+        with mock.patch.dict(os.environ, {"FM_POSTMERGE_RERUN": RED_OUT}):
+            lanes.pm_run(self.p, self.repo)
+        self.assertEqual(lanes.pm_records(self.p)[merged]["state"], "pending")
+        self.assertEqual(c.find_brief(self.p, author).status, "done")
+        self.assertEqual(self.git("rev-parse", "HEAD"), newest)
+
+    def test_a_green_suite_disagreeing_with_the_culprit_probe_cannot_authorize_a_verdict(self):
+        merged, author, newest, observer = self.culprit_history()
+        self.assertTrue(lanes.pm_quarantine(self.p, self.repo, newest))
+        with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": f"echo checked >> {self.runs}"}):
+            lanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.gate_runs(), 1, "the attributed failure must reach a whole-suite check")
+        self.assertEqual(lanes.pm_records(self.p)[merged]["state"], "pending")
+        self.assertEqual(self.git("rev-parse", "HEAD"), newest)
+        self.assertFalse(lanes.pm_full_passes(self.p))
+
+    def test_a_changed_owner_cannot_use_another_tasks_attribution(self):
+        merged, author, newest, observer = self.culprit_history()
+        self.assertTrue(lanes.pm_quarantine(self.p, self.repo, newest))
+        lanes.pm_set(self.p, merged, task=observer)
+        lanes.pm_run(self.p, self.repo)
+        self.assertEqual(lanes.pm_records(self.p)[merged]["state"], "pending")
+        self.assertEqual(c.find_brief(self.p, observer).status, "done")
+        self.assertEqual(self.git("rev-parse", "HEAD"), newest)
+
+    def test_planted_culprit_is_kept_and_tasked_and_a_person_can_take_it_back(self):
+        merged, author, newest, observer = self.culprit_history()
+        c.write_atomic(os.path.join(self.p.dir, "run.require-proof"), "")
+        c.write_atomic(os.path.join(self.p.dir, "run.integration-branch"), self.git("branch", "--show-current"))
+        lanes.pm_run(self.p, self.repo)
+        records = lanes.pm_records(self.p)
+        conflict = records[newest]
+        self.assertEqual(conflict["state"], "inherited", records)
+        self.assertEqual(conflict["culprit"], merged)
+        self.assertEqual(records[merged]["state"], "kept", records)
+        self.assertEqual((self.git("rev-parse", "HEAD"), c.find_brief(self.p, author).status), (newest, "done"), "it stays on trunk")
+        self.assertEqual(records[merged]["fix"], conflict["fix"], "one cause, one fix")
+        with mock.patch("sampo.hitl.agent_session", return_value=""), mock.patch.object(lanes.sys, "stdin", mock.Mock(isatty=lambda: True)):
+            lanes.pm_revert_asked(self.p, self.repo, merged)
+        self.assertEqual(lanes.pm_records(self.p)[merged]["state"], "reverted")
+        # A real revert commit on top of the reporting task, reversing only the integrating merge.
+        self.assertEqual(self.git("rev-parse", "HEAD^1"), newest)
+        self.assertIn(f"This reverts commit {merged}", self.git("log", "-1", "--format=%B"))
+        self.assertEqual(self.git("diff", "--name-only", newest, "HEAD"), "calc.py")
+        self.assertEqual(self.git("show", "HEAD:calc.py"), "def result(): return 1")
+        task = c.find_brief(self.p, author)
+        self.assertEqual((task.status, task.meta.get("postmerge_sha")), ("planned", merged))
+        self.assertIn("test_red.Red", lanes.recovery_after(self.p, task))
+        self.assertEqual(c.find_brief(self.p, observer).status, "done")
+        report = c.ledger_events(self.p, ["trunk_red_bisect"])[-1]["data"]
+        self.assertGreaterEqual(report["probes"], 2)
+        self.assertEqual((report["culprit"], report["lane"]), (merged, author))
+        fix = c.find_brief(self.p, conflict["fix"])
+        self.assertIn(f"the lane {author}", fix.section("Raw request"))
+        self.assertEqual(lanes.trunk_red_owners(self.p, ["test_red.Red"]), [(fix.id, 1)])
+        lanes.pm_run(self.p, self.repo)
+        self.assertEqual(self.git("rev-list", "--count", newest + "..HEAD"), "1")
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ["lane_red_after_merge"])], [author, author], "kept, then taken back")
+
+class PrefetchHolds(unittest.TestCase):
+    """T-5742. Exercise prefetch admission through its real hold filter, with no real child."""
+
+    def run_prefetch(self, held, *, pressure=False, jobs=4, job=None):
+        from sampo import train
+        rows = [(types.SimpleNamespace(id=f"T-{i}"), f"tip{i}") for i in range(8)]
+        project = object()
+        with mock.patch("sampo.lanes.land_holds", side_effect=held), \
+                mock.patch.object(train, "hold_jobs", return_value=jobs), \
+                mock.patch.object(train, "_precheck_crit", return_value="criteria"), \
+                mock.patch.object(c, "host_strain", return_value=pressure), \
+                mock.patch.object(train, "_git", return_value=types.SimpleNamespace(stdout="tree")), \
+                mock.patch.object(train, "_child_argv", side_effect=lambda p, m, b, tid, tip, probe: [tid, tip]), \
+                mock.patch.object(train, "_fan") as launch, mock.patch.object(c, "log_event") as error:
+            train.prefetch_run(project, "main", "base", rows, False, job)
+        return launch, error
+
+    def test_prefetch_holds_four_at_once_in_order_and_only_then_launches_eligible_rows(self):
+        barrier = threading.Barrier(4, timeout=3)
+        seen = []
+
+        def held(p, b, main, tip, *, timing):
+            self.assertFalse(timing)
+            seen.append(tip)
+            barrier.wait()
+            return "hold" if b.id in ("T-0", "T-5") else ""
+
+        launch, error = self.run_prefetch(held)
+        error.assert_not_called()
+        self.assertCountEqual(seen, [f"tip{i}" for i in range(8)])
+        self.assertEqual([argv[-2:] for argv in launch.call_args.args[0]],
+                         [[f"T-{i}", f"tip{i}"] for i in (1, 2, 3, 4, 6, 7)])
+
+    def test_a_cut_during_holds_starts_no_children_and_pressure_serializes_the_filter(self):
+        from sampo import train
+        for pressure, jobs in ((True, 4), (False, 1)):
+            job = train._Prefetch([])
+            seen = []
+
+            def held(*args, **kwargs):
+                seen.append(threading.current_thread())
+                if len(seen) == 2:
+                    job.cut = True
+                return ""
+
+            launch, error = self.run_prefetch(held, pressure=pressure, jobs=jobs, job=job)
+            self.assertEqual(seen, [threading.current_thread()] * 2)
+            error.assert_not_called()
+            launch.assert_not_called()
+
+    def test_a_failed_hold_aborts_the_entire_prefetch(self):
+        launch, error = self.run_prefetch(c.PolicyError("cannot read the lane"))
+        launch.assert_not_called()
+        error.assert_called_once()
+        self.assertEqual(error.call_args.args[1], "precheck_prefetch_failed")
+
+
 class Train(TrainCase):
+    def test_medium_fixture_names_the_file_its_commit_changes(self):
+        tid = self.lane(1, "src/actual.py", tier="M")
+        b = c.find_brief(c.find_project(self.repo), tid)
+        self.assertEqual(b.step_files(), ["src/actual.py"])
+
+    def test_hand_train_and_merge_both_hold_an_accepted_lane_without_a_check(self):
+        self.merge_checked = False  # the hold itself
+        tid = self.lane(1, "missing.txt", checked=False)
+        for action in ("train", "merge"):
+            with self.subTest(action=action):
+                r = self.fm("lane", action, tid, check=False)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("no passing affected check at its tip", r.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.repo, "missing.txt")))
+                self.assertEqual(self.gate_runs(), 0)
+
+    def test_new_commit_outlives_its_fixture_check_even_after_review(self):
+        tid = self.lane(1, "stale.txt")
+        path = os.path.join(self.tmp, "lane1")
+        checked = self.git("rev-parse", "HEAD", cwd=path)
+        self.git("commit", "--allow-empty", "-qm", "another revision", cwd=path)
+        current = self.stamp_accepted(tid)
+        self.assertNotEqual(current, checked)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), tid).meta["check_tip"], checked)
+        r = self.fm("lane", "train", tid, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no passing affected check at its tip", r.stderr)
+        self.assertEqual(self.gate_runs(), 0)
+
     def test_live_land_merges_every_lane_with_no_front_gate_and_records_each_for_the_behind_verify(self):
         # T-5444: 83 finished lanes waited at 2 per 2 h behind 2-5 h front gates; live lands them at once
         from sampo import lanes
@@ -123,6 +656,24 @@ class Train(TrainCase):
         p = c.find_project(self.repo)
         self.assertEqual(sorted(r["task"] for r in lanes.pm_records(p).values()), sorted(ids),
                          "each merge waits for the behind verify, which reverts a red one")
+        for row in lanes.pm_records(p).values():
+            self.assertEqual(row["behind"], c.read_meta(p)["checks"], "an override suite never excuses the project gate")
+
+    def test_T_5083_live_train_keeps_its_skipped_checks_even_when_the_suite_is_their_join(self):
+        from sampo import lanes
+        self.fm("lane", "mode", "live")
+        self.fm("check", "add", "test -f merged.txt")
+        p = c.find_project(self.repo)
+        checks = c.read_meta(p)["checks"]
+        tid = self.lane(1, "merged.txt")
+        self.train(tid, env={"FM_POSTMERGE_CMD": "", "FOREMAN_NO_BACKGROUND": "1"})
+        self.assertEqual(self.gate_runs(), 0)
+        sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(lanes.pm_records(p)[sha]["behind"], checks)
+        with mock.patch.dict(os.environ, {"FM_POSTMERGE_CMD": ""}), mock.patch.object(c, "run_command", return_value=(0, "OK")) as run:
+            self.assertTrue(lanes.pm_verify(p, self.repo, sha))
+            self.assertEqual([call.args[1] for call in run.call_args_list], [lanes.pm_cmd(self.repo, p=p)])
+        self.assertEqual(lanes.pm_records(p)[sha]["state"], "green")
 
     def test_a_live_land_closes_its_leftovers_wide_whatever_the_load(self):
         """T-5444: a live land's close waives the affected re-run (the behind suite judges the merge), so its leftovers
@@ -163,6 +714,19 @@ class Train(TrainCase):
         self.assertIn("does not compile", r.stderr + r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.repo, bad)))
 
+    def test_the_live_smoke_does_not_run_a_compileall_planted_in_the_tree(self):  # T-7315: -I keeps the cwd off sys.path
+        from sampo import train
+        wt = os.path.join(self.tmp, "smoke")
+        for d in ("plugin/lib/sampo", "plugin/hooks"):
+            os.makedirs(os.path.join(wt, d))
+        with open(os.path.join(wt, "plugin", "lib", "sampo", "ok.py"), "w") as f:
+            f.write("x = 1\n")
+        marker = os.path.join(self.tmp, "planted-ran")
+        with open(os.path.join(wt, "compileall.py"), "w") as f:
+            f.write(f"open({marker!r}, 'w').close()\nraise SystemExit(3)\n")
+        self.assertEqual(train._live_smoke(wt), "", "the real compileall compiles the tree")
+        self.assertFalse(os.path.exists(marker), "a compileall.py planted in the tree is never run")
+
     def test_live_shape_runs_the_repo_shape_classes_once_and_only_on_a_sampo_tree(self):
         # T-5590: the live train's one repo-shape run on the merged tree: '' for green or a non-Sampo tree, else the why
         from sampo import train
@@ -200,7 +764,15 @@ class Train(TrainCase):
         os.makedirs(os.path.join(shape, "plugin", "tests"))
         with open(os.path.join(shape, "plugin", "tests", "run.py"), "w") as f:
             f.write("# a stand-in runner\n")
-        runs = lambda merged, basev: mock.patch.object(train, "_shape_run", side_effect=[merged, basev])
+        def runs(merged, basev):
+            replies = iter([merged, basev])
+
+            def shape_run(*args, tests, **kwargs):
+                status, names = next(replies)
+                tests.extend(name.strip() + ".test_old" for name in names.split(",") if name)
+                return status, names
+            return mock.patch.object(train, "_shape_run", side_effect=shape_run)
+
         with runs(("red", "test_docs, test_run"), ("red", "test_docs, test_run")) as run:
             self.assertEqual(train._live_shape(shape, p, self.repo, base).verdict, "green", "all red on the base: nothing new")
             self.assertEqual(run.call_count, 2)
@@ -268,7 +840,7 @@ class Train(TrainCase):
         self.assertEqual(train._base_shape_tests(p, "abc"), ["test_docs.C.test_a"])
 
     def test_shape_red_class_with_no_failing_ids_is_refused_not_forgiven(self):
-        # T-3982 review: a merged red in a base-red class whose failing ids the run did not carry is not proven the base's
+        # T-3982 review (this test is T-5811's): a merged red in a base-red class whose failing ids the run did not carry is not proven the base's
         from sampo import train
         fresh_cls, fresh_tests = train._fresh_shape("test_x", [], {"test_x"}, ["test_x.A"], ())  # () : no lane owns a module
         self.assertEqual(fresh_cls, ["test_x"], "refused, not forgiven, when no failing id proves it the base's")
@@ -280,8 +852,11 @@ class Train(TrainCase):
         from sampo import train
         self.assertEqual(train._fresh_shape("test_x", ["test_x.B"], {"test_x"}, [], ()), (["test_x"], ["test_x.B"]),
                          "a new failing id in a class the base kept no ids for is the batch's, refused by name")
-        self.assertEqual(train._fresh_shape("test_x", [], {"test_x"}, [], ()), ([], []),
-                         "no failing id either way: forgiven as before (T-5811)")
+        self.assertEqual(train._fresh_shape("test_x", [], {"test_x"}, [], ()), (["test_x"], []),
+                         "T-8989: two missing failure ids cannot establish the same failure")
+        self.assertEqual(train._fresh_shape("test_x, test_y", ["test_y.old"], {"test_x", "test_y"},
+                                            ["test_y.old"], ()), (["test_x"], []),
+                         "only the class with a matching id receives credit")
 
     def test_live_land_shape_base_red_lands_a_batch_red_only_where_its_base_is_and_refuses_a_new_class(self):
         # T-5805: the whole land, with a trunk whose runner is red on test_docs
@@ -289,7 +864,13 @@ class Train(TrainCase):
         self.fm("lane", "mode", "live")
         os.makedirs(os.path.join(self.repo, "plugin", "tests"))
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
-            f.write("import sys\nprint('  failed class: test_docs')\nsys.exit(1)\n")
+            # T-8989: return the same recorded failure id on the base and the unchanged merged runner.
+            f.write("import json, sys\n"
+                    "if '--last' in sys.argv:\n"
+                    "    rid = sys.argv[sys.argv.index('--run-id') + 1]\n"
+                    "    print(json.dumps({'run_id':rid, 'failed':[{'class':'test_docs', 'test':'test_old', 'first':'same failure'}]}))\n"
+                    "    sys.exit(0)\n"
+                    "print('  failed class: test_docs')\nsys.exit(1)\n")
         self.git("add", "plugin")
         self.git("commit", "-qm", "a Sampo tree red on test_docs")
         env = {"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"}
@@ -332,8 +913,7 @@ class Train(TrainCase):
                 if verdict == "red":
                     self.assertIn("test_docs", out)
                 else:
-                    self.assertIn("was cut", out)
-                    self.assertIn("SAMPO_SHAPE_BATCH_WALL_S", out)
+                    self.assertIn("has no verdict: exit 1 with no failing class in the record", out)  # T-14833: its real cause
 
     def add_to_lane(self, n, name, text="x\n"):
         """T-7666: a second commit in lane n's worktree (a lane that changes two files, as one review covers)."""
@@ -343,7 +923,28 @@ class Train(TrainCase):
         self.git("add", name, cwd=path)
         subprocess.run(["git", "-C", path, "commit", "-qm", f"lane {n}: {name}"], check=True, capture_output=True)
 
-    def scan_trunk(self, base_red=()):
+    def recording(self, body):
+        """The text of a stand-in run.py that leaves a record of each failing test, as the real one does (a red that names no
+        test excuses nothing). `body` sets `red`, a list of module.Class.test, from the files in the tree and `args`."""
+        store = os.path.join(self.tmp, "shape-records")
+        os.makedirs(store, exist_ok=True)
+        return ("import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                f"at = lambda n: os.path.join({store!r}, n)\n"
+                'if "--last" in args:\n'
+                '    path = at(args[args.index("--run-id") + 1])\n'
+                "    if not os.path.exists(path):\n        sys.exit(3)\n"
+                "    print(open(path).read())\n    sys.exit(0)\n"
+                "if '--known-red' in args:\n    sys.exit(3)\n"
+                "first = 'AssertionError: x'\n"
+                f"{body}"
+                "rid = os.environ.get('SAMPO_TEST_RUN_ID') or os.environ.get('FOREMAN_TEST_RUN_ID') or 'none'\n"
+                "rows = [{'class': t.rpartition('.')[0], 'test': t.rpartition('.')[2], 'first': first} for t in red]\n"
+                "json.dump({'run_id': rid, 'ok': not red, 'failed': rows, 'not_run': [], 'lines': []}, open(at(rid), 'w'))\n"
+                "for k in sorted({r['class'] for r in rows}):\n    print('  failed class: ' + k)\n"
+                "sys.exit(1 if red else 0)\n")
+
+    def scan_trunk(self, base_red=(), after_red=""):
         """T-7666: a live project whose trunk has a stand-in repo-shape runner. It fails each class `RED-<module>.<Class>`
         marker file at the root names, when its module is on its argv (the classes a run names). The whole-tree scans and
         two behavioural modules (test_bx, linked to x.py; test_by, linked to y.py) are in the tree; `base_red` markers
@@ -352,12 +953,9 @@ class Train(TrainCase):
         tests = os.path.join(self.repo, "plugin", "tests")
         os.makedirs(tests)
         os.makedirs(os.path.join(self.repo, "plugin", "lib", "sampo"))
-        runner = ("import os, sys\n"
-                  "argv = ' '.join(sys.argv[1:])\n"
-                  "red = [f[len('RED-'):] for f in sorted(os.listdir('.')) if f.startswith('RED-')\n"
-                  "       and f[len('RED-'):].partition('.')[0] in argv]\n"
-                  "for cls in red:\n    print('  failed class: ' + cls)\n"
-                  "sys.exit(1 if red else 0)\n")
+        runner = self.recording("argv = ' '.join(args)\n"
+                                "red = [f[len('RED-'):] + '.test_marked' for f in sorted(os.listdir('.')) if f.startswith('RED-')\n"
+                                "       and f[len('RED-'):].partition('.')[0] in argv]\n" + after_red)
         with open(os.path.join(tests, "run.py"), "w") as f:
             f.write(runner)
         for name in ("test_state_write_inventory.py", "test_docs.py"):
@@ -387,6 +985,18 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {bad}: .*test_state_write_inventory")
         self.assertNotRegex(out, rf"left out ({a}|{b})")
 
+    def test_a_multi_id_trains_left_out_lane_gets_a_lane_stop_record(self):
+        """T-8268 step 9 (T-6302): a lane a multi-id train leaves out is parked on its brief (lane_stop), so the stop, the
+        conflict count and the pilot read the same record the land's own park writes."""
+        self.scan_trunk()
+        env = {"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"}
+        a, bad, b = self.lane(1, "a.txt"), self.lane(2, "RED-test_state_write_inventory.StateWriteInventory"), self.lane(3, "b.txt")
+        r = self.train(a, bad, b, env=env)
+        self.assertRegex(r.stdout + r.stderr, rf"left out {bad}: ")
+        stop = str(c.find_brief(c.find_project(self.repo), bad).meta.get("lane_stop") or "")
+        self.assertTrue(stop.startswith("refused"), (stop, r.stdout + r.stderr))
+        self.assertEqual(str(c.find_brief(c.find_project(self.repo), a).meta.get("lane_stop") or "").startswith("refused"), False)
+
     def test_live_shape_an_affected_class_red_only_on_the_merged_tree_culls_its_lane_and_a_class_red_on_the_base_blames_none(self):
         # T-7666: the batch's affected behavioural classes (the map's links of the changed files) gate the merge; a class
         # red on the base (test_by, linked to y.py) is forgiven and blames no lane; a class new on the merged tree culls
@@ -404,10 +1014,42 @@ class Train(TrainCase):
         self.assertRegex(out, rf"left out {bad}: .*test_bx")
         self.assertNotRegex(out, rf"left out ({a}|{c3})")
 
-    def test_live_shape_a_class_red_on_the_merged_tree_that_the_flake_ledger_knows_culls_no_lane(self):
-        # T-10409: the same red as the test above, but flakes.json holds it as a known flake (the one flake source read):
-        # no lane is parked for it, all three land through the gate
+    def test_a_flake_label_cannot_land_a_persistent_failure_on_a_green_base(self):
         self.scan_trunk()
+        with open(os.path.join(c.find_project(self.repo).dir, "flakes.json"), "w") as f:
+            json.dump({"flaky": {"test_bx.New": {"fails": 3, "passes": 1, "last": c.now()}}}, f)
+        bad = self.lane(1, os.path.join("plugin", "lib", "sampo", "x.py"), "x\n")
+        self.add_to_lane(1, "RED-test_bx.New")
+        good = self.lane(2, "ok.txt")
+        r = self.train(bad, good, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "ok.txt")), out)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "RED-test_bx.New")), out)
+        self.assertRegex(out, rf"left out {bad}: .*test_bx")
+        self.assertNotRegex(out, rf"left out {good}")
+
+    def test_a_known_flake_does_not_hide_a_different_assertion_in_a_base_red_test(self):
+        self.scan_trunk(base_red=("RED-test_bx.New",),
+                        after_red="if os.path.exists('changed'): first = 'AssertionError: new'\n")
+        with open(os.path.join(c.find_project(self.repo).dir, "flakes.json"), "w") as f:
+            json.dump({"flaky": {"test_bx.New": {"fails": 3, "passes": 1, "last": c.now()}}}, f)
+        bad = self.lane(1, os.path.join("plugin", "lib", "sampo", "x.py"), "x\n")
+        self.add_to_lane(1, "changed")
+        good = self.lane(2, "ok.txt")
+        r = self.train(bad, good, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertEqual([n for n in ("changed", "ok.txt") if os.path.exists(os.path.join(self.repo, n))], ["ok.txt"], out)
+        self.assertRegex(out, rf"left out {bad}: .*test_bx")
+        self.assertNotRegex(out, rf"left out {good}")
+
+    def test_live_shape_a_class_red_on_the_merged_tree_that_the_flake_ledger_knows_culls_no_lane(self):
+        # T-10409 and T-15170: require the class to pass on a fresh run. The other two fixtures stay red.
+        self.scan_trunk(after_red="if red:\n"
+                                  "    if os.path.exists(at('failed_once')):\n"
+                                  "        red = []\n"
+                                  "        open(at('passed_again'), 'w').close()\n"
+                                  "    else:\n"
+                                  "        open(at('failed_once'), 'w').close()\n")
         p = c.find_project(self.repo)
         with open(os.path.join(p.dir, "flakes.json"), "w") as f:
             json.dump({"flaky": {"test_bx.New": {"fails": 3, "passes": 1, "last": c.now()}}}, f)
@@ -419,6 +1061,7 @@ class Train(TrainCase):
         r = self.train(a, flaky, c3, env=env)
         out = r.stdout + r.stderr
         self.assertNotRegex(out, r"left out T-")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "shape-records", "passed_again")), out)
         for name in ("c.txt", os.path.join("plugin", "lib", "sampo", "x.py"), "RED-test_bx.New"):
             self.assertTrue(os.path.exists(os.path.join(self.repo, name)), f"{name} landed: {out}")
 
@@ -436,7 +1079,7 @@ class Train(TrainCase):
         self.assertEqual(run.call_args.args[1:3], (1000, "test_a::A, test_b, test_c, test_d, test_e, test_f"),
                          "the one run gets the whole wall and every name")
 
-        def cut(path, wall, classes, priority=False, failed=None):
+        def cut(path, wall, classes, priority=False, failed=None, sigs=None):
             failed += ["test_a.A"]  # the record shows this class red before the wall ran out
             return "cut", ""
         with mock.patch.object(train, "_shape_run", side_effect=cut):
@@ -457,7 +1100,9 @@ class Train(TrainCase):
                 mock.patch.object(train, "_live_unrun") as unrun, mock.patch.object(train, "_extra_run") as run:
             self.assertEqual(train._live_shape(self.repo, None, None, None, files=files).verdict, "cut")
         run.assert_not_called()
-        self.assertEqual(list(unrun.call_args.args[1]), list(train._live_extra_names(None, files)), "a cut run names its extras")
+        self.assertEqual(list(unrun.call_args.args[1]),
+                         list(train._live_extra_names(None, files, plugin=os.path.join(self.repo, "plugin"))),
+                         "a cut run names its extras")
         with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green", "", 0)), \
                 mock.patch.object(train, "_live_unrun") as unrun, \
                 mock.patch.object(train, "_extra_run", return_value=([], [], 0)) as run:
@@ -472,9 +1117,19 @@ class Train(TrainCase):
                 mock.patch.object(train, "_base_extra_red", return_value=([], ["test_state_write_inventory"])) as base:
             got = train._live_shape(self.repo, object(), "main", "base", files=files)
         self.assertEqual(base.call_args.args[3], train.LIVE_BASE_EXTRA_WALL_S, "the base re-run gets its own wall (T-10104)")
-        self.assertEqual(got.verdict, "red", "a red the base could not judge is not forgiven: it reads red, never green")
-        self.assertIn("test_state_write_inventory", got.names)
+        # T-12137: a base that ran out of time on a module the merged tree turned red is no proof either way: named unrun
+        # (the post-merge verify runs it), not failed for time. The lane's own module stays red.
+        self.assertEqual(got.verdict, "green", "a red the base ran out of time on is named unrun, not failed for time")
         self.assertIn("test_state_write_inventory", unrun.call_args.args[1])
+        with mock.patch.object(train, "_repo_shape_verdict", return_value=train.ShapeVerdict("green", "", 0)), \
+                mock.patch.object(train, "_live_extra_names", return_value=["test_state_write_inventory"]), \
+                mock.patch.object(train, "_live_unrun"), \
+                mock.patch.object(train, "_extra_run", return_value=(["test_state_write_inventory.X"], [], 40)), \
+                mock.patch.object(train, "_base_extra_red", return_value=([], ["test_state_write_inventory"])):
+            got = train._live_shape(self.repo, object(), "main", "base", files=files,
+                                    own=["test_state_write_inventory"])
+        self.assertEqual((got.verdict, got.names), ("red", "test_state_write_inventory.X"),
+                         "a red in a module the lane owns is never excused by a base time-out")
 
     def test_live_shape_extra_base_judgment_gets_its_own_wall_after_the_extras_spend_theirs(self):
         # T-10104: the extras' one run may spend the whole LIVE_EXTRA_WALL_S (a 900 s wall ran out with no verdict and the
@@ -527,6 +1182,7 @@ class Train(TrainCase):
         for name in ("a.txt", "b.txt"):
             self.assertTrue(os.path.exists(os.path.join(self.repo, name)), f"{name} landed: {out}")
         self.assertFalse(os.path.exists(os.path.join(self.repo, "RED.txt")), "the culprit is not landed")
+        self.assert_red_merge(bad, "RED.txt")
         self.assertRegex(out, rf"left out {bad}: .*test_docs")
         self.assertNotRegex(out, rf"left out ({a}|{b})")
         with open(count) as f:  # a red run reruns its failures: so count the judged trees
@@ -656,7 +1312,7 @@ class Train(TrainCase):
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
             f.write("import os, sys\n"
                     "args = sys.argv[1:]\n"
-                    "if '--last' in args:\n    sys.exit(3)\n"
+                    "if '--last' in args or '--known-red' in args:\n    sys.exit(3)\n"  # both only read a record: no run
                     f"open({log!r}, 'a').write(' '.join(args) + '\\n')\n"
                     "want = lambda k: not any('::' in a for a in args) or k.replace('.', '::') in args\n"
                     "has = os.path.exists\n"
@@ -690,6 +1346,38 @@ class Train(TrainCase):
         self.assertTrue(all(x == ["test_docs::Cls"] for x in narrow), f"a subset tree runs only the red class: {narrow}")
         self.assertEqual(len(runs) - len(narrow), 3, f"whole runs: the batch, the base, the kept build once: {runs}")
 
+    def test_live_shape_cull_probes_leave_unrun_extras_to_whole_candidates(self):
+        # T-14056 (T-12243): a diagnostic tree must neither spend nor drain the landing tree's carry.
+        log = self.narrow_trunk()
+        with open(os.path.join(self.repo, "plugin", "tests", "test_slow.py"), "w") as f:
+            f.write("# pending from an earlier train\n")
+        self.git("add", "plugin")
+        self.git("commit", "-qm", "a pending test")
+        base = self.git("rev-parse", "HEAD")
+        ids = [self.lane(1, "a.txt"), self.lane(2, "RED.txt")]
+        p = c.find_project(self.repo)
+        c.update_meta(p, **{train.LIVE_UNRUN_KEY: ["test_slow"]})
+        attempts = []
+
+        def overrun(path, names, wall, sigs=None, tests=None):
+            attempts.append((self.git("rev-parse", "HEAD^{tree}", cwd=path), names, train._live_count_state(p)))
+            return [], list(names), 1.0
+
+        with mock.patch.object(train, "_live_extra_names", return_value=[]), \
+                mock.patch.object(train, "_extra_run", side_effect=overrun), \
+                mock.patch.object(train, "_live_timing", side_effect=c.PolicyError("stop before publish")), \
+                self.assertRaisesRegex(c.PolicyError, "stop before publish"):
+            train.train(p, self.repo, ids, defer_verify=True)
+        self.assertEqual(self.git("rev-parse", "HEAD"), base)
+        self.assertIn(["test_docs::Cls"], self.shape_runs(log))
+        self.assertEqual([names for _, names, _ in attempts], [["test_slow"], ["test_slow"]])
+        (batch, _, _), (kept, _, prior) = attempts
+        self.assertNotEqual(batch, kept)
+        self.assertEqual(prior, {"base": base, "tree": batch, "n": {"test_slow": 1}})
+        self.assertEqual(train._live_count_state(p), {"base": base, "tree": kept, "n": {"test_slow": 1},
+                                                      "earlier": [{"tree": batch, "n": {"test_slow": 1}}]})
+        self.assertEqual(train._live_carried(p), ["test_slow"])
+
     def test_live_shape_confirm_a_class_red_only_on_the_kept_builds_full_run_gets_one_more_split_on_it(self):
         # T-5853: the narrowed subsets never ran test_run.Other: the kept build's whole run does, and splits it once
         log = self.narrow_trunk()
@@ -708,23 +1396,45 @@ class Train(TrainCase):
                          f"each split narrows to its own classes: {runs}")
         self.assertEqual(runs.count(full), 4, f"whole runs: the batch, the base, the kept build of each split: {runs}")
 
-    def test_live_shape_cull_all_red_a_class_red_in_every_subset_tree_parks_no_lane_and_the_land_says_so(self):
-        # T-5880: 16 of 16 lanes parked at 10:05 for a class that flaked under load: the base is run on it once, alone
+    def named_trunk(self, body):
+        """A live project with a recording() runner. `body` sets `red` from the files in the tree and `want`, the classes a
+        narrowed run was asked for."""
         self.fm("lane", "mode", "live")
-        log = os.path.join(self.tmp, "shape-args")
         os.makedirs(os.path.join(self.repo, "plugin", "tests"))
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
-            f.write("import os, sys\n"
-                    "args = sys.argv[1:]\n"
-                    "if '--last' in args:\n    sys.exit(3)\n"
-                    f"open({log!r}, 'a').write(' '.join(args) + '\\n')\n"
-                    "lanes = any(os.path.exists(n) for n in ('a.txt', 'b.txt', 'd.txt'))\n"
-                    # the base is green on its whole run (the first) and red on the narrowed rerun
-                    "red = lanes or any('::' in a for a in args)\n"
-                    "if red:\n    print('  failed class: test_docs.Cls')\n"
-                    "sys.exit(1 if red else 0)\n")
+            f.write(self.recording("want = [a.replace('::', '.') for a in args if '::' in a]\n"
+                                   "red = []\n"
+                                   f"{body}"
+                                   "red = [t for t in red if not want or t.rpartition('.')[0] in want]\n"))
         self.git("add", "plugin")
         self.git("commit", "-qm", "a Sampo tree with its runner")
+
+    def test_live_shape_changed_assertion_with_the_same_test_name_parks_only_its_lane(self):
+        self.named_trunk("red = ['test_docs.Cls.test_old']\n"
+                         "if os.path.exists('a.txt'): first = 'AssertionError: new item'\n")
+        a, b = self.lane(1, "a.txt"), self.lane(2, "b.txt")
+        r = self.train(a, b, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertEqual([n for n in ("a.txt", "b.txt") if os.path.exists(os.path.join(self.repo, n))], ["b.txt"], out)
+        self.assertRegex(out, rf"left out {a}: .*test_docs\.Cls\.test_old")
+        self.assertNotRegex(out, rf"left out {b}")
+
+    def test_live_shape_a_new_red_test_in_a_class_red_on_trunk_parks_its_lane_and_lands_the_rest(self):
+        # second review of T-10646: trunk is red on Cls.test_old; lane A breaks Cls.test_new. A was put back, as its class is
+        # red on trunk, and the final check then stopped every land without naming it
+        self.named_trunk("red = ['test_docs.Cls.test_old'] + ['test_docs.Cls.test_new'] * os.path.exists('a.txt')\n")
+        a, b = self.lane(1, "a.txt"), self.lane(2, "b.txt")
+        r = self.train(a, b, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        landed = [n for n in ("a.txt", "b.txt") if os.path.exists(os.path.join(self.repo, n))]
+        self.assertEqual(landed, ["b.txt"], out)
+        self.assertRegex(out, rf"left out {a}: .*test_docs\.Cls\.test_new")
+        self.assertNotRegex(out, rf"left out {b}")
+
+    def test_live_shape_cull_all_red_a_class_red_in_every_subset_tree_parks_no_lane_and_the_land_says_so(self):
+        # T-5880: 16 of 16 lanes parked at 10:05 for a class that flaked under load: the base is run on it once, alone
+        # the base is green on its whole run (the first) and red on the narrowed rerun
+        self.named_trunk("if any(map(os.path.exists, ('a.txt', 'b.txt', 'd.txt'))) or want:\n    red = ['test_docs.Cls.test_old']\n")
         ids = [self.lane(1, "a.txt"), self.lane(2, "b.txt"), self.lane(3, "d.txt")]
         r = self.train(*ids, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
         out = r.stdout + r.stderr
@@ -735,6 +1445,30 @@ class Train(TrainCase):
         for tid in ids:
             self.assertNotIn("left out of a merge train", json.dumps(json.loads(
                 self.fm("task", "show", tid, "--json").stdout).get("log", "")), f"{tid} is not parked")
+
+    def test_live_shape_a_load_flake_on_a_lane_never_lands_the_pair_red_beside_it(self):
+        # T-10646 review: a lane parked for a load flake was put back, and the whole batch landed with the other class still red
+        self.fm("lane", "mode", "live")
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
+            f.write("import os, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--last' in args or '--known-red' in args:\n    sys.exit(3)\n"
+                    "a, b = os.path.exists('a.txt'), os.path.exists('b.txt')\n"
+                    "red = []\n"
+                    # red beside other classes (the load), green when it is the only class asked for
+                    "if a and args != ['test_fast_equiv::Passthrough']:\n    red.append('test_fast_equiv.Passthrough')\n"
+                    "if a and b and 'test_fast_equiv::Passthrough' != ' '.join(args):\n    red.append('test_docs.Cls')\n"
+                    "for k in red:\n    print('  failed class: ' + k)\n"
+                    "sys.exit(1 if red else 0)\n")
+        self.git("add", "plugin")
+        self.git("commit", "-qm", "a Sampo tree with its runner")
+        ids = [self.lane(1, "a.txt"), self.lane(2, "b.txt")]
+        r = self.train(*ids, check=False, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+        out = r.stdout + r.stderr
+        self.assertIn("test_fast_equiv.Passthrough was red under load, run again alone: green", out)
+        landed = [n for n in ("a.txt", "b.txt") if os.path.exists(os.path.join(self.repo, n))]
+        self.assertEqual(landed, ["b.txt"], f"the two together are red on test_docs.Cls: {out}")
 
     def test_live_shape_confirm_a_second_new_red_on_the_kept_build_stops_the_land_with_nothing_parked(self):
         # T-5853: one more split, then the land stops: a lane parked in the first round is not parked for a refused land
@@ -783,6 +1517,7 @@ class Train(TrainCase):
         # cut at its 1800 s wall: nothing landed. The land's runs (batch, base, extra) ask for priority; a lane's own
         # stage and the builder return check stay ordinary (a check child carries its own priority in its environment).
         from sampo import train
+        import tempfile
         prio = []
         with mock.patch.object(c, "run_command", side_effect=lambda *a, **kw: prio.append(kw.get("priority", False)) or (0, "")), \
                 mock.patch.object(c, "run_record", return_value=None):
@@ -791,7 +1526,7 @@ class Train(TrainCase):
         self.assertEqual(prio, [False, True])
         asked = []
 
-        def shape(path, wall=None, classes=None, priority=False, failed=None, tests=None):  # tests: T-6681's own modules
+        def shape(path, wall=None, classes=None, priority=False, failed=None, tests=None, sigs=None):  # tests: T-6681's own modules
             asked.append(priority)
             return "green", ""
         with mock.patch.object(train, "_shape_run", side_effect=shape), \
@@ -799,12 +1534,14 @@ class Train(TrainCase):
                 mock.patch.object(train, "_git", return_value=mock.Mock(returncode=0)), \
                 mock.patch.object(train, "_base_shape_cached", return_value=None), \
                 mock.patch.object(c, "scratch_tree", return_value="/nonexistent-t8484"), \
-                mock.patch.object(c, "scratch_release"), mock.patch.object(c, "update_meta"):
+                mock.patch.object(c, "scratch_release"), mock.patch.object(c, "lock"), \
+                mock.patch.object(c, "read_meta", return_value={}), mock.patch.object(c, "write_meta"):
             train._repo_shape_verdict("/t")
             train._repo_shape_verdict("/t", classes="test_docs.Cls")
             train._extra_run("/t", ["test_docs.Cls"], 60)
-            train._base_shape_red("/p", "/main", "abc")
-            train._base_shape_rerun("/p", "/main", "abc", "test_docs.Cls")
+            p = type("Project", (str,), {"dir": "/p"})("/p")  # the base's entry is written under the project's lock
+            train._base_shape_red(p, "/main", "abc")
+            train._base_shape_rerun(p, "/main", "abc", "test_docs.Cls")
         self.assertEqual(asked, [True] * 5, "every run the land makes asks for a freed slot first")
 
     def test_shape_run_a_red_class_that_prints_the_no_match_phrase_stays_red(self):
@@ -855,16 +1592,32 @@ class Train(TrainCase):
             self.assertEqual(train._shape_run("/t", 5, "test_docs.MapShards", keep=green), ("green", ""))
         self.assertFalse(os.path.exists(green))
 
+    def test_sig_line_tags_the_per_run_values_and_keeps_the_numbers_that_grow(self):  # T-9056 review
+        same = [
+            "AssertionError: '/run/user/1000/tmpfqp72q4v/repo' unexpectedly found",
+            "AssertionError: '/tmp/fmtest-812-q0ab/repo'   unexpectedly\tfound",
+            "AssertionError: '/var/tmp/x/y' unexpectedly found",
+        ]
+        self.assertEqual(len({train._sig_line(t) for t in same}), 1, "a temp folder is no part of the red's text")
+        self.assertEqual(train._sig_line("ran in 3.2s, pid 4121, 0x7f3a2c10, at 2026-12-01T10:00:00Z"),
+                         "ran in <dur>, pid <n>, <hex>, at <time>")
+        self.assertEqual(train._sig_line("uuid 1b4e28ba-2fa1-41d2-883f-0016d3cca427 gone"), "uuid <uuid> gone")
+        self.assertNotEqual(train._sig_line("SessionStart injected 1200 bytes"),
+                            train._sig_line("SessionStart injected 1506 bytes"), "a number that grew is a new text")
+
     def _return_shape_with(self, merged_red, trunk_red):
         """lanes._return_shape over a faked merge: the merged tree runs red on `merged_red`, trunk's own tree on
         `trunk_red` (None: trunk's tree is never run). (the refusal, the runs made as (tree, classes, keep))"""
         runs, keep = [], os.path.join(self.tmp, "precheck-shape-T-9.log")
 
         def extract(wt, rev, dst, **kw):
+            os.makedirs(os.path.join(dst, "plugin", "tests"))
+            with open(os.path.join(dst, "plugin", "tests", "run.py"), "w") as runner:
+                runner.write("raise AssertionError('fixture uses train._shape_run')\n")
             with open(os.path.join(dst, "REV"), "w") as f:
                 f.write(rev)
 
-        def shape(path, wall=None, classes=None, priority=False, keep=None):
+        def shape(path, wall=None, classes=None, priority=False, keep=None, tests=None, sigs=None):
             with open(os.path.join(path, "REV")) as f:
                 rev = f.read()
             runs.append((rev, classes, keep))
@@ -893,6 +1646,17 @@ class Train(TrainCase):
         self.assertIn("test_docs.MapShards", why, "green on trunk's tree: the merge turned it red")
         why, runs, _ = self._return_shape_with([], None)
         self.assertEqual((why, len(runs)), ("", 1), "a green merge runs nothing more")
+
+    def test_a_plain_merge_refuses_a_shape_run_it_cannot_judge_when_strict(self):  # T-11542: no gate ran, so a cut tree is no pass
+        def cut(*a, **kw):
+            raise ValueError("past the archive cap")
+        with mock.patch.object(lanes, "_git", return_value=mock.Mock(returncode=0, stdout="mergedtree\n")), \
+                mock.patch.object(lanes, "_extract_archive", side_effect=cut), \
+                mock.patch.object(train, "_shape_run", side_effect=AssertionError("no run on a cut tree")):
+            self.assertEqual(lanes._return_shape("/wt", "lane", "trunksha", "T-9"), "", "the default: a cut is no verdict")
+            why = lanes._return_shape("/wt", "lane", "trunksha", "T-9", strict=True)
+        self.assertIn("T-9", why)
+        self.assertIn("could not be run", why)
 
     def test_live_shape_refuses_a_batch_when_the_base_has_no_shape_verdict_and_parks_no_lane(self):
         # T-5806 review: a base cut says so (no lane is blamed for a class the base may carry), and names no wall it was not cut at
@@ -933,6 +1697,14 @@ class Train(TrainCase):
         self.fm("lane", "mode", "gated")
         self.assertFalse(train.live_mode(p))
 
+    def test_a_lane_cannot_flip_the_project_to_live(self):  # adversary: a builder in its own lane must not set train_mode=live
+        from sampo import train
+        p = c.find_project(self.repo)
+        self.lane(1, "a.txt")
+        r = self.fm("lane", "mode", "live", cwd=os.path.join(self.tmp, "lane1"), check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertFalse(train.live_mode(p))
+
     def test_live_mode_behind_verify_runs_the_projects_gates_when_the_repo_has_no_sampo_runner(self):
         from sampo import lanes
         p = c.find_project(self.repo)
@@ -967,28 +1739,30 @@ class Train(TrainCase):
 
     def test_holds_run_four_at_once_and_keep_the_candidate_order(self):
         # T-5465: 55 lanes' holds one by one took about 18 min at about 20 s a lane
-        import threading
-        import time as _time
-        from sampo import train
         p = c.find_project(self.repo)
         live, peak, lock = [0], [0], threading.Lock()
+        # Two groups of four must rendezvous. The timeout guards a broken pool, not scheduler speed.
+        barrier = threading.Barrier(4, timeout=10)
+        seen = []
 
         def held(p_, b, main, tip):
             with lock:
+                seen.append(tip)
                 live[0] += 1
                 peak[0] = max(peak[0], live[0])
-            _time.sleep(0.2)
+            barrier.wait()
             with lock:
                 live[0] -= 1
             return f"held {b.id}" if b.id in ("T-2", "T-5") else ""
         lanes_tips = [(mock.Mock(id=f"T-{i}"), f"tip{i}") for i in range(1, 9)]
-        with mock.patch.object(train, "_held", held):
-            t0 = _time.monotonic()
+        with mock.patch.dict(os.environ), mock.patch.object(train, "_held", held):
+            # Direct unittest runs inherit operator settings that run.py normally strips.
+            os.environ.pop("SAMPO_HOLD_JOBS", None)
+            os.environ.pop("FOREMAN_HOLD_JOBS", None)
             got = train._holds(p, self.repo, lanes_tips)
-            took = _time.monotonic() - t0
+        self.assertCountEqual(seen, [tip for _, tip in lanes_tips])
         self.assertEqual(got, ["", "held T-2", "", "", "held T-5", "", "", ""])
         self.assertEqual(peak[0], 4)
-        self.assertLess(took, 1.2, "8 holds of 0.2 s, 4 at a time: about 0.4 s, not 1.6")
         with mock.patch.object(train, "_held", side_effect=c.PolicyError("boom")), self.assertRaises(c.PolicyError):
             train._holds(p, self.repo, lanes_tips[:3])
 
@@ -996,7 +1770,9 @@ class Train(TrainCase):
         from sampo import train
         p = c.find_project(self.repo)
         b = mock.Mock(meta={"accepted_tip": "sha"}, path="")  # T-5968: reviewed at that tip (no ledger: no pilot verdicts, T-6223)
-        with mock.patch.object(train, "live_mode", return_value=True):
+        # T-12571: a brief with no lane folder is held by its sync groups, so the review is stubbed: this test is the check's hold
+        with mock.patch.object(train, "live_mode", return_value=True), \
+                mock.patch.object(lanes, "review_hold", return_value=""):
             for line, held in (("held: check queued behind 2 running at most (pid 1)", False),
                                ("held: check running (pid 1); it joins the land when green", False),
                                ("held: check red: test_x.X; the checker's code has changed since it ran: accept", False),
@@ -1036,6 +1812,12 @@ class Train(TrainCase):
         self.assertFalse(os.path.exists(os.path.join(self.repo, "BREAK")))
 
     def test_check_reuses_the_train_pass_when_only_changelog_and_mirror_changed(self):
+        # T-10769: a changed CHANGELOG reuses a gate pass only when a runner reads it clean (as test_train.ReusePass)
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
+            f.write("import sys\nsys.exit(0)  # a stand-in: test_docs.Judgment reads clean\n")
+        self.git("add", "plugin")
+        self.git("commit", "-qm", "a runner that reads the changelog")
         self.train(self.lane(1, "a.txt"), self.lane(2, "b.txt"))
         self.assertEqual(self.gate_runs(), 1)
         with open(os.path.join(self.repo, "CHANGELOG.md"), "w") as f:
@@ -1051,14 +1833,27 @@ class Train(TrainCase):
         self.assertEqual(self.gate_runs(), 2, "a code change reruns the gates")
 
     def test_a_conflicting_lane_is_skipped_with_its_files_and_main_only_fast_forwards(self):
-        a, b, d = self.lane(1, "same.txt", "one\n"), self.lane(2, "same.txt", "two\n"), self.lane(3, "d.txt")
+        from pathlib import Path
+        a = self.lane(1, "same.txt", "one\n", ac="grep -qx one same.txt", step="write same.txt")
+        b = self.lane(2, "same.txt", "two\n", ac="grep -qx two same.txt", step="write same.txt")
+        d = self.lane(3, "d.txt", "three\n", ac="grep -qx three d.txt", step="write d.txt")
         r = self.train(a, b, d)
         self.assertIn(b, r.stdout)
         self.assertIn("same.txt", r.stdout)
-        self.assertEqual(open(os.path.join(self.repo, "same.txt")).read(), "one\n")
-        self.assertTrue(os.path.exists(os.path.join(self.repo, "d.txt")))
+        self.assertEqual(Path(self.repo, "same.txt").read_text(), "one\n")
+        self.assertEqual(Path(self.repo, "d.txt").read_text(), "three\n")
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "MERGE_HEAD")))
         self.assertEqual(self.git("reflog", "-n", "1", "--format=%gs").split()[0], "merge", "one fast-forward")
+        self.assertFalse(self.meta(b).get("lane_stop", "").startswith("merged"))
+        published = self.git("rev-parse", "HEAD")
+        for n in (1, 2, 3):
+            tip = self.git("rev-parse", f"foreman/lane{n}")
+            self.assertEqual(self.git("merge-base", published, tip) == tip, n != 2)
+        self.assertNotEqual(self.meta(b)["status"], "done")
+        # Replay the exact request in a fresh process, without renewing the reviews.
+        self.fm("lane", "train", ",".join((a, b, d)))
+        self.assertEqual(self.git("rev-parse", "HEAD"), published)
+        self.assertNotEqual(self.meta(b)["status"], "done")
         self.assertFalse(self.meta(b).get("lane_stop", "").startswith("merged"))
 
     def test_a_local_change_to_a_merged_file_is_set_aside_and_put_back(self):  # T-4007
@@ -1244,6 +2039,8 @@ class Train(TrainCase):
         with open(os.path.join(self.tmp, "lane2", other), "w") as f:
             f.write("a = 3\n")
         self.git("commit", "-qam", "edit other", cwd=os.path.join(self.tmp, "lane2"))
+        for n, tid in ((1, a), (2, b)):  # the later commit has its own review and check (T-4963)
+            self._stamp_tip(tid, os.path.join(self.tmp, f"lane{n}"), reviewed=True, checked=True)
         r = self.train(a, b, check=False)
         self.assertIn(f"left out {b}: conflicts with an earlier lane in the train", r.stdout)
         self.assertEqual(self.git("ls-files", "-u"), "")
@@ -1349,10 +2146,13 @@ class Train(TrainCase):
         self.assertNotRegex(text, r"(?m)^(<<<<<<<|=======|>>>>>>>)")
         self.assertEqual(text.count("`ops.py`"), 1, "one entry line carries both (T-5472)")
 
-    def union_conflict(self, merged=True):
+    def union_conflict(self, merged=True, rel=None, texts=None, outside="outside"):
         """T-5836: a scratch repo whose merge of two lanes is conflicted in MAP alone (the key-aware union's case, both
         sides rewrote the entry), plus a folder outside it holding a file a write through a link would change.
-        (the scratch tree, the outside file)."""
+        (the scratch tree, the outside file). T-5847: `rel` and `texts` (base, lane one, lane two) build the same repo
+        for another file; `outside` names the folder beside the tree (the file is named after `rel`'s own name)."""
+        rel = rel or self.MAP
+        base, one, two = texts or (self.ENTRY, "- `ops.py`: one.\n", "- `ops.py`: two.\n")
         wt = os.path.join(self.tmp, "union-wt")
         os.makedirs(wt)
         ident = ("-c", "user.name=t", "-c", "user.email=t@localhost")
@@ -1360,19 +2160,19 @@ class Train(TrainCase):
         def git(*a):
             return subprocess.run(["git", "-C", wt, *ident, *a], capture_output=True, text=True)
         git("init", "-q", "-b", "main")
-        os.makedirs(os.path.join(wt, "docs", "map"))
-        for branch, text in (("main", self.ENTRY), ("one", "- `ops.py`: one.\n"), ("two", "- `ops.py`: two.\n")):
+        os.makedirs(os.path.dirname(os.path.join(wt, rel)))
+        for branch, text in (("main", base), ("one", one), ("two", two)):
             git(*(("checkout", "-q", "-b", branch, "main") if branch != "main" else ("checkout", "-q", "main")))
-            with open(os.path.join(wt, self.MAP), "w") as f:
+            with open(os.path.join(wt, rel), "w") as f:
                 f.write(text)
-            git("add", self.MAP)
+            git("add", rel)
             git("commit", "-qm", branch)
         git("checkout", "-q", "one")
         if merged:
             self.assertEqual(git("merge", "--no-ff", "-m", "m", "two").returncode, 1)
-        outside = os.path.join(self.tmp, "outside")
-        os.makedirs(outside)
-        target = os.path.join(outside, "ops.md")
+        folder = os.path.join(self.tmp, outside)
+        os.makedirs(folder)
+        target = os.path.join(folder, os.path.basename(rel))
         with open(target, "w") as f:
             f.write("outside\n")
         return wt, target
@@ -1500,6 +2300,54 @@ class Train(TrainCase):
             self.assertEqual(open(outside).read(), "outside\n")
         self.assertFalse((self.meta(ids[1]).get("lane_stop") or "").startswith("merged"), r.stdout)
         self.assertIn("conflicts", r.stdout + r.stderr)
+
+    def py_union_conflict(self):
+        """T-5847: union_conflict for the .py file TESTF: both lanes appended a class at its end, so git leaves the
+        file's three stages (the scratch tree, the outside file)."""
+        return self.union_conflict(rel=self.TESTF, outside="outside-py", texts=(
+            self.TBASE, self.TBASE + self.tcls("LaneOne"), self.TBASE + self.tcls("LaneTwo")))
+
+    def test_union_files_symlink_leaf_is_refused_and_the_target_unchanged(self):
+        """T-5847: the conflicted .py file itself replaced by a link to a file outside the scratch tree: _union_files
+        refuses it (None, the caller aborts the merge) and the outside file keeps its text."""
+        from sampo import train
+        wt, target = self.py_union_conflict()
+        os.remove(os.path.join(wt, self.TESTF))
+        os.symlink(target, os.path.join(wt, self.TESTF))
+        self.assertIsNone(train._union_files(wt, [self.TESTF]))
+        self.assertEqual(open(target).read(), "outside\n")
+
+    def test_union_files_symlink_parent_folder_is_refused_and_the_target_unchanged(self):
+        """T-5847: the conflicted .py file's folder replaced by a link to a folder outside the scratch tree: a write
+        through it would change the file there, so _union_files refuses it (None) and that file keeps its text."""
+        from sampo import train
+        wt, target = self.py_union_conflict()
+        folder = os.path.dirname(os.path.join(wt, self.TESTF))
+        shutil.rmtree(folder)
+        os.symlink(os.path.dirname(target), folder)
+        self.assertIsNone(train._union_files(wt, [self.TESTF]))
+        self.assertEqual(open(target).read(), "outside\n")
+
+    def test_union_files_symlink_a_lane_whose_py_file_is_a_link_parks_and_the_target_is_unchanged(self):
+        """T-5847: a lane that turns its .py file into a link to a file outside the repo, beside a lane that appended a
+        class to it: the train parks the link lane (a link is no plain file) and writes through neither."""
+        self.tbase()
+        out = os.path.join(self.tmp, "outside-py-lane.py")
+        with open(out, "w") as f:
+            f.write("outside\n")
+        a = self.lane(1, self.TESTF, self.TBASE + self.tcls("LaneOne"))
+        b = self.lane(2, self.TESTF, self.TBASE + self.tcls("LaneTwo"))
+        path = os.path.join(self.tmp, "lane2")
+        os.remove(os.path.join(path, self.TESTF))
+        os.symlink(out, os.path.join(path, self.TESTF))
+        self.git("add", self.TESTF, cwd=path)
+        self.git("commit", "-qm", "link", cwd=path)
+        self._stamp_tip(b, path, reviewed=True, checked=True)  # the later commit has its own review and check (T-4963)
+        r = self.train(a, b, check=False)
+        self.assertEqual(open(out).read(), "outside\n")
+        self.assertFalse((self.meta(b).get("lane_stop") or "").startswith("merged"), r.stdout)
+        self.assertIn(f"left out {b}", r.stdout)
+        self.assertNotIn("LaneTwo", self.read(self.TESTF))
 
     def cap_base(self, left):
         """T-4980: a map file `left` bytes under its cap: two entries with a filler line between, so two lanes each
@@ -1686,6 +2534,52 @@ class Train(TrainCase):
         self.assertEqual(self.gate_runs(), 1, r.stdout)
         self.assertTrue(os.path.exists(os.path.join(self.repo, "test_flaky.py")))
 
+    def test_a_train_lane_criteria_do_not_wait_for_load_and_the_gate_waits_once(self):
+        # T-3924: a transient spike with no sleep budget makes every load wait print its line immediately.
+        busy = {"FOREMAN_HOST": "load=40,load5=8,cpus=16,mem_mb=8192",
+                "FOREMAN_LOAD_GATE": "1", "FOREMAN_LOAD_WAIT": "0"}
+        gate = "sampo lane train: waiting for the machine's load"
+        a, b = self.lane(1, "a.txt"), self.lane(2, "b.txt")
+        brief = c.find_brief(c.find_project(self.repo), a)
+        with mock.patch.object(c, "wait_for_load") as wait:
+            lanes._verify(brief, load_wait=False)
+            wait.assert_not_called()
+            lanes._verify(brief)
+            wait.assert_called_once_with(f"fm lane merge {a}")
+        err = self.train(a, b, env=busy).stderr
+        for tid in (a, b):
+            self.assertNotIn(f"fm lane merge {tid}: waiting for the machine's load", err, err)
+            self.assertTrue(self.meta(tid)["lane_stop"].startswith("merged"))
+        self.assertEqual(err.count(gate), 1, err)
+        self.assertEqual(self.gate_runs(), 1)
+
+        # A standalone merge keeps its own wait even if it goes on to run the configured gate.
+        checked = self.lane(3, "checked.txt")
+        err = self.fm("lane", "merge", checked, env=busy).stderr
+        self.assertEqual(err.count(f"fm lane merge {checked}: waiting for the machine's load"), 1, err)
+        self.assertEqual(err.count(gate), 1, err)
+        self.assertEqual(self.gate_runs(), 2)
+        self.fm("check", "rm", "1")
+        plain = self.lane(4, "plain.txt")
+        err = self.fm("lane", "merge", plain, env=busy).stderr
+        self.assertEqual(err.count(f"fm lane merge {plain}: waiting for the machine's load"), 1, err)
+        self.assertNotIn(gate, err)
+        self.assertEqual(self.gate_runs(), 2)
+
+    def test_train_flaky_criterion_reruns_and_checks_the_tail_without_waiting_for_load(self):
+        # T-3924: assert at the call site too, including the remaining criteria after a green retry.
+        count = os.path.join(self.tmp, "ac-runs")
+        tid = self.lane(1, "a.txt", ac=f"echo x >> {count}; test $(wc -c < {count}) -gt 2")
+        self.fm("task", "ac", tid, "add", "a later criterion that is red", "--verify", "false")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        with mock.patch.object(c, "wait_for_load") as wait:
+            why, _ = train._check(p, self.repo, self.git("rev-parse", "HEAD"), b, b.meta["accepted_tip"], False)
+        self.assertIn("criterion 2 is red", why)
+        with open(count) as runs:
+            self.assertEqual(len(runs.read().splitlines()), 2)
+        wait.assert_not_called()
+
     def test_a_criterion_red_once_and_green_on_a_rerun_does_not_leave_the_lane_out(self):
         """T-3629: the acceptance re-run is retried once, like a probe: a load flake gets a note, not a left-out lane."""
         count = os.path.join(self.tmp, "ac-runs")
@@ -1724,10 +2618,13 @@ class Train(TrainCase):
 
         def red(n, name, after):  # touches arrive/<name>, waits for 3 there (or the barrier-wait file's seconds)
             src = ("import os, time, unittest\nclass {0}(unittest.TestCase):\n    def test_it(self):\n"
-                   "        open(os.path.join({1!r}, {0!r}), 'w').close()\n        end = time.time() + float(open({2!r}).read())\n"
-                   "        while len(os.listdir({1!r})) < 3 and time.time() < end:\n            time.sleep(0.02)\n"
-                   "        with open({3!r}, 'a') as f:\n            f.write('%s %d\\n' % ({0!r}, len(os.listdir({1!r}))))\n"
-                   "        time.sleep({4})\n        self.assertTrue(False)\n").format(name, arrive, wait, log, after)
+                   "        open(os.path.join({1!r}, {0!r}), 'w').close()\n"
+                   "        with open({2!r}) as f:\n            seconds = float(f.read())\n"
+                   "        end = time.monotonic() + seconds\n"
+                   "        while len(os.listdir({1!r})) < 3 and time.monotonic() < end:\n            time.sleep(0.02)\n"
+                   "        count = len(os.listdir({1!r}))\n"
+                   "        with open({3!r}, 'a') as f:\n            f.write('%s %d\\n' % ({0!r}, count))\n"
+                   "        if count == 3:\n            time.sleep({4})\n        self.assertTrue(False)\n").format(name, arrive, wait, log, after)
             return self.lane(n, f"test_{name.lower()}.py", src)
 
         ids = [red(1, "One", 0.6), self.lane(2, "same.txt", "lane\n"), red(3, "Two", 0.3), red(4, "Three", 0)]
@@ -1742,17 +2639,20 @@ class Train(TrainCase):
             open(log, "w").close()
             with open(wait, "w") as f:
                 f.write(str(secs))
+            # The simulated host needs room for all three probe commands. A one-slot caller
+            # otherwise serializes even the idle run, leaving two probes waiting 30 s each.
             r = self.train(*ids, check=False, env={"FOREMAN_HOST": f"load={load},cpus=4,mem_mb=8192",
-                                                   "FOREMAN_LOAD_WAIT": "0"})
+                                                   "FOREMAN_LOAD_WAIT": "0", "SAMPO_SLOTS": "3",
+                                                   "XDG_RUNTIME_DIR": self.tmp})
             seen = {}
-            for line in open(log).read().split("\n"):
-                if line:
+            with open(log) as f:
+                for line in f:
                     seen.setdefault(*line.split())
             return next(l for l in (r.stdout + r.stderr).splitlines() if "nothing to merge" in l), seen
 
         serial, alone = run(99, 0.3)
         both, seen = run(0.1, 30)
-        self.assertEqual(alone["One"], "1", "a host over 2x its CPUs probes one lane at a time")
+        self.assertEqual(alone, {"One": "1", "Two": "2", "Three": "3"}, "a host over 2x its CPUs probes one lane at a time")
         self.assertEqual(seen, {"One": "3", "Two": "3", "Three": "3"}, "three probes ran at once")
         self.assertEqual(both, serial)
         self.assertLess(both.index(ids[0]), both.index(ids[1]))
@@ -2484,6 +3384,7 @@ class AffectedGate(AffectedBase):
         self.assertIn(f"left out {b}: its merge turns the gates red: sh suite.sh on 3 affected test module(s), "
                       "failing test_pair.Pair; blamed: bisection, 1 probe(s) of only test_pair.Pair", r.stdout)
         self.assertIn("FAILED (failures=1)", r.stdout, "the gate's last lines")
+        self.assert_red_merge(b, "b.txt")
         log = self.fm("task", "show", b).stdout
         self.assertIn("test_pair.Pair", log)
         self.assertIn("FAILED (failures=1)", log)
@@ -2653,12 +3554,14 @@ class AffectedGate(AffectedBase):
         snap = c.worktree_tree(self.repo)
         checks = list(c.read_meta(self.p).get("checks") or [])
         why = []
-        got = cli._cached_pass(self.p, checks, snap[:12], (), c.code_tree(self.repo, snap), names=["test_dep"], why=why)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": KEY_SHIM}):  # the env the train's fm children ran in (env_id)
+            got = cli._cached_pass(self.p, checks, snap[:12], (), c.code_tree(self.repo, snap), names=["test_dep"], why=why)
         if got:  # the post-merge verify may have run the full suite green on this tree: then the claim is its, not the train's
             self.assertIn("post-merge", got, r.stdout)
         else:
             self.assertTrue(any("test_dep" in m for m in why), why)
-        red = cli._cached_pass(self.p, checks, snap[:12], (), c.code_tree(self.repo, snap), names=["test_rename_scan.Foo"])
+        with mock.patch.dict(os.environ, {"PYTHONPATH": KEY_SHIM}):
+            red = cli._cached_pass(self.p, checks, snap[:12], (), c.code_tree(self.repo, snap), names=["test_rename_scan.Foo"])
         self.assertIsNotNone(red, "the red name's confirm ran on the landed tree: its pass stands")
 
     def test_a_lane_left_out_by_a_later_gate_claims_no_reach_as_green_either(self):  # T-5365 review: the suite passed first
@@ -2690,6 +3593,23 @@ class AffectedGate(AffectedBase):
         self.assertIn("affected", suite_row, r.stdout)
         self.assertNotIn("test_dep", suite_row["affected"], r.stdout)
 
+    def test_a_whole_suite_pass_a_later_gate_leaves_a_lane_out_of_records_an_empty_claim(self):  # T-7023
+        """T-7023: the suite ran whole (FOREMAN_FULL_GATE: no affected list), then lint (a later gate) blames lane a. The
+        whole pass the train kept is no claim of the landed tree, so its row records an empty affected list."""
+        self.base("plugin/tests/test_rename_scan.py", SCAN)
+        self.base("plugin/tests/test_dep.py", DEP)
+        self.base("lint.sh", 'if [ -f a.txt ]; then echo "lint: a.txt is not allowed"; exit 1; fi\n')
+        self.fm("check", "add", "sh lint.sh")
+        a, e = self.lane(2, "a.txt", "fine\n"), self.lane(4, "e.txt", "fine\n")
+        for tid in (a, e):  # the review stamp train() gives; --unverified skips the affected-run hold FULL_GATE brings back
+            self.stamp_accepted(tid)
+        r = self.fm("lane", "train", f"{a},{e}", "--unverified", "whole suite: FOREMAN_FULL_GATE", env={"FOREMAN_FULL_GATE": "1"})
+        self.assertIn(f"left out {a}:", r.stdout)
+        from sampo import core as c
+        ev = [x for x in c.ledger_events(self.p, ("check_run",)) if x["data"].get("train")][-1]["data"]
+        suite_row = next(x for x in ev["results"] if "suite.sh" in x["cmd"])
+        self.assertEqual(suite_row.get("affected"), [], r.stdout)
+
     def test_an_empty_claim_still_owes_the_post_merge_verify(self):  # T-5365 review: [] is present, not absent
         """T-5365 review: the empty claim (present as []) must not read as no suite run: the landed merges still get
         their post-merge verify, which is what covers the left-out reach."""
@@ -2698,6 +3618,7 @@ class AffectedGate(AffectedBase):
         z, a = self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n")
         r = self.train(z, a, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
         self.assertIn(f"left out {a}:", r.stdout)
+        from sampo import lanes  # the test's own import: the module never had one at its top (T-5365 added this line bare)
         self.assertEqual([x["task"] for x in lanes.pm_records(self.p).values()], [z], r.stdout)
 
     def test_the_confirm_minutes_say_the_left_out_reach_is_left_to_the_verify(self):  # T-5365
@@ -2706,7 +3627,7 @@ class AffectedGate(AffectedBase):
         z, a, b, e = (self.lane(1, "ban-foo"), self.lane(2, "a.txt", "foo\n"), self.lane(3, "b.txt", "fine\n"),
                       self.lane(4, "e.txt", "fine\n"))
         r = self.train(z, a, b, e)
-        self.assertIn("the left-out lanes' reach is left to the post-merge verify, which reverts a merge it finds red",
+        self.assertIn("the left-out lanes' reach is left to the post-merge verify, which files the fix for a merge it finds red",
                       r.stdout)
 
     def test_a_class_green_alone_bisects_with_the_whole_suite_gate(self):
@@ -2741,6 +3662,41 @@ class AffectedGate(AffectedBase):
         for name, landed in (("ban-foo", True), ("e.txt", True), ("FIX.txt", False), ("BREAK", False)):
             self.assertEqual(os.path.exists(os.path.join(self.repo, name)), landed, name)
 
+    def test_other_runner_only_drops_out_when_its_gate_covers_the_selected_tests(self):
+        meta = {"affected": "sh suite.sh {names}", "affected_by": {".tsx": "npm test {tests}"}}
+        selection = ([], ["test_a.py", "ui/app.test.tsx"], None)
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(cli, "affected", return_value=selection) as select, \
+                mock.patch.object(c, "log_event"), mock.patch.dict(os.environ, FOREMAN_FULL_GATE=""):
+            checks = ["sh suite.sh"]
+            with self.assertRaisesRegex(c.PolicyError, r"no gate runs the \.tsx tests"):
+                train._affected_gate(self.p, self.repo, "HEAD", checks)
+            expected = (checks[0], meta["affected"], ["test_a.py"])
+            self.assertEqual(train._affected_gate(self.p, self.repo, "HEAD", checks + ["npm test"]), expected)
+            select.return_value = ([], ["test_a.py"], None)
+            self.assertEqual(train._affected_gate(self.p, self.repo, "HEAD", checks), expected)
+
+    def test_zero_full_gate_keeps_the_affected_gate(self):
+        from sampo import train
+        meta = {"affected": "sh suite.sh {names}", "train_mode": "live"}
+        checks = ["sh suite.sh"]
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.object(cli, "affected", return_value=([], ["test_a.py"], None)) as select, \
+                mock.patch.object(c, "log_event"):
+            for value, forced in (("0", False), ("", False), ("1", True), ("anything", True)):
+                with self.subTest(value=value), mock.patch.dict(os.environ, FOREMAN_FULL_GATE=value):
+                    self.assertEqual(train.live_mode(self.p), not forced)
+                    sub = train._affected_gate(self.p, self.repo, "HEAD", checks)
+                    self.assertEqual(sub, None if forced else ("sh suite.sh", meta["affected"], ["test_a.py"]))
+            self.assertEqual(select.call_count, 2)
+
+    def test_forcing_a_front_gate_keeps_the_pending_live_verify(self):
+        meta = {"checks": ["sh suite.sh"], "train_mode": "live"}
+        with mock.patch.object(c, "read_meta", return_value=meta), \
+                mock.patch.dict(os.environ, FOREMAN_FULL_GATE="1", FM_POSTMERGE_CMD=""):
+            self.assertFalse(train.live_mode(self.p))
+            self.assertEqual(lanes.pm_cmd(self.repo, p=self.p), "( sh suite.sh )")
+
     def test_full_gate_runs_the_bare_full_suite(self):
         from sampo import lanes
         self.train(self.lane(1, "test_a.py", OK.format("A")), env={"FOREMAN_FULL_GATE": "1", "FM_POSTMERGE_CMD": "sh suite.sh"})
@@ -2774,10 +3730,12 @@ class AffectedGate(AffectedBase):
         self.assertEqual(self.gate_args(), [], "the scratch tree never ran the suite")
 
     def test_the_base_check_runs_only_when_the_env_differs_from_the_last_green_gate(self):  # T-3625
+        from pathlib import Path
         from sampo import train
         base = self.git("rev-parse", "HEAD")
         sub = ("sh suite.sh", "sh suite.sh {names}", ["plugin/tests/test_doctor.py"])
-        n = lambda: len(open(self.suite).read().splitlines()) if os.path.exists(self.suite) else 0  # noqa: E731
+        def n():
+            return len(Path(self.suite).read_text().splitlines()) if os.path.exists(self.suite) else 0
         self.assertEqual(train._base_red(self.p, self.repo, base, sub), "")
         self.assertEqual(n(), 1, "no green gate recorded yet: it runs")
         train._mark_green(self.p)
@@ -2827,12 +3785,13 @@ class Covered(AffectedBase):
         marker = os.path.join(self.tmp, "criterion-ran")
         a = self.lane(1, "x.txt", ac="sh suite.sh test_other")  # an old module no change reaches: only the criterion names it
         b = self.lane(2, "test_a.py", OK.format("A"), ac="sh suite.sh test_a")
-        d = self.lane(3, "d.txt", ac=f"echo x >> {marker} && test -e d.txt")  # not the suite: still run in the lane
+        d = self.lane(3, "d.txt", ac=f"echo x >> {marker} && test -e d.txt", step="Create d.txt")  # not the suite: still run in the lane
         r = self.train(a, b, d)
         self.assertEqual(self.lane_runs(), [], r.stdout)
         self.assertEqual(self.probe_runs(), [], r.stdout)
         self.assertEqual(sorted(self.gate_args()[0].split()), ["test_a", "test_doctor", "test_other", "test_rename_aliases"])
-        self.assertEqual(open(marker).read().split(), ["x"], "the other criterion ran once, in the lane")
+        with open(marker) as f:
+            self.assertEqual(f.read().split(), ["x"], "the other criterion ran once, in the lane")
         self.assertIn(f"note {a}: criterion 1 covered by the gate", r.stdout)
         self.assertIn(f"note {b}: criterion 1 covered by the gate", r.stdout)
         self.assertNotIn(f"note {d}: criterion 1 covered", r.stdout)
@@ -2879,7 +3838,7 @@ class Covered(AffectedBase):
     def test_the_minutes_line_reports_the_criteria_stage_apart(self):
         a = self.lane(1, "x.txt", ac="sh suite.sh test_other")
         b = self.lane(2, "y.txt", ac="sh suite.sh test_doctor")
-        d = self.lane(3, "d.txt", ac="test -e d.txt")
+        d = self.lane(3, "d.txt", ac="test -e d.txt", step="Create d.txt")
         r = self.train(a, b, d)
         self.assertRegex(r.stdout, r"Minutes: probe \d+\.\d, criteria \d+\.\d min, covered 2 of 3, gate \d+\.\d, "
                                    r"confirm \d+\.\d, land \d+\.\d;")
@@ -3124,6 +4083,11 @@ class MergedAffected(AffectedBase):
     def test_a_red_patch_target_parks_the_lane(self):
         """mod_m.py loses f: test_patched, which patches mod_m.f, is red on the merged tip; the lane is left out."""
         b = self.lane(1, "mod_m.py", 'DATA = "data_m.json"\n\n\ndef g():\n    return 1\n')
+        # The removal is deliberate. The affected test must run on this patch.
+        p = c.find_project(self.repo)
+        brief = c.find_brief(p, b)
+        brief.set_section("Approach", "Replace f with g in mod_m.py.\nremoves: f\n")
+        c.save_brief(p, brief)
         o = self.lane(2, "other.txt")  # an unrelated lane lands beside it, so the train has a batch to park from
         r = self.train(b, o)
         self.assertIn(f"left out {b}: its merge turns the gates red", r.stdout)
@@ -3365,6 +4329,29 @@ class MergedAffectedMap(ForemanTestCase):
             self.assertEqual(self.split({"pkg/mod.py": {"f"}}, "pkg/mod.py"), ({"test_names.py"}, set()))
 
 
+class VerifyScheduling(unittest.TestCase):
+    def test_verify_lowers_its_own_priority_before_launching_any_children(self):
+        project = types.SimpleNamespace(root="/fixture")
+        for reset in (None, "head"):
+            calls = []
+            with mock.patch.object(cli, "resolve", return_value=project), mock.patch.object(cli, "out"), \
+                    mock.patch.object(c, "main_worktree", return_value=project.root), \
+                    mock.patch.object(lanes, "pm_reset", return_value=True), \
+                    mock.patch.object(lanes, "pm_records", return_value={}), \
+                    mock.patch.object(lanes, "_pm_tool_homes", return_value=contextlib.nullcontext()), \
+                    mock.patch.object(c, "lower_nice", side_effect=lambda level: calls.append(level)), \
+                    mock.patch.object(lanes.sys, "platform", "linux"), \
+                    mock.patch.object(lanes.subprocess, "run", side_effect=FileNotFoundError) as io, \
+                    mock.patch.object(lanes, "pm_run", side_effect=lambda *_: calls.append("run")):
+                lanes._cmd_lane(types.SimpleNamespace(action="verify", reset=reset))
+            self.assertEqual(calls, [] if reset else [19, "run"])
+            if reset:
+                io.assert_not_called()
+            else:
+                # The optional tool's absence must never suppress the gate.
+                self.assertEqual(io.call_args.args[0], ["/usr/bin/ionice", "-c", "3", "-p", str(os.getpid())])
+
+
 class PostMergeVerify(ForemanTestCase):
     """T-6160: the post-merge run asks cli.affected for the import-only dependents too (dependent["with_verify"]), with no
     budget; a map past DEPENDENT_FILES is the full run, as the train's gate would have it."""
@@ -3590,25 +4577,25 @@ class SelfResolve(TrainCase):
         self.git("commit", "-qm", "changelog")
 
     def lane(self, n, name, text=None, ac="true", when=None, tier="S", reviewed=True, bare=False):
-        tid = super().lane(n, name, text=text, ac=ac, when=when, tier=tier, reviewed=reviewed, bare=bare)
+        tid = super().lane(n, name, text=text, ac=ac, when=when, tier=tier, reviewed=reviewed, bare=bare, checked=False)
         self.record_clean_run(tid)  # the land holds a lane with no passing affected run at its tip
         return tid
 
     def record_clean_run(self, tid):
         p = c.find_project(self.repo)
         b = c.find_brief(p, tid)
-        b.add_evidence(c.AFFECTED_LABEL + CLEAN_CMD, "✓ 10 tests", step=1, ran=True,
+        b.add_evidence(c.AFFECTED_LABEL + CLEAN_CMD, "exit 0 · 10 tests / OK", step=1, affected=True, ran=True,
                        ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         c.save_brief(p, b)
 
     def returned(self, tid, what="Lane work"):
-        r = self.hook("SubagentStop", {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4",
+        r = self.hook("SubagentStop", {"agent_type": "sampo:builder", "agent_id": "a1b2c3d4",
                                        "last_assistant_message": _report(tid, what)})
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def audited(self, *ids):
         for tid in ids:
-            self.fm("task", "audit", tid, "self", "one fm-reviewer pass on the branch", "no findings")
+            self.fm("task", "audit", tid, "self", "one reviewer pass on the branch", "no findings")
 
     def brief(self, tid):
         return c.find_brief(c.find_project(self.repo), tid)
@@ -3660,12 +4647,15 @@ class SelfResolve(TrainCase):
                 pending.pop()()
             return res
 
+        launch, self.reservations = pilotsig.resolve, []
+
         def claim_and_resolve(p, tid):
-            with c.lock(p.dir, timeout=5.0):
-                b = c.find_brief(p, tid)
-                b.meta["pilot_pid"] = str(os.getpid())
-                b.meta["pilot_kind"] = pilotsig.KIND
-                c.save_brief(p, b)
+            # Use the real admission and durable path reservation. Only the detached process is a stand-in.
+            with mock.patch.object(pilotsig, "_start", return_value=mock.Mock(pid=os.getpid())), \
+                    mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": "", "SAMPO_LANE_PILOT": "on"}):
+                if launch(p, tid) != os.getpid():
+                    return None
+            self.reservations.append(c.find_brief(p, tid).meta.get("pilot_conflicts"))
             return pilotsig.resolve_run(p, tid)
 
         def headless(p, tid, lane, agent, prompt, left):
@@ -3703,6 +4693,8 @@ class SelfResolve(TrainCase):
             return pilotsig._Run(True, "")
         got, seen = self.run_land(resolver)
         self.assertEqual(self.calls, [a], "the resolver ran once, for the parked lane")
+        self.assertEqual(len(self.reservations), 1)
+        self.assertRegex(self.reservations[0], r"^[a-f0-9]{24}$", "the single incoming file was reserved")
         self.assertEqual(seen, [[b], [a]], "the parked lane is re-queued into the same land's next train: " + str(seen))
         self.assertEqual([t for t, _ in got["parked"]], [], got)
         subjects = subprocess.run(["git", "-C", self.repo, "log", "--format=%s", "HEAD"], capture_output=True, text=True)
@@ -3713,8 +4705,14 @@ class SelfResolve(TrainCase):
         self.audited(a)
         self.returned(a, "Lane one")
         from sampo import pilotsig
-        got, _ = self.run_land(lambda tid, lane: pilotsig._Run(True, ""))  # a run that ends and changes nothing
+        # Both attempts fit in one reservation when the first run took longer than the retry delay.
+        with mock.patch.object(c, "clock", return_value=c.clock()) as clock:
+            def no_change(tid, lane):
+                clock.return_value += datetime.timedelta(seconds=pilotsig.RESTART_S + 1)
+                return pilotsig._Run(True, "")
+            got, _ = self.run_land(no_change)
         self.assertEqual(len(self.calls), 2, "two tries, then the pilot gives up: " + str(self.calls))
+        self.assertEqual(len(self.reservations), 1, "one reservation covers both bounded attempts")
         self.assertEqual([t for t, _ in got["parked"]], [a], got)
         log = self.brief(a).section("Log")
         self.assertIn("gave up on the merge conflict after 2 tries", log)
@@ -3729,6 +4727,35 @@ class SelfResolve(TrainCase):
         got, seen = self.run_land(lambda tid, lane: self.fail("no resolve for a lane nothing parked"))
         self.assertEqual(seen, [[a], [b]], "an OVERLAP pair (both add shared_step) trains one after the other: " + str(seen))
         self.assertEqual([t for t, _ in got["parked"]], [], got)
+
+    def test_two_lanes_adding_names_to_one_list_train_in_separate_passes_though_each_merges_clean_and_it_is_logged(self):
+        """T-10639: the two edits sit far apart in one list, so git merges them clean (no def or conflict overlap); the shared
+        list is the rule key that puts the second lane in the next pass, and the grouping is a ledger event."""
+        names = [f"NAME{i:02d}" for i in range(14)]
+        body = "ENVS = [\n" + "".join(f'    "{n}",\n' for n in names) + "]\n"
+        with open(os.path.join(self.repo, "envs.py"), "w") as f:
+            f.write(body)
+        self.git("add", "envs.py")
+        self.git("commit", "-qm", "a list")
+        first = body.replace('    "NAME01",\n', '    "NAME01",\n    "ADDED_BY_ONE",\n')
+        last = body.replace('    "NAME12",\n', '    "NAME12",\n    "ADDED_BY_TWO",\n')
+        a = self.lane(1, "envs.py", first, when=OLD)
+        b = self.lane(2, "envs.py", last, when=OLD)
+        self.audited(a, b)
+        self.returned(a, "Lane one")
+        self.returned(b, "Lane two")
+        got, seen = self.run_land(lambda tid, lane: self.fail("no resolve for a lane nothing parked"))
+        self.assertEqual(seen, [[a], [b]], "two lanes on one list never share a train: " + str(seen))
+        self.assertEqual([t for t, _ in got["parked"]], [], got)
+        ev = [e["data"] for e in c.ledger_events(self.p, ("lane_train_rule_split",))]
+        self.assertEqual(len(ev), 1, ev)
+        self.assertEqual((ev[0]["kept"], list(ev[0]["held"])), ([a], [b]))
+        self.assertEqual(ev[0]["held"][b]["with"], a)
+        self.assertEqual(ev[0]["held"][b]["rules"], ["list:envs.py::ENVS"])
+        with open(os.path.join(self.repo, "envs.py")) as f:
+            landed = f.read()
+        self.assertIn("ADDED_BY_ONE", landed)
+        self.assertIn("ADDED_BY_TWO", landed, "the deferred lane still lands in the next pass")
 
     def test_the_resolve_wait_is_twenty_minutes_not_the_pilots_two_hours(self):  # T-6102 review
         self.assertEqual(train.RESOLVE_WAIT_S, 20 * 60, "a land waits for a running resolve 20 minutes at most")
@@ -3816,7 +4843,8 @@ class AndonNeverLands(ForemanTestCase):
         c._keep_scratch_out_of_git(self.repo)
         c._keep_scratch_out_of_git(self.repo)
         where = self.git(self.repo, "rev-parse", "--git-path", "info/exclude").stdout.strip()
-        lines = open(os.path.join(self.repo, where)).read().splitlines()
+        with open(os.path.join(self.repo, where)) as excluded:
+            lines = excluded.read().splitlines()
         self.assertEqual([lines.count("/.fm-scratch/"), lines.count("/ANDON.md")], [1, 1], lines)
 
     def test_a_new_lanes_note_is_never_staged(self):
@@ -3917,9 +4945,10 @@ class TrialMerge(ForemanTestCase):
         return wt, self.git(wt, "rev-parse", "lane").stdout.strip()
 
     def trial(self, wt, tip):
+        from pathlib import Path
         ran = []
         with mock.patch.object(lanes, "_verify_once", side_effect=lambda b, p, **w: ran.append(
-                {k: open(os.path.join(w["where"], k)).read() for k in ("f.py", "ANDON.md")})):
+                {k: Path(w["where"], k).read_text() for k in ("f.py", "ANDON.md")})):
             got = lanes._trial_verify(types.SimpleNamespace(id="T-1"), None, wt, tip, ["f.py", "ANDON.md"])
         return got, ran
 
@@ -3946,6 +4975,21 @@ class TrialMerge(ForemanTestCase):
         got, ran = self.trial(wt, self.git(wt, "rev-parse", "lane").stdout.strip())
         self.assertEqual((got, ran), (None, []))
 
+    def test_a_failed_trial_without_proven_conflicts_cannot_skip_verification(self):
+        wt, tip = self.repo_moved()
+        git = lanes._git
+        for fail in ("merge", "conflict list", "empty"):
+            def broken(root, *args, **kw):
+                if "--no-commit" in args:
+                    return subprocess.CompletedProcess(args, 128 if fail == "merge" else 1, "", "failed")
+                if "--diff-filter=U" in args and fail == "conflict list":
+                    return subprocess.CompletedProcess(args, 124, "", "timed out")
+                return git(root, *args, **kw)
+            with self.subTest(fail=fail), mock.patch.object(lanes, "_git", broken), mock.patch.object(lanes, "_verify_once") as ran:
+                with self.assertRaisesRegex(c.PolicyError, "trial merge"):
+                    lanes._trial_verify(types.SimpleNamespace(id="T-1"), None, wt, tip, ["f.py"])
+                ran.assert_not_called()
+
     def test_a_git_failure_reading_the_trial_refuses_instead_of_passing(self):
         """A timed-out or failed git read is not "nothing moved": the lane is refused (nothing is merged untried)."""
         wt, tip = self.repo_moved()
@@ -3961,6 +5005,20 @@ class TrialMerge(ForemanTestCase):
                 self.assertIn(sub, str(ctx.exception))
                 ran.assert_not_called()
 
+    def test_an_explicitly_unverified_merge_has_no_trial_head_to_compare(self):
+        tid, lane = self.new_lane()
+        self.write(lane, "b.py", "b = 1\n")
+        self.git(lane, "add", "b.py")
+        self.git(lane, "commit", "-qm", "lane work")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["accepted_tip"] = self.git(lane, "rev-parse", "HEAD").stdout.strip()
+        c.save_brief(p, b)
+        with mock.patch.object(lanes, "_trial_verify") as trial:
+            lanes.merge(p, c.find_brief(p, tid), self.repo, unverified="fixture")
+        trial.assert_not_called()
+        self.assertEqual(self.git(self.repo, "show", "HEAD:b.py").stdout, "b = 1\n")
+
     def test_a_merge_whose_trial_ran_on_an_older_trunk_is_refused_untouched(self):
         """lane merge: the trial's green is for the trunk HEAD it ran on; trunk moved under the lock = nothing merged."""
         tid, lane = self.new_lane()
@@ -3969,7 +5027,8 @@ class TrialMerge(ForemanTestCase):
         self.git(lane, "commit", "-qm", "lane work")
         p = c.find_project(self.repo)
         b = c.find_brief(p, tid)
-        b.meta["accepted_tip"] = self.git(lane, "rev-parse", "HEAD").stdout.strip()  # reviewed at this tip (T-5968)
+        tip = self.git(lane, "rev-parse", "HEAD").stdout.strip()
+        b.meta.update(accepted_tip=tip, check_state="green", check_tip=tip)  # reviewed (T-5968) and checked (T-4963) at this tip
         c.save_brief(p, b)
         with mock.patch.object(lanes, "_trial_verify", return_value="0" * 40), mock.patch.object(lanes, "_verify_once"):
             with self.assertRaises(cli.UsageError) as ctx:
@@ -4033,7 +5092,7 @@ class StallRoot(ForemanTestCase):
     def test_C_the_hold_line_of_an_exception_waits_out_the_cooldown(self):
         self.exception(tries=1, minutes=5)
         got, sp = self.ask()
-        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after the cooldown]", False))
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after a 45 min cooldown, 3 times at most]", False))
         sp.assert_not_called()
 
     def test_C_the_hold_line_asks_again_once_the_cooldown_has_passed(self):
@@ -4045,13 +5104,13 @@ class StallRoot(ForemanTestCase):
     def test_C_the_hold_line_says_the_three_tries_are_spent(self):
         self.exception(tries=3, minutes=600)
         got, sp = self.ask()
-        self.assertEqual(got, (" [lane pilot: reported exception at this tip 3 times; not asked again]", False))
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip 3 times; not asked again (the limit is 3)]", False))
         sp.assert_not_called()
 
     def test_B_a_lane_with_no_return_is_held_by_its_exception_at_its_tip_the_same_way(self):
         self.exception(tries=1, minutes=5, returned=False)
         got, sp = self.ask()
-        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after the cooldown]", False))
+        self.assertEqual(got, (" [lane pilot: reported exception at this tip; asked again after a 45 min cooldown, 3 times at most]", False))
         sp.assert_not_called()
 
     def test_B_a_quiet_lane_whose_builder_never_returned_gets_a_pilot_started_by_the_land(self):
@@ -4199,6 +5258,26 @@ class LeaseClashSkip(ForemanTestCase):
     """T-3178 (the train's side): a lane whose change lands in a symbol another lane's builder leases is left out, the same
     refusal lanes.merge makes; without the check _merge_in would merge it (the merge is the git call it never makes)."""
 
+    IDENT, git, write, scratch = (AndonNeverLands.IDENT, AndonNeverLands.git, AndonNeverLands.write,
+                                  AndonNeverLands.scratch)
+
+    def test_train_admission_exempts_only_the_union_file_from_builder_leases(self):
+        from sampo import bus
+        wt = self.scratch({".gitattributes": "notes.md merge=union\n"}, lane={"notes.md": "one\n"})
+        p = types.SimpleNamespace(root=wt, slug="sample")
+        b = types.SimpleNamespace(id="T-2")
+        leases, log, admitted = {}, [], set()
+        bus._claim(leases, p, "other", "T-1", "notes.md", "*", 600, by="lane")
+        with mock.patch.object(bus, "_leases", return_value=leases):
+            self.assertFalse(train._lease_clashed(p, b, wt, "lane", log, admitted))
+            self.assertEqual((admitted, log), ({"T-2"}, []))
+            # Same change and lease, fresh admission on a trunk that merges the file as text.
+            self.write(wt, ".gitattributes", "notes.md merge=text\n")
+            admitted.clear()
+            self.assertTrue(train._lease_clashed(p, b, wt, "lane", log, admitted))
+            self.assertFalse(admitted)
+            self.assertIn("notes.md::*", log[0][1])
+
     def test_a_clash_is_named_in_the_log_and_a_clean_lane_passes(self):
         from sampo import lanes as slanes
         b = types.SimpleNamespace(id="T-9")
@@ -4238,6 +5317,44 @@ class TrunkTurnLock(ForemanTestCase):
                     self.fail("the trunk turn ran under a held train lock")
         self.assertIn("a train holds trunk", str(ctx.exception))
 
+    def test_each_trunk_commit_of_a_release_waits_for_the_train(self):  # T-14434: only finish --commit was tested
+        import ast
+        from sampo import lanes, release
+        with mock.patch.object(lanes, "TRUNK_WAIT_S", 0.3), lanes.train_lock(self.p, timeout=5):
+            git = mock.Mock(return_value="an older commit\n")
+            ctx = {"root": self.repo, "version": "9.9.9", "ui": "", "p": self.p, "state": {}}
+            with mock.patch.object(release, "_git", git), self.assertRaisesRegex(cli.UsageError, "a train holds trunk"):
+                release._commit(ctx)
+        self.assertNotIn("commit", [a.args[1] for a in git.call_args_list], "nothing was committed under the train")
+        # both commit sites (Sampo's own release and a project's) sit inside the turn
+        with open(release.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+
+        def commits(node):
+            return {n.lineno for n in ast.walk(node) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_git"
+                    and len(n.args) > 1 and getattr(n.args[1], "value", "") == "commit"}
+        held = set().union(*(commits(n) for n in ast.walk(tree) if isinstance(n, ast.With)
+                             and any(getattr(getattr(i.context_expr, "func", None), "id", "") == "_trunk_turn" for i in n.items)))
+        self.assertGreaterEqual(len(held), 2)
+        self.assertEqual(commits(tree), held, "a commit in release.py outside the trunk turn")
+
+    def test_a_reused_pid_cannot_take_a_hand_closes_trunk_turn(self):
+        from sampo import lanes, board
+        mark = os.path.join(self.p.dir, "train", lanes.CLOSE_MARK)
+        pid = os.getpid()
+        with mock.patch.object(lanes, "TRUNK_WAIT_S", 0.1), lanes.train_lock_closing(self.p):
+            self.assertTrue(lanes.hand_closing(self.p))
+            with cli._trunk_turn(self.p):
+                pass
+            with open(mark) as f:
+                self.assertEqual(f.read().split(), [str(pid), str(c.proc_ticks(pid))])
+            with open(mark, "w") as f:
+                f.write(f"{pid} {c.proc_ticks(pid) + 1}")
+            self.assertFalse(lanes.hand_closing(self.p))
+            self.assertTrue(board._train_runs(self.p))
+            with self.assertRaises(cli.UsageError), cli._trunk_turn(self.p):
+                self.fail("an old marker bypassed a live lock")
+
     def test_a_close_marked_with_this_pid_does_not_wait_on_its_own_lock(self):
         from sampo import lanes
         os.makedirs(os.path.join(self.p.dir, "train"), exist_ok=True)
@@ -4248,30 +5365,301 @@ class TrunkTurnLock(ForemanTestCase):
                 pass
 
 
+class SpendBudget(ForemanTestCase):
+    """T-6504: a spend budget per (group, project, period) in dollars, checked before a paid launch; a launch over it
+    waits and says why. The group is the ledger's feature (fix, review, builder...), the project the ledger's slug."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def ledger_row(self, feature, usd, day=None, project=None):
+        import datetime
+        row = {"ts": "x", "day": (day or datetime.date.today()).isoformat(), "feature": feature, "usd": usd, "runs": 1,
+               "tokens": None, "project": self.p.slug if project is None else project, "detail": ""}
+        with open(os.path.join(c.state_dir(), "spend.jsonl"), "a") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def test_spend_budget_refuses_a_launch_over_the_cap_and_names_the_group_project_and_period(self):
+        from sampo import budget
+        budget.set_spend("fix", 1.0, project=self.p.slug, period="day")
+        self.ledger_row("fix", 0.9)
+        why = budget.spend_refusal("fix", self.p.slug, 0.2)
+        self.assertIn("fix in " + self.p.slug, why)
+        self.assertIn("$0.90 of its $1.00 day cap", why)
+        self.assertIn("waits", why)
+        self.assertIn("sampo budget set --group fix --of-project", why, "the way to raise it is named")
+
+    def test_spend_budget_lets_a_launch_that_fits_through(self):
+        from sampo import budget
+        budget.set_spend("fix", 1.0, project=self.p.slug, period="day")
+        self.ledger_row("fix", 0.5)
+        self.assertEqual(budget.spend_refusal("fix", self.p.slug, 0.2), "")
+
+    def test_spend_budget_counts_only_its_own_group_and_project(self):
+        from sampo import budget
+        budget.set_spend("fix", 1.0, project=self.p.slug, period="day")
+        self.ledger_row("review", 5.0)  # another group
+        self.ledger_row("fix", 5.0, project="other-project")  # another project
+        self.assertEqual(budget.spend_refusal("fix", self.p.slug, 0.2), "")
+        self.assertEqual(budget.spend_refusal("review", self.p.slug, 0.2), "", "no review budget is set")
+
+    def test_spend_budget_with_no_project_sums_every_project(self):
+        from sampo import budget
+        budget.set_spend("fix", 1.0, project="", period="day")  # all projects
+        self.ledger_row("fix", 0.7, project="a-project")
+        self.ledger_row("fix", 0.4, project="b-project")
+        self.assertIn("all projects", budget.spend_refusal("fix", "a-project", 0.1))
+
+    def test_spend_budget_period_counts_only_the_rows_inside_it(self):
+        import datetime
+        from sampo import budget
+        old = datetime.date.today() - datetime.timedelta(days=40)  # before this week, this month and today
+        budget.set_spend("fix", 1.0, project=self.p.slug, period="week")
+        budget.set_spend("fix", 1.0, project=self.p.slug, period="month")
+        self.ledger_row("fix", 5.0, day=old)
+        self.assertEqual(budget.spend_refusal("fix", self.p.slug, 0.2), "", "a row 40 days back is in no period")
+        self.ledger_row("fix", 0.95)  # today: in the day, week and month periods
+        why = budget.spend_refusal("fix", self.p.slug, 0.2)
+        self.assertIn("week cap", why, "the first budget over its cap is named")
+
+    def test_spend_budget_is_set_and_listed_from_the_cli(self):
+        self.fm("budget", "set", "--group", "fix", "--of-project", self.p.slug, "--period", "week", "--usd", "20")
+        shown = self.fm("budget").stdout
+        self.assertIn("fix in " + self.p.slug, shown)
+        self.assertIn("$20.00 week", shown)
+        bad = self.fm("budget", "set", "--group", "fix", "--period", "year", "--usd", "5", check=False)
+        self.assertNotEqual(bad.returncode, 0, "a period is day, week or month")
+
+    def test_spend_budget_stops_a_fix_session_with_its_reason(self):
+        from sampo import budget, lanepilot
+        budget.set_spend("fix", 0.5, project=self.p.slug, period="day")
+        self.ledger_row("fix", 0.5)
+        why = lanepilot._fix_refusal(self.p)
+        self.assertIn("fix in " + self.p.slug, why, "the fix launch waits and names the budget")
+
+    def test_spend_budget_stops_a_headless_builder_whose_estimate_would_pass_the_cap(self):
+        from sampo import budget, lanes
+        budget.set_spend("builder", 1.0, project=self.p.slug, period="day")
+        self.ledger_row("builder", 0.99)  # one recent run at 0.99: the next run's estimate (0.99) passes the cap
+        with self.assertRaises(c.PolicyError) as got:  # the launch itself refuses before any process starts
+            lanes._headless_spawn(self.p, None, "", "")
+        self.assertIn("builder in " + self.p.slug, str(got.exception), "the launch waits and names the budget")
+
+    def test_spend_budget_counts_every_row_of_the_period_not_the_newest_20000(self):
+        from sampo import budget
+        budget.set_spend("fix", 1.0, project=self.p.slug, period="day")
+        self.ledger_row("fix", 0.9)  # the row sits before the newest 20,000 lines once these filler rows follow it
+        filler = {"ts": "x", "day": self.today(), "feature": "other", "usd": 0, "runs": 0, "tokens": None,
+                  "project": None, "detail": ""}
+        with open(os.path.join(c.state_dir(), "spend.jsonl"), "a") as f:
+            f.write((json.dumps(filler) + "\n") * 20001)
+        self.assertIn("$0.90", budget.spend_refusal("fix", self.p.slug, 0.2))
+
+    def today(self):
+        import datetime
+        return datetime.date.today().isoformat()
+
+
+class PipelineCanary(TrainCase):
+    """T-7160: the merge-time canary for the pipeline's own modules (serve, lanes, lanepilot, train, board). A fixture
+    repo goes through the lane flow end to end: the brief (task new), the stub builder's return (a commit), the stub
+    review (the accepted stamp), the land (lane train) and the count check. plugin/tests/test_canary.py imports this
+    class into a repo-shape module, so the merge-time shape run (core.REPO_SHAPE) runs it and refuses a merge whose
+    counts are wrong."""
+    NAMES = ("canary_a.txt", "canary_b.txt")
+
+    def landed(self):
+        return [n for n in self.NAMES if os.path.exists(os.path.join(self.repo, n))]
+
+    def live_train(self, *ids, check=True):
+        self.fm("lane", "mode", "live")
+        return self.train(*ids, check=check, env={"FM_POSTMERGE_CMD": "true", "FOREMAN_NO_BACKGROUND": "1"})
+
+    def test_canary_lands_every_reviewed_lane_and_the_count_matches_the_lanes_made(self):
+        ids = [self.lane(1, self.NAMES[0]), self.lane(2, self.NAMES[1])]
+        r = self.live_train(*ids)
+        self.assertEqual(self.landed(), list(self.NAMES), f"every lane made lands once: {r.stdout}{r.stderr}")
+        self.assertEqual(len(self.landed()), len(ids), "the count of merges equals the count of lanes made")
+
+    def test_canary_refuses_to_merge_a_lane_its_review_does_not_cover(self):
+        ids = [self.lane(1, self.NAMES[0]), self.lane(2, self.NAMES[1], reviewed=False)]
+        self.live_train(*ids, check=False)
+        self.assertEqual(self.landed(), [self.NAMES[0]], "the unreviewed lane is held out, so the count is one short")
+
+    def test_canary_planning_pass_scopes_a_queued_task_in_a_disposable_copy(self):  # T-7160: the stub planner, no model call
+        from sampo import serve
+        copy = os.path.join(self.tmp, "copy")
+        subprocess.run(["git", "clone", "-q", self.repo, copy], check=True, capture_output=True)
+        self.fm("init", cwd=copy)
+        with open(os.path.join(copy, "src_app.py"), "w") as f:
+            f.write("print(1)\n")
+        subprocess.run(["git", "-C", copy, "add", "src_app.py"], check=True)
+        subprocess.run(["git", "-C", copy, "-c", "user.name=Claude", "-c", "user.email=noreply@anthropic.com", "commit",
+                        "-qm", "app"], check=True, capture_output=True)
+        p = c.find_project(copy)
+        tid = first(self.fm("task", "new", "Plan the app", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true",
+                            "--step", "s", "--json", cwd=copy).stdout)["id"]
+
+        def ask(prompt):
+            return json.dumps({"plans": [{"id": tid, "scope": ["src_app.py"], "verify": ["true"]}]})
+        gaps = serve.plan_heads(p, [c.find_brief(p, tid)], ask=ask)
+        scoped = [t for t, gap in gaps.items() if gap == ""]
+        self.assertGreater(len(scoped), 0, f"the planning pass scoped no task: {gaps}")
+        self.assertEqual(c.find_brief(p, tid).meta.get("scope"), ["src_app.py"])
+
+    def test_canary_takes_back_an_orphaned_lane_whose_builder_died_with_work(self):  # T-7160: resumed, not left for lost
+        from sampo import bus, serve
+        tid = self.lane(3, self.NAMES[0], reviewed=False)
+        path = os.path.join(self.tmp, "lane3")
+        with open(os.path.join(path, "unfinished.txt"), "w") as f:
+            f.write("half done\n")  # uncommitted work: the builder died before its commit
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta.update(status="active", builder=c.now(), builder_proc=f"{bus.host_id()}|999999999|1", run_kept=path)
+        c.save_brief(p, b)
+        taken = serve._kept_lanes(p, set())
+        self.assertEqual([(x.id, lane) for x, lane in taken], [(tid, path)], "the orphaned lane was not taken back")
+        self.assertTrue(os.path.isfile(os.path.join(path, "unfinished.txt")), "the take-back removed the work")
+
+
+class BlockedTrain(TrainCase):
+    def block(self, p, tid):
+        cli.mutate(p, tid, lambda b: b.meta.update(status="blocked"), "test_block")
+
+    def test_blocked_approved_tip_cannot_be_admitted_by_cached_or_explicit_trains(self):
+        tid = self.lane(1, "blocked.txt")
+        p = c.find_project(self.repo)
+        self.block(p, tid)
+        b = c.find_brief(p, tid)
+        before = self.git("rev-parse", "HEAD")
+        tip = self.git("rev-parse", b.meta["lane_branch"])
+        with self.subTest(path="autotrain"):
+            self.assertNotIn(tid, lanes.awaiting_merge(p, [b], quiet_min=0, fresh=True))
+        with self.subTest(path="live hold"):
+            self.assertIn("blocked", train._lane_hold(p, b, tip, self.repo) or "")
+        with self.subTest(path="review waiver"):
+            self.assertIn("blocked", lanes.land_holds(p, b, self.repo, tip, review=False))
+        with self.assertRaisesRegex(c.PolicyError, "blocked"):
+            train._run(p, self.repo, [tid], judged={tid: tip})
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertFalse(os.path.exists(self.runs))
+
+    def test_a_block_after_postmerge_wait_aborts_the_gated_train(self):
+        tid = self.lane(1, "late.txt")
+        p = c.find_project(self.repo)
+        before = self.git("rev-parse", "HEAD")
+        with mock.patch.object(train, "pm_wait", side_effect=lambda *a, **kw: self.block(p, tid)), \
+                self.assertRaisesRegex(c.PolicyError, "blocked"):
+            train._run(p, self.repo, [tid])
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertNotIn("merged", c.find_brief(p, tid).meta.get("lane_stop", ""))
+        self.assertEqual(c.find_brief(p, tid).status, "blocked")
+
+    def test_a_block_while_waiting_for_publication_cannot_move_trunk(self):
+        tid = self.lane(1, "last.txt")
+        p = c.find_project(self.repo)
+        prior = c.find_brief(p, tid)
+        before = self.git("rev-parse", "HEAD")
+        acquire = train.publication_lock
+
+        def intervene(*args, **kwargs):
+            self.block(p, tid)
+            return acquire(*args, **kwargs)
+
+        with mock.patch.object(train, "publication_lock", side_effect=intervene), \
+                self.assertRaisesRegex(c.PolicyError, "blocked"):
+            train._run(p, self.repo, [tid])
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertNotIn("merged", c.find_brief(p, tid).meta.get("lane_stop", ""))
+        self.assertEqual(c.find_brief(p, tid).status, "blocked")
+        after = c.find_brief(p, tid)
+        for key in ("base", "base_tree", "paused_tree", "lane_stop"):
+            self.assertEqual(after.meta.get(key), prior.meta.get(key), key)
+
+
 class FastForwardMoment(TrainCase):
     """T-7441 (T-5004 follow-up): _run returns the moment its fast-forward landed the lanes as merged_at, not the time
     the gate ran or the summary was written."""
     def test_run_returns_the_fast_forward_moment_as_merged_at(self):
         a = self.lane(1, "a.txt")
         p = c.find_project(self.repo)
-        moments = []
-        real = train._fast_forward
+        real, publication = train._fast_forward, train.publication_lock
+        # Advance only the train's wall clock. Real lock contention and scheduler
+        # delays can easily exceed a millisecond between publication and unlock.
+        clock = mock.Mock(wraps=time)
+        clock.time.return_value = round(time.time(), 3)
+        landed = clock.time.return_value + 10
+
+        @contextlib.contextmanager
+        def lock(*args, **kwargs):
+            with publication(*args, **kwargs):
+                yield
+            clock.time.return_value = landed + 10
 
         def stamped(main, tip):
-            time.sleep(1)  # the gate ran before this: a stamp taken at the start of _run or before the gate is 1 s early
-            start = time.time()
             out = real(main, tip)
-            moments.append((start, time.time()))
+            clock.time.return_value = landed
             return out
 
-        with mock.patch.object(train, "_fast_forward", side_effect=stamped):
+        with mock.patch.object(train, "time", clock), mock.patch.object(train, "publication_lock", lock), \
+                mock.patch.object(train, "_fast_forward", side_effect=stamped) as fast_forward:
             got = train._run(p, self.repo, [a])
         self.assertEqual(got["merged"], [a])
-        self.assertEqual(len(moments), 1, "one fast-forward")
-        self.assertIn("merged_at", got)
-        start, end = moments[0]
-        self.assertTrue(start - 0.001 <= got["merged_at"] <= end + 0.001,
-                        "merged_at lies inside the fast-forward, not before it (the gate's time) or after it")
+        fast_forward.assert_called_once()
+        self.assertEqual(clock.time.return_value, landed + 10)
+        self.assertEqual(got["merged_at"], round(landed, 3), "stamp the successful return before releasing publication")
+
+    def test_the_wall_waits_from_the_merge_marks_to_the_records(self):
+        from sampo import cli
+        a, held =self.lane(1, "a.txt"), []
+
+        def seen(name, real):
+            def call(*args, **kwargs):
+                if name == "fast-forward" or (name in args and "'train':" in repr((args, kwargs))):  # the train's own row, no gate's
+                    held.append((name, train._PUBLISH.depth))
+                return real(*args, **kwargs)
+            return call
+        with mock.patch.object(cli, "mutate", seen("lane_merge", cli.mutate)), \
+                mock.patch.object(train, "_fast_forward", seen("fast-forward", train._fast_forward)), \
+                mock.patch.object(c, "log_event", seen("check_run", c.log_event)):  # written after each merge's record
+            got = train._run(c.find_project(self.repo), self.repo, [a], defer_verify=True)
+        self.assertEqual(got["merged"], [a])
+        self.assertEqual(held, [("lane_merge", 1), ("fast-forward", 1), ("check_run", 1)])
+        self.assertEqual(train._PUBLISH.depth, 0)
+
+    def test_a_fast_forward_that_moved_trunk_and_then_said_no_is_a_landing(self):
+        a, real = self.lane(1, "a.txt"), train._fast_forward
+
+        def cut(main, tip):
+            real(main, tip)
+            return subprocess.CompletedProcess([], 124, "", "timed out"), ""
+        with mock.patch.object(train, "_fast_forward", cut):
+            got = train._run(c.find_project(self.repo), self.repo, [a])
+        self.assertEqual((got["merged"], got["tip"]), ([a], self.git("rev-parse", "HEAD").strip()))
+        self.assertTrue(got["merged_at"])
+        self.assertTrue(c.find_brief(c.find_project(self.repo), a).meta["lane_stop"].startswith("merged"))
+
+
+class ParkRejudgesNewTip(TrainCase):
+    def test_a_refused_merge_records_the_tip_it_judged_so_a_fix_committed_after_is_not_parked(self):
+        """T-4840: a park records the tip its gate judged (lane_stop_tip). The single-lane merge's refusals carried no
+        tip, so parked() fell back to the commit date against the park time: a fix committed while the gate judged the
+        older sha (dated before the park) stayed parked forever and land --first called it 'still building'."""
+        from sampo import lanes
+        tid = self.lane(1, "BREAK", when=OLD)
+        self.fm("lane", "merge", tid, check=False)
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        judged = self.git("rev-parse", "HEAD", cwd=b.meta["lane"])
+        self.assertEqual(b.meta.get("lane_stop_tip"), judged, b.meta)
+        self.assertTrue(lanes.parked(b), "the tip it judged stays parked")
+        path = b.meta["lane"]
+        self.git("rm", "-q", "BREAK", cwd=path)
+        subprocess.run(["git", "-C", path, "commit", "-qm", "fix"], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_AUTHOR_DATE=OLD, GIT_COMMITTER_DATE=OLD))
+        self.assertFalse(lanes.parked(c.find_brief(p, tid)), "a fix committed after the judged tip waits on a merge again")
 
 
 class UrgentRank(ForemanTestCase):
@@ -4387,7 +5775,7 @@ class ParallelBlame(TrainCase):
         def shape(sel, fresh=False):
             calls.shape.append(list(sel))
             bad = bool(set(sel) & set(red_alone)) or (bool(pair) and set(pair) <= set(sel))
-            return train.ShapeVerdict("red", "test_docs.Cls") if bad else train.ShapeVerdict("green")
+            return train.ShapeVerdict("red", "test_docs.Cls", ids=("test_docs.Cls.t",)) if bad else train.ShapeVerdict("green")
 
         def alone(i):
             with calls.lock:
@@ -4400,7 +5788,7 @@ class ParallelBlame(TrainCase):
                     raise boom
                 if i in cut:
                     return train.ShapeVerdict("cut", "no tree")
-                return train.ShapeVerdict("red", "test_docs.Cls") if i in red_alone else train.ShapeVerdict("green")
+                return train.ShapeVerdict("red", "test_docs.Cls", ids=("test_docs.Cls.t",)) if i in red_alone else train.ShapeVerdict("green")
             finally:
                 with calls.lock:
                     calls.now -= 1
@@ -4455,11 +5843,11 @@ class ParallelBlame(TrainCase):
         shape, alone, calls = self.harness(red_alone=set(self.IDS))
         notes, asked = [], []
         got = train._shape_cull(self.IDS, shape, alone=alone, jobs=4, notes=notes,
-                                base_rerun=lambda k: asked.append(k) or train.ShapeVerdict("red", k))
+                                base_rerun=lambda k: asked.append(k) or train.ShapeVerdict("red", k, ids=(f"{k}.t",)))
         self.assertEqual(got, {}, "no lane parked for a class the base is red on")
         self.assertEqual(asked, ["test_docs.Cls"])
         self.assertEqual(notes, [("test_docs.Cls", "red", 6)])
-        self.assertEqual(calls.shape, [], "every lane parked by a probe: nothing left to rebuild")
+        self.assertEqual(calls.shape, [self.IDS], "every lane parked by a probe: only the batch's own verdict is read again")
 
     def test_the_jobs_are_seventy_percent_of_the_free_cpus_at_least_one_at_most_the_lanes(self):
         with mock.patch.dict(os.environ, {"FOREMAN_HOST": "load=4,cpus=16"}):
@@ -4503,7 +5891,7 @@ class ParallelBlame(TrainCase):
         with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
             f.write("import os, sys\n"
                     "args = sys.argv[1:]\n"
-                    "if '--last' in args:\n    sys.exit(3)\n"
+                    "if '--last' in args or '--known-red' in args:\n    sys.exit(3)\n"
                     f"open({log!r}, 'a').write(' '.join(args) + '\\n')\n"
                     "want = not any('::' in a for a in args) or 'test_docs::Cls' in args\n"
                     "red = want and any(os.path.exists(n) for n in ('RED.txt', 'RED2.txt'))\n"
@@ -4638,6 +6026,537 @@ class CleanFirst(TrainCase):
         with mock.patch.object(train, "CLEAN_FIRST_MIN", 5):  # too few clean lanes to spare a clash: B stays, after the clean ones
             kept, none = train._clean_first(self.repo, base, want)
         self.assertEqual(([x.id for x, _ in kept], none), ([a, *rest, b], []))
+
+
+class Coupling(unittest.TestCase):
+    """T-8999: lanes whose files co-change in the repo's history train in one batch (train._couple); the history reader is
+    foresight.coupled over the pair counts of the last commits."""
+
+    PAIRS = {("a.py", "b.py"), ("a.py", "d.py"), ("a.py", "CHANGELOG.md"), ("c.py", "CHANGELOG.md")}
+
+    def setUp(self):
+        from sampo import foresight
+        self.foresight = foresight
+        one, two = {}, {}
+        for x, y in self.PAIRS:
+            for f, g in ((x, y), (y, x)):
+                one[f], two[(f, g)] = 6, 6
+        p = mock.patch.object(foresight, "_pair_counts", return_value=(one, two))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def couple(self, ready, cut, files, only=None):
+        from sampo import lane_overlap
+        by = {t: mock.Mock(meta={"lane": t}) for t in ready}
+        with mock.patch.object(c, "_git", return_value="base\n"), \
+                mock.patch.object(lane_overlap, "facts", side_effect=lambda lane, base: {"files": files.get(lane, [])}):
+            return train._couple("/nowhere", ready, cut, by, only=only)
+
+    def test_coupling_puts_coupled_lanes_in_one_batch_and_the_uncoupled_one_stays_out(self):
+        files = {"L1": ["a.py"], "L2": ["z.py"], "L3": ["b.py"]}
+        self.assertEqual(self.couple(["L1", "L2", "L3"], 2, files), (["L1", "L3"], ["L2"]))
+
+    def test_coupling_a_pair_that_does_not_fit_the_cap_moves_together(self):
+        files = {"L1": ["z.py"], "L2": ["a.py"], "L3": ["b.py"], "L4": ["y.py"]}
+        ids, rest = self.couple(["L1", "L2", "L3", "L4"], 2, files)
+        self.assertEqual((ids, rest), (["L1", "L4"], ["L2", "L3"]))  # never L2 now and L3 later
+
+    def test_coupling_a_deferred_group_cannot_return_as_a_smaller_pair(self):
+        # A couples with B and D, which do not couple with each other. With two
+        # slots left, reconsidering B as the lead used to take just A and B.
+        files = {"Z": ["z.py"], "A": ["a.py"], "B": ["b.py"], "D": ["d.py"],
+                 "X": ["x.py"], "Y": ["y.py"]}
+        ids, rest = self.couple(list(files), 3, files)
+        self.assertEqual((ids, rest), (["Z", "X", "Y"], ["A", "B", "D"]))
+        self.assertEqual(self.couple(rest, 3, files), (["A", "B", "D"], []))
+
+    def test_coupling_a_group_over_the_cut_trains_cut_sized_in_order(self):
+        files = {"L1": ["a.py"], "L2": ["b.py"], "L3": ["b.py"], "L4": ["z.py"]}
+        self.assertEqual(self.couple(["L1", "L2", "L3", "L4"], 2, files)[0], ["L1", "L2"])
+
+    def test_coupling_leaves_a_batch_that_holds_every_lane_or_a_cut_of_one_alone(self):
+        files = {"L1": ["a.py"], "L2": ["z.py"], "L3": ["b.py"]}
+        self.assertEqual(self.couple(["L1", "L2", "L3"], 3, files), (["L1", "L2", "L3"], []))
+        self.assertEqual(self.couple(["L1", "L2", "L3"], 1, files), (["L1"], ["L2", "L3"]))
+
+    def test_coupling_never_pairs_hub_files_or_a_shared_file(self):
+        files = {"L1": ["a.py"], "L2": ["z.py"], "L3": ["CHANGELOG.md"]}  # a.py goes with CHANGELOG.md in the history
+        self.assertEqual(self.couple(["L1", "L2", "L3"], 2, files), (["L1", "L2"], ["L3"]))
+        files = {"L1": ["a.py"], "L2": ["z.py"], "L3": ["a.py"]}  # the same file is lane_overlap's rule, not a pair
+        self.assertEqual(self.couple(["L1", "L2", "L3"], 2, files), (["L1", "L2"], ["L3"]))
+
+    def test_coupling_only_reads_the_lanes_it_is_given(self):
+        files = {"L1": ["a.py"], "L2": ["z.py"], "L3": ["b.py"]}
+        self.assertEqual(self.couple(["L1", "L2", "L3"], 2, files, only={"L1", "L2"}), (["L1", "L2"], ["L3"]))
+
+    def test_coupling_with_a_git_that_cannot_answer_leaves_the_plain_cut(self):
+        by = {t: mock.Mock(meta={"lane": t}) for t in ("L1", "L2", "L3")}
+        with mock.patch.object(c, "_git", return_value=""):
+            self.assertEqual(train._couple("/nowhere", ["L1", "L2", "L3"], 2, by), (["L1", "L2"], ["L3"]))
+
+
+class CouplingHistory(unittest.TestCase):
+    """T-8999: foresight.coupled over a real repository's history."""
+
+    def test_coupling_reads_one_pinned_history_for_all_pairs_in_a_cut(self):
+        from sampo import foresight, lane_overlap
+        base = "a" * 40
+        ready = [f"L{i}" for i in range(8)]
+        by = {t: mock.Mock(meta={"lane": t}) for t in ready}
+
+        def read_git(root, verb, *args, **kw):
+            return base if verb == "rev-parse" else ""
+
+        with mock.patch.dict(foresight._PAIRS, clear=True), mock.patch.object(c, "_git", side_effect=read_git) as git, \
+                mock.patch.object(lane_overlap, "facts", side_effect=lambda t, b: {"files": [t + ".py"]}):
+            self.assertEqual(train._couple("/nowhere", ready, 4, by), (ready[:4], ready[4:]))
+        self.assertEqual([call.args[1] for call in git.call_args_list], ["rev-parse", "log"])
+        self.assertIn(base, git.call_args_list[1].args)
+        with mock.patch.object(c, "_git") as bad:
+            self.assertFalse(foresight.coupled("/nowhere", ["a.py"], ["b.py"], head="--all"))
+            bad.assert_not_called()
+
+    def test_coupling_history_counts_commits_that_changed_files_together(self):
+        import tempfile
+        from sampo import foresight
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                               capture_output=True)
+            git("init", "-q")
+            for n in range(6):
+                for f in ("a.py", "b.py", "CHANGELOG.md"):
+                    with open(os.path.join(d, f), "w") as fh:
+                        fh.write(f"{n}\n")
+                git("add", "-A")
+                git("commit", "-qm", f"c{n}")
+            with open(os.path.join(d, "z.py"), "w") as fh:
+                fh.write("1\n")
+            git("add", "-A")
+            git("commit", "-qm", "z")
+            self.assertTrue(foresight.coupled(d, ["a.py"], ["b.py"]))
+            self.assertFalse(foresight.coupled(d, ["a.py"], ["z.py"]))
+            self.assertFalse(foresight.coupled(d, ["a.py"], ["CHANGELOG.md"]), "a hub file never couples")
+            self.assertFalse(foresight.coupled(d, ["a.py"], ["a.py"]))
+
+
+def _watch_row(n, seconds=1800, lanes=1, holds=0, gate=0, blame=0):
+    return {"land": "L-1", "train": n, "lanes": [f"T-{n * 100 + i}" for i in range(lanes)],
+            "seconds": seconds, "blame_s": blame, "stages": {"precheck": holds, "gate": gate}}
+
+
+class LandWatch(unittest.TestCase):
+    def test_last_three_trains_include_empty_trains_and_weight_by_wall_time(self):
+        rows = [_watch_row(1, 20, 80), _watch_row(2, 200, 9), _watch_row(3, 2300, 0), _watch_row(4, 1100, 9)]
+        self.assertIsNone(train.land_watch_read(rows[1:3]))
+        w = train.land_watch_read(rows)
+        self.assertEqual((w["rate"], w["stage"], w["file"]), (18.0, None, None))
+        self.assertIn("under 24.8", w["why"])
+        # 31 lanes / 1.25 hours is exactly the floor.
+        at = [_watch_row(1, 1500, 10), _watch_row(2, 1500, 10), _watch_row(3, 1500, 11)]
+        self.assertIsNone(train.land_watch_read(at))
+        self.assertIsNone(train.land_watch_read([dict(row, seconds=1200) for row in at]))
+
+    def test_separate_inclusive_gate_from_confirmation_and_apply_strict_budgets(self):
+        self.assertIsNone(train.land_watch_read([_watch_row(1, holds=600, gate=1800, blame=600)]))
+        for field, row in [("blame", _watch_row(1, gate=1800, blame=700)),
+                           ("gate", _watch_row(1, gate=1800, blame=599)),
+                           ("holds", _watch_row(1, holds=601))]:
+            with self.subTest(stage=field):
+                w = train.land_watch_read([row])
+                self.assertEqual(w["stage"], field)
+                self.assertIn("budget", w["why"])
+
+    def test_report_longest_overrun_by_minutes_and_break_the_streak_on_a_fast_train(self):
+        first = _watch_row(1, gate=1320)
+        slow = _watch_row(2, holds=1020)
+        last = _watch_row(3, gate=900, blame=840)
+        w = train.land_watch_read([first, slow, last])
+        self.assertEqual((w["stage"], w["minutes"]), ("blame", 14))
+        title, body = w["file"]
+        self.assertIn("gate", title)
+        self.assertIn("22.0 min", title)
+        self.assertIn("holds", body)
+        self.assertIn("blame", body)
+        self.assertIsNone(train.land_watch_read([first, slow, _watch_row(4), last])["file"])
+
+    def test_ignore_corruption_and_duplicates_when_counting_distinct_trains(self):
+        a, b, d = [_watch_row(i) for i in (1, 2, 3)]
+        bad = [None, [], "x", {}, dict(a, train=True), dict(a, land={})]
+        for value in (None, 1, "T-01", [False], [[]], ["T-1", "T-1"]):
+            bad.append(dict(a, train=9, lanes=value))
+        for value in (False, "6000", None, -1, float("nan"), float("inf"), 10**401):
+            bad.extend([dict(a, train=9, seconds=value), dict(a, train=9, blame_s=value),
+                        dict(a, train=9, stages={"gate": value})])
+        for junk in bad:
+            with self.subTest(bad=repr(junk)[:80]):
+                self.assertIsNone(train.land_watch_read([a, b, b, junk]))
+                self.assertEqual(train.land_watch_read([a, b, junk, d])["rate"], 2.0)
+        self.assertIsNone(train.land_watch_read([a, b, dict(d, seconds=0)]))
+
+
+class LandWatchCost(unittest.TestCase):
+    def test_busy_ledger_counts_train_records_and_rejects_stale_or_missing_evidence(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            p = types.SimpleNamespace(dir=home)
+            self.assertIsNone(train.land_watch(p, "L-1", 3))
+            with open(os.path.join(home, "ledger.jsonl"), "w", encoding="utf8") as f:
+                for n in range(1, 4):
+                    print(json.dumps({"event": "land_train", "data": _watch_row(n, holds=840)}), file=f)
+                f.write(('{"event": "focus", "data":{"text":"' + 'x' * 200 + '"}}\n') * 4000)
+                f.write('{"event":"land_train", damaged\n')
+                print(json.dumps({"event": "land_train", "data": dict(_watch_row(4), lanes=1)}), file=f)
+            deny = AssertionError("the watch may only read the ledger")
+            with mock.patch.object(subprocess, "Popen", side_effect=deny), mock.patch.object(train, "train", side_effect=deny):
+                durations = []
+                for _ in range(3):
+                    start = time.monotonic()
+                    w = train.land_watch(p, "L-1", 3)
+                    durations.append(time.monotonic() - start)
+                self.assertEqual((w["stage"], w["rate"]), ("holds", 2.0))
+                self.assertLess(sorted(durations)[1], 0.05, durations)
+                self.assertIsNone(train.land_watch(p, "L-1", 4))
+                self.assertIsNone(train.land_watch(p, "L-2", 3))
+                self.assertIsNone(train.land_watch(p, "L-1", 2))
+            with mock.patch.object(train, "_speed_history", side_effect=OSError("disk")):
+                self.assertIsNone(train.land_watch(p, "L-1", 3))
+
+
+class LandWatchFiling(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def observe(self, n):
+        c.log_event(self.p, "land_train", data=_watch_row(n, holds=620 + 30 * n))
+        return train._observe_train(self.p, "L-1", n)
+
+    def test_a_lost_capture_retries_on_the_next_train_and_uses_the_original_title(self):
+        with mock.patch.object(train, "capture_fix", side_effect=[("", False), ("T-42", True)]) as capture:
+            for n in (1, 2):
+                self.assertNotIn("report", self.observe(n))
+            self.assertIn("failed", self.observe(3)["report"])
+            self.assertIn("failed", train._observe_train(self.p, "L-1", 3)["report"])
+            self.assertIn("T-42", self.observe(4)["report"])
+            for n in (5, 6, 7):
+                self.observe(n)
+            self.assertEqual(capture.call_count, 2)
+            self.assertEqual(capture.call_args_list[0], capture.call_args_list[1])
+            self.assertIn("11.8 min", capture.call_args.args[1])
+
+    def test_a_lock_timeout_in_capture_fix_leaves_one_recorded_failure(self):
+        with mock.patch.object(train.c, "lock", side_effect=c.LockTimeout("busy")):
+            self.assertEqual(train.capture_fix(self.p, "Title", "text", "land_watch"), ("", False))
+        fails = c.ledger_tail(self.p, 30, ["capture.failed"])
+        self.assertEqual(len(fails), 1)
+        self.assertEqual(fails[0]["data"], {"origin": "land_watch", "error": "LockTimeout"})
+
+    def test_three_failed_attempts_are_escalated_and_never_claim_an_open_task(self):
+        with mock.patch.object(train, "capture_fix", return_value=("", False)) as capture:
+            for n in range(1, 8):
+                status = self.observe(n).get("report", "")
+                self.assertNotIn("open", status)
+                if n == 5:
+                    self.assertIn("manual", status)
+            self.assertEqual(capture.call_count, 3)
+            events = c.ledger_tail(self.p, 30, ["land_watch_report"])
+            self.assertEqual(len(events), 3)
+            self.assertIn("manual", events[-1]["data"]["status"])
+
+    def test_one_open_task_for_a_streak_even_after_the_longest_stage_changes(self):
+        with mock.patch.object(train, "capture_fix", return_value=("T-123", False)) as capture:
+            for n in range(1, 10):
+                verdict = self.observe(n)
+                if n == 3:
+                    self.assertIn("already open", verdict["report"])
+            capture.assert_called_once()
+
+
+class LandWatchWiring(TrainCase):
+    """Exercise the land loop and its existing quick dispatcher on disposable lanes. Neither merge backend runs."""
+
+    def dispatch(self, gated):
+        import io
+        from sampo import fastmerge
+        from test_lane_land import LandCase, OLD
+        self.fm("check", "affected", "python3 -m unittest {tests}")
+        p = c.find_project(self.repo)
+        a, b, held = [self.lane(i, f"{i}.txt", when=OLD, checked=i != 3) for i in (1, 2, 3)]  # the third has no green check
+        for tid in (a, b):
+            LandCase.record_clean_run(self, tid)
+        old_quick, old_times = train._quick_land, train._train_times
+
+        def quick(p, main, ids):
+            return None if ids == [a] else old_quick(p, main, ids)
+
+        def gate(p, main, ids, **kwargs):
+            self.assertTrue(kwargs["defer_verify"])
+            return {"merged": ids, "left_out": [], "stage_s": {"gate": 850}, "blame_s": 700}
+
+        def times(p, land, n, got, by, wall, **kw):
+            return old_times(p, land, n, got, by, 900.0, **kw)
+
+        log = io.StringIO()
+        env = {"FOREMAN_FULL_GATE": "1" if gated else "0", "FOREMAN_NO_BACKGROUND": "1"}
+        with LandCase.in_project(self), mock.patch.dict(os.environ, env), contextlib.redirect_stderr(log), \
+                mock.patch.object(train, "_train_times", times), mock.patch.object(train, "_quick_land", quick), \
+                mock.patch.object(train, "train", side_effect=gate) as normal, mock.patch.object(train, "start_verify"), \
+                mock.patch.object(train, "_ship", return_value=None), mock.patch.object(lanes, "pm_ensure"), \
+                mock.patch.object(train, "close_landed", return_value=([], [])), \
+                mock.patch.object(fastmerge, "merge_now", return_value={"merged": [b], "refused": {}}) as fast:
+            result = train._land_trains(p, self.repo, 1, [False])
+        self.assertEqual(result["landed"], [a, b], log.getvalue())
+        self.assertNotIn(held, result["landed"])
+        self.assertEqual(normal.call_count, 2 if gated else 1)
+        if gated:
+            fast.assert_not_called()
+        else:
+            fast.assert_called_once()
+            self.assertEqual(fast.call_args.args[1], [b])
+            self.assertFalse(fast.call_args.kwargs["past_review"])
+            self.assertTrue(fast.call_args.kwargs["default"])
+            self.assertEqual(set(fast.call_args.kwargs["printed"]), {b})
+        watch = result["train_times"][0]["watch"]
+        self.assertEqual((watch["stage"], watch["next_ids"]), ("blame", [b]))
+        self.assertIn("landing watch", log.getvalue())
+        self.assertIn("blame", train.train_line(result["train_times"][0]))
+        return watch
+
+    def test_the_next_ready_batch_uses_the_existing_pinned_quick_dispatch(self):
+        self.assertEqual(self.dispatch(False)["route"], "quick")
+
+    def test_a_required_gate_still_trains_and_the_watch_names_the_blocked_fast_path(self):
+        self.assertEqual(self.dispatch(True)["route"], "gated")
+
+
+class SharedStash(TrainCase):
+    """A stash position belongs to the whole repository, including unrelated worktrees."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = os.path.join(self.repo, "shared.txt")
+        self.before = "".join(f"{i}\n" for i in range(14))
+        self.write(self.before)
+        self.git("add", "shared.txt")
+        self.git("commit", "-qm", "shared base")
+        self.git("checkout", "-qb", "checked")
+        self.write(self.before.replace("0\n", "checked\n", 1))
+        self.git("commit", "-qam", "checked change")
+        self.tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.write(self.before.replace("13\n", "stranger\n"))
+        self.stranger = self.git("stash", "create")
+        self.write(self.before.replace("13\n", "ours\n"))
+
+    def write(self, text):
+        with open(self.file, "w") as f:
+            f.write(text)
+
+    def race(self, step):
+        git = train._git
+        def shifting(root, *args, **kw):
+            if args[:2] == ("stash", step):
+                self.git("stash", "store", "-m", "another worktree", self.stranger)
+            return git(root, *args, **kw)
+        with mock.patch.object(train, "_git", side_effect=shifting):
+            ff, note = train._fast_forward(self.repo, self.tip)
+        self.assertEqual(ff.returncode, 0, note)
+        with open(self.file) as f:
+            self.assertEqual(f.read().splitlines()[::13], ["checked", "ours"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.tip)
+
+    def test_a_new_top_between_lookup_and_apply_is_never_restored_here(self):
+        self.race("apply")
+        self.assertIn("another worktree", self.git("stash", "list"))
+
+    def test_a_shift_before_drop_cannot_delete_another_worktrees_backup(self):
+        self.git("stash", "store", "-m", "existing", self.stranger)
+        self.race("drop")
+        self.assertEqual(self.git("stash", "list", "--format=%gs"), "existing")
+
+    def test_an_unrelated_file_survives_a_shift_in_the_mixed_case(self):
+        with open(os.path.join(self.repo, "unrelated"), "w") as f:
+            f.write("unrelated\n")
+        self.race("apply")
+        with open(os.path.join(self.repo, "unrelated")) as f:
+            self.assertEqual(f.read(), "unrelated\n")
+        self.assertIn("another worktree", self.git("stash", "list"))
+
+    def test_no_checkout_after_a_missing_backup(self):
+        git = train._git
+        def missing(root, *args, **kw):
+            if args[:2] in (("stash", "create"), ("stash", "push")):
+                return subprocess.CompletedProcess(args, 1, "", "unable to save")
+            return git(root, *args, **kw)
+        with mock.patch.object(train, "_git", side_effect=missing):
+            ff, note = train._fast_forward(self.repo, self.tip)
+        self.assertNotEqual(ff.returncode, 0)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), self.tip)
+        with open(self.file) as f:
+            self.assertEqual(f.read().splitlines()[::13], ["0", "ours"])
+
+    def test_the_merged_file_keeps_its_staged_and_unstaged_hunks(self):
+        self.git("add", "shared.txt")
+        self.write(self.before.replace("13\n", "not staged\n"))
+        ff, note = train._fast_forward(self.repo, self.tip)
+        self.assertEqual(ff.returncode, 0, note)
+        self.assertEqual(self.git("show", ":shared.txt").splitlines()[::13], ["checked", "ours"])
+        with open(self.file) as f:
+            self.assertEqual(f.read().splitlines()[::13], ["checked", "not staged"])
+
+    def test_brackets_in_the_name_cannot_save_or_restore_a_different_file(self):
+        file = os.path.join(self.repo, "[a].txt")
+        neighbour = os.path.join(self.repo, "a.txt")
+        for path in (file, neighbour):
+            with open(path, "w") as f:
+                f.write(self.before)
+        self.git("add", "--all")
+        self.git("commit", "-qm", "literal base")
+        self.git("checkout", "-qb", "literal")
+        with open(file, "w") as f:
+            f.write(self.before.replace("0\n", "merged\n", 1))
+        self.git("commit", "-qam", "change")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        for path in (file, neighbour):
+            with open(path, "w") as f:
+                f.write(self.before.replace("13\n", "local\n"))
+        ff, note = train._fast_forward(self.repo, tip)
+        self.assertEqual(ff.returncode, 0, note)
+        for path, expected in ((file, "merged"), (neighbour, "0")):
+            with open(path) as f:
+                self.assertEqual(f.read().splitlines()[::13], [expected, "local"])
+
+    def test_failed_apply_does_not_discard_a_new_edit(self):
+        git = train._git
+        def replaced(root, *args, **kw):
+            if args[:2] == ("stash", "apply"):
+                self.write("a newer edit\n")
+                return subprocess.CompletedProcess(args, 1, "", "not clean")
+            return git(root, *args, **kw)
+        with mock.patch.object(train, "_git", side_effect=replaced):
+            ff, note = train._fast_forward(self.repo, self.tip)
+        self.assertEqual(ff.returncode, 0)
+        self.assertIn("kept as stash", note)
+        self.assertIn("+ours", self.git("stash", "show", "-p"))
+        with open(self.file) as f:
+            self.assertEqual(f.read(), "a newer edit\n")
+
+    def test_conflicting_edit_remains_reachable_if_stash_store_fails(self):
+        self.write(self.before.replace("0\n", "local conflict\n", 1))
+        git = train._git
+        def store_failed(root, *args, **kw):
+            if args[:2] == ("stash", "store"):
+                return subprocess.CompletedProcess(args, 1, "", "ref busy")
+            return git(root, *args, **kw)
+        with mock.patch.object(train, "_git", side_effect=store_failed):
+            ff, note = train._fast_forward(self.repo, self.tip)
+        self.assertEqual(ff.returncode, 0)
+        self.assertEqual(self.git("ls-files", "-u"), "")
+        ref = self.git("for-each-ref", "--format=%(refname)", "refs/foreman/train-saved/")
+        self.assertTrue(ref and ref in note)
+        self.assertIn("local conflict", self.git("show", ref + ":shared.txt"))
+        with open(self.file) as f:
+            self.assertEqual(f.readline(), "checked\n")
+
+
+class ClashFilesStructured(unittest.TestCase):
+    """T-8268 step 10 (T-6302): the park's lane_stop files come from the clash's own list; the reason shows at most 8
+    files (joinmore), so a parse of the reason misses a clash of nine or more."""
+
+    def test_the_structured_list_is_used_past_the_reason_cut(self):
+        from sampo import train
+        files = [f"f{n}.py" for n in range(11)]
+        why = "conflicts with foreman/T-1: f0.py, f1.py, f2.py, f3.py, f4.py, f5.py, f6.py, f7.py, 3 left out"
+        self.assertEqual(train.clash_files(why), files[:8], "the reason alone names eight")
+        self.assertEqual(train.clash_files(why, files), files, "the clash's own list names all eleven")
+
+    def test_a_structured_list_that_is_empty_names_no_file(self):
+        from sampo import train
+        self.assertEqual(train.clash_files("conflicts with x: a.py", []), [])
+        self.assertEqual(train.clash_files("refused: something else", None), [])
+        self.assertEqual(train.clash_files("refused: something else", ["a.py"]), [], "a park that is no clash names no file")
+
+
+class HandHold(unittest.TestCase):  # T-4963: a hand merge or train holds an unchecked lane by the land's rule
+    def test_hand_hold_is_the_lands_check_rule(self):
+        from types import SimpleNamespace as N
+        p, b = N(), N(id="T-1")
+        held = "held: no passing affected check at its tip (it has no affected run on record)"
+        with mock.patch.object(train, "_check_hold", return_value=None), mock.patch.object(train, "_unchecked", return_value=held), \
+                mock.patch.object(train, "live_mode", return_value=False):
+            self.assertEqual(train.hand_hold(p, b, "/repo", "abc"), held)  # gated: an unchecked lane is held by hand
+        with mock.patch.object(train, "_check_hold", return_value=None), mock.patch.object(train, "_unchecked", return_value=held), \
+                mock.patch.object(train, "live_mode", return_value=True):
+            self.assertEqual(train.hand_hold(p, b, "/repo", "abc"), "")  # live: the behind suite judges it after the merge
+        with mock.patch.object(train, "_check_hold", return_value="held: check running (pid 9)"), \
+                mock.patch.object(train, "live_mode", return_value=True):
+            self.assertEqual(train.hand_hold(p, b, "/repo", "abc"), "")  # live: only a red check holds
+        with mock.patch.object(train, "_check_hold", return_value="held: check red: tests"), \
+                mock.patch.object(train, "live_mode", return_value=True):
+            self.assertEqual(train.hand_hold(p, b, "/repo", "abc"), "held: check red: tests")
+        with mock.patch.object(train, "_check_hold", return_value=None), mock.patch.object(train, "_unchecked", return_value=None), \
+                mock.patch.object(train, "live_mode", return_value=False):
+            self.assertEqual(train.hand_hold(p, b, "/repo", "abc"), "")  # a green check merges by hand
+
+
+class HoldCodes(ForemanTestCase):  # T-7426: every land hold has a stable code, counted per train and filed only on request
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def rows(self, *held):
+        return [(types.SimpleNamespace(id=tid), None, lanes.Hold("held: x", kind) if kind else "") for tid, kind in held]
+
+    def test_each_hold_kind_has_one_stable_code_and_a_plain_reason_has_none(self):
+        self.assertEqual(lanes.hold_code(lanes.Hold("r", "review")), "LAND-HOLD-REVIEW")
+        self.assertEqual(lanes.hold_code(lanes.Hold("r", "guard")), "LAND-HOLD-GUARD")
+        self.assertEqual(lanes.hold_code("no branch foo/T-1"), "")
+        self.assertEqual(sorted(lanes.HOLD_CODES.values()), sorted(f"LAND-HOLD-{k.upper()}" for k in lanes.HOLD_KINDS))
+
+    def test_a_train_records_its_codes_with_their_lanes_in_one_row(self):
+        train._log_hold_codes(self.p, self.rows(("T-1", "review"), ("T-2", "review"), ("T-3", "scan"), ("T-4", None)))
+        rows = c.ledger_tail(self.p, 30, ["hold_codes"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["data"]["codes"], {"LAND-HOLD-REVIEW": ["T-1", "T-2"], "LAND-HOLD-SCAN": ["T-3"]})
+
+    def test_nothing_is_filed_without_the_switch(self):
+        with mock.patch.dict(os.environ, {eco.HOLD_FILE_ENV: ""}), mock.patch.object(eco, "capture_once") as capture:
+            for n in range(1, 5):
+                train._log_hold_codes(self.p, self.rows((f"T-{n}", "review")))
+            self.assertEqual(eco.file_hold_codes(self.p), {})
+        capture.assert_not_called()
+
+    def test_three_lanes_under_one_code_in_an_hour_file_one_fix(self):
+        with mock.patch.dict(os.environ, {eco.HOLD_FILE_ENV: "1"}), \
+                mock.patch.object(eco, "capture_once", return_value=(types.SimpleNamespace(id="T-99"), True)) as capture:
+            for n in (1, 2):
+                train._log_hold_codes(self.p, self.rows((f"T-{n}", "review")))
+            capture.assert_not_called()
+            train._log_hold_codes(self.p, self.rows(("T-3", "review")))
+            self.assertEqual(capture.call_count, 1)
+            title = capture.call_args.args[1]
+            self.assertIn("LAND-HOLD-REVIEW", title)
+            self.assertIn("3 lanes", title)
+
+    def test_the_filing_switch_survives_startup_normalization(self):
+        with mock.patch.dict(os.environ, FOREMAN_HOLD_FILING="1"), \
+                mock.patch.object(eco, "capture_once", return_value=(types.SimpleNamespace(id="T-99"), True)) as capture:
+            os.environ.pop(eco.HOLD_FILE_ENV, None)
+            train._log_hold_codes(self.p, self.rows(("T-1", "review"), ("T-2", "review"), ("T-3", "review")))
+            capture.assert_called_once()
+            os.environ[eco.HOLD_FILE_ENV] = "0"
+            self.assertEqual(eco.file_hold_codes(self.p), {})
+
+    def test_one_lane_held_again_and_again_is_one_lane(self):
+        with mock.patch.dict(os.environ, {eco.HOLD_FILE_ENV: "1"}), \
+                mock.patch.object(eco, "capture_once", return_value=(types.SimpleNamespace(id="T-99"), True)) as capture:
+            for _ in range(5):
+                train._log_hold_codes(self.p, self.rows(("T-1", "review")))
+        capture.assert_not_called()
 
 
 if __name__ == "__main__":

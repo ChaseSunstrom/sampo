@@ -58,6 +58,25 @@ def looks(folder=LOOKS):
     return out
 
 
+LOOK_CARDS_MAX = 3  # T-12246: the look cards a UI-scoped brief names, best matched first
+LOOK_WORDS = re.compile(r"[a-z][a-z0-9]{2,}")
+LOOK_STOP = {"the", "and", "for", "with", "that", "this", "from", "into", "look", "style", "plugin", "web", "src", "app",
+             "css", "tsx", "html", "lib", "sampo", "skills", "library", "cards", "looks", "mods", "panels", "screens"}
+
+
+def look_cards(text, looks):
+    """T-12246: up to LOOK_CARDS_MAX (name, title) of the look cards (looks(): name -> {title, tags}) whose name, title or
+    tags share a word with the text (a task's title and scope), the most shared first; [] when none does."""
+    want = set(LOOK_WORDS.findall((text or "").lower())) - LOOK_STOP
+    scored = []
+    for name, card in looks.items():
+        words = set(LOOK_WORDS.findall(" ".join([name, card.get("title", ""), *card.get("tags", [])]).lower()))
+        hit = len(want & words)
+        if hit:
+            scored.append((-hit, name, card.get("title", "")))
+    return [(name, title) for _, name, title in sorted(scored)[:LOOK_CARDS_MAX]]
+
+
 def section(body, heading):
     """The text under a card's "## heading", up to the next ## (empty when the card has none)."""
     return (body.split(f"\n## {heading}\n", 1) + [""])[1].split("\n## ", 1)[0].strip()
@@ -133,22 +152,215 @@ def _why(text):
     return c.redact(" ".join(str(text or "").split()))[:WHY_CAP]
 
 
-def record(signal, look, why="", source=""):
-    """One signal about one look: kept, reverted, not ('not like that') or learned (from a file the user named)."""
+def record(signal, look, why="", source="", quote="", shot="", read=False):
+    """One signal about one look: kept, reverted, not ('not like that') or learned (from a file the user named). A
+    verdict on a shown design also keeps the user's words (quote) and the screenshot's path (shot); a design that
+    follows no look (look "") still gets one. read: taken from a message, not typed as a verdict: it weighs 1."""
     if signal not in WEIGHTS:
         raise ValueError(f"no signal {signal!r}: one of {', '.join(WEIGHTS)}")
-    e = {"ts": c.now(), "signal": signal, "look": name_of(look, looks())}
+    e = {"ts": c.now(), "signal": signal, "look": name_of(look, looks()) if look or not quote else ""}
     if why:
         e["why"] = _why(why)
     if source:
         e["source"] = _why(source)[:80]
+    if quote:
+        e["quote"] = _said(quote)
+    if shot:
+        e["shot"] = " ".join(str(shot).split())[:SHOT_CAP]
+    if read:
+        e["read"] = True
     _append(e)
     return e
 
 
+# T-12269: the user's design taste, machine-local (state/taste/, never a repo): the rules they state, their words on each
+# design they were shown, and the last screenshot taken for them, which their next message may judge.
+VERDICTS = {"liked": "kept", "rejected": "reverted"}  # the word the user sees -> the ledger's signal
+QUOTE_CAP, SHOT_CAP, RULE_CAP, RULES_MAX = 600, 300, 300, 20
+SHOWN_S = 10 * 60  # a message judges a screen shown this recently, no older one
+READ_SKIP = 2  # rejections read from messages before a look is skipped: one can be misread
+BRIEF_MAX, BRIEF_VERDICTS = 1500, 8  # bytes and verdicts of taste in one brief; the oldest verdicts go first
+# What a message must say to be read as a verdict: a whole clause about "it" or the screen by name, nothing looser. A
+# verdict missed costs nothing (sampo profile verdict takes it typed); an ordinary remark kept as one misleads every design.
+_POOR = r"(?:weird|generic|boring|plain|goofy|ugly|cheap|bland|dated|awful|terrible|cluttered|horrible)"
+_FINE = r"(?:great|good|nice|beautiful|amazing|awesome|gorgeous|perfect|stunning|lovely)"
+_VERY = r"(?:(?:so|very|really|still|all|too|a bit|kind of|kinda|pretty|quite|that|just|absolutely)\s+)*"
+_SCREEN = r"(?:design|page|screen|layout|look|style|ui|interface|palette|theme|colou?rs?|dashboard|board|site|website|picture|screenshot|mockup)"
+_IT = rf"(?:(?:it|this|that|these|those|they)(?:\s+(?:one|{_SCREEN}))?|(?:the|your)\s+(?:new\s+|whole\s+)?{_SCREEN})"
+_OBJ = rf"(?:{_IT}|them|how\s+{_IT}\s+looks?)"
+_IS = rf"(?:{_IT}(?:'s|'re|\s+(?:(?:just|still)\s+)*(?:looks?|feels?|is|are))|looks?|feels?)\s+"
+_NOT = r"(?:don't|do not|doesn't|does not|didn't|did not)"
+_END = r"(?:\s+(?:though|still|again|now|to me|at all|honestly|so far|a lot|very much))*"
+_REJECT = c.lazy(rf"(?:{_IS})?{_VERY}(?:like\s+)?(?:{_POOR}(?:\s*/\s*{_POOR})*|ai[- ]generated){_END}|"
+                 rf"(?:{_IT}\s+)?(?:still\s+)?{_NOT}\s+(?:look|feel)\s+{_VERY}{_FINE}{_END}|"
+                 rf"{_IT}\s*(?:isn't|aren't|is not|are not|'s not|'re not)\s+{_VERY}{_FINE}{_END}|"
+                 rf"(?:i|we)\s+(?:really\s+)?{_NOT}\s+(?:really\s+)?(?:like|love)\s+{_OBJ}{_END}|"
+                 rf"(?:(?:i|we)\s+)?(?:really\s+)?hate\s+{_OBJ}{_END}", re.I)
+_LIKE = c.lazy(rf"{_IS}{_VERY}{_FINE}{_END}|(?:(?:i|we)\s+)?(?:really\s+)?(?:like|love)\s+{_OBJ}{_END}", re.I)
+_CLAUSE = c.lazy(r"[.,;!\n]+|\s+[-\u2013\u2014]+\s+|\s+(?:and|so|because)\s+", re.I)
+_OPENER = c.lazy(r"^(?:(?:and|so|well|ok|okay|hm+|yes|yeah|no|wow|oh|sorry|honestly)\s+)+", re.I)
+# a question, a request, a "but", or a word of the work itself: the message is about something else, or about both
+_WORK = c.lazy(r"\?|\b(?:but|however|except|please|let's|should|needs? to|(?:can|could|would|will) you)\b|"
+               r"\b(?:errors?|builds?|tests?|diffs?|plans?|approach|code|api|logs?|queue|commits?|merge|branch|names?|command|"
+               r"function|output|message|reply|answer|numbers?|results?|script|server|bugs?|ci|idea)\b|"
+               r"(?:^|[.,;!\n]|\b(?:and|then|now)\b)\s*(?:(?:just|now|then)\s+)*(?:make|add|fix|change|ship|do|use|move|remove|"
+               r"put|try|go|run|write|show|start|stop|keep|open|send|check|continue|deploy|push|next)\b", re.I)
+
+
+def _said(text):
+    return c.redact(" ".join(str(text or "").split()))[:QUOTE_CAP]
+
+
+def rules_path():
+    return os.path.join(c.state_dir(), "taste", "rules.json")
+
+
+def shown_path():
+    return os.path.join(c.state_dir(), "taste", "shown.json")
+
+
+def _json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def rules():
+    """The taste rules the user stated, oldest first."""
+    got = _json(rules_path()).get("rules")
+    return [r for r in got if isinstance(r, str) and r][-RULES_MAX:] if isinstance(got, list) else []
+
+
+def add_rule(text):
+    """Keep one taste rule ('Crafted, animated, real data.'), once, among the newest RULES_MAX."""
+    rule = _said(text)[:RULE_CAP]
+    if not rule:
+        raise ValueError("a taste rule is a sentence: what the user likes or never wants")
+    with c.lock(os.path.dirname(ledger_path())):
+        c.write_atomic(rules_path(),
+                       json.dumps({"rules": ([r for r in rules() if r != rule] + [rule])[-RULES_MAX:]}, indent=1) + "\n")
+    return rule
+
+
+def verdict(kind, quote, look="", shot="", read=False):
+    """The user's own words on a design they were shown, liked or rejected; read: react took them from a message."""
+    if kind not in VERDICTS:
+        raise ValueError(f"a verdict is one of {', '.join(VERDICTS)}, not {kind!r}")
+    if not _said(quote):
+        raise ValueError("a verdict keeps the user's own words: quote them")
+    return record(VERDICTS[kind], look, quote=quote, shot=shot, read=read)
+
+
+def verdicts(events=None):
+    """[{verdict, look, quote, shot, ts}], oldest first."""
+    kinds = {v: k for k, v in VERDICTS.items()}
+    return [{"verdict": kinds[e["signal"]], "look": e.get("look") or "", "quote": e["quote"], "shot": e.get("shot") or "",
+             "ts": e.get("ts") or ""} for e in (load()["events"] if events is None else events)
+            if isinstance(e, dict) and e.get("signal") in kinds and isinstance(e.get("quote"), str)]
+
+
+def rejected(events=None):
+    """The looks the user turned down: a score below 0, and a revert, a typed rejection or 'not like that' on record, or
+    READ_SKIP rejections read from their messages."""
+    return {n for n, r in scores(events).items()
+            if r["score"] < 0 and (r.get("reverted") or r.get("not") or r.get("read_no", 0) >= READ_SKIP)}
+
+
+def reaction(text):
+    """'liked' or 'rejected' when a message plainly says one of a screen; None for neither, both, a question, a request
+    or a message that also speaks of the work."""
+    text = " ".join((text or "").replace("\u2019", "'").split())
+    if not text or _WORK.search(text):
+        return None
+    parts = [_OPENER.sub("", p.strip()) for p in _CLAUSE.split(text)]
+    no, yes = (any(rx.fullmatch(p) for p in parts) for rx in (_REJECT, _LIKE))
+    return None if no == yes else "rejected" if no else "liked"
+
+
+def shown(shot):
+    """Remember the screenshot just taken for the user, with its project and session: only the next message of that session
+    in that project may judge it. Nothing for a sensitive project, or for a shot no person was shown: a builder's, a
+    worker's, a subagent's own check, or one outside a session."""
+    session, here = c.session_id(), os.getcwd()
+    if not session or os.environ.get("FOREMAN_WORKER_OF") or ".lanes" + os.sep in here + os.sep or _a_subagents(session):
+        return
+    p = c.find_project(here, create=False)
+    try:
+        if not p or c.read_meta(p).get("sensitive"):
+            return
+    except Exception:  # a project whose record can't be read may be a sensitive one
+        return
+    os.makedirs(os.path.dirname(shown_path()), exist_ok=True)
+    c.write_atomic(shown_path(), json.dumps({"shot": str(shot)[:SHOT_CAP], "ts": c.now(), "root": os.path.realpath(p.root),
+                                             "session": session}) + "\n")
+
+
+def _a_subagents(session):
+    """Whether a subagent of this session is running a shot now (the hooks stamp each foreground call of one)."""
+    try:
+        recs = [c._call_read(os.path.join(c.calls_dir(), n)) for n in os.listdir(c.calls_dir())]
+    except OSError:
+        return False
+    return any(r and r["agent"] and r["session"] == session and re.search(r"\bshot\b", r["cmd"]) for r in recs)
+
+
+def react(root, text, session=None):
+    """The prompt hook's whole part, called with each message of the user: the first one after a shot, from the session and
+    the project it was taken in, becomes a verdict when it plainly likes or dislikes the screen, kept with the words, the
+    screenshot and the look the project's DESIGN.md names. The screen is then forgotten, whatever the message said."""
+    if not os.path.exists(shown_path()):
+        return None
+    data = _json(shown_path())
+    try:
+        fresh = (datetime.datetime.now(datetime.timezone.utc) - _when(data["ts"])).total_seconds() <= SHOWN_S
+        shot, where, whose = str(data["shot"]), str(data["root"]), str(data["session"])
+    except (KeyError, AttributeError, TypeError, ValueError):
+        fresh = False
+    if fresh and (where != os.path.realpath(root) or not session or whose != session):
+        return None  # another session's screen: its own next message still may judge it
+    try:
+        os.remove(shown_path())
+    except OSError:
+        return None  # another message took it first
+    kind = reaction(text) if fresh else None
+    if kind:
+        verdict(kind, text, look=look_of(root), shot=shot, read=True)
+    return kind
+
+
+def look_of(root):
+    """The look the project's DESIGN.md names under ## Look (its card's name), '' when it names none."""
+    try:
+        with open(os.path.join(root, "DESIGN.md"), encoding="utf-8", errors="replace") as f:
+            found = _LOOK.findall(section(f.read(), "Look"))
+    except OSError:
+        return ""
+    known = looks() if found else ()
+    return next((n for n in found if n in known), "")
+
+
+def verdict_line(v):
+    return (f"- {v['verdict']}{' ' + v['look'] if v['look'] else ''}: \"{v['quote']}\" "
+            + (f"(screenshot: {v['shot']})" if v["shot"] else "(no screenshot)"))
+
+
+def block():
+    """The user's taste as lines for a design brief: their rules, then their newest verdicts, under BRIEF_MAX bytes.
+    [] when they have stated none."""
+    vs = verdicts()[-BRIEF_VERDICTS:]
+    while True:
+        out = [f"- rule: {r}" for r in rules()] + [verdict_line(v) for v in vs]
+        if len("\n".join(out).encode()) <= BRIEF_MAX or not vs:
+            return out
+        vs = vs[1:]
+
+
 def scores(events=None):
-    """look → {score, kept, reverted, not, picked, passed, learned}; learned counts once per file name and look, and
-    LEARNED_CAP times per look at most."""
+    """look → {score, kept, reverted, not, picked, passed, learned, read_yes, read_no}; learned counts once per file name
+    and look, and LEARNED_CAP times per look at most."""
     out, learned = {}, set()
 
     def bump(look, key, n):
@@ -158,12 +370,16 @@ def scores(events=None):
     for e in load()["events"] if events is None else events:
         if not isinstance(e, dict):
             continue
-        if e.get("signal") in WEIGHTS and isinstance(e.get("look"), str):  # a hand-edited file: skip what's odd
+        if e.get("signal") in WEIGHTS and e.get("look") and isinstance(e["look"], str):  # a hand-edited file: skip what's odd
             if _learned_key(e):
                 if _learned_key(e) in learned or out.get(e["look"], {}).get("learned", 0) >= LEARNED_CAP:
                     continue
                 learned.add(_learned_key(e))
-            bump(e["look"], e["signal"], WEIGHTS[e["signal"]])
+            if e.get("read") is True:  # T-12269: read from a message, which can be misread: one step, whichever way
+                up = WEIGHTS[e["signal"]] > 0
+                bump(e["look"], "read_yes" if up else "read_no", 1 if up else -1)
+            else:
+                bump(e["look"], e["signal"], WEIGHTS[e["signal"]])
         elif e.get("signal") in ("calibration", "tournament") and isinstance(e.get("pairs"), list):
             for pair, ans in zip(e["pairs"], str(e.get("answers") or "")):
                 if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(x, str) for x in pair):
@@ -178,6 +394,17 @@ def rank(events=None):
     s, known = scores(events), looks()
     rows = [dict({"look": n, "title": known[n]["title"], "score": 0}, **s.get(n, {})) for n in known]
     return sorted(rows, key=lambda r: (-r["score"], -r.get("kept", 0), r["look"]))
+
+
+def last_why(look, events=None):
+    """T-12269: the why of the last 'not like that' the user gave this look, or their words when they turned a design in it
+    down ('' when there is none or it gave no why): what a builder or a critic is shown so the same look is not offered
+    again for the same reason."""
+    for e in reversed(load()["events"] if events is None else events):
+        if isinstance(e, dict) and e.get("look") == look and (e.get("signal") == "not"
+                                                              or e.get("signal") == "reverted" and e.get("quote")):
+            return str(e.get("why") or e.get("quote") or "")
+    return ""
 
 
 def rounds_done(events=None):
@@ -466,6 +693,58 @@ def learn(paths):
     return {"learned": learned, "skipped": skipped}
 
 
+RULE_WORDS = 4  # T-13051: a rule's name is the correction's first words, kebab-case
+RULE_CAP = 300  # a correction's text as one rule line, at most this many characters
+
+
+def rule_from_correction(text, path=None):
+    """T-13051: a user correction becomes one rule line, '- **name**: text', under DESIGN.md's ## Rules section (made at
+    the end when the file has none). The file is the project's DESIGN.md (design.py's: docs/DESIGN.md when only that
+    exists), not the working folder's. The name is the correction's first words, kebab-case, made unique in the section;
+    a correction already there is not added twice. Runs under the design-md lock; every other line is kept as it was,
+    CRLF ends included. → {rule, line, added, path}."""
+    from sampo import design
+    text = " ".join(str(text or "").split())
+    if not text:
+        raise ValueError("fm looks learn --correction TEXT: say what the user corrected")
+    if len(text) > RULE_CAP:
+        text = text[:RULE_CAP].rsplit(" ", 1)[0]
+    path = os.path.realpath(path or design._default_out())
+    base = "-".join(re.findall(r"[a-z0-9]+", text.lower())[:RULE_WORDS]) or "rule"
+    with c.lock(os.path.join(c.state_dir(), "locks", "design-md")):
+        try:
+            with open(path, encoding="utf-8", newline="") as f:
+                body = f.read()
+        except FileNotFoundError:
+            body = ""
+        except UnicodeDecodeError:
+            raise ValueError(f"{path} is not UTF-8: no rule written into it")
+        first = body.find("\n")
+        crlf = first > 0 and body[first - 1] == "\r"  # the file's own ends, from its first line break
+        cr, eol = ("\r" if crlf else ""), ("\r\n" if crlf else "\n")
+        lines = body.split("\n") if body else []
+        start = next((i for i, x in enumerate(lines) if x.strip() == "## Rules"), None)
+        section = [] if start is None else [x.strip() for x in lines[start + 1:next(
+            (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))]]
+        same = [x for x in section if x.startswith("- **") and x.partition("**: ")[2] == text]
+        if same:
+            return {"rule": same[0][4:].split("**")[0], "line": same[0], "added": False, "path": path}
+        taken, name, k = {x[4:].split("**")[0] for x in section if x.startswith("- **")}, base, 2
+        while name in taken:
+            name, k = f"{base}-{k}", k + 1
+        line = f"- **{name}**: {text}"
+        if start is None:
+            head = body.rstrip("\r\n")
+            out = (head + eol + eol if head else "") + "## Rules" + eol + eol + line + eol
+        else:
+            end = start + 1 + len(section)
+            last = max([i for i in range(start + 1, end) if lines[i].strip()], default=start)
+            lines[last + 1:last + 1] = ([cr] if last == start else []) + [line + cr]
+            out = "\n".join(lines).rstrip("\r\n") + eol
+        c.write_atomic(path, out)
+    return {"rule": name, "line": line, "added": True, "path": path}
+
+
 # ---------------------------------------------------------------- fm looks
 
 def roll(day=None, events=None, known=None):
@@ -598,7 +877,7 @@ def _rank_text(rows):
     lines = ["Looks by what you kept (score: kept +3, reverted -3, 'not like that' -2, a calibration pick +1 and its "
              "rival -1, a file you named +1):"]
     for i, r in enumerate(rows, 1):
-        counts = ", ".join(f"{k} {r[k]}" for k in ("kept", "reverted", "not", "picked", "passed", "learned") if r.get(k))
+        counts = ", ".join(f"{k} {r[k]}" for k in ("kept", "reverted", "not", "picked", "passed", "learned", "read_yes", "read_no") if r.get(k))
         lines.append(f"  {i:2}. {r['look']:<24} {r['score']:+d}" + (f"  ({counts})" if counts else ""))
     return "\n".join(lines)
 
@@ -692,10 +971,16 @@ def cmd_looks(args):
             if not args.out:
                 raise ValueError("fm looks book writes a page: give --out FILE.html")
             names = [name_of(w, known) for w in words] if words else [r["look"] for r in rank()][:args.n or 6]
-            c.write_atomic(os.path.abspath(args.out), book(names, known))
+            c.write_atomic(os.path.abspath(args.out), c.redact_local(c.redact(book(names, known))))  # T-6772: --out
             return cli.out(args, {"out": args.out, "looks": names},
                              f"wrote {args.out}: {len(names)} looks ({', '.join(known[n]['title'] for n in names)})")
         if action == "learn":
+            if args.correction is not None:  # T-13051: a user correction becomes one DESIGN.md rule line
+                got = rule_from_correction(args.correction)
+                msg = (f"Rule added to DESIGN.md: {got['rule']}" if got["added"]
+                       else f"Rule already in DESIGN.md: {got['rule']}")
+                cli.out(args, got, msg)
+                return 0
             if not words:
                 raise ValueError("fm looks learn PATH…: name the pages, photos or files to learn from")
             got = learn(words)

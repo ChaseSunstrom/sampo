@@ -80,6 +80,16 @@ class _Home(ForemanTestCase):
 
 
 class Log(_Home):
+    def test_settings_log_is_independent_of_smith_event_fields(self):
+        good = {"how": "set", "changes": [{"surface": "app", "key": "border", "old": None, "new": "heavy"}]}
+        path = ssettings._state_file("changelog.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            for row in ("{", "[]", "[" * 2000, '{"event":"opened"}', json.dumps(good)):
+                print(row, file=f)
+        self.assertEqual(ssettings.changelog(), [good])
+        self.assertIsNone(T._event_line(json.dumps(good)))
+
     def test_sets_and_undos_are_logged_and_filtered_by_key(self):
         self.put('theme = "paper"\n')
         ssettings.set_key("theme", "riso", surface="app")

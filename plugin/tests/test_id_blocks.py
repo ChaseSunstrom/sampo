@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 import helpers
-from sampo import claims, core
+from sampo import claims, core, eco
 
 
 def git(cwd, *a):
@@ -70,6 +70,26 @@ class IdBlocks(helpers.SampoTestCase):
         self.mint(self.a, 1)
         self.assertEqual(len(self.mint(self.a, 5, net=False)), 5)
 
+    def test_a_capture_asks_the_remote_before_it_takes_the_project_lock(self):
+        real, free = claims.Claims.reserve_ids, []
+
+        def reserve(claim, **kw):
+            free.append(not core.lock_held(os.path.join(self.a.dir, ".lock")))
+            return real(claim, **kw)
+
+        with mock.patch.object(claims.Claims, "reserve_ids", reserve):
+            got = [eco.capture_once(self.a, f"finding {i} of a long night", "FIX", "user")[0].id for i in range(34)]
+        self.assertEqual(got, [f"T-{i:04d}" for i in range(1, 35)], "a spent block goes over into the one fetched ahead")
+        self.assertEqual(free, [True, True], "one fetch a block, never under the lock")
+
+    def test_a_capture_with_no_block_and_no_remote_says_so_and_asks_once_a_minute(self):
+        self.offline()
+        for asked in (1, 0):
+            with mock.patch.object(claims.Claims, "reserve_ids", return_value=None) as ask, \
+                    self.assertRaisesRegex(core.PolicyError, "claims remote can't give a new one"):
+                eco.capture_once(self.a, "a finding", "FIX", "user")
+            self.assertEqual(ask.call_count, asked)
+
     def test_the_next_block_is_prefetched_when_8_remain_so_going_offline_later_is_fine(self):
         self.mint(self.a, 25)  # 7 left in the first block: the second is already held
         self.offline()
@@ -79,7 +99,9 @@ class IdBlocks(helpers.SampoTestCase):
     def test_an_unreadable_counter_is_never_reset(self):
         self.mint(self.a, 1)
         ref = f"refs/sampo/{self.ca.slug}/ids"
-        bad = git(self.bare, "commit-tree", claims.EMPTY_TREE, "-m", "not json")
+        # The bare remote has no local identity and a sealed worker has no global gitconfig.
+        bad = git(self.bare, "-c", "user.name=sampo", "-c", "user.email=sampo@localhost",
+                  "commit-tree", claims.EMPTY_TREE, "-m", "not json")
         git(self.bare, "update-ref", ref, bad)
         self.assertIsNone(self.cb.reserve_ids(floor=1))
         self.assertEqual(git(self.bare, "rev-parse", ref), bad)

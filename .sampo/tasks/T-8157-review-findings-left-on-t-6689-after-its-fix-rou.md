@@ -11,7 +11,6 @@ created: 2026-11-29T18:39:10Z
 updated: 2026-11-29T23:28:30Z
 asked: derived
 deferred_from: T-6689
-batched_in: T-8451
 ---
 # Review findings left on T-6689 after its fix rounds
 ## Raw request
@@ -43,5 +42,4 @@ batched_in: T-8451
 ## Verification evidence
 ## Log
 - 2026-11-29T18:39:10Z created
-- 2026-11-29T23:28:30Z batched into T-8451
 ## Follow-ups captured

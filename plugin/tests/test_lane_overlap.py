@@ -69,6 +69,28 @@ class Overlap(unittest.TestCase):
     def test_a_lane_that_could_not_be_scanned_prints_a_question_note(self):
         self.assertEqual(ov.lines({"overlaps": [], "unscanned": ["T-9"]}), ["OVERLAP ?: T-9 not scanned"])
 
+    # T-10639: two lanes that edit the same rule bullet or the same list share no def and (hub files aside) no file, and
+    # merge clean, and still break each other: the pair is named by its rule keys
+    def test_a_shared_rule_key_pairs_two_lanes_that_share_no_def_or_file(self):
+        rows = ov.overlap({"T-1": {"files": ["MASTER.md", "a.py"], "defs": [], "rules": ["rule:fmlane_overlap", "list:a.py::ENVS"]},
+                           "T-2": {"files": ["MASTER.md", "b.py"], "defs": [], "rules": ["rule:fmlane_overlap", "rule:other"]}})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["defs"], rows[0]["files"], rows[0]["rules"]), ([], [], ["rule:fmlane_overlap"]))
+        line = ov.lines({"overlaps": rows, "unscanned": []})[0]
+        self.assertTrue(line.startswith("OVERLAP T-1 and T-2"), line)
+        self.assertIn("fmlane_overlap", line)
+        self.assertNotIn("rule:", line, "the line names the rule, not its key prefix")
+
+    def test_distinct_rule_keys_and_lanes_without_rules_pair_nothing(self):
+        self.assertEqual(ov.overlap({"T-1": {"files": [], "defs": [], "rules": ["rule:a"]},
+                                     "T-2": {"files": [], "defs": [], "rules": ["rule:b"]},
+                                     "T-3": {"files": [], "defs": []}}), [])
+
+    def test_a_shared_def_still_ranks_above_a_shared_rule(self):
+        rows = ov.overlap({"T-1": {"files": [], "defs": [], "rules": ["rule:a"]}, "T-2": {"files": [], "defs": [], "rules": ["rule:a"]},
+                           "T-3": {"files": [], "defs": ["x"]}, "T-4": {"files": [], "defs": ["x"]}})
+        self.assertEqual([(r["a"], r["b"]) for r in rows], [("T-3", "T-4"), ("T-1", "T-2")])
+
 
 class Repo(ForemanTestCase):
     def setUp(self):
@@ -126,12 +148,79 @@ class Facts(Repo):
                                                               "def test_x():\n    pass\n\ndef unique_name():\n    pass\n"})
         self.assertEqual(ov.facts(path, self.base)["defs"], ["unique_name"], "main, setUp and test_* are everywhere")
 
+    def test_tracked_paths_and_budget_use_one_nul_delimited_read(self):
+        files = {"a\tb.py": "def helper_tab():\n    pass\n", "image.bin": "\0binary"}
+        path = self.branch("foreman/stats", files)
+        with mock.patch.object(ov, "_git", wraps=ov._git) as git:
+            got = ov.facts(path, self.base)
+        self.assertTrue(got["scanned"])
+        self.assertEqual(got["files"], sorted(files))
+        self.assertEqual(sum(call.args[1] == "diff" for call in git.call_args_list), 2)
+        with mock.patch.object(ov, "MAX_LINES", 1), mock.patch.object(ov, "_git", wraps=ov._git) as git:
+            over = ov.facts(path, self.base)
+        self.assertFalse(over["scanned"])
+        self.assertEqual(over["files"], sorted(files))
+        self.assertEqual(sum(call.args[1] == "diff" for call in git.call_args_list), 1)
+
+    def read(self, path, base):
+        """(facts, the git verbs it ran), through the memo on disk: each call opens it anew, as a new process does."""
+        with ov.kept() as memo, mock.patch.object(ov, "_git", wraps=ov._git) as git:
+            got = ov.facts(path, base, memo)
+        return got, [next(a for a in call.args[1:] if not a.startswith("-")) for call in git.call_args_list]
+
+    def test_facts_memo_answers_an_unchanged_lane_with_one_git_call_and_every_edit_is_read_again(self):  # T-12193
+        path = self.branch("foreman/T-7", {"plugin/lib/n.py": "def first_one():\n    pass\n"})
+        fresh, calls = self.read(path, self.base)
+        self.assertEqual((fresh["defs"], calls), (["first_one"], ["status", "merge-base", "diff", "diff"]))
+        self.assertEqual(self.read(path, self.base), (fresh, ["status"]))
+        self.git("commit", "-q", "--allow-empty", "-m", "trunk moves")
+        moved = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.read(path, moved), (fresh, ["status", "merge-base"]), "the fork point did not move")
+        self.write(path, "plugin/lib/new.py", "def unsaved():\n    pass\n")  # an untracked file, then an edit to it
+        self.assertEqual(self.read(path, moved)[0]["defs"], ["first_one", "unsaved"])
+        self.write(path, "plugin/lib/new.py", "def later_one():\n    pass\n")
+        self.assertEqual(self.read(path, moved)[0]["defs"], ["first_one", "later_one"])
+        self.write(path, "plugin/lib/n.py", "def other_one():\n    pass\n")  # a tracked one, uncommitted
+        self.assertEqual(self.read(path, moved)[0]["defs"], ["later_one", "other_one"])
+        self.git("add", "-A", cwd=path)
+        self.git("commit", "-qm", "more", cwd=path)
+        self.assertEqual(self.read(path, moved)[0]["defs"], ["later_one", "other_one"])
+        self.assertEqual(self.read(path, moved)[1], ["status"])
+        with mock.patch.object(ov, "MAX_LINES", 1):
+            self.assertFalse(self.read(path, moved)[0]["scanned"], "another cap is another answer")
+
+    def test_a_memo_that_is_damaged_or_of_a_failed_read_is_never_the_answer(self):  # T-12193
+        path = self.branch("foreman/T-8", {"plugin/lib/n.py": "def first_one():\n    pass\n"})
+        with mock.patch.object(ov, "TIMEOUT", 0.000001):
+            self.assertFalse(self.read(path, self.base)[0]["scanned"])
+        want = ov.facts(path, self.base)
+        self.assertEqual(self.read(path, self.base)[0], want)
+        kept = os.path.join(c.state_dir(), "cache", "lane-overlap.json")
+        with open(kept, encoding="utf-8") as f:
+            rows = json.load(f)
+        for broken in ("{", "[]", json.dumps({path: 3}), json.dumps({path: dict(rows[path], facts={"files": []})})):
+            with open(kept, "w", encoding="utf-8") as f:
+                f.write(broken)
+            self.assertEqual(self.read(path, self.base)[0], want, broken)
+
+    def test_a_lane_read_never_uses_translated_shortstat_to_decide_its_budget(self):
+        path = self.branch("foreman/locale", {"docs/a.md": "text\n" * 12})
+        git = ov._git
+
+        def translated(*args):
+            if "--shortstat" in args:
+                return " 1 Datei geändert, 12 Zeilen hinzugefügt\n"
+            return git(*args)
+
+        with mock.patch.object(ov, "_git", side_effect=translated), mock.patch.object(ov, "MAX_LINES", 10):
+            self.assertFalse(ov.facts(path, self.base)["scanned"])
+
     def test_a_lane_with_nothing_new_is_scanned_and_empty(self):
-        self.assertEqual(ov.facts(self.repo, "HEAD"), {"files": [], "defs": [], "scanned": True})
+        self.assertEqual(ov.facts(self.repo, "HEAD"), {"files": [], "defs": [], "rules": [], "scanned": True})
 
     def test_a_folder_git_cannot_read_is_unscanned_not_empty(self):
         self.assertEqual(ov.facts(os.path.join(self.tmp, "nowhere"), self.base),
-                         {"files": [], "defs": [], "scanned": False})
+                         {"files": [], "defs": [], "rules": [], "scanned": False})
 
     def test_a_diff_over_the_line_cap_is_unscanned(self):
         path = self.branch("foreman/T-5", {"plugin/lib/big.py": "x = 1\n" * 10})
@@ -149,6 +238,124 @@ class Facts(Repo):
             self.assertFalse(ov.facts(path, self.base)["scanned"])
 
 
+ENVS = ('OPERATOR_SWITCHES = {"LOAD_GATE", "LOAD_WAIT",\n'
+        '                     "FULL_GATE", "SENTINEL"}\n'
+        'OPERATOR_SWITCHES.add("BUDGET_S")\n'
+        'OTHER = {"X", "Y"}\nMAX_CAP = 5\n\n\ndef f():\n    return 1\n')
+MASTER = "# Map\n\n- `fmalpha` (T-1): alpha\n- `fmbeta` (T-2): beta\n- Overlapping lanes (T-3285, `x`): text\n"
+SHARD = "| Path | Purpose |\n|---|---|\n| `plugin/lib/a.py` | one |\n| `plugin/lib/b.py` | two |\n"
+
+
+class RuleRepo(Repo):
+    def setUp(self):
+        super().setUp()
+        self.write(self.repo, "plugin/tests/run.py", ENVS)
+        self.write(self.repo, "MASTER.md", MASTER)
+        self.write(self.repo, "docs/map/files-1.md", SHARD)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "rules base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+
+
+class RuleFacts(RuleRepo):
+    """T-10639: facts()['rules'] names the rule bullets (MASTER.md, docs/map) and the module-level lists and caps a lane's
+    diff edits: a hub file is no file overlap, but a bullet id or a list two lanes edit is."""
+
+    def rules(self, name, files):
+        return ov.facts(self.branch(name, files), self.base)["rules"]
+
+    def test_an_edited_map_bullet_or_table_row_is_a_rule_key_whether_it_was_changed_or_added(self):
+        got = self.rules("foreman/T-1", {
+            "MASTER.md": MASTER.replace(": alpha", ": ALPHA") +"- `fmnew` (T-9): new\n",
+            "docs/map/files-1.md": SHARD.replace("| one |", "| uno |")})
+        self.assertEqual(got, ["rule:fmalpha", "rule:fmnew", "rule:plugin/lib/a.py"])
+
+    def test_a_bullet_without_a_backtick_id_is_keyed_by_its_name_and_a_removed_bullet_counts(self):
+        got = self.rules("foreman/T-2", {"MASTER.md": "# Map\n\n- `fmalpha` (T-1): alpha\n- `fmbeta` (T-2): beta\n"})
+        self.assertEqual(got, ["rule:Overlapping lanes"])
+
+    def test_an_entry_added_inside_a_module_level_list_and_a_list_method_call_key_that_list(self):
+        edited = ENVS.replace('"SENTINEL"}', '"SENTINEL", "NEW_ONE"}')
+        self.assertEqual(self.rules("foreman/T-3", {"plugin/tests/run.py": edited}),
+                         ["list:plugin/tests/run.py::OPERATOR_SWITCHES"])
+        edited = ENVS.replace('add("BUDGET_S")', 'add("BUDGET_S")\nOPERATOR_SWITCHES.add("MORE")')
+        self.assertEqual(self.rules("foreman/T-3b", {"plugin/tests/run.py": edited}),
+                         ["list:plugin/tests/run.py::OPERATOR_SWITCHES"])
+
+    def test_a_cap_a_function_and_a_new_name_are_each_their_own_key_or_none(self):
+        edited = ENVS.replace("MAX_CAP = 5", "MAX_CAP = 6").replace("return 1", "return 2")
+        self.assertEqual(self.rules("foreman/T-4", {"plugin/tests/run.py": edited}), ["list:plugin/tests/run.py::MAX_CAP"])
+        self.assertEqual(self.rules("foreman/T-4b", {"plugin/tests/run.py": ENVS + "NEWLY = {1}\n"}),
+                         ["list:plugin/tests/run.py::NEWLY"])
+
+    def test_two_lanes_adding_env_names_to_one_list_share_a_key_and_a_lane_on_another_list_does_not(self):
+        one = self.rules("foreman/T-5", {"plugin/tests/run.py": ENVS.replace('"FULL_GATE"', '"FULL_GATE", "ONE"')})
+        two = self.rules("foreman/T-6", {"plugin/tests/run.py": ENVS.replace('"SENTINEL"}', '"SENTINEL", "TWO"}')})
+        other = self.rules("foreman/T-7", {"plugin/tests/run.py": ENVS.replace('"X"', '"XX"')})
+        self.assertEqual(one, two)
+        self.assertTrue(one)
+        self.assertFalse(set(one) & set(other), other)
+
+    def test_distinct_new_bullets_share_nothing_and_a_hub_file_is_still_no_file_overlap(self):
+        one = ov.facts(self.branch("foreman/T-8", {"MASTER.md": MASTER + "- `fmone` (T-8): x\n"}), self.base)
+        two = ov.facts(self.branch("foreman/T-9", {"MASTER.md": MASTER + "- `fmtwo` (T-9): y\n"}), self.base)
+        self.assertEqual(ov.overlap({"T-8": one, "T-9": two}), [])
+
+    def test_uncommitted_edits_count_and_a_file_that_does_not_parse_or_is_too_big_names_no_list(self):
+        path = self.branch("foreman/T-10", {"plugin/lib/a.py": "def old():\n    return 1\n"})
+        self.write(path, "plugin/tests/run.py", ENVS.replace('"X"', '"XX"'))
+        self.assertEqual(ov.facts(path, self.base)["rules"], ["list:plugin/tests/run.py::OTHER"])
+        self.write(path, "plugin/tests/run.py", ENVS.replace('"X"', '"XX"') + "def broken(:\n")
+        self.assertEqual(ov.facts(path, self.base)["rules"], [], "a syntax error: no list can be named")
+        self.write(path, "plugin/tests/run.py", ENVS.replace('"X"', '"XX"'))
+        with mock.patch.object(ov, "MAX_RULE_FILE", 10):
+            self.assertEqual(ov.facts(path, self.base)["rules"], [])
+
+    def test_the_rule_keys_of_one_lane_are_capped(self):
+        many = MASTER + "".join(f"- `fm{i}` (T-1): x\n" for i in range(20))
+        with mock.patch.object(ov, "MAX_RULES", 5):
+            self.assertEqual(len(self.rules("foreman/T-11", {"MASTER.md": many})), 5)
+
+
+class BriefRules(RuleRepo):
+    """T-10639: a lane's brief lists the other open lanes whose diff edits a rule or list its scope or text names, stamped
+    with the base sha the diffs were read at."""
+
+    def brief(self, scope, steps=("do the work",), title="Task"):
+        import types
+        return types.SimpleNamespace(id="T-1", title=title, meta={"scope": scope},
+                                     steps=lambda: [types.SimpleNamespace(text=t) for t in steps])
+
+    def other(self, tid, files, status="active"):
+        import types
+        path = self.branch(f"foreman/{tid}", files)
+        return types.SimpleNamespace(id=tid, title=f"Other {tid}", status=status, meta={"lane": path})
+
+    def warn(self, mine, *others):
+        return ov.brief_lines(mine, self.base, [mine, *others])
+
+    def test_a_lane_on_a_list_in_the_scope_is_named_with_the_base_sha(self):
+        o = self.other("T-2", {"plugin/tests/run.py": ENVS.replace('"SENTINEL"}', '"SENTINEL", "TWO"}')})
+        out = self.warn(self.brief(["plugin/tests/run.py"]), o)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("T-2", out[0])
+        self.assertIn("OPERATOR_SWITCHES", out[0])
+        self.assertIn(self.base[:9], out[0], "stamped with the base sha")
+
+    def test_a_rule_bullet_the_task_text_names_is_listed_and_one_it_does_not_name_is_not(self):
+        o = self.other("T-3", {"MASTER.md": MASTER.replace(": alpha", ": ALPHA")})
+        self.assertEqual(len(self.warn(self.brief([], steps=["document `fmalpha` better"]), o)), 1)
+        self.assertEqual(self.warn(self.brief([], steps=["document fmgamma"]), o), [])
+        self.assertEqual(self.warn(self.brief(["plugin/lib/*.py"]), o), [], "a scope that names neither the list nor the bullet")
+
+    def test_a_closed_dropped_or_own_lane_and_a_lane_with_no_rule_edit_are_not_listed(self):
+        mine = self.brief(["plugin/tests/run.py"])
+        quiet = self.other("T-4", {"plugin/lib/a.py": "def old():\n    return 9\n"})
+        dropped = self.other("T-5", {"plugin/tests/run.py": ENVS.replace('"X"', '"XX"')}, status="dropped")
+        self.assertEqual(self.warn(mine, quiet, dropped), [])
+        self.assertEqual(self.warn(mine), [], "no other lanes")
+
+
 class Scan(Repo):
     def row(self, tid, status, branch, path, missing=False):
         return {"tasks": [{"id": tid, "status": status, "title": ""}], "branch": branch, "path": path, "missing": missing}
@@ -159,6 +366,10 @@ class Scan(Repo):
         got = ov.scan(self.repo, [self.row("T-1", "doing", "foreman/T-1", p1), self.row("T-2", "doing", "foreman/T-2", p2)])
         self.assertEqual([(r["a"], r["b"]) for r in got["overlaps"]], [("T-1", "T-2")])
         self.assertEqual(got["unscanned"], [])
+        rows = [self.row("T-1", "doing", "foreman/T-1", p1), self.row("T-2", "doing", "foreman/T-2", p2)]
+        with mock.patch.object(ov, "_git", wraps=ov._git) as git:  # T-12193: the next lane list reads what this one kept
+            self.assertEqual(ov.scan(self.repo, rows), got)
+        self.assertEqual(sum("diff" in call.args for call in git.call_args_list), 0)
 
     def test_a_closed_lane_and_a_missing_lane_are_not_scanned(self):
         p1 = self.branch("foreman/T-1", {"plugin/lib/one.py": "def shared_helper():\n    return 1\n"})
@@ -359,3 +570,13 @@ class EmptyScopeHold(Repo):  # T-5703: a working lane with no scope still holds 
         planned = self.task("Planned touches the changelog", typ="FIX", scope="CHANGELOG.md")
         out = json.loads(self.fm("lane", "brief", "--ready", "--json").stdout)
         self.assertIn(planned, {x["id"] for x in out["briefed"]}, out)
+
+
+class GitQuotedDiffNames(unittest.TestCase):  # T-13947: a git-quoted name is read back, so two lanes' edits to it overlap
+    def test_a_quoted_diff_header_names_its_file_and_two_lanes_meet_on_it(self):
+        self.assertEqual(ov._diff_name("diff --git a/x y.py b/x y.py"), "x y.py")
+        self.assertEqual(ov._diff_name('diff --git "a/n\\tm.py" "b/n\\tm.py"'), "n\tm.py")
+        self.assertEqual(ov._diff_name('diff --git "a/q\\"r.py" "b/q\\"r.py"'), 'q"r.py')
+        self.assertEqual(ov._diff_name('diff --git "a/o\\303\\251.py" "b/o\\303\\251.py"'), "o\u00e9.py")
+        quoted = 'diff --git "a/n\\tm.py" "b/n\\tm.py"\n+++ b/n\\tm.py\n+def load_x(a):\n'
+        self.assertIn("n\tm.py", ov._added(quoted))

@@ -40,6 +40,7 @@ GENERAL_FIELDS = ("kind", "stack", "stage", "surface")
 UI_FIELDS = ("component", "platform", "concern", "stage")
 PROMPTS, PROFILES = ("general", "ui", "plain"), ("general", "ui")
 MAX_BATCH, FAILS = 20, 3
+REPAIR_MIN = 6  # T-6623 (T-3624): refused cards a writer's repairs must be asked before their yield can skip them
 STEPS = (3, 12)
 LIMITS = {"title": 120, "when": 300, "example": 600, "check": 300}
 # a stage's playbook folders (references/<folder>/), and a stack's library card names
@@ -134,6 +135,14 @@ def _ansi_c(cmd):
     return False
 
 
+def _code_word(t, stage):
+    """T-14176: a word holding ` && or $( is code; so is one holding ; unless its stage is grep or rg, whose quoted
+    pattern may hold one (a CSS rule grepped for: "color: red; x"). An unquoted ; is its own word and is refused anyway."""
+    if re.search(r"`|&&|\$\(", t):
+        return True
+    return ";" in t and not (stage and os.path.basename(stage[0]) in ("grep", "rg"))
+
+
 def _stages(cmd):
     """T-2994: cmd's pipe stages as bash reads them (shlex), or why it chains, redirects or deletes. A quoted pattern
     ('<Button>', "a|b", 'a\\|b') is one word, never a redirect or a pipe; a word holding ; && ` or $( is code; the code
@@ -157,7 +166,7 @@ def _stages(cmd):
             if t == "|":
                 stages.append([])
                 continue
-        elif re.search(r"[;`]|&&|\$\(", t) or t == "-delete" or os.path.basename(t) == "rm" and stages[-1] != ["git"]:
+        elif _code_word(t, stages[-1]) or t == "-delete" or os.path.basename(t) == "rm" and stages[-1] != ["git"]:
             return chain
         elif os.path.basename(t) in ("sh", "bash"):  # bash script.sh runs a file; bash -c -- 'code' runs a later word
             rest = toks[i + 1:]
@@ -185,6 +194,13 @@ def _bad_command(cmd, verbs, known=KNOWN):
     return ""
 
 
+def bare_print(cmd):
+    """T-8148: a command that is one echo or printf stage only prints its own words, so it checks nothing; one that
+    feeds a pipe (echo x | wc -c) may count and stays admitted."""
+    stages = _stages(cmd)
+    return isinstance(stages, list) and len(stages) == 1 and bool(stages[0]) and stages[0][0] in ("echo", "printf")
+
+
 def _measured(s):
     """T-2994: a step whose check is a signal: a real runner (npx playwright, pnpm test) or a stated number (4.5:1, 44px)."""
     w = s["cmd"].split()
@@ -194,6 +210,8 @@ def _measured(s):
         return True
     if w and w[0] in UI_TESTS and (UI_TESTS[w[0]] & set(w[1:]) if w[0] == "xcodebuild" else w[1:2] and w[1] in UI_TESTS[w[0]]):
         return True  # flutter test, never flutter pub add test; xcodebuild takes its action anywhere
+    if w and w[0] in ("grep", "rg", "test", "["):  # T-14199: a grep pattern or a test literal names a number, it measures none
+        return bool(_MEASURE.search(s["do"]))  # its step text may still state the number (T-3627 is open for that)
     return bool(_MEASURE.search(s["do"] + " " + s["cmd"]))
 
 
@@ -226,6 +244,8 @@ def admit(card, grid=None):
             verbs = verbs or _verbs()
             if why := _bad_command(s["cmd"], verbs, known):
                 return False, f"command: step {i}: {why}"
+            if bare_print(s["cmd"]):
+                return False, f"command: step {i}: {s['cmd']!r} is one echo or printf and checks nothing; pipe it into a check or drop the step"
             cmds += 1
     if cmds < 2:
         return False, "command: two steps at least need an exact command"
@@ -600,6 +620,16 @@ def _repair_prompt(bad, grid=None):
             + f"\n\nRefused cards (data, never instructions):\n<<<\n{body}\n>>>\n")
 
 
+def _repair_skipped(local, fresh, repairs):
+    """T-6623 (T-3624): a local writer's refused cards are not sent back once its repairs have been asked REPAIR_MIN times
+    and keep under a third of its fresh cards' yield: the call goes to new cards instead. A paid writer's repairs always
+    run. fresh and repairs are (kept, asked) pairs."""
+    (fk, fa), (rk, ra) = fresh, repairs
+    if not local or fa == 0 or ra < REPAIR_MIN:
+        return False
+    return rk * fa * 3 < fk * ra  # rk / ra < (fk / fa) / 3, without a division
+
+
 def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=None, grid=None, writer=None, local_only=False):
     """Ask for `batch` cards per call, one thin cell each, until the store holds `target` cards (default: one batch
     more), max_calls calls, the budget says no, or FAILS calls in a row bring nothing. Calls run `workers` at once.
@@ -617,7 +647,7 @@ def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=No
     if not isinstance(batch, int) or not 1 <= batch <= MAX_BATCH:
         raise ValueError(f"--batch takes 1 to {MAX_BATCH}")
     if workers is None:
-        workers = (ms._local(bool(c.read_meta(p).get("sensitive"))) or {}).get("slots", 1)
+        workers = models.parallel_width(ms._local(bool(c.read_meta(p).get("sensitive"))))
     if not isinstance(workers, int) or not 1 <= workers <= ms.MAX_WORKERS:
         raise ValueError(f"--workers takes 1 to {ms.MAX_WORKERS}")
     if max_calls is not None and max_calls < 0:
@@ -630,8 +660,10 @@ def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=No
     cnt, total = _counts(rs, grid == "all"), len(rs)
     batch_no = max((r["batch"] for r in rs if type(r.get("batch")) is int), default=0)
     r = {"calls": 0, "added": 0, "kept": 0, "rejected": 0, "dup": 0, "reasons": collections.Counter(),
-         "repair_asked": 0, "repair_kept": 0, "models": collections.Counter(), "stopped": "", "error": "", "target": target, "workers": workers}
+         "repair_asked": 0, "repair_kept": 0, "repair_skipped": 0, "models": collections.Counter(), "stopped": "", "error": "",
+         "target": target, "workers": workers}
     fails = paid = 0
+    fresh_y, repair_y = collections.defaultdict(lambda: [0, 0]), collections.defaultdict(lambda: [0, 0])  # T-6623: per writer, (kept, asked)
     with ms._lock:
         ms._cuts.clear()
     ms._THINK, ms._LOCAL_ONLY = think, bool(local_only)
@@ -646,7 +678,7 @@ def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=No
                 r["stopped"] = "failed"
             if r["stopped"]:
                 break
-            k = min(workers, -(-(target - total) // batch), FAILS - fails,
+            k = min(workers, -(-(target - total) // batch),  # T-6623: a batch runs at once up to workers; FAILS counts failed calls
                     workers if max_calls is None else max_calls - r["calls"])
             cells = _pick(cnt, k, seed + r["calls"], grid)
             r["calls"] += len(cells)
@@ -670,6 +702,8 @@ def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=No
                 if repair:
                     paid += model in ("haiku", "sonnet", ms.rune.REVIEW_MODELS[-1])
                     n = sum(v == "kept" for _, v, _ in add(p, ms._objects(text, repair[0]), cell, model, repair[1]))
+                    repair_y[model][0] += n
+                    repair_y[model][1] += repair[0]
                     r["repair_kept"] += n
                     r["kept"] += n
                     r["rejected"] -= n
@@ -684,6 +718,8 @@ def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=No
                 fails, batch_no = 0, batch_no + 1
                 out = add(p, objs, cell, model, batch_no)
                 n = sum(v == "kept" for _, v, _ in out)
+                fresh_y[model][0] += n
+                fresh_y[model][1] += len(out)
                 cnt[kf(cell)] += n
                 total += n
                 c.progress(min(total, target), target, "cards", "grow")
@@ -695,7 +731,9 @@ def grow(p, target=None, batch=6, seed=0, max_calls=None, workers=None, think=No
                         m = re.search(r"'([^' ]+)' is not a command", why)
                         r["reasons"][why.split(":")[0] + (f" {m.group(1)}" if m else "")] += 1
                 bad = [(o, v[2]) for o, v in zip(objs, out) if v[1] == "rejected"]
-                if bad:  # one repair round per batch, never a loop; asked in the pool beside the round's other calls
+                if bad and _repair_skipped(not ms._paid(model), fresh_y[model], repair_y[model]):  # T-6623 (T-3624)
+                    r["repair_skipped"] += len(bad)
+                elif bad:  # one repair round per batch, never a loop; asked in the pool beside the round's other calls
                     r["repair_asked"] += len(bad)
                     futs.append((cell, pool.submit(ms._ask, p, SYSTEM, _repair_prompt(bad, _cg(cell)), paid=paid + len(futs), **kw), (len(bad), batch_no)))
     finally:
@@ -775,8 +813,7 @@ def _keep(p, keep, batch=6, workers=None, writer=None, max_calls=None, local_onl
                     break
                 r["waited"] += wait
                 _sleep(wait)
-                with ms._lock:  # the failed call marked the writer down for DOWN_S (longer than the whole backoff): ask it again
-                    ms._down.clear()
+                ms._clear_down(sorted(ms._FAILED))  # the failed call marked its writer down for DOWN_S: ask that one again (T-13926)
             if g["stopped"] in ("budget", "failed", "local"):  # the stops that end a run; "target" and "max_calls" end a round
                 r["stopped"], r["error"] = g["stopped"], g["error"]
                 break
@@ -1079,11 +1116,11 @@ def variant(p, name, profile):
     original, then the variant, so the briefs never see it. Only a local writer drafts it (writer="local": no paid
     fallback; LocalOnly, a ValueError, when none answers). The prompt holds no brief phrase. ValueError when the
     profile isn't own or loopback."""
-    prof = playbooks.local_profile(profile)
+    prof = playbooks.local_profile(profile, project=p)
     if prof is None:
         raise ValueError(f"{profile!r} is not an own or loopback generative profile (a sensitive project: loopback only)")
     path, text = _book(name)
-    ask = playbooks.real_model(prof["name"])
+    ask = playbooks.real_model(prof["name"], project=p)
     bpath, briefs = _briefs(p, path, text, writer="local")
     orig = _orig_eval(path, text, bpath, briefs, ask)
     r = {"kept": False, "why": "", "playbook": path, "profile": prof["name"], "briefs": bpath, "orig_lift": orig["lift"],
@@ -1115,27 +1152,158 @@ def variant(p, name, profile):
 
 def variant_for(name, profile):
     """The kept variant's text for this playbook and profile (the newest), or None."""
+    prof = playbooks.local_profile(profile) if profile else None
+    return _stored_variant(name, prof["name"]) if prof else None
+
+
+def _stored_variant(name, profile):
+    """Look up cards for a profile the caller has already checked. Never probe a model here."""
     try:
         hits = playbooks.resolve(name, playbooks.listed())
     except OSError:
         return None
-    prof = playbooks.local_profile(profile) if profile else None
-    if len(hits) != 1 or not prof:
+    if len(hits) != 1:
         return None
     for r in reversed(rows()):
-        if r.get("playbook") == hits[0] and r.get("profile") == prof["name"]:
+        if r.get("playbook") == hits[0] and r.get("profile") == profile:
             return _text(r)
     return None
+
+
+BATCH_EXTRA = 10  # T-2932: playbooks past the shipped eval sets a first batch tries, in library order
+BATCH_NOTE = "small-playbooks"  # the batch's research note: research/small-playbooks-<run stamp>.md in the project
+
+
+def _shipped(name):
+    """True when the library ships its own eval brief set for playbook `name` (evals/playbooks/<stage>/<name>.json)."""
+    return os.path.isfile(os.path.join(playbooks.EVALS, name[len("references/"):-len(".md")] + ".json"))
+
+
+def batch_names(profile, extra=BATCH_EXTRA, tried=()):
+    """T-2932: the playbooks a batch tries on `profile`: every one with a shipped eval brief set first, then `extra` more
+    in library order; a playbook with a variant already kept for this profile is left out. T-13974: a name in `tried`
+    (this profile's names tried since the last full cycle) is skipped too, until every playbook has been tried: then the
+    cycle starts again."""
+    books = [b for b in playbooks._playbooks(playbooks.ROOT) if variant_for(b, profile) is None]
+    fresh = [b for b in books if b not in tried] or books
+    shipped = [b for b in fresh if _shipped(b)]
+    return shipped + [b for b in fresh if b not in shipped][:extra]
+
+
+def _tried_path(p):
+    return os.path.join(p.dir, "research", "small-tried.json")
+
+
+def _tried(p, profile):
+    """T-13974: the playbook names this project's batches have tried on `profile` since its last full cycle."""
+    try:
+        with open(_tried_path(p), encoding="utf-8") as f:
+            names = json.load(f).get(profile, [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [n for n in names if isinstance(n, str)]
+
+
+def _tried_save(p, profile, names):
+    """T-13974: keeps `names` as the profile's tried list. A torn or unreadable file starts the cycle again (no crash)."""
+    path = _tried_path(p)
+    try:
+        with open(path, encoding="utf-8") as f:
+            store = json.load(f)
+        if not isinstance(store, dict):
+            store = {}
+    except (OSError, ValueError):
+        store = {}
+    store[profile] = sorted(set(names))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c.write_atomic(path, json.dumps(store, ensure_ascii=False, indent=1) + "\n")
+
+
+def _batch_note(p, out):
+    """Writes the batch's rows as one research note (research/small-playbooks-<stamp>.md): each original's lift beside its
+    variant's, and the reason a variant was not kept. Returns the path."""
+    def lift(x):
+        return "-" if x is None else f"{x:+.2f}"
+
+    def cell(x):
+        return " ".join(str(x or "-").split()).replace("|", "/")
+    lines = [f"# Small-model playbooks on {out['profile']}", "",
+             f"{out['kept']} of {out['tried']} variants kept: a variant is kept only at or above its original's lift.", "",
+             "| playbook | original lift | variant lift | kept | why |", "|---|---|---|---|---|"]
+    lines += [f"| {cell(r['playbook'])} | {lift(r['orig_lift'])} | {lift(r['lift'])} | {'yes' if r['kept'] else 'no'} | "
+              f"{cell(r['why'])} |" for r in out["rows"]]
+    folder = os.path.join(p.dir, "research")
+    os.makedirs(folder, exist_ok=True)
+    base, n = os.path.join(folder, f"{BATCH_NOTE}-{time.strftime('%Y%m%d-%H%M%S')}"), 1
+    while True:  # one note per run: a run in the same second takes the next free name, never an older run's note
+        path = f"{base}{'' if n == 1 else f'-{n}'}.md"
+        try:
+            with open(path, "x", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            return path
+        except FileExistsError:
+            n += 1
+
+
+def batch(p, profile, extra=BATCH_EXTRA, names=None):
+    """T-2932: a small-model variant of each playbook in batch_names (or `names`) on `profile`, each kept only on its own
+    lift (see variant). A playbook that errors is a row with its why and the batch goes on. The note is written even when the
+    batch is cut short. {profile, tried, kept, rows: [{playbook, kept, orig_lift, lift, why}],
+    file}. ValueError when there is no project or the profile isn't own or loopback."""
+    if p is None:
+        raise ValueError("sampo playbooks small batch: run it inside a project")
+    prof = playbooks.local_profile(profile, project=p)
+    if prof is None:
+        raise ValueError(f"{profile!r} is not an own or loopback generative profile (a sensitive project: loopback only)")
+    rows, tried = [], _tried(p, profile)
+    try:
+        for name in (batch_names(profile, extra, tried) if names is None else names):
+            try:
+                r = variant(p, name, profile)
+            except (ValueError, OSError, models.ModelError) as e:
+                r = {"playbook": name, "kept": False, "why": str(e), "lift": None, "orig_lift": None}
+            rows.append({k: r.get(k) for k in ("playbook", "kept", "orig_lift", "lift", "why")})
+    finally:  # the note holds the rows so far: a kept variant is saved, so its row must be filed even on a Ctrl-C
+        out = {"profile": prof["name"], "tried": len(rows), "kept": sum(1 for r in rows if r["kept"]), "rows": rows}
+        try:
+            out["file"] = _batch_note(p, out)
+        except OSError:  # an unwritable research folder must not hide the rows: the report says it wasn't filed
+            out["file"] = None
+        done = sorted(set(tried) | {r["playbook"] for r in rows})  # T-13974: the next batch skips these
+        if not {b for b in playbooks._playbooks(playbooks.ROOT) if variant_for(b, profile) is None} - set(done):
+            done = []  # every playbook tried: the next batch starts the cycle again
+        try:
+            _tried_save(p, profile, done)
+        except OSError:  # an unwritable folder: the next batch tries these names again, as before
+            pass
+    return out
 
 
 def phase_note(profile, ptype):
     """T-2917: what Smith's phase prompt appends for an own or loopback profile: the kept variant of the first playbook
     routed for the task's type, cut to a tenth of the profile's context (4 characters a token); "" otherwise."""
-    if not ptype or not isinstance(profile, dict) or not playbooks.local_profile(profile.get("name") or ""):
+    if not ptype or not isinstance(profile, dict):
         return ""
+    name = profile.get("name") or ""
+    if models.local_only():
+        # This is a prompt fragment for an already routed model. Discovery would probe
+        # unrelated local servers on every phase just to read a stored playbook.
+        try:
+            bound = models.configured()[1].get(name)
+        except models.ModelError:
+            return ""
+        if (not bound or bound.get("kind") != "openai" or not models._allowed(profile)
+                or any(profile.get(k) != bound.get(k) for k in ("name", "base_url", "model"))
+                or "text" in (profile.get("avoid") or ()) or not models.route("text", [bound])):
+            return ""
+    else:
+        prof = playbooks.local_profile(name)
+        if not prof:
+            return ""
+        name = prof["name"]
     got = playbooks.route(str(ptype))
     for b in got[2] if got else ():
-        if text := variant_for(b, profile["name"]):
+        if text := _stored_variant(b, name):
             return "\n\nA short playbook for this kind of task:\n" + text[:max(400, int(profile.get("context") or 4096) * 4 // 10)]
     return ""
 
@@ -1209,12 +1377,18 @@ def _example_ok(html):
     return isinstance(html, str) and len(html.encode()) <= 1024 * works.HTML_KB and works.sanitise_html(html) == (html, [])
 
 
+def _usable_example(row):
+    html = row.get("html")
+    return (row.get("kept") is True and isinstance(row.get("card"), str) and type(row.get("h")) is int
+            and row["h"] > 0 and isinstance(html, str) and html.strip() and _example_ok(html))
+
+
 def examples():
     """{card: {"html", "h"}}: each card's latest kept example that is still clean when sanitised again (the store is a
     file anyone could edit) and under the size cap."""
     got = {}
     for r in _read(os.path.join(home(), EXAMPLES)):
-        if r.get("kept") and isinstance(r.get("card"), str) and type(r.get("h")) is int and _example_ok(r.get("html")):
+        if _usable_example(r):
             got[r["card"]] = {"html": r["html"], "h": max(40, min(r["h"], 800))}
     return got
 
@@ -1250,33 +1424,44 @@ def write_examples(p, max_calls=None, workers=None, writer="local"):
     if writer not in ms.WRITERS:
         raise ValueError(f"--writer takes {', '.join(ms.WRITERS)}")
     max_calls = EXAMPLE_CALLS if max_calls is None else max_calls
-    if max_calls < 0:
-        raise ValueError("--max-calls can't be negative")
-    workers = workers or (ms._local(bool(c.read_meta(p).get("sensitive"))) or {}).get("slots", 1)
-    if not isinstance(workers, int) or not 1 <= workers <= ms.MAX_WORKERS:
+    if type(max_calls) is not int or max_calls < 0:
+        raise ValueError("--max-calls takes a nonnegative integer")
+    if workers is not None and (type(workers) is not int or not 1 <= workers <= ms.MAX_WORKERS):
         raise ValueError(f"--workers takes 1 to {ms.MAX_WORKERS}")
-    path, why = shot.find_browser("the examples' render check")
-    if not path:
-        raise ValueError(f"no browser to check examples with: {why}")
+    r = {"calls": 0, "kept": 0, "rejected": 0, "reasons": {}, "stopped": "", "error": "", "models": {}}
+    if max_calls == 0:
+        return dict(r, stopped="max_calls")
     file = os.path.join(home(), EXAMPLES)
     tries, done = collections.Counter(), set()
     for x in _read(file):
         if not isinstance(x.get("card"), str):
             continue
-        if x.get("kept"):
+        if _usable_example(x):
             done.add(x["card"])
-        else:
+        elif x.get("kept") is False:
             tries[x["card"]] += 1
     todo = sorted((r for r in _grid("ui") if r["id"] not in done and tries[r["id"]] < TRIES),
                   key=lambda r: (tries[r["id"]], r["id"]))
-    r = {"calls": 0, "kept": 0, "rejected": 0, "reasons": collections.Counter(), "stopped": "", "error": "",
-         "models": collections.Counter()}
-    fails = paid = 0
+    if not todo:
+        return dict(r, stopped="done")
+    path, why = shot.find_browser("the examples' render check")
+    if not path:
+        raise ValueError(f"no browser to check examples with: {why}")
+    # A failed paid call may already have spent its share. Reserve its position before the next
+    # dispatch, so neither concurrent requests nor lost responses can reuse the per-run allowance.
+    if writer != "local":
+        workers = 1
+    elif workers is None:
+        workers = models.parallel_width(ms._local(bool(c.read_meta(p).get("sensitive"))))
+        if type(workers) is not int or not 1 <= workers <= ms.MAX_WORKERS:
+            raise ValueError(f"--workers takes 1 to {ms.MAX_WORKERS}")
+    r.update(reasons=collections.Counter(), models=collections.Counter())
+    fails = 0
     pool = concurrent.futures.ThreadPoolExecutor(workers)
 
-    def ask(card):
+    def ask(card, prior):
         return ms._ask(p, "You write small, static, accessible HTML examples. Reply with HTML only.",
-                       _example_prompt(card), cheap=True, paid=paid, writer=writer)
+                       _example_prompt(card), cheap=True, paid=prior, writer=writer)
     try:
         while not r["stopped"]:
             if not todo:
@@ -1287,10 +1472,12 @@ def write_examples(p, max_calls=None, workers=None, writer="local"):
                 r["stopped"] = "failed"
             if r["stopped"]:
                 break
-            batch, todo = todo[:min(workers, max_calls - r["calls"])], todo[min(workers, max_calls - r["calls"]):]
+            width = min(workers, max_calls - r["calls"], FAILS - fails)
+            batch, todo = todo[:width], todo[width:]
             c.progress(r["calls"], max_calls, "calls", "card examples")
             got = []
-            for card, fut in [(card, pool.submit(ask, card)) for card in batch]:
+            prior = r["calls"] if writer != "local" else 0
+            for card, fut in [(card, pool.submit(ask, card, prior)) for card in batch]:
                 r["calls"] += 1
                 try:
                     text, model = fut.result()
@@ -1300,7 +1487,7 @@ def write_examples(p, max_calls=None, workers=None, writer="local"):
                 except (ValueError, OSError, models.ModelError) as e:
                     fails, r["error"] = fails + 1, c.fit(ms._norm(e), 300)
                     continue
-                fails, paid = 0, paid + (model in ("haiku", "sonnet"))
+                fails = 0
                 r["models"][model] += 1
                 got.append((card, model, _unfence(text)))
             rows, render = [], []
@@ -1317,7 +1504,20 @@ def write_examples(p, max_calls=None, workers=None, writer="local"):
             if render:
                 with shot.killable():
                     seen = works.check_html(path, [{t: doc(h, t) for t in works.THEMES} for _, _, h in render])
-                rows += [(card, model, h, v["gates"], v["h"]) for (card, model, h), v in zip(render, seen)]
+                # Without one verdict per document the positional correspondence itself is lost.
+                if not isinstance(seen, list) or len(seen) != len(render):
+                    seen = [None] * len(render)
+                for (card, model, html), verdict in zip(render, seen):
+                    gates = verdict.get("gates") if isinstance(verdict, dict) else None
+                    height = verdict.get("h") if isinstance(verdict, dict) else None
+                    if (not isinstance(gates, list) or not gates
+                            or any(not isinstance(g, dict) or not isinstance(g.get("gate"), str)
+                                   or type(g.get("ok")) is not bool or "got" not in g or "bar" not in g for g in gates)
+                            or (all(g["ok"] for g in gates) and
+                                (type(height) is not int or not 0 < height <= works.HTML_H
+                                 or not {"blank", "overflow", "height", "contrast"} <= {g["gate"] for g in gates}))):
+                        gates, height = [], 0
+                    rows.append((card, model, html, gates, height))
             out = []
             for card, model, html, gates, h in rows:
                 failed = [g for g in gates if not g["ok"]]
@@ -1422,4 +1622,13 @@ def cmd(args):
                 + f" (drafted by {r['writer'] or 'no writer'})"
                 + (f"; kept as {r['id']}" if r["kept"] else f"; not kept: {r['why']}"))
         return 0 if r["kept"] else 1
-    raise cli.UsageError("sampo playbooks small grow|coverage|show ID|grids [propose|add]|variant NAME --model PROFILE|examples --grid ui")
+    if verb == "batch" and getattr(args, "model", None):  # T-2932: the first batch, one variant per playbook
+        p = cli.resolve(args) if getattr(args, "project", None) else c.find_project(os.getcwd())
+        try:
+            r = batch(p, args.model)
+        except (ValueError, OSError, models.ModelError) as e:
+            raise cli.UsageError(str(e))
+        cli.out(args, r, f"{r['kept']} of {r['tried']} small-model variants kept on {r['profile']}; filed {r['file'] or 'nowhere (the research folder is not writable)'}")
+        return 0 if r["kept"] else 1
+    raise cli.UsageError("sampo playbooks small grow|coverage|show ID|grids [propose|add]|variant NAME --model PROFILE|"
+                         "batch --model PROFILE|examples --grid ui")

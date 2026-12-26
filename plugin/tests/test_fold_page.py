@@ -1,9 +1,13 @@
 """T-5020 (slice of T-4325): sampo fold set records one verdict per task in fold.json, sampo fold page lists every
 captured and planned task with its verdict (or 'unfolded'), sampo fold --json counts them and the standalone ones
 (stays plus unfolded). Run one group with -k: set, page, counts, check."""
+import contextlib
+import io
 import json
 import os
+import sys
 import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -149,6 +153,20 @@ class FoldCounts(FoldBase):
         self.assertEqual(d["gone"], 0)
         self.assertEqual({t["id"]: t["verdict"] for t in d["tasks"]}[ids[4]], "unfolded")
 
+    def test_state_reports_only_fold_counts_and_fails_visibly_on_an_unreadable_ledger(self):
+        one = self.new("Queue work", "planned")
+        two = self.new("An independent request")
+        ranked = self.new("Stand-alone review")
+        self.fm("fold", "set", ranked, "stays", "--why", "private review detail")
+        self.fm("fold", "set", two, "joined", "--to", one)
+        page = self.counts("page", "--json")
+        result = self.fm_json("state", "--json")
+        self.assertEqual(result["fold"], {k: v for k, v in page.items() if k not in ("tasks", "closed_rows")})
+        self.assertEqual(result["fold"]["standalone"], 2)
+        with open(os.path.join(self.p.dir, "fold.json"), "w", encoding="utf-8") as f:
+            f.write("bad ledger")
+        self.assertIsNone(self.fm_json("state", "--json")["fold"])
+
     def test_fold_without_an_action_prints_the_counts(self):
         a = self.new("Alpha thing")
         text = self.fm("fold").stdout
@@ -211,11 +229,30 @@ class FoldControlText(FoldBase):
 
 
 class FoldCheck(FoldBase):
-    def test_check_without_its_module_says_not_built(self):
-        if os.path.exists(os.path.join(os.path.dirname(c.__file__), "foldcheck.py")):
-            self.skipTest("T-5022's foldcheck is built")
-        r = self.fm("fold", "check", check=False)
-        self.assertIn("not built", r.stdout + r.stderr)
+    def test_a_verb_without_its_module_says_not_built(self):  # propose: check's import is a literal one (T-6908)
+        from sampo import cli
+        # import_module honours a None entry even if a previous test already loaded the optional reader.
+        output = io.StringIO()
+        with contextlib.chdir(self.repo), mock.patch.dict(sys.modules, {"sampo.foldpropose": None}), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = cli.main(["fold", "propose"])
+        self.assertEqual(code, 1)
+        self.assertIn("sampo fold propose: not built yet", output.getvalue())
+
+    def test_check_with_its_module_runs_the_reader(self):
+        result = self.fm("fold", "check")
+        self.assertIn("fold check: no built verdicts in the ledger", result.stdout)
+        self.assertNotIn("not built yet", result.stdout + result.stderr)
+
+    def test_a_verb_does_not_hide_a_missing_dependency_of_its_module(self):
+        from sampo import cli, foldpage
+        args = cli.build_parser().parse_args(["fold", "propose"])
+        dependency = ModuleNotFoundError("missing reader dependency", name="sampo.missing_dependency")
+        with mock.patch("importlib.import_module", side_effect=dependency) as load:
+            with self.assertRaises(ModuleNotFoundError) as raised:
+                foldpage.cmd_fold(args)
+        load.assert_called_once_with("sampo.foldpropose")
+        self.assertIs(raised.exception, dependency)
 
     def test_unknown_action_is_refused(self):
         self.assertNotEqual(self.fm("fold", "frobnicate", check=False).returncode, 0)

@@ -86,7 +86,7 @@ class Fsck(ForemanTestCase):
         text = self.fm("fsck", check=False).stdout
         self.assertIn(f"{self.tid}: its folder is gone", text)
         self.assertIn(f"fm lane rm {self.tid}", text)
-        self.assertIn("fm fsck --fix", text)
+        self.assertIn("sampo fsck --fix", text)
         self.assertTrue(all(self.p.slug in ln for ln in text.splitlines() if ln.startswith(d.FSCK_KINDS)))
 
     def test_record_leaves_lanes_to_the_machine_they_were_on(self):
@@ -255,10 +255,6 @@ class Fsck(ForemanTestCase):
         self.assertEqual(d.check_fsck().status, "PASS")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class GateLock(ForemanTestCase):
     """T-1668: one machine-wide gate lock; a second gate run waits, saying who holds it."""
 
@@ -301,6 +297,7 @@ class GateLock(ForemanTestCase):
             run.assert_called_once()
             self.assertIn("hung check", err.getvalue())
             self.assertIn("running beside it", err.getvalue())
+            self.assertNotIn("acquired the gate lock", err.getvalue())
         finally:
             release.set()
             t.join()
@@ -321,7 +318,7 @@ class GateLock(ForemanTestCase):
 
         def second():
             with c.gate_lock("canary", say=said.append):
-                order.append("second in")
+                order.append(("second in", len(said)))
 
         t1 = threading.Thread(target=first)
         t1.start()
@@ -337,7 +334,14 @@ class GateLock(ForemanTestCase):
         release.set()
         t1.join(5)
         t2.join(5)
-        self.assertEqual(order, ["first in", "first out", "second in"])
+        self.assertEqual(order, ["first in", "first out", ("second in", 2)])
+        self.assertRegex(said[-1], r"^canary acquired the gate lock after [0-9]+\.[0-9] s$")
+
+    def test_uncontended_gate_keeps_quiet(self):
+        said = []
+        with c.gate_lock("sampo check", say=said.append):
+            pass
+        self.assertEqual(said, [])
 
     def test_nested_run_does_not_deadlock(self):
         code = "from sampo import core as c\nwith c.gate_lock('inner', timeout=1):\n    print('ok')"
@@ -360,3 +364,7 @@ class GateLock(ForemanTestCase):
             os.environ.pop("FOREMAN_GATE_HELD", None)
         self.assertNotIn("ok", r.stdout)
         self.assertIn("LockTimeout", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

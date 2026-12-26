@@ -70,15 +70,21 @@ def clean(obj, where=""):
 
 
 def now_data(p):
+    from sampo import backlog
     briefs = c.load_briefs(p)
     sd = c.state_dict(p, briefs)
+    # Share the board's snapshot. Only the flow line belongs on a page, never the request body.
+    try:
+        inbox_flow = backlog.flow_line(backlog.report(p, briefs=briefs))
+    except (OSError, ValueError, c.PolicyError, c.LockTimeout):
+        inbox_flow = None
     a = sd["active"]
     closed = sorted((b for b in c.lane_view(briefs, p.lane) if b.status == "done"),
                     key=lambda b: str(b.meta.get("updated") or ""), reverse=True)[:5]
     return {"active": a and {"id": a["id"], "title": a["title"], "type": a["type"], "tier": a["tier"],
                              "step": a["step"] and {"n": a["step"]["n"], "of": a["step"]["of"]}},
             "queue": [{k: q[k] for k in ("id", "type", "tier", "title")} for q in sd["queue"]],
-            "inbox": len(sd["inbox"]), "blocked": len(sd["blocked"]),
+            "inbox": len(sd["inbox"]), "inbox_flow": inbox_flow, "blocked": len(sd["blocked"]),
             "closed": [{"id": b.id, "type": b.type, "title": b.title} for b in closed]}
 
 
@@ -220,10 +226,15 @@ def city_files(root):
     so no window reads as "no commits"."""
     import collections
     from sampo import map as smap
-    log = smap._git(root, "log", "--relative", "--since=180.days", "--name-only", "--pretty=format:", proc=True)
-    churn = collections.Counter(f for f in log.stdout.splitlines() if f) if log.returncode == 0 else {}
+    # -z with a %x01 header per commit: git_log_names reads it, a failed log is "no history" (history False below)
+    log = smap._git(root, "log", "--relative", "--since=180.days", "-z", "--name-only", "--format=%x01%H", proc=True)
+    commits = c.git_log_names(log.stdout) if log.returncode == 0 else None
+    churn = collections.Counter(f for _, names in commits for f in names) if commits is not None else {}
+    listed = c.git_paths(smap._git(root, "ls-files", "-z", fail=None))
+    if listed is None:  # unreadable: refuse, or the page would show a repo with no files
+        raise c.PolicyError("city: git could not list the tracked files. Retry.")
     sized = []
-    for f in (f for f in smap._git(root, "ls-files", "-z").split("\0") if f):
+    for f in listed:
         path = os.path.join(root, f)
         try:
             if not os.path.islink(path) and os.path.isfile(path):
@@ -251,7 +262,7 @@ def city_files(root):
         else:
             lines, estimated = lines + round((size - done) * max(lines, 1) / done), estimated + 1
         out.append({"path": f, "lines": lines, "churn": churn.get(f, 0)})
-    return out, {"tracked": len(sized), "history": log.returncode == 0, "estimated": estimated}
+    return out, {"tracked": len(sized), "history": commits is not None, "estimated": estimated}
 
 
 def _districts(paths, share=0.35, small=2):
@@ -845,6 +856,11 @@ def cmd_page(args):
     p = cli.resolve(args)
     if getattr(args, "cells", False) and args.what != "graph":
         raise cli.UsageError("--cells draws only fm page graph in the terminal")
+    if getattr(args, "what", None) == "atlas":  # T-14708
+        from sampo import atlas
+        return atlas.cmd(p, args)
+    if getattr(args, "find", None):
+        raise cli.UsageError('--find searches the atlas: sampo page atlas --find "what you see"')
     if getattr(args, "what", None) == "looks":
         return looks_page(p, args)
     if getattr(args, "what", None) == "city":

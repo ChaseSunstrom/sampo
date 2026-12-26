@@ -48,7 +48,7 @@ class Meter(ForemanTestCase):
         self.replies = list(replies)
         prof = {"name": "fake", "base_url": "http://127.0.0.1:1", "model": "m"}
 
-        def local(sensitive):
+        def local(sensitive, purpose=None):
             self.asked.append(sensitive)
             return None if down else prof
 
@@ -142,6 +142,58 @@ class Booked(Meter):
         self.model(reply())
         sm.tick(self.p)
         self.assertEqual({(r["session"], r["uuid"]) for r in self.rows()}, {(sid, f"{sid[:8]}-0"), (sid, f"{sid[:8]}-2")})
+
+
+class OtherHarnesses(Meter):
+    """T-12473 (T-13535): a Codex or opencode session of this project is read like a Claude Code one."""
+
+    def codex(self, sid, lines, cwd=None, **meta):
+        home = os.path.join(self.tmp, "codex")
+        self.enterContext(mock.patch.dict(os.environ, {"CODEX_HOME": home}))
+        ts = stamp(hours=2)
+        rows = [{"timestamp": ts, "type": "session_meta", "payload": {"id": sid, "cwd": cwd or self.repo, **meta}}]
+        for role, text in lines:
+            rows.append({"timestamp": ts, "type": "response_item", "payload": {
+                "type": "message", "role": role, "content": [{"type": "input_text" if role == "user" else "output_text",
+                                                               "text": text}]}})
+            if role == "assistant":
+                rows.append({"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "last_token_usage": {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 5}}}})
+        path = os.path.join(home, "sessions", "2026", "12", "13", f"rollout-{sid}.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_a_codex_session_is_read_with_the_agents_last_words_once(self):
+        self.codex("cx1", [("user", "fix the login page"), ("assistant", "Done: all 12 tests pass."),
+                           ("user", "you never opened the page, did you? it still 500s")])
+        self.codex("cx-elsewhere", [("user", "an unrelated ask")], cwd=os.path.join(self.tmp, "elsewhere"))
+        self.model(reply(kind="new-request", avoidable=False, root="none", missed_thought=""), reply())
+        got = sm.tick(self.p)
+        self.assertEqual((got["read"], got["unread"]), (2, 0))
+        self.assertEqual({r["session"] for r in self.rows()}, {"cx1"})
+        self.assertIn("all 12 tests pass", json.dumps(self.prompts[1]))
+        before, n = self.rows(), len(self.prompts)
+        sm.tick(self.p)  # booked once: a second tick asks nothing
+        self.assertEqual((len(self.prompts), self.rows()), (n, before))
+
+    def test_a_thread_an_agent_spawned_is_not_the_user_saying_it_again(self):  # T-13896: it opens with its parent's messages
+        said = [("user", "fix the login page")]
+        self.codex("cx1", said)
+        self.codex("cx1-child", said, forked_from_id="cx1", source={"subagent": {"thread_spawn": {"parent_thread_id": "cx1"}}})
+        self.codex("cx1-user-fork", [("user", "and the logout page")], forked_from_id="cx1", source="cli")
+        self.model(reply())
+        got = sm.tick(self.p)
+        self.assertEqual(got["read"] + got["unread"], 2)
+        self.assertEqual({r["session"] for r in self.rows()}, {"cx1", "cx1-user-fork"})
+
+    def test_machine_turns_a_codex_session_carries_are_not_asks(self):
+        self.codex("cx2", [("user", "<environment_context>\n  <cwd>/x</cwd>\n</environment_context>"),
+                           ("user", '<codex_internal_context source="goal">\nKeep going until the goal is met.\n</codex_internal_context>'),
+                           ("user", "please add a retry to the mailer")])
+        self.model(reply())
+        got = sm.tick(self.p)
+        self.assertEqual(got["read"] + got["unread"], 1)
 
 
 class Unread(Meter):
@@ -259,7 +311,7 @@ class Fields(Meter):
 
     def test_fields_the_examples_name_no_one(self):
         blob = json.dumps(sm.guide()).lower()
-        for bad in ("http", ".com", "@", "/home", "chase", "sampo", "foreman", "jarvis", "sk-", "ghp_"):
+        for bad in ("http", ".com", "@", "/home", "alice", "sampo", "foreman", "jarvis", "sk-", "ghp_"):
             self.assertNotIn(bad, blob)
 
 
@@ -406,6 +458,149 @@ class Report(Meter):
 
 
 class Detached(Meter):
+    def test_held_tick_cannot_fall_through_to_meta_tasks(self):
+        from sampo import escapegap, steerrecur
+        c.update_meta(self.p, paused=True)
+        for module in (escapegap, steerrecur):
+            with self.subTest(module=module.__name__), mock.patch.object(module, "groups", return_value={}) as scan:
+                self.assertEqual(module.tick(self.p), [])
+                scan.assert_not_called()
+
+    def test_held_concern_passes_do_not_select_a_model_or_take_the_lock(self):
+        from sampo import concerns as cn
+        c.update_meta(self.p, paused=True)
+        with mock.patch.object(moonscale, "local_for", return_value=None) as choose:
+            for op in (sm.fold_rows, sm.sweep_rows, sm.import_asks):
+                with self.subTest(op=op.__name__), self.assertRaisesRegex(cn.Refused, "paused in this project"):
+                    op(self.p)
+            choose.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "steers.lock")))
+
+    def test_hold_during_a_bad_reply_does_not_retry_or_consume_the_message(self):
+        self.session([self.said("on it"), self.user("why is the page blank")])
+        self.model(reply())
+
+        def pause(*args, **kw):
+            c.update_meta(self.p, paused=True)
+            return {"text": "invalid"}
+
+        with mock.patch.object(models, "complete", side_effect=pause) as ask, mock.patch("sampo.ahead.score") as score:
+            got = sm.tick(self.p)
+            self.assertEqual(ask.call_count, 1)
+            score.assert_not_called()
+        self.assertEqual((got["read"], got["unread"], got["left"]), (0, 0, 1))
+        c.update_meta(self.p, paused=False)
+        self.assertEqual(sm.tick(self.p)["read"], 1)
+
+    def test_a_hold_prevents_both_scans_without_consuming_the_interval(self):
+        from sampo import cost
+        with mock.patch.dict(os.environ, FOREMAN_NO_BACKGROUND=""), mock.patch.object(c, "spawn_observer") as start:
+            c.set_project_pause(self.p, True)
+            sm.spawn_detached(self.p)
+            cost.sweep_detached(self.p)
+            start.assert_not_called()
+            c.set_project_pause(self.p, False)
+            with mock.patch.object(c, "panicked", return_value=True):
+                sm.spawn_detached(self.p)
+                cost.sweep_detached(self.p)
+            start.assert_not_called()
+            sm.spawn_detached(self.p)
+            cost.sweep_detached(self.p)
+            self.assertEqual(start.call_count, 2)
+
+    def test_adaptive_stops_yield_to_a_live_verifier_but_never_a_stale_claim(self):
+        from sampo import cost, lanes
+        c.write_atomic(os.path.join(self.p.dir, "run.adaptive"), "1")
+        self.assertTrue(lanes._pm_runner_claim(self.p))
+        self.addCleanup(lanes._pm_runner_release, self.p)
+        with mock.patch.dict(os.environ, FOREMAN_NO_BACKGROUND=""), mock.patch.object(c, "spawn_observer") as start:
+            cost.sweep_detached(self.p)
+            sm.spawn_detached(self.p)
+            start.assert_not_called()
+            with mock.patch.object(c, "same_process", return_value=False):
+                sm.spawn_detached(self.p)
+                cost.sweep_detached(self.p)
+            self.assertEqual(start.call_count, 2)
+
+    def test_a_hold_after_fork_precedes_refresh_or_model_lookup(self):
+        from sampo import cost, foresight, moonscale
+        c.set_project_pause(self.p, True)
+        with mock.patch.object(foresight, "refresh") as refresh, \
+                mock.patch.object(cost, "burn_findings", return_value=[]) as scan, \
+                mock.patch.object(moonscale, "local_for", return_value=None) as model:
+            sm.tick(self.p)
+            cost.sweep(self.p)
+            refresh.assert_not_called()
+            model.assert_not_called()
+            scan.assert_not_called()
+
+    def test_concurrent_stops_start_each_scan_once_on_new_and_expired_stamps(self):
+        import concurrent.futures
+        import threading
+        from sampo import cost
+        getmtime = os.path.getmtime
+        for fn, name in ((sm.spawn_detached, "steers.spawned"), (cost.sweep_detached, "sweep.spawned")):
+            stamp = os.path.join(self.p.dir, name)
+            for expired in (False, True):
+                if expired:
+                    os.utime(stamp, (0, 0))
+                barrier = threading.Barrier(6, timeout=10)
+                def read(path):
+                    try:
+                        return getmtime(path)
+                    finally:
+                        if path == stamp:
+                            barrier.wait()
+                with self.subTest(name=name, expired=expired), mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": ""}), \
+                        mock.patch.object(os.path, "getmtime", side_effect=read), mock.patch.object(c, "spawn_observer") as start, \
+                        concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(fn, [self.p] * 6))
+                    self.assertEqual(start.call_count, 1)
+                    self.assertGreater(getmtime(stamp), 0)
+
+    def test_a_scan_never_truncates_or_touches_an_unexpected_stamp_target(self):
+        from sampo import cost
+        outside = os.path.join(self.p.dir, "keep")
+        with open(outside, "w") as f:
+            f.write("keep")
+        os.utime(outside, (0, 0))
+        os.symlink(outside, os.path.join(self.p.dir, "steers.spawned"))
+        os.link(outside, os.path.join(self.p.dir, "sweep.spawned"))
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": ""}), mock.patch.object(c, "spawn_observer") as start:
+            sm.spawn_detached(self.p)
+            cost.sweep_detached(self.p)
+            start.assert_not_called()
+        self.assertEqual(os.path.getmtime(outside), 0)
+        with open(outside) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_adaptive_observers_share_one_allowed_cpu_without_changing_the_hook(self):
+        from sampo import ahead, cost
+        with open(os.path.join(self.p.dir, "run.adaptive"), "w"):
+            pass
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": ""}), mock.patch("subprocess.Popen") as spawn, \
+                mock.patch.object(os, "sched_getaffinity", return_value={2, 7, 11}, create=True), \
+                mock.patch.object(os, "sched_setaffinity", create=True) as parent, mock.patch.object(os, "access", return_value=True):
+            sm.spawn_detached(self.p)
+            cost.sweep_detached(self.p)
+            ahead.spawn_detached(self.p, "sess-9", "This answer is ready.")
+        parent.assert_not_called()
+        self.assertEqual(len(spawn.call_args_list), 3)
+        for call, tail in zip(spawn.call_args_list, (["steers", "--tick"], ["cost", "--sweep"], ["ahead", "--tick", "--say"])):
+            self.assertEqual(call.args[0][:6], ["/usr/bin/nice", "-n", "19", "/usr/bin/taskset", "-c", "11"])
+            self.assertEqual(call.args[0][7:], tail)
+            self.assertTrue(call.kwargs["start_new_session"])
+
+    def test_adaptive_observers_still_run_when_affinity_is_unavailable(self):
+        with open(os.path.join(self.p.dir, "run.adaptive"), "w"):
+            pass
+        with mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": ""}), mock.patch("subprocess.Popen") as spawn, \
+                mock.patch.object(os, "sched_getaffinity", side_effect=OSError, create=True), \
+                mock.patch.object(os, "access", return_value=True):
+            sm.spawn_detached(self.p)
+        self.assertEqual(spawn.call_args.args[0][:3], ["/usr/bin/nice", "-n", "19"])
+        self.assertEqual(spawn.call_args.args[0][4:], ["steers", "--tick"])
+
     def test_detached_the_stop_hook_spawns_the_tick_and_never_asks_a_model(self):
         self.session([self.user("one"), self.said("a"), self.user("two")])
         self.model(RuntimeError("a model call on a hook path"))
@@ -561,6 +756,22 @@ class Folding(Meter):
         self.assertEqual(sm.fold_rows(self.p, limit=2)["asked"], 1)
         self.assertEqual(len(self.prompts), 3)
 
+    def test_folding_stops_between_messages_and_keeps_a_valid_decision(self):
+        for i in (2, 1):
+            self.book("bbbbbbbb-2222-4222-8222-000000000002", f"u{i}", f"msg {i}", stamp(hours=i), f"concern {i}")
+        self.model(json.dumps({"same_as": "new"}))
+
+        def pause(*args, **kw):
+            c.update_meta(self.p, paused=True)
+            return {"text": json.dumps({"same_as": "new"})}
+
+        with mock.patch.object(models, "complete", side_effect=pause) as ask:
+            got = sm.fold_rows(self.p)
+            self.assertEqual(ask.call_count, 1)
+        self.assertEqual((got["new"], got["left"]), (1, 1))
+        c.update_meta(self.p, paused=False)
+        self.assertEqual(sm.fold_rows(self.p)["new"], 1)
+
     def test_folding_no_model_up_writes_nothing(self):
         sid = "bbbbbbbb-2222-4222-8222-000000000003"
         self.book(sid, "u1", "why is the page blank", stamp(hours=1), "the page works")
@@ -590,6 +801,19 @@ class Folding(Meter):
         self.assertNotEqual(got.returncode, 0)
         self.assertIn("paused", got.stderr + got.stdout)
         self.assertEqual(self.prompts, [])
+
+
+class Interrupts(Meter):  # T-10927: the interrupts the hook logs, counted by source; the event never carries the reason
+    def test_interrupts_count_by_source_within_each_window_and_an_old_one_is_left_out(self):
+        c.log_event(self.p, "interrupt", data={"source": "user"}, ts=stamp(hours=2))
+        c.log_event(self.p, "interrupt", data={"source": "user"}, ts=stamp(hours=30))
+        c.log_event(self.p, "interrupt", data={"source": "system"}, ts=stamp(days=12))
+        c.log_event(self.p, "interrupt", data={"source": "session"}, ts=stamp(days=40))
+        r = sm.report(self.p)
+        self.assertEqual(r["interrupts"]["1d"], {"user": 1})
+        self.assertEqual(r["interrupts"]["7d"], {"user": 2})
+        self.assertEqual(r["interrupts"]["30d"], {"user": 2, "system": 1})
+        self.assertTrue(any(line.startswith("  interrupts last 7d") and "user 2" in line for line in sm._lines("p", r)))
 
 
 if __name__ == "__main__":

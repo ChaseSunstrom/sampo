@@ -2,6 +2,36 @@
   "_note": "T-10629: the gap classes the escape pass (plugin/lib/sampo/escapegap.py, run by sampo steers --tick) names when a train leaves a lane out, a post-merge verify goes red, a merge is reverted or a FIX names a finished task. It compares the red class with what the task's own evidence ran (ledger and brief rows only) and files ONE FIX per gap class, never per lane. A class is a row here, no code: short (the title), rule (what must hold), check (the test or gate that enforces it), match.class_patterns (regexes over the red class name: the only way to name a gap a ledger row cannot show), text_sweep_modules (the test modules that scan every file's text, which --affected does not select from a diff). Order tried: patterns first, then what the evidence shows (affected-missed-text-sweep, gate-narrower-than-train, criterion-missed-class), unclassified last and never dropped. The check is what the filed FIX must build or confirm.",
   "text_sweep_modules": ["test_docs", "test_left_out", "test_rename_aliases", "test_rename_scan", "test_fast_equiv"],
   "classes": {
+    "card-contract": {
+      "short": "card selection or output contract",
+      "rule": "Card changes preserve ranking on the seed deck and validate model step outputs against the declared schema and checker.",
+      "check": "test_callcards.RankWords checks the offer threshold and test_callcards.ModelStep checks validated output on fixtures.",
+      "match": {"class_patterns": ["^test_callcards\\.(?:ModelStep|RankWords)(?:\\.|$)"]}
+    },
+    "fixture-isolation": {
+      "short": "test environment or fixture isolation",
+      "rule": "The runner isolates test inputs from operator settings and host load. Each fixture owns its overrides and test methods.",
+      "check": "test_run.EnvClassified checks the child environment and test_suite_hygiene.SuiteHygiene checks fixture boundaries.",
+      "match": {"class_patterns": ["^(?:test_run\\.EnvClassified|test_suite_hygiene\\.SuiteHygiene)(?:\\.|$)"]}
+    },
+    "runner-recovery": {
+      "short": "runner scheduling and recovery",
+      "rule": "The runner releases unused reservations, resumes stalled lanes without a builder and carries queued merges across restart.",
+      "check": "Check reservation release in test_serve.PoolUrgentReserve, takeover in test_serve.StalledLaneResumed and queued merges in test_serve.ReexecDrain.",
+      "match": {"class_patterns": ["^test_serve\\.(?:PoolUrgentReserve|StalledLaneResumed|ReexecDrain)(?:\\.|$)"]}
+    },
+    "ship-accounting": {
+      "short": "ship request tracking and reporting",
+      "rule": "Concurrent lands preserve requested ships and report the correct head, outcome and duration for each run.",
+      "check": "test_land_ship.Behind checks follow-up requests, test_land_ship.Sha checks result attribution and test_land_ship.Times checks durations.",
+      "match": {"class_patterns": ["^test_land_ship\\.(?:Behind|Sha|Times)(?:\\.|$)"]}
+    },
+    "trunk-review-coverage": {
+      "short": "trunk path review coverage",
+      "rule": "Every path that can move lane commits to trunk must retain the required review check.",
+      "check": "test_train.EveryPathToTrunkIsReviewed inventories trunk writers and checks their review coverage.",
+      "match": {"class_patterns": ["^test_train\\.EveryPathToTrunkIsReviewed(?:\\.|$)"]}
+    },
     "stale-hand-typed-list": {
       "short": "stale hand-typed list",
       "rule": "A list that must name every file, shard, mirror or budget is generated or read from the tree, never typed by hand: a hand-typed copy goes stale the day a lane adds one.",

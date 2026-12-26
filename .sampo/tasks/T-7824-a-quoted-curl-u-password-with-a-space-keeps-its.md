@@ -14,7 +14,6 @@ done_in: T-8444
 ---
 # A quoted curl -u password with a space keeps its last word after redaction (from…
 ## Raw request
-> A quoted curl -u password with a space keeps its last word after redaction (from T-6300's audit)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

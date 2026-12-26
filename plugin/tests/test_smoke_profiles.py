@@ -69,6 +69,58 @@ const browser = { newContext: rec("browser.newContext", ctx) };
 """
 
 
+class SmokeRequirements(unittest.TestCase):
+    def test_without_node_only_the_page_script_requires_a_skip(self):
+        import runpy
+        from unittest import mock
+
+        with mock.patch.object(shutil, "which", return_value=None):
+            classes = runpy.run_path(__file__)
+        self.assertFalse(getattr(classes["SmokeReceipt"], "__unittest_skip__", False))
+        self.assertTrue(getattr(classes["ProfilesInThePageScript"], "__unittest_skip__", False))
+
+
+@unittest.skipUnless(shutil.which("node"), "no node here: smoke_web.cjs can't be loaded")
+class ProofGuard(unittest.TestCase):  # T-11582: in a proof the crawl's pages load from the project's own origin alone
+    def test_the_crawl_routes_each_request_in_a_proof_and_none_outside_one(self):
+        js = ("const s = require(process.argv[1]); const ends = [];\n"
+              "const ctx = {route: async (pat, fn) => { for (const u of ['http://localhost:8000/a.css', 'http://localhost:9000/x',\n"
+              "  'http://10.0.0.7/', 'https://localhost:8000/', 'data:,x', 'file:///etc/passwd'])\n"
+              "  fn({request: () => ({url: () => u}), fallback: () => ends.push(['load', u]), abort: () => ends.push(['block', u])}); }};\n"
+              "s.proofGuard(ctx).then(() => console.log(JSON.stringify([ends, s.proofLaunch()])));")
+        def ran(env):
+            r = subprocess.run(["node", "-e", js, SCRIPT], capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        ends, launch = ran({"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"})
+        self.assertEqual([e[0] for e in ends], ["load", "block", "block", "block", "load", "block"], ends)
+        self.assertEqual(launch, {"args": ["--host-resolver-rules=MAP localhost:8000 localhost:8000, MAP * ~NOTFOUND"]})
+        self.assertEqual([e[0] for e in ran({"FOREMAN_PROOF_ORIGIN": "://"})[0]], ["block"] * 4 + ["load", "block"], "no declared origin: none")
+        self.assertEqual(ran({"FOREMAN_PROOF_ORIGIN": ""}), [[], {}])
+
+
+class SmokeReceipt(unittest.TestCase):
+    def test_browser_skip_survives_the_close_tail_and_cannot_supply_complete_evidence(self):
+        from sampo import core as c
+        for row in ('{"skipped":"browser disabled by FOREMAN_CHROME"}',
+                    '  "skipped": "no browser for this Playwright: missing chromium"',
+                    '{"url":"http://localhost/","skipped":"no Playwright in this checkout (npm i -D playwright)"}',
+                    'fm smoke: skipped http://localhost/: browser disabled by FOREMAN_CHROME.'):
+            output = row + "\nother check passed\nfinished"
+            with self.subTest(row=row):
+                self.assertTrue(c.partial_tests(output))
+                for code in (0, 5):
+                    result = c.run_result(code, output, "sampo smoke")
+                    self.assertIn("browser smoke skipped", result)
+                    self.assertFalse(c.passing_result(result))
+
+    def test_success_and_unrelated_skip_counts_are_not_browser_skips(self):
+        from sampo import core as c
+        for row in ('{"skipped":0}', '{"skipped":"object unchanged"}', "fm smoke: 4 views, no defects.",
+                    "export FOREMAN_CHROME=none", "test prints fm smoke: skipped example"):
+            self.assertTrue(c.passing_result(c.run_result(0, row, "sampo smoke")), row)
+
+
 @unittest.skipUnless(shutil.which("node"), "no node here: smoke_web.cjs can't be loaded")
 class ProfilesInThePageScript(unittest.TestCase):
     """Each profile, as the page script applies it, against a recording stand-in for Playwright."""
@@ -83,6 +135,28 @@ class ProfilesInThePageScript(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def test_smoke_uses_the_requested_chromium_or_the_driver_default(self):
+        # Record launch options at the real entry point, before navigating to a page.
+        # Keep Node's package lookup inside the fixture even in a checkout with unreadable ancestors.
+        script = shutil.copyfile(SCRIPT, os.path.join(self.dir, "smoke_web.cjs"))
+        with open(os.path.join(self.dir, "package.json"), "w") as f:
+            json.dump({"type": "commonjs"}, f)
+        package = os.path.join(self.dir, "launch.cjs")
+        with open(package, "w") as f:
+            f.write("exports.chromium = {launch(o) {console.log(JSON.stringify(o || {})); process.exit(0);}};")
+
+        def launch(value):
+            env = dict(os.environ, FOREMAN_CHROME=value)
+            out = subprocess.check_output(["node", script, package, "http://127.0.0.1/", self.dir],
+                                          cwd=self.dir, text=True, timeout=10, env=env)
+            return json.loads(out)
+
+        self.assertEqual(launch(""), {})
+        self.assertEqual(launch(sys.executable), {"executablePath": sys.executable})
+        self.assertIn("absolute", launch("relative-browser")["defects"][0]["what"])
+        self.assertIn("FOREMAN_CHROME", launch(os.path.join(self.dir, "absent"))["defects"][0]["what"])
+        self.assertIn("FOREMAN_CHROME", launch("none")["skipped"])
 
     def drive(self, mode):
         out = tempfile.mkdtemp(dir=self.dir)
@@ -426,6 +500,7 @@ class ProfilesInABrowser(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.dir)
         with open(os.path.join(cls.dir, "index.html"), "w") as f:
             f.write(PAGE)
         with open(os.path.join(cls.dir, "items.json"), "w") as f:
@@ -433,13 +508,10 @@ class ProfilesInABrowser(unittest.TestCase):
         with open(os.path.join(cls.dir, "tall.html"), "w") as f:
             f.write('<!doctype html><body style="margin:0"><div style="height:30000px;background:#357"></div></body>')
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=cls.dir))
+        cls.addClassCleanup(cls.server.server_close)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.server.shutdown)
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}/"
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        shutil.rmtree(cls.dir, ignore_errors=True)
 
     def crawl(self, profile="", page=""):
         out = os.path.join(self.dir, "shots", profile or "default" + page)

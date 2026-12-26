@@ -27,5 +27,4 @@ updated: 2026-10-29T08:26:43Z
 ## Verification evidence
 ## Log
 - 2026-10-29T07:03:44Z created
-- 2026-10-29T08:26:43Z blocked: Held with T-1937: same guard-gap area a safety classifier stopped mid-reply; left for the user to review before resuming
 ## Follow-ups captured

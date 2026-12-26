@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import unittest
 
 from helpers import ForemanTestCase, cpu_scale
 
@@ -161,7 +162,8 @@ class DiffGates(ForemanTestCase):
         self.write("auth/login.py")
         self.task("--scope", "src/**")
         self.touch("src/app.py")
-        self.assertEqual(self.finish().returncode, 0)
+        p = self.finish()
+        self.assertEqual(p.returncode, 0, p.stderr)
         self.fm("task", "new", "two", "--type", "FEATURE", "--tier", "S", "--step", "do it", "--ac", "works", "--focus")
         self.write("auth/session.py")  # through the shell: no ledger record, the snapshot still sees it
         self.fm("task", "evidence", "T-0002", "--ac", "1", "pytest", "ok")
@@ -170,6 +172,17 @@ class DiffGates(ForemanTestCase):
         self.fm("task", "audit", "T-0002", "self", "checked", "ok")
         p = self.fm("task", "done", "T-0002", check=False)
         self.assertIn("security-sensitive: auth/session.py", p.stderr)
+
+    def test_only_a_branch_with_no_commit_reads_as_no_history(self):
+        import subprocess
+        new = os.path.join(self.tmp, "new")
+        subprocess.run(["git", "init", "-q", "-b", "main", new], check=True)
+        self.assertTrue(c.no_commit_yet(new))
+        with open(os.path.join(new, ".git", "refs", "heads", "main"), "w") as f:
+            f.write("garbage\n")
+        self.assertFalse(c.no_commit_yet(new), "a damaged ref is unreadable history, not none")
+        self.assertFalse(c.no_commit_yet(self.repo), "it has commits")
+        self.assertFalse(c.no_commit_yet(os.path.join(self.tmp, "absent")))
 
     def test_a_diff_git_cannot_produce_fails_closed(self):
         # T-0078 review: an unreadable file made git add fail, the diff came back "" and eval( went unchecked
@@ -200,6 +213,20 @@ class DiffGates(ForemanTestCase):
         self.touch("docs/notes.py")
         self.assertEqual(self.finish().returncode, 0)
 
+    def test_isolated_test_imports_are_flagged_across_flags_and_interpreter_variables(self):
+        for command in ("python3 -I -S -m unittest tests", "python3 -u -I -m pytest",
+                        'cd tests && "$PYTHON" -I -m unittest test_main', "env FOO=a ${PYTHON3} -BI -m pytest",
+                        "python3.12 -X dev -I -m unittest tests"):
+            with self.subTest(command=command):
+                notes = [n for n in c.lint_verify(command, self.repo) if "isolated mode" in n]
+                self.assertEqual(len(notes), 1)
+                self.assertIn(c.RUNNER, notes[0])
+        for command in ("echo 'python3 -I -m pytest'", "python3 script.py -I -m pytest",
+                        "python3 -W I -m unittest tests", "python3 -c 'print(1)' -I -m unittest",
+                        "python3 -I -m compileall", "python3 -u -m pytest"):
+            with self.subTest(command=command):
+                self.assertFalse(any("isolated mode" in n for n in c.lint_verify(command, self.repo)))
+
     def test_weak_verify_commands_are_flagged_when_written(self):
         p = self.fm("task", "new", "t", "--type", "FEATURE", "--tier", "S", "--ac", "a :: echo ok",
                     "--ac", "b :: pytest -q | tail -3", "--ac", "c :: nosuchtool-xyz --run", "--ac", "d :: git status")
@@ -215,6 +242,12 @@ class DiffGates(ForemanTestCase):
         self.assertTrue(any("repeat -k" in x for x in c.lint_verify(
             "python3 plugin/tests/run.py -k 'test_guard or test_cli'", self.repo)))
         self.assertFalse(any("repeat -k" in x for x in c.lint_verify("pytest -k 'a or b'", self.repo)))
+        # T-12757: isolated mode drops the cwd from sys.path, so -I -m unittest/pytest can't import the repo's tests
+        for cmd in ("cd plugin/tests && python3 -I -m unittest test_guard.System", "python3 -I -m pytest -q x.py",
+                    "python3 -IB -m unittest t"):
+            self.assertTrue(any("isolated mode" in x for x in c.lint_verify(cmd, self.repo)), cmd)
+        self.assertFalse(any("isolated mode" in x for x in c.lint_verify("python3 -m unittest t", self.repo)))
+        self.assertFalse(any("isolated mode" in x for x in c.lint_verify("python3 -I -c 'print(1)'", self.repo)))
         run = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py")
         p = subprocess.run([sys.executable, run, "-k", "test_cli or test_guard"], capture_output=True, text=True,
                            timeout=60)
@@ -231,17 +264,18 @@ class DiffGates(ForemanTestCase):
         lint = lambda cmd: c.lint_verify(cmd, self.repo)  # noqa: E731
         self.assertEqual(lint("python3 plugin/tests/run.py test_widget -k test_spins"), [])
         self.assertEqual(lint("python3 plugin/tests/run.py test_widget -k Widget"), [], "-k matches the whole id")
-        self.assertEqual(lint("python3 plugin/tests/run.py test_wid"), [], "a name is a substring too")
+        self.assertTrue(lint("python3 plugin/tests/run.py test_wid"), "run.py requires whole module names")
+        self.assertEqual(lint("python3 plugin/tests/run.py Widget"), [], "a class fragment still matches")
         got = lint("python3 plugin/tests/run.py test_widget -k test_wobbles")
         self.assertTrue(any("test_widget" in x and "-k test_wobbles" in x for x in got), got)
         self.assertTrue(lint("python3 plugin/tests/run.py test_widget -k helper"), "helper isn't a test")
         got = lint("python3 plugin/tests/run.py test_gadget test_widget")
         self.assertTrue(any("test_gadget" in x and "no test module" in x for x in got), got)
-        self.assertFalse(any("test_widget" in x for x in got), got)
+        self.assertFalse(any(x.startswith("run.py test_widget") for x in got), got)  # named only as test_gadget's nearest
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         t = time.process_time()
         self.assertEqual(c.lint_verify("python3 plugin/tests/run.py test_diff_gates -k test_lint_names", root), [])
-        self.assertEqual(c.lint_verify("python3 plugin/tests/run.py test_tail_rows_with_keep 2>&1", root), [],
+        self.assertEqual(c.lint_verify("python3 plugin/tests/run.py tail_rows_with_keep 2>&1", root), [],
                          "a test's name, found across every module; 2>&1 isn't a name")
         spent = time.process_time() - t
         # CPU: lint_verify reads files in this process. T-4758: 0.7 s here, 1.39 s on a CI runner: a bound of 1.5 s on a
@@ -287,6 +321,14 @@ class DiffGates(ForemanTestCase):
         with open(out["brief"]) as f:
             self.assertIn("Pre-audit (mechanical", f.read())
 
+    def test_a_todo_marker_is_a_finding_only_as_a_comment_or_with_a_colon(self):  # T-14037: prose is not a leftover
+        from sampo import map as smap
+        diff = ('+++ b/auth/token.py\n+"""Docstring: a TODO mark is what the prose calls it."""\n'
+                "+    # TODO tighten\n+    x = 1  # TODO: fix\n")
+        found = smap.pre_audit(self.repo, diff, ["auth/token.py"])
+        self.assertEqual([f for f in found if f.startswith("new ")],
+                         ["new TODO in auth/token.py: # TODO tighten", "new TODO in auth/token.py: x = 1  # TODO: fix"], found)
+
     def test_whole_read_of_a_big_file_gets_one_outline_note(self):
         big = os.path.join(self.repo, "big.py")
         with open(big, "w") as f:
@@ -298,6 +340,90 @@ class DiffGates(ForemanTestCase):
         self.assertEqual(read(offset=1, limit=50), "")
         self.assertIn("sampo outline", read())
         self.assertEqual(read(), "", "once per session")
+
+
+class InlineRustAudit(unittest.TestCase):
+    """T-1425: a changed line inside a Rust file's own #[cfg(test)] module or #[test] fn is a test change, not bare source."""
+
+    RS = ("pub fn count() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+          "    fn counts() { assert_eq!(super::count(), 2); }\n}\n")
+
+    def audit(self, diff):
+        import tempfile
+        from sampo import map as smap
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "src"))
+            with open(os.path.join(root, "src/lib.rs"), "w", encoding="utf-8") as f:
+                f.write(self.RS)
+            return smap.pre_audit(root, diff, ["src/lib.rs"])
+
+    def test_an_edit_inside_the_inline_test_gives_no_missing_test_finding(self):
+        diff = ("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4,4 +4,4 @@\n mod tests {\n     #[test]\n"
+                "-    fn counts() { assert_eq!(super::count(), 1); }\n"
+                "+    fn counts() { assert_eq!(super::count(), 2); }\n }\n")
+        self.assertFalse([f for f in self.audit(diff) if "no test changed" in f])
+
+    def test_an_edit_to_non_test_code_still_gets_the_finding(self):
+        diff = ("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn count() -> i32 { 0 }\n"
+                "+pub fn count() -> i32 { 1 }\n")
+        self.assertTrue([f for f in self.audit(diff) if "source changed with no test changed: src/lib.rs" in f])
+
+    def test_a_test_edit_in_one_file_does_not_hide_bare_code_in_another(self):
+        from sampo import map as smap
+        import tempfile
+        diff = ("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@\n-    fn counts() { assert_eq!(super::count(), 1); }\n"
+                "+    fn counts() { assert_eq!(super::count(), 2); }\n"
+                "--- a/src/other.rs\n+++ b/src/other.rs\n@@ -1 +1 @@\n-pub fn one() -> i32 { 0 }\n+pub fn one() -> i32 { 1 }\n")
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "src"))
+            with open(os.path.join(root, "src/lib.rs"), "w", encoding="utf-8") as f:
+                f.write(self.RS)
+            with open(os.path.join(root, "src/other.rs"), "w", encoding="utf-8") as f:
+                f.write("pub fn one() -> i32 { 1 }\n")
+            found = smap.pre_audit(root, diff, ["src/lib.rs", "src/other.rs"])
+        flagged = [f for f in found if "no test changed" in f]
+        self.assertEqual(flagged, ["source changed with no test changed: src/other.rs"], found)
+
+    def bare(self, files, diff=""):
+        """The missing-test findings for a change of every file in a project that holds `files`."""
+        import tempfile
+        from sampo import map as smap
+        with tempfile.TemporaryDirectory() as root:
+            for rel, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                    f.write(text)
+            return [x for x in smap.pre_audit(root, diff, list(files)) if "no test changed" in x]
+
+    def test_a_rust_modules_own_tests_file_is_a_changed_test(self):
+        # T-15131: a crate can keep its tests in src/tests.rs (`#[cfg(test)] mod tests;`), or beside a deeper module.
+        lib = "pub fn one() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests;\n"
+        for source, tests in (("crates/store/src/lib.rs", "crates/store/src/tests.rs"), ("src/lib.rs", "src/tests.rs"),
+                              ("crates/d/src/crypt/lock.rs", "crates/d/src/crypt/lock/tests.rs")):
+            with self.subTest(tests=tests):
+                self.assertEqual(self.bare({source: lib, tests: "use super::*;\n"}), [])
+        for source, other in (("src/lib.rs", "src/contests.rs"), ("src/lib.rs", "src/contests/mod.rs"),
+                              ("src/lib.rs", "src/bin/tests.rs")):
+            with self.subTest(other=other):
+                self.assertEqual(self.bare({source: lib, other: "pub fn two() {}\n"}),
+                                 [f"source changed with no test changed: {source}, {other}"])
+
+    def inline(self, attribute, line=None):
+        """The findings for an edit at `line` (default: inside the function) of a source whose one fn holds `attribute`."""
+        rs = f"pub fn one() -> i32 {{ 1 }}\n\n\n{attribute}\nasync fn holds() {{\n    assert_eq!(one(), 1);\n}}\n"
+        line = line or rs.split("\n").index("    assert_eq!(one(), 1);") + 1
+        return self.bare({"src/lib.rs": rs}, f"--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-old\n+new\n")
+
+    def test_a_tokio_test_is_an_inline_test_with_or_without_arguments(self):
+        for attribute in ("#[test]", "#[cfg(test)]", "    #[tokio::test]", "#[tokio::test(start_paused = true)]",
+                          '#[tokio::test(flavor = "multi_thread", worker_threads = 2)]',
+                          '#[tokio::test(\n    flavor = "multi_thread",\n    worker_threads = 2\n)]'):
+            with self.subTest(attribute=attribute):
+                self.assertEqual(self.inline(attribute), [])
+                self.assertEqual(len(self.inline(attribute, line=1)), 1, "an edit outside the test is still bare source")
+        for attribute in ("#[tokio::main]", "#[tokio::testing]", "// #[tokio::test]", "#[inline]", "#[cfg(not(test))]"):
+            with self.subTest(attribute=attribute):
+                self.assertEqual(len(self.inline(attribute)), 1)
 
 
 class LiveVerify(ForemanTestCase):

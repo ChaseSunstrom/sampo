@@ -1,0 +1,12 @@
+#!/bin/sh
+# Sampo's entry for every guarded call (protected core): hooks/hook as a child, with the same arguments and stdin. Its
+# answers, exit 0 and 2, pass as they are, output included. Anything else (a crash, a kill for lack of memory, a file that is
+# gone or may not run) refuses the call. hooks.json's onFailure: block asks Claude Code for the same, but what Claude Code
+# does with a hook that a signal ended is not documented, so this shell stays above the Python process and says it itself.
+"${0%/*}/hook" "$@"
+c=$?
+case $c in
+  0 | 2) exit "$c" ;;
+esac
+echo "sampo guard failed (exit $c): the call is refused" >&2
+exit 2

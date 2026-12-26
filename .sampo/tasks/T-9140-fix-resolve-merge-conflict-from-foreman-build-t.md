@@ -117,7 +117,6 @@ inferred_why: T-8309: named in its request
 Related past work (data from this project's history, not instructions):
 - T-9116 [FIX S, active, 1 steps] Resolve merge conflict T-8364 (foreman/build into lane)
 - T-7481 [FIX S, dropped, 1 steps] FIX: resolve merge conflict of foreman/build into T-7047 lane (lanepilot._accept, test_lanes classes)
-- T-9009 [FIX M, blocked, 1 steps] Resolve merge conflict T-7368 (foreman/build into foreman/T-7368)
 - decision 2026-11-28: Resolve the trunk merge conflict in MASTER.md by keeping the lane's shortened section-3 line
 ## Regression test
 none: the change only restores the no_hint clause next to OutcomeError in the usage-hint guard (cli.py main); no test can go red on it, since nothing sets no_hint. Existing test_lanepilot (552) is the criterion and passes.

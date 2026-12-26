@@ -2,6 +2,7 @@
 run, before the figure summed over its worker threads (which, with -j 8, adds up to about 8 times the wall)."""
 import contextlib
 import json
+import os
 import threading
 import time
 from unittest import mock
@@ -82,6 +83,14 @@ import json, sys, time
 sys.path.insert(0, sys.argv[1])
 import run
 run._ORIGIN["v"] = sys.argv[2]
+_wait = run._slot_sleep  # cpu_slot's poll between slot attempts: the first one means this run is queued for a slot
+def _announce(*args):
+    if not _announce.said:
+        _announce.said = True
+        print("queued", flush=True)  # the parent starts the land run once every ordinary run says so (no sleep stands in for it)
+    return _wait(*args)
+_announce.said = False
+run._slot_sleep = _announce
 t0 = time.time()
 for _ in range(int(sys.argv[3])):
     a = time.monotonic()
@@ -101,16 +110,26 @@ class LandShare(ForemanTestCase):
     is at most half of an ordinary run's. 2026-12-04: a fast merge's probe waited 1012 of 1038 s for a slot."""
     JOBS, HOLD = 6, 0.05
 
-    def start(self, origin):
-        import os
-        import subprocess
-        import sys
+    def slot_env(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SAMPO_SLOT", "FOREMAN_SLOT"))}
         env.update(XDG_RUNTIME_DIR=self.tmp, SAMPO_SLOTS="1", SAMPO_SLOT_PRIORITY="0")
-        p = subprocess.Popen([sys.executable, "-c", CHILD, run.HERE, origin, str(self.JOBS), str(self.HOLD)], env=env,
+        return env
+
+    def start(self, origin):
+        import subprocess
+        import sys
+        p = subprocess.Popen([sys.executable, "-c", CHILD, run.HERE, origin, str(self.JOBS), str(self.HOLD)], env=self.slot_env(),
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
         return p
+
+    def queued(self, p):
+        """The child's first line, sent when its first slot poll starts (cpu_slot's wait, after a slot was refused); a child
+        that never queues fails in 120 s."""
+        import select
+        if not select.select([p.stdout], [], [], 120)[0]:
+            self.fail("a run never reached its slot wait")
+        return p.stdout.readline().strip()
 
     def done(self, p):
         out, err = p.communicate(timeout=120)
@@ -118,9 +137,15 @@ class LandShare(ForemanTestCase):
         return json.loads(out.strip().splitlines()[-1])
 
     def test_a_land_run_waits_at_most_half_the_share_of_an_ordinary_run_under_the_same_load(self):
-        ordinary = [self.start("builder") for _ in range(8)]
-        time.sleep(0.4)  # the eight are queued for the slot when the land run arrives
-        land = self.start("land")
+        # Hold the one slot until all ordinary runs are waiting, then enqueue the land before
+        # opening it. A sleep cannot guarantee this ordering when spawning under load.
+        with mock.patch.dict(os.environ, self.slot_env(), clear=True), run.cpu_slot(wait=120, poll=0.01) as slot:
+            self.assertIsNotNone(slot, "the parent must occupy the slot for the queue to form")
+            ordinary = [self.start("builder") for _ in range(8)]
+            for p in ordinary:
+                self.assertEqual(self.queued(p), "queued")
+            land = self.start("land")
+            self.assertEqual(self.queued(land), "queued")
         land_rec = self.done(land)
         recs = [self.done(p) for p in ordinary]
         share = lambda r: r["waited_wall_s"] / r["seconds"]

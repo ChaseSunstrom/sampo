@@ -2,7 +2,7 @@
 
 Paths in this file are relative to the skill folder.
 
-SKILL.md is the stub for this skill and names this file; the verbs, the loop use and the card format are here.
+## Finding and using a card
 
 Cards are short, checkable notes, one per language, framework, service, tool or practice, in `cards/<area>/<name>.md`. They cost no context until read. `sampo lib` finds them:
 

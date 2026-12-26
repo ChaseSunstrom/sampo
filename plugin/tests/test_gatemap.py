@@ -141,6 +141,15 @@ class Gatemap(ForemanTestCase):
         self.assertNotIn("docs", {r["gate"] for r in gatemap.predict([self.friction], p=self.p)})
         self.assertIn("docs", {r["gate"] for r in gatemap.predict(["plugin/lib/sampo/brandnew3.py"], p=self.p)})
 
+    def test_the_tests_row_names_foremans_runner_only_where_the_repo_has_it(self):  # T-6432
+        from sampo import gatemap
+        rows = {r["gate"]: r for r in gatemap.predict([self.friction], p=self.p)}  # this repo has no run.py
+        self.assertNotIn("plugin/tests/run.py", rows["tests"]["fix"])
+        self.assertIn("your repo's own test command", rows["tests"]["fix"])
+        self.commit_file("plugin/tests/run.py", "print('runner')\n")
+        rows = {r["gate"]: r for r in gatemap.predict([self.friction], p=self.p)}
+        self.assertIn("plugin/tests/run.py", rows["tests"]["fix"])
+
     def test_a_shim_owes_no_test_file_and_a_deleted_file_owes_nothing(self):
         from sampo import gatemap
         self.commit_file("plugin/lib/fmshim.py", "import sys\nfrom sampo import gatemap\nsys.modules[__name__] = gatemap\n")
@@ -161,3 +170,44 @@ class Gatemap(ForemanTestCase):
         rows = {r["gate"]: r for r in gatemap.predict([self.friction], p=self.p)}
         self.assertEqual(rows["footprint"]["confidence"], 0.67)  # two refusals (one per seeded refusal), not two rows
         self.assertNotIn("guard block", {r["gate"] for r in gatemap.learn(self.p, gates=gatemap.SELF_GATES)})
+
+
+class PassRate(ForemanTestCase):
+    """T-8896: a lane's first-pass rate, forecast from the recorded first-finish verdicts of tasks of its kind, tier and
+    builder model: Laplace-smoothed per matched value, averaged; no history gives the 0.5 prior."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def finished(self, kind, tier, failed, n):
+        tids = []
+        for i in range(n):
+            tid = json.loads(self.fm("task", "new", f"{kind} {tier} {i}", "--type", kind, "--tier", tier, "--json").stdout)["id"]
+            c.log_event(self.p, "finish", task=tid, data={"failed": failed})
+            tids.append(tid)
+        return tids
+
+    def test_pass_rate_scores_a_kind_and_tier_that_passed_more_above_one_that_failed_more(self):
+        from sampo import gatemap
+        good = self.finished("FIX", "S", failed=False, n=3)[0]
+        bad = self.finished("FEATURE", "M", failed=True, n=3)[0]
+        fresh = json.loads(self.fm("task", "new", "fresh", "--type", "RESEARCH", "--tier", "L", "--json").stdout)["id"]
+        briefs = {b.id: b for b in c.load_briefs(self.p)}
+        rows = gatemap.first_pass_rows(self.p)
+        self.assertGreater(gatemap.pass_rate(gatemap.features(briefs[good]), rows), 0.5)
+        self.assertLess(gatemap.pass_rate(gatemap.features(briefs[bad]), rows), 0.5)
+        self.assertAlmostEqual(gatemap.pass_rate(gatemap.features(briefs[good]), rows), 0.8, places=6, msg="(3+1)/(3+2)")
+        self.assertAlmostEqual(gatemap.pass_rate(gatemap.features(briefs[bad]), rows), 0.2, places=6, msg="(0+1)/(3+2)")
+        self.assertEqual(gatemap.pass_rate(gatemap.features(briefs[fresh]), rows), 0.5, "no history gives the prior")
+
+    def test_pass_rate_counts_only_the_first_finish_of_a_task(self):
+        from sampo import gatemap
+        tid = self.finished("FIX", "S", failed=True, n=1)[0]
+        c.log_event(self.p, "finish", task=tid, data={"failed": False})  # a later pass does not change the first verdict
+        briefs = {b.id: b for b in c.load_briefs(self.p)}
+        rows = gatemap.first_pass_rows(self.p)
+        self.assertEqual([passed for _, passed in rows], [False])
+        self.assertAlmostEqual(gatemap.pass_rate(gatemap.features(briefs[tid]), rows), 1 / 3, places=6)
+

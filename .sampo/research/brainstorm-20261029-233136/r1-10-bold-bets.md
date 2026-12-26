@@ -32,7 +32,7 @@ Lens: bold bets for capability #13 (Genesis as a feature). All assumptions are m
 
 - **Cap a Genesis run by budget and wall-clock** — SECURITY — value 4 — effort S — risk low — category: guard rails
   Why: inversion lens: Genesis can burn a week of usage on one project. The pack shows a USD budget model elsewhere.
-  Done when: a run with a $2 cap stops at or before $2, writes a resumable state file, and says why it stopped.
+  Done when: a run with a $N cap stops at or before $N writes a resumable state file, and says why it stopped.
 
 - **Carry winning templates over to the next project** — FEATURE — value 3 — effort M — risk low — category: carry-over
   Why: the spec lists winning Seed and mission templates, lenses that paid off and lineage as defaults. `lens_rates` already exists in the brainstorm code.

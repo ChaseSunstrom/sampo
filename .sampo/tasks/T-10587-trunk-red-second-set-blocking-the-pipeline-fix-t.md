@@ -12,7 +12,6 @@ updated: 2026-12-04T00:48:55Z
 asked: derived
 builder: 2026-12-03T21:08:28Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_9ce73a8c-fc3-1
 lane_branch: worktree-wf_9ce73a8c-fc3-1
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -33,7 +32,6 @@ lane_stop: merged 2026-12-04T00:31:32Z
 ## Raw request
 > Trunk red, second set blocking the pipeline-fix train: test_exam.LanesKind (the lanes drill recovers 0 of 3 stopped lanes: cause None for a main-conflict stop) and test_verify_check.VerifyCheck (argparse: --step gets the literal 'STEP')
 ## Interpretation
-Reading 1 (chosen): two more classes are red on trunk edfdf46c83 alone (reproduced by the lead 15:00) and would make the old train blame the 7 pipeline-fix lanes the way T-10583's classes did. test_exam.LanesKind.test_kind_lanes_the_drill_recovers_every_stop_by_its_cause_with_the_stub_s_work_kept: the lanes drill recovers 0 of 3 stopped lanes; a main-conflict stop ends with cause None, recoveries 0, kept False. test_verify_check.VerifyCheck: a command is handed '--step STEP' (a usage placeholder) and argparse refuses it. Find each cause and fix the code or the test's setup; a refusal inside the drill caused by this machine's load or the operator's caps is a test-isolation bug (the drill must not read the host's load or the real state). Reading 2 (ruled out): mark them known-red; the train would still be held by them on the old code.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] test_exam.LanesKind is green on trunk — verify with `python3 plugin/tests/run.py test_exam -k LanesKind`
@@ -44,7 +42,6 @@ Option 1: reproduce, read the drill's recovery path (louhi STOPS, lane recover) 
 ## Risks and rollback
 ## Execution prompt
 ## Steps
-1. [x] Reproduce both on trunk edfdf46c83; for LanesKind find why recovery records no cause (a refusal in the drill such as the host load bar, the brief caps or T-5378 consent; fix the drill's setup or the code, never a gate)
 2. [x] For VerifyCheck find which help or usage text now hands '--step STEP' to a command and fix that text or the test
 3. [ ] Run both classes, then test_exam and test_verify_check whole, plus test_docs test_left_out test_fast_equiv  <- CURRENT
 ## Resume here
@@ -78,6 +75,4 @@ Option 1: reproduce, read the drill's recovery path (louhi STOPS, lane recover) 
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-10300 [FIX M, active, 3 steps] Trunk red: test_exam.LanesKind, test_split.ParentAllPartsClosed, test_macros.Accept
-- T-6681 [FIX M, blocked, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod t…
-- T-10583 [FIX S, active, 3 steps] Trunk red blocking the pipeline-fix train: test_code.TaskRun (fm code ignores a task's confirm allow in the test's moved state since T-5…
 - decision 2026-11-27: [outward] T-7148's land refusal guard_refused (core) is a self-change guard row, base 'state-direct' vs branch 'allow' on one recorded ps command; t…

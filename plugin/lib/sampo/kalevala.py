@@ -61,9 +61,9 @@ def tower_name(aspect):
 def grown(p):
     """T-3326: the root Frame's grown areas and capabilities (rune.grow, T-2188), in frame order: only an entry whose
     frame_grow event matches its hash, so a hand edit of frame.md never opens a tower."""
-    rune.set_tower(None)  # the root's Frame, whatever tower a caller had set
-    entries = rune.frame(p)
-    logged = rune._grown(p) if entries else {}
+    with rune.tower_scope(None):  # the root's Frame, whatever tower a caller had set
+        entries = rune.frame(p)
+        logged = rune._grown(p) if entries else {}
     return [e["name"] for e in entries if e["kind"] in ("area", "capability") and logged.get(e["id"]) == e["hash"]]
 
 
@@ -89,11 +89,8 @@ def tower_rows(p):
     for name, t in sorted(load(p)["towers"].items()):
         if not rune._valid(name):  # a hand-edited name: skipped, as rune.towers skips such dirs (T-3266)
             continue
-        rune.set_tower(name)
-        try:
+        with rune.tower_scope(name):
             sealed = rune.sealed(p) == ""
-        finally:
-            rune.set_tower(None)
         r = info.get(name, {})
         out.append({"name": name, "aspect": t["aspect"], "sealed": sealed, "generation": r.get("generation"),
                     "select": r.get("select"), "drift": r.get("drift"), "paused": t.get("paused"),
@@ -104,9 +101,13 @@ def tower_rows(p):
 def start(p, depth=None):
     """Open a tower for each aspect that has none yet: its gen-0 is the root's sealed gen-0 plus the aspect. depth (T-5018)
     is recorded in the manifest: 1 opens one genesis (the first aspect, Rune), 2 is today's Kalevala, below 1 is refused;
-    no level logic yet. None keeps the recorded depth (2 on a first start); lowering it over open towers is refused."""
+    depths above 2 tick the level stack. None keeps the recorded depth (2 on a first start); lowering it over open towers is refused."""
     if depth is not None and (isinstance(depth, bool) or not isinstance(depth, int) or depth < 1):
         raise ValueError(f"depth must be a whole number of 1 or more, not {depth!r}")
+    if depth is not None:
+        from sampo import kalevala_levels
+        if depth > kalevala_levels.MAX_DEPTH:
+            raise ValueError(f"depth must be at most {kalevala_levels.MAX_DEPTH}")
     bad = rune.sealed(p)
     if bad:  # the root's gen-0 comes first; every tower's gen-0 extends it
         raise ValueError(f"the root gen-0 isn't sealed ({bad}): fm genesis init --file GEN0 first")
@@ -141,11 +142,8 @@ def _open(p, limit=None, depth=None):
         if limit is not None and len(opened) >= limit:
             break
         gen0 = root + f"\n## Aspect\n{aspect}: this tower's focus; its generations work this aspect's gaps first.\n".encode()
-        rune.set_tower(name)  # rune.init takes its own lock, so it runs outside ours
-        try:
+        with rune.tower_scope(name):  # rune.init takes its own lock, so it runs outside ours
             rune.init(p, gen0)
-        finally:
-            rune.set_tower(None)
         with c.lock(p.dir):
             m = load(p)
             m["towers"][name] = {"aspect": aspect}
@@ -191,7 +189,7 @@ class Busy(RuntimeError):
 def tower_lock(p, name):
     """One step per tower at a time: a non-blocking flock on the tower's lock file under Kalevala's home."""
     os.makedirs(home(p), exist_ok=True)
-    with open(os.path.join(home(p), f"{name}.lock"), "a") as f:
+    with open(os.path.join(home(p), f"{name}.lock"), "a", opener=c.lock_opener) as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -265,7 +263,8 @@ def _renewing(p, cl, names):
 def _theirs(p, cl, rows):
     """Only the holder steps and watches a tower (T-3333): the rows this machine may work on, and the fenced rest
     [{tower, status held|offline, holder?}]. Offline: only a tower whose claim this machine holds and hasn't seen
-    expire."""
+    expire. A live claim of another session on this machine fences the tower too (T-3320): a resumed session with a
+    new id waits out the claim's TTL."""
     now = time.time()
     lst = cl.list(now)
     held = _lease_cache(p)
@@ -279,7 +278,7 @@ def _theirs(p, cl, rows):
                 fenced.append({"tower": n, "status": "offline"})
             continue
         e = next((x for x in lst if x["key"] == f"tower:{n}" and not x["expired"]), None)
-        if e and e["machine"] != cl.me["id"]:
+        if e and (e["machine"] != cl.me["id"] or e.get("session") != cl.session):
             fenced.append({"tower": n, "status": "held", "holder": e["machine"], "holder_name": e.get("name")})
             _remember(p, n, None)
         else:
@@ -313,7 +312,7 @@ def _decide_lock(p, name):
     it. Raises Busy past DECIDE_WAIT, or when the filesystem refuses the lock (ENOLCK)."""
     os.makedirs(home(p), exist_ok=True)
     deadline = time.monotonic() + DECIDE_WAIT
-    with open(os.path.join(home(p), f"{name}.decide.lock"), "a") as f:
+    with open(os.path.join(home(p), f"{name}.decide.lock"), "a", opener=c.lock_opener) as f:
         while True:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -370,15 +369,28 @@ NO_EDIT = "Edit,Write,MultiEdit,NotebookEdit"  # documents go through sampo gene
 HELD_AFTER, HELD_H = 2, 6  # a step that failed this many times in a row waits this many hours before one more try
 
 
+# T-4949: a session's Bash is `sampo genesis` alone, and what its stage's own step names besides: under dontAsk a command
+# with no rule is refused, and the step never advances
+SESSION_RUNS = {"mission": ("sampo mission", "sampo ideas"), "intake": ("sampo intake --source genesis",),
+                "blind spots": ("sampo decide",)}
+
+
+def _session_runs(stage):
+    return ("sampo genesis",) + SESSION_RUNS.get(stage, ())
+
+
 def session_prompt(name, st):
     """T-3843: what a tower's session does: the one step rune.step names, through sampo genesis --tower, then stop."""
-    cmd = re.sub(r"^(fm|sampo) genesis\b", f"sampo genesis --tower {name}", st["command"])
+    def here(text):  # rune writes the verbs as fm; the allow rules name sampo (T-4949)
+        text = re.sub(r"\b(?:fm|sampo) (?=(?:genesis|mission|ideas|intake|decide|evolve)\b)", "sampo ", text)
+        return re.sub(r"\bsampo genesis\b(?! --tower)", f"sampo genesis --tower {name}", text)
     return (f"You are the main thread of Kalevala tower `{name}` (one Genesis tower of this Sampo project) for exactly one "
-            f"step. Its next step is {st['stage']} of generation {st['gen']}: {st['action']}. The command that files it: "
-            f"`{cmd}`.\nFirst read what the step builds on: `sampo genesis --tower {name} step`, the tower's gen-0.md and "
+            f"step. Its next step is {st['stage']} of generation {st['gen']}: {here(st['action'])}. The command that files it: "
+            f"`{here(st['command'])}`.\nThe only commands that run here are {', '.join(f'`{x}`' for x in _session_runs(st['stage']))}: "
+            "leave out any other the step names.\nFirst read what the step builds on: `sampo genesis --tower {name} step`, the tower's gen-0.md and "
             f"spec.md, and its earlier generations under research/genesis/towers/{name}/.\nDo that one step as well as it "
-            "can be done and nothing else. Write each document to a file under $TMPDIR with Bash (cat > \"$TMPDIR/doc.md\" "
-            f"<<'EOF' … EOF), then file it with sampo genesis --tower {name} put <name> --file \"$TMPDIR/doc.md\"; never "
+            "can be done and nothing else. File each document by piping it on stdin with Bash, a heredoc: "
+            f"`sampo genesis --tower {name} put <name> --file - <<'EOF'` ... `EOF`; never "
             "write the repo or the state folder, never edit code, run test suites, focus, finish or close tasks, or touch "
             f"another tower. Stop once `sampo genesis --tower {name} step` names a later step, and reply with one line: "
             "what you filed.")
@@ -386,15 +398,18 @@ def session_prompt(name, st):
 
 def session_argv(name, st, p=None):
     """T-3843: a tower's next step that no job runs (gen-1's seed, a Mission, its intake, a critique, ...) as one
-    headless session with no file-editing tools and a spend cap, or None (a job's step, a build, or a step that can't
-    go on)."""
+    headless session with no file-editing tools, a spend cap, and Bash only for `sampo genesis` and its stage's own verbs
+    (SESSION_RUNS; every other command and write is refused with no prompt under dontAsk, and only the user's own
+    settings are read), or None (a job's step, a build, or a step that can't go on)."""
     model = SESSION_MODELS.get(st["stage"])
     if not model or st.get("kind") != "ok" or job_argv(name, st, p):
         return None
     if not _claude_on(p):  # T-5584: no Claude session starts while claude_bench is off; the tower waits its step
         return None
     return ["claude", "-p", session_prompt(name, st), "--model", model, "--output-format", "json",
-            "--disallowedTools", NO_EDIT, "--max-budget-usd", f"{SESSION_USD[model]:g}"]
+            "--setting-sources", "user", "--permission-mode", "dontAsk", "--tools", "Bash,Read,Grep,Glob",
+            "--disallowedTools", NO_EDIT, "--max-budget-usd", f"{SESSION_USD[model]:g}",
+            "--allowedTools", *(f"Bash({x}:*)" for x in _session_runs(st["stage"])), "Read", "Grep", "Glob"]  # last: it takes a list
 
 
 def session_est(stage):
@@ -410,7 +425,9 @@ def session_est(stage):
 def _why_not(st, p=None):
     """T-3843 review: why a tower's step starts nothing this round, said on its row."""
     if st.get("kind") != "ok":
-        return f"its step is {st.get('kind')}: {c.fit(st.get('action') or '', 120)}"
+        cmd = st.get("command") or ""
+        model = f" ({cmd})" if st.get("kind") == "blocked" and "--model" in cmd else ""
+        return f"its step is {st.get('kind')}: {c.fit(st.get('action') or '', 120)}{model}"
     if st["stage"] == "build":
         return f"a build: its task waits in the queue ({st.get('command')})"
     if st["stage"] in SESSION_MODELS and not _claude_on(p):  # T-5584; a seed's job waits on its cold read the same way
@@ -455,13 +472,20 @@ def plan(names, slots, fit):
     return run, names[len(run):], min(max(slots, 1), len(run))
 
 
-def share():
-    """Kalevala's share of the day cap: half of it (of the cap as the economy leaves it), for all its towers' steps."""
-    return budget.effective()[0]["day"] * 0.5
+def _live(p):
+    from sampo import kalevala_setups
+    setup = kalevala_setups.live(p, 1)
+    return setup["knobs"] if setup.get("parent") else {}
+
+
+def share(p=None):
+    """A live setup can lower the default half of the effective day cap."""
+    fraction = _live(p).get("share", .5) if p is not None else .5
+    return budget.effective()[0]["day"] * fraction
 
 
 def spent_today():
-    return round(sum(float(e.get("usd") or 0) for e in budget.ledger() if e.get("feature") == FEATURE), 4)
+    return round(sum(budget.charged(e) for e in budget.ledger(limit=None) if e.get("feature") == FEATURE), 4)
 
 
 def _slots(p):
@@ -471,11 +495,14 @@ def _slots(p):
 
 def _stage(p, name):
     """The tower's next action (rune.step, read-only), read with the tower's home in place."""
-    rune.set_tower(name)
-    try:
-        return rune.step(p)
-    finally:
-        rune.set_tower(None)
+    with rune.tower_scope(name):
+        st = rune.step(p)
+        cmd = st.get("command") or ""
+        if (st.get("kind") == "blocked" and cmd.split()[1:3] == ["exam", "run"] and "--model" not in cmd
+                and (model := _live(p).get("stage_model"))):
+            # The exam remains blocked. Name the intended model without authorizing a call.
+            st = dict(st, command=f"{cmd} --model {model}")
+        return st
 
 
 def _spawn(argv, cwd, env, timeout):
@@ -500,30 +527,33 @@ def _spawn(argv, cwd, env, timeout):
     return proc.returncode, out, err
 
 
+UNKNOWN = "unknown"  # a session's cost that nobody told, in place of its USD
+
+
 def _run(argv, cwd, env, timeout=JOB_TIMEOUT):
     """(exit code, a failure's last output lines, USD or None): T-3841, 26 towers failed with only 'rc 1' kept and
     nobody saw why. T-3843: a session's --output-format json result gives its cost and, failed, its reason.
     timeout: the night's deadline cuts a job short of JOB_TIMEOUT and a session short of SESSION_TIMEOUT (T-3265). A
-    cut job raises TimeoutExpired; a cut session returns, booked at its cap (it may have spent up to it)."""
+    cut job raises TimeoutExpired; a cut session returns UNKNOWN, as one whose result names no cost (it may have spent up to
+    its cap, which _job books as assumed)."""
     session = argv[0] == "claude"
-    cap = float(argv[argv.index("--max-budget-usd") + 1]) if session and "--max-budget-usd" in argv else None
     limit = min(timeout, SESSION_TIMEOUT) if session else timeout
     try:
         rc, out, err = _spawn(argv, cwd, env, limit)
     except subprocess.TimeoutExpired:
         if not session:
             raise
-        return -1, f"timed out after {limit:.0f} s", cap
+        return -1, f"timed out after {limit:.0f} s", UNKNOWN
     tail = [ln for x in (out, err) for ln in (x or "").strip().splitlines()[-2:]]  # a reason on either stream
     usd = None
     if session:
         try:
             res = json.loads(out)
-            usd = float(res.get("total_cost_usd") or 0)
+            usd = UNKNOWN if res.get("total_cost_usd") is None else float(res["total_cost_usd"])
             rc = rc or (1 if res.get("is_error") else 0)
             tail = [str(res.get("result") or "")[-300:]] if rc else tail
         except (ValueError, TypeError, AttributeError):
-            usd = cap  # no result to read its cost from: booked at its cap, never at nothing
+            usd = UNKNOWN  # no result to read its cost from: never nothing
     return rc, "" if rc == 0 else " | ".join(tail), usd
 
 
@@ -542,7 +572,7 @@ def _headroom(p, runnable, k, sessions=None):
     fit waits and a cheaper one behind it may still run, so a round never starts more than the share covers."""
     est = budget.estimate(FEATURE, 1, EST_JOB)
     cur, _ = budget.effective(p)
-    left = min(share() - spent_today(), cur["day"] - budget.spent()[0], cur["run"] - budget.RUN["usd"])
+    left = min(share(p) - spent_today(), cur["day"] - budget.spent()[0], cur["run"] - budget.RUN["usd"])
     slots, sessions = max(k or _slots(p), 1), sessions or {}
     fit, wave = [], 0
     for n in runnable:
@@ -563,15 +593,27 @@ def _headroom(p, runnable, k, sessions=None):
 def _job(p, name, st, argv, env, runner):
     at = c.now()
     if argv[0] == "claude":  # T-3843: its own session, never nested in the caller's; no drive continues, no dialog asks
-        from sampo import session
-        env = dict({k: v for k, v in env.items() if k not in session._NESTED}, FOREMAN_DRIVE_TASK=f"kalevala-{name}")
+        from sampo import breaker, session
+        env = dict({k: v for k, v in env.items() if k not in session._NESTED}, FOREMAN_DRIVE_TASK=f"kalevala-{name}",
+                   **c.CLAUDE_WORKER_ENV)
+        env = breaker.child_context(env)  # T-14151: a routed local model router is not a 1M-context model
     try:
+        if argv[0] == "claude":
+            from sampo import plugins
+            argv = [*argv, *plugins.restrict_repo_settings(p.root)]
         got = runner(argv, p.root, env)  # an exit code, or (exit code, why), or (exit code, why, USD)
         rc, why, usd = (tuple(got) + ("", None))[:3] if isinstance(got, tuple) else (got, "", None)
-    except Exception as e:  # a timeout or a missing interpreter fails this tower's step; the others go on
+    except BaseException as e:  # a timeout or a missing interpreter fails this tower's step; the others go on
         rc, why, usd = -1, f"{type(e).__name__}: {e}", None
+        if isinstance(e, subprocess.TimeoutExpired) or not isinstance(e, Exception):  # killed with its children: what they spent is in no row
+            budget.record(FEATURE, runs=0, project=p.slug, detail=f"{name} {st['stage']} (stopped: cost unknown)",
+                          assumed=budget.assume(None, FEATURE, EST_JOB, argv))
+        if not isinstance(e, Exception):  # ^C ends the round
+            raise
     if usd:  # a session's own spend; a job's child charges its own under FEATURE
-        budget.record(FEATURE, usd=usd, runs=0, project=p.slug, detail=f"{name} session {st['stage']}")
+        usd = None if usd == UNKNOWN else usd
+        budget.record(FEATURE, usd=usd, runs=0, project=p.slug, detail=f"{name} session {st['stage']}",
+                      assumed=budget.assume(usd, FEATURE, EST_JOB, argv))
     row = {"tower": name, "stage": st["stage"], "gen": st["gen"], "status": "ran" if rc == 0 else "failed", "rc": rc,
            "at": at}
     return dict(row, why=c.fit(c.redact(c.plain(why)), 300)) if rc and why else row  # redacted: it lands in the manifest
@@ -604,14 +646,58 @@ def _progress(p, name, before):
                  f"({after['stage']} gen {after['gen']}); fm kalevala resume --tower {name} after a fix", name)
 
 
+def _finish_stack(p, pending, deadline):
+    """Complete the journal before starting another tower round, including after a crash in a higher level."""
+    from sampo import kalevala_journal as journal, kalevala_stack as stack, levelcache
+    rnd = pending["round"]
+    journal.append(p, pending)
+    out = stack.tick(p, rnd, deadline=deadline, base=pending["budget"])
+    # The stack records graded pairs and decisions before returning. Rebuild missing summaries from that
+    # durable record if the process died between the two appends. A timed-out unstarted tick stays pending.
+    for r in stack.journal(p):
+        if r.get("round") == rnd:
+            journal.append(p, {"round": rnd, "level": r["level"], "at": r["at"], "session": r.get("session"),
+                               "chosen": r["chosen"], "units": len(r["candidates"]), "budget": r["budget"],
+                               "spent": r["spend"], "cache_hits": r["hits"], "wall": r["wall"], "local": r["local"]})
+    last = journal.resume_point(p)
+    with c.lock(p.dir):
+        m = load(p)
+        if any(levelcache.due(i - 1, rnd) and last.get(i, 0) < rnd for i in range(2, m["depth"] + 1)):
+            return out
+        if (m.get("pending_depth") or {}).get("round") == rnd:
+            del m["pending_depth"]
+            _save(p, m)
+    return out
+
+
 def step(p, k=None, runner=None, dry_run=False, deadline=None):
+    m = load(p)
+    if dry_run or m.get("halted") or m.get("depth", 2) < 3:
+        return _step(p, k, runner, dry_run, deadline)
+    # Only one depth round can own the pending tick. This lock is independent of the project writer lock.
+    with c.lock(home(p), timeout=0):
+        if pending := load(p).get("pending_depth"):
+            _finish_stack(p, pending, deadline)
+            if load(p).get("pending_depth"):
+                raise budget.BudgetError("Kalevala stack deadline reached, the unfinished tick remains pending")
+        return _step(p, k, runner, dry_run, deadline)
+
+
+def _step(p, k, runner, dry_run, deadline):
     """Each opened tower's next genesis step as a job: at most K at once, one step per tower at a time, inside
     Kalevala's share of the day's budget. Towers past the share wait, thinnest first. The round goes in the manifest.
     deadline (time.monotonic seconds, night's wall-clock cap): a job is cut at it, never past JOB_TIMEOUT."""
-    halt = load(p).get("halted")  # the user's pause: no round starts until fm kalevala resume
+    initial = load(p)
+    depth = initial.get("depth", 2)
+    if depth >= 3 and not dry_run:
+        started, charged = time.monotonic(), spent_today()
+    halt = initial.get("halted")  # the user's pause: no round starts until fm kalevala resume
     if halt:
-        return {"halted": halt, "dry_run": dry_run, "k": 0, "est": 0.0, "share": round(share(), 4),
+        return {"halted": halt, "dry_run": dry_run, "k": 0, "est": 0.0, "share": round(share(p), 4),
                 "spent": spent_today(), "results": [], "queued": [], "rounds": load(p).get("rounds", 0)}
+    live_limit = _live(p).get("k") if k is None else None
+    if live_limit:
+        k = min(live_limit, _slots(p))
     limit = JOB_TIMEOUT if deadline is None else min(JOB_TIMEOUT, max(deadline - time.monotonic(), 1.0))
     runner = runner or functools.partial(_run, timeout=limit)
     budget.check(FEATURE, EST_JOB)  # the day and per-command caps still hold for Kalevala
@@ -632,10 +718,10 @@ def step(p, k=None, runner=None, dry_run=False, deadline=None):
         rows = [r for r in rows if r["name"] in mine]
     byrow = {r["name"]: r for r in rows}
     sat = {} if dry_run else _decide(p, rows)  # Väinämöinen's acts before any job; a dry run acts on nothing
-    with contextlib.ExitStack() as held:  # a round holds the locks of the towers it charges until their jobs end
+    with contextlib.ExitStack() as held:  # hold the tower locks and one reservation until all jobs finish
         if cl:  # the claims last as long as the round: renewed while jobs run, released at its end
             held.enter_context(_renewing(p, cl, mine))
-        with c.lock(p.dir):  # stages, plan and charges under one lock: no stale stage, no two steps on one headroom
+        with c.lock(p.dir):  # select the steps and reserve their share together
             names = order(rows)
             stages = {n: _stage(p, n) for n in names}
             argvs = {n: job_argv(n, stages[n], p) or session_argv(n, stages[n], p) for n in names}  # T-3843: or a session
@@ -652,34 +738,52 @@ def step(p, k=None, runner=None, dry_run=False, deadline=None):
                          "error": r["error"]} for r in allrows if r.get("error")]
             sess = {n: session_est(stages[n]["stage"]) for n in runnable if argvs[n][0] == "claude"}  # T-3843 review
             est, run, queued, width = _headroom(p, runnable, k, sess)  # a session is sized at its own cost, one wave a round
+            if live_limit:
+                run, queued = run[:k], run[k:] + queued
             slotted = [n for n in queued if byrow[n]["stuck"]]  # a stuck tower's slot goes to one that improves
             if dry_run:
                 results = [{"tower": n, "stage": stages[n]["stage"], "status": "planned"} for n in run]
-                return {"dry_run": True, "k": width, "est": est, "share": round(share(), 4), "spent": spent_today(),
+                projection = []
+                if depth >= 3:
+                    from sampo import kalevala_stack
+                    projection = kalevala_stack.tick(p, m0.get("rounds", 0) + 1, dry_run=True, base=share(p))
+                return {"dry_run": True, "projection": projection, "k": width, "est": est, "share": round(share(p), 4), "spent": spent_today(),
                         "results": results + skipped, "queued": queued, "rounds": load(p).get("rounds", 0)}
-            busy, charged = [], []
-            for n in run:  # a tower another step holds is busy and uncharged; the rest are charged before their jobs start
+            busy, ready, named = [], [], {}
+            for n in run:
                 try:
                     held.enter_context(tower_lock(p, n))
                 except Busy:
                     busy.append(n)
                     continue
-                # a session's estimate is booked as no run, so it never lifts the job estimate (budget.estimate)
-                budget.record(FEATURE, usd=sess.get(n, est), runs=0 if n in sess else 1, project=p.slug,
-                              detail=f"{n} {stages[n]['stage']}")
-                charged.append(n)
+                ready.append(n)
+            if ready:
+                # Only actual charges belong in spend.jsonl. A crash releases the reservation with the lock.
+                # A reservation for each tower, which its job alone names: a session is told what the contract has left beside
+                # the others, a genesis job spends nothing itself (admit's parent). A tower the contract has no room for waits.
+                part, why = share(p), None
+                for n in list(ready):
+                    try:
+                        named[n] = held.enter_context(budget.reserve_group(
+                            FEATURE, p.slug, sess.get(n, est), day_share=part, cap=budget.argv_cap(argvs[n]) if n in sess else None,
+                            parent=n not in sess))
+                        argvs[n] = budget.limited(argvs[n], named[n].cap)
+                    except budget.ContractHeld as e:
+                        why = e
+                        ready.remove(n)
+                        busy.append(n)
+                if why:
+                    print(f"kalevala: {', '.join(n for n in busy if n not in named)}: {why}", file=sys.stderr)
+                if not ready:
+                    raise why
         _hold(p, "slotted", "slot", {n: ("its exam hasn't moved in two generations: this round's slot goes to a tower that "
                                          "improves", "none: it runs the round it has a slot again") for n in slotted})
         done = [{"tower": n, "stage": stages[n]["stage"], "status": "busy", "rc": None, "at": at} for n in busy]
-        try:
-            if charged:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=width) as ex:
-                    futs = [ex.submit(_job, p, n, stages[n], argvs[n], dict(env, FOREMAN_SPEND_TOWER=n), runner)
-                            for n in charged]
-                    done += [f.result() for f in futs]
-        finally:  # each job's own spend is charged under FEATURE by its child; the estimate given back leaves the real cost
-            for n in charged:
-                budget.record(FEATURE, usd=-sess.get(n, est), runs=0, project=p.slug, detail=f"settle {n}")
+        if ready:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=width) as ex:
+                futs = [ex.submit(_job, p, n, stages[n], argvs[n], dict(env, FOREMAN_SPEND_TOWER=n, **{budget.OPERATION_ENV: named[n]}), runner)
+                        for n in ready]
+                done += [f.result() for f in futs]
     for x in done:  # T-3265: a ran job that left its tower's stage where it was counts toward a pause
         if x["status"] == "ran":
             _progress(p, x["tower"], stages[x["tower"]])
@@ -694,9 +798,35 @@ def step(p, k=None, runner=None, dry_run=False, deadline=None):
         m["rounds"] = m.get("rounds", 0) + 1
         m["steps"] = (m.get("steps", []) + done)[-MAX_STEPS:]
         _count_fails(m, done)
+        if depth >= 3:
+            m["pending_depth"] = {"round": m["rounds"], "level": 1, "at": c.now(), "session": c.session_id(),
+                                  "budget": share(p), "spent": max(0, spent_today() - charged),
+                                  "wall": time.monotonic() - started, "units": len(ready), "chosen": "tower round"}
         _save(p, m)
+    if depth < 3:
+        c.log_event(p, "kalevala_round", data={"round": m["rounds"]})
     _all_failed(p, done)
-    return {"dry_run": False, "k": width, "est": est, "share": round(share(), 4), "spent": spent_today(),
+    from sampo import kalevala_giant
+    changes = kalevala_giant.advance(p, allrows)
+    result = {"milestones": changes}
+    if depth >= 3:
+        result["levels"] = _finish_stack(p, m["pending_depth"], deadline)
+    if active := kalevala_giant.current(p):
+        n, g = active
+        kids = kalevala_giant.children(p, g)
+        if len(kids) == len(g["set"]) and all(b.status in c.CLOSED or b.status == "blocked" for b in kids.values()):
+            try:
+                result["selected"] = select(p, n)
+            except Exception as e:  # keep the completed round, including why it couldn't judge
+                why = c.fit(c.redact(c.plain(str(e))), 200) or type(e).__name__
+                result["select_error"] = why
+                with c.lock(p.dir):
+                    cur = load(p)
+                    if cur.get("steps") and cur.get("rounds") == m["rounds"]:
+                        cur["steps"][-1]["select_error"] = why
+                    _save(p, cur)
+                c.log_event(p, "kalevala_select_error", data={"gen": n, "round": m["rounds"], "why": why})
+    return {**result, "dry_run": False, "k": width, "est": est, "share": round(share(p), 4), "spent": spent_today(),
             "results": done, "queued": queued + later, "rounds": m["rounds"]}
 
 
@@ -720,20 +850,21 @@ AGENT = "foreman"  # the exam lines Kalevala reads are the ones fm exam grade st
 
 
 def _tower_scores(p, names):
-    """{tower: closed train scenarios on its newest graded run, or None when it has none}: rune's own reading of
+    return {name: count for name, (_, count) in _tower_grades(p, names).items()}
+
+
+def _tower_grades(p, names):
+    """{tower: (run, closed train scenarios) on its newest graded run, else (None, None)}: rune's own reading of
     each tower's exam lines (the train split; a scenario counts only if every graded line of the run closed it)."""
     out = {}
     for name in names:
-        rune.set_tower(name)
-        try:
+        with rune.tower_scope(name):
             lines = [x for x in rune.exam_lines(p, AGENT) if x.get("split") != "holdout"]
-        finally:
-            rune.set_tower(None)
         if not lines:
-            out[name] = None
+            out[name] = (None, None)
             continue
         run = lines[-1].get("run")
-        out[name] = len(rune.train_scenarios([x for x in lines if x.get("run") == run]))
+        out[name] = (run, len(rune.train_scenarios([x for x in lines if x.get("run") == run])))
     return out
 
 
@@ -769,14 +900,14 @@ def registry(p):
 CARD_WEAK = 3  # the weakest held-out scorecard rows a tower's pack names (T-5037)
 
 
-def _caps_text(caps, weak=()):
+def _caps_text(caps, weak=(), limit=CAPS_MAX):
     """A tower's capabilities.md: the newest CAPS_MAX registry rows, one line each (titles folded to one line), then
     the weakest held-out rows of the gen that wrote it (T-5037), so the tower's next seed works on them."""
     text = ""
     if caps:
         text = ("Sampo's closed work that changed how it behaves since gen-0, newest last. Use each one; never rebuild it.\n\n"
                 + "".join(f"- {x['task']} ({' '.join(c.plain(x['title']).split())[:120]}): {', '.join(x['areas'])}\n"
-                          for x in caps[-CAPS_MAX:]))
+                          for x in caps[-limit:]))
     if weak:
         text += ("\n" if text else "") + ("Weakest held-out rows (the held-out scorecard's least-passing capabilities, "
                                           "weakest first; work on these before the others):\n"
@@ -804,6 +935,69 @@ def _card_inputs(p):
         out["scorecard_error"] = f"{c.plain(type(e).__name__)}: {c.plain(str(e))}"
     out["long"] = rune.card_long(p)
     return out
+
+
+def _inputs(p):
+    """The entire generation snapshot. Readers can take the project lock, so run them before ours."""
+    from sampo import measure, scorecard
+    out = _card_inputs(p)
+    try:
+        out["direction"] = [{key: row[key] for key in ("name", "value", "bar", "ok")}
+                            for row in scorecard.compute(p)]
+    except Exception as e:  # isolate optional readers, retaining the reason in setup.md
+        out.update(direction=[], direction_error=c.fit(c.plain(str(e)), 160) or type(e).__name__)
+    out["measures"] = {}
+    end, snapshot = time.time(), {}
+    for name in measure.MEASURES:
+        try:
+            row = measure.summary(p, name, window_days=7, now=end, snapshot=snapshot) or {}
+        except Exception as e:
+            row = {"note": c.fit(c.plain(str(e)), 160) or type(e).__name__}
+        row.setdefault("value", None)
+        if row["value"] is None and not row.get("note"):
+            row["note"] = "no samples in 7 days"
+        out["measures"][name] = row
+    return out
+
+
+def _value(v):
+    return "unread" if v is None else f"{v:g}" if isinstance(v, float) else str(v)
+
+
+def _direction(inputs, *, pack=False):
+    """A seed gets only failed bars and the aggregate long state, never reader details or goal ids."""
+    lines = []
+    for row in inputs["direction"]:
+        if not pack or row["ok"] is False:
+            state = {True: "ok", False: "past bar", None: "unread"}[row["ok"]]
+            lines.append(f"- {row['name']}: {_value(row['value'])} (bar {row['bar']}, {state})\n")
+    if pack:
+        state = (inputs.get("long") or {}).get("state")
+        if state in ("behind", "level"):
+            lines.append(f"- long-horizon: {state}\n")
+        return "\nDirection gaps\n" + "".join(lines) if lines else ""
+    if inputs.get("direction_error"):
+        lines.append(f"- unread: {inputs['direction_error']}\n")
+    lines.append("\n## Measures over seven days\n\n")
+    for name, row in inputs["measures"].items():
+        note = f" ({row['note']})" if row.get("note") else ""
+        lines.append(f"- {name}: {_value(row['value'])} {row.get('unit', '')}{note}".rstrip() + "\n")
+    return "\n## Direction\n\n" + "".join(lines)
+
+
+def _changes(before, after):
+    def snapshot(inputs):
+        return {"direction": {r["name"]: r["value"] for r in inputs.get("direction", [])},
+                "measures": {k: v["value"] for k, v in inputs.get("measures", {}).items()},
+                "exam": {"long-horizon": (inputs.get("long") or {}).get("state")}}
+    old, new = snapshot(before or {}), snapshot(after)
+    return {section: {name: {"before": old[section].get(name), "after": new[section].get(name)}
+                      for name in sorted(old[section].keys() | new[section].keys())} for section in new}
+
+
+def _change_lines(changes):
+    return "".join(f"- {section} {name}: {_value(r['before'])} -> {_value(r['after'])}\n"
+                   for section, rows in changes.items() for name, r in rows.items())
 
 
 def _card_text(inputs):
@@ -859,7 +1053,7 @@ def gen(p):
         rows = [t for t in tower_rows(p) if t["name"] in g.get("set", [])]
         return {"gen": last, "set": g.get("set", []), "based_on": g.get("based_on"),
                 "new_capabilities": g.get("new_capabilities", []), "retried": True, **_giant_for(p, last, rows)}
-    inputs = _card_inputs(p)  # T-5037: the held-out readings gen n is judged on; read before the lock, as _births is
+    inputs = _inputs(p)
     with c.lock(p.dir):
         m = load(p)
         done = m.get("gens", {})
@@ -873,16 +1067,19 @@ def gen(p):
         text = (f"# Setup\n\nGen: {n}\nBased on: {based}\n\nTowers this gen runs; select compares them with gen {n - 1} "
                 f"on the towers both scored:\n" + "".join(f"- {t['name']}: {t['aspect']} (tower gen {t['generation']})\n"
                                                          for t in rows)
-                + _card_text(inputs))
+                + _card_text(inputs) + _direction(inputs))
         caps = registry(p)  # step 4: every set tower's next seed carries the registry (rune._seed's section)
         ids = [x["task"] for x in caps]
         had = done[str(n - 1)].get("capabilities", []) if n > 1 else []
         weak = _weakest(inputs)  # T-5037: a tower's pack names the rows this gen's scorecard says are weakest
+        limit = _live(p).get("caps_max", CAPS_MAX)
         for t in rows:  # always rewritten: an empty pack replaces an older gen's, which may name rows now passing (T-5037)
-            c.write_atomic(_caps_path(p, t["name"]), _caps_text(caps, weak))
+            c.write_atomic(_caps_path(p, t["name"]), _caps_text(caps, weak, limit) + _direction(inputs, pack=True))
         os.makedirs(os.path.join(home(p), f"gen-{n}"), exist_ok=True)
         c.write_atomic(os.path.join(home(p), f"gen-{n}", "setup.md"), text)
+        grades = _tower_grades(p, [t["name"] for t in rows])
         done[str(n)] = {"set": [t["name"] for t in rows], "based_on": based, "at": c.now(), "capabilities": ids,
+                        "opening_runs": {name: run for name, (run, _) in grades.items()},
                         "new_capabilities": [i for i in ids if i not in had], "inputs": inputs}
         m["gens"] = done
         _save(p, m)
@@ -902,17 +1099,59 @@ def _giant_for(p, n, rows):
             m = load(p)
             m["gens"][str(n)]["giant"] = gid
             _save(p, m)
-        return {"giant": gid}
+        try:
+            return {"giant": gid, "milestones": kalevala_giant.expand(p, n)}
+        except Exception as e:
+            from sampo import cli
+            reason = c.fit(c.plain(str(e)), 160) or type(e).__name__
+            cli.mutate(p, gid, lambda b: b.append_log(f"expand interrupted, next round retries: {reason}"),
+                       "kalevala_expand_error")
+            return {"giant": gid, "expand_error": reason}
     except Exception as e:  # noqa: BLE001 — the gen is recorded and its setup written: a GIANT that can't be made says why
         return {"giant": None, "giant_error": f"{type(e).__name__}: {e}; sampo kalevala gen again retries it"}
 
 
+LANDED_FLOOR = 0.6
+
+
 def select(p, n):
+    """Refuse without writes, then record the review, judge once, and resume an interrupted close."""
+    from sampo import kalevala_giant as giant, kalevala_landed as landed, kalevala_review
+    g = load(p).get("gens", {}).get(str(n))
+    if g is None:
+        raise ValueError(f"no kalevala gen {n}: fm kalevala gen first")
+    if "verdict" not in g:
+        owned = giant.current(p, n)
+        if owned:
+            rows = watch(p)["towers"]
+            proposed = giant.projected(p, g, rows)
+            if len(proposed) != len(g["set"]):
+                raise ValueError(f"gen {n} has incomplete milestones: run sampo kalevala step to retry expansion")
+            pending = [b.id for b, status, _ in proposed if status not in c.CLOSED and status != "blocked"]
+            share = sum(status == "done" for _, status, _ in proposed) / len(proposed)
+            reason = (f"gen {n} landed share {share:.2f} below {LANDED_FLOOR}: "
+                      f"{', '.join(pending)} can still land") if share < LANDED_FLOOR and pending else ""
+            if all(v is None for v in _tower_scores(p, g["set"]).values()):
+                raise ValueError(f"no tower in gen {n} has a graded exam line. {reason}")
+            if reason:
+                raise ValueError(reason)
+            if not share:
+                raise ValueError(f"gen {n} has no new graded train run, so earlier results cannot close it")
+            giant.advance(p, rows)
+            kalevala_review.write(p, n, kalevala_review.review(p, n))
+        _judge(p, n, managed=bool(owned))
+        g = load(p)["gens"][str(n)]
+    if g.get("landed"):
+        landed.close(p, n, g["landed"])
+    return _gen_result(n, g)
+
+
+def _judge(p, n, *, managed):
     """Judge Kalevala's gen n by the towers' combined exam results: the closed train scenarios summed over the towers
     both gens scored. Kept when that sum beats gen n-1's on them, reverted otherwise (the seed base then the parent's).
     Gen 1, or a gen sharing no scored tower with its parent, is the baseline. Writes gen-n/select.md and Kalevala's own
     lineage.md. A judged gen is returned as it stands."""
-    now_inputs = _card_inputs(p)  # T-5037: the held-out readings after gen n ran, read before the lock (rune takes its own)
+    now_inputs = _inputs(p)
     with c.lock(p.dir):
         m = load(p)
         done = m.get("gens", {})
@@ -942,12 +1181,21 @@ def select(p, n):
         try:
             res = kalevala_landed.landed(p, g, scores, prev)
         except Exception as e:  # noqa: BLE001 — a brief that will not read never stops the verdict; the section says why
+            if managed:
+                raise
             res = {"giant": None, "note": f"could not read the GIANT task ({c.plain(type(e).__name__)})", "rows": []}
+        if managed:
+            if len(res["rows"]) != len(g["set"]) or any(r["status"] == "missing" for r in res["rows"]):
+                raise ValueError("incomplete milestone evidence")
+            g["landed"] = res
+            g["landed_share"] = sum(r["status"] == "done" for r in res["rows"]) / len(res["rows"])
         # T-5037: the held-out readings, before and after: this gen's reading when it started (its creation, after the
         # parent ran) against its reading now, after its run (None when either didn't read)
         before, now = _card_now(g.get("inputs")), _card_now(now_inputs)
         card = {"before": before, "now": now} if before and now else None
-        g.update(scores=scores, verdict=verdict, base=base, reason=why, judged=c.now(), helped=helped, card=card)
+        changes = _changes(g.get("inputs"), now_inputs)
+        g.update(scores=scores, verdict=verdict, base=base, reason=why, judged=c.now(), helped=helped, card=card,
+                 inputs_after=now_inputs, inputs_change=changes)
         os.makedirs(os.path.join(home(p), f"gen-{n}"), exist_ok=True)
         c.write_atomic(os.path.join(home(p), f"gen-{n}", "select.md"),
                        f"# Select\n\nGen: {n}\nVerdict: {verdict}\nSeed base: {base}\nReason: {why}\n"
@@ -955,7 +1203,7 @@ def select(p, n):
                        + (f"Scorecard: {_card_words(card, n)}\n" if card else
                           f"Scorecard: unreadable when gen {n} was judged ({now_inputs['scorecard_error']})\n"
                           if now_inputs.get("scorecard_error") else "")
-                       + kalevala_landed.render(n, res))
+                       + _change_lines(changes) + kalevala_landed.render(n, res))
         lin = os.path.join(home(p), "lineage.md")
         old = "# Lineage\n"
         if os.path.exists(lin):
@@ -964,7 +1212,7 @@ def select(p, n):
         if f"## gen-{n}\n" not in old:  # a judged gen's section is written once, even if a later save failed
             c.write_atomic(lin, old.rstrip("\n") + f"\n\n## gen-{n}\n- {verdict}: {why}\n- seed base: {base}\n"
                            + (f"- scorecard: {_card_words(card, n)}\n" if card else "")
-                           + kalevala_landed.lineage_lines(n, res))
+                           + _change_lines(changes) + kalevala_landed.lineage_lines(n, res))
         m["gens"] = done
         _save(p, m)
     return _gen_result(n, g)
@@ -975,11 +1223,8 @@ STALL_HOURS = 24  # ponytail: one window for every tower; a window per aspect on
 
 def _tower_runs(p, name):
     """The closed train scenarios of each graded run of a tower's exam, oldest run first (holdout never counts)."""
-    rune.set_tower(name)
-    try:
+    with rune.tower_scope(name):
         lines = [x for x in rune.exam_lines(p, AGENT) if x.get("split") != "holdout"]
-    finally:
-        rune.set_tower(None)
     groups = {}  # one pass: run id -> its lines, in the order the runs first appear
     for x in lines:
         groups.setdefault(x.get("run"), []).append(x)
@@ -1018,7 +1263,7 @@ def watch(p, now=None, stall_h=STALL_HOURS):
     has none); spend today under Kalevala's line; and the Mission files of its newest generation. A tower whose files
     can't be read (T-3376) is a row of state "unreadable" with the short reason under "error"; the others still read."""
     now = time.time() if now is None else now
-    ledger = budget.ledger()
+    ledger = budget.ledger(limit=None)
     rows = []
     for t in tower_rows(p):
         try:
@@ -1033,21 +1278,18 @@ def watch(p, now=None, stall_h=STALL_HOURS):
 
 def _watch_row(p, t, now, stall_h, ledger):
     name, runs = t["name"], _tower_runs(p, t["name"])
-    rune.set_tower(name)
-    try:
+    with rune.tower_scope(name):
         tdir = rune.home(p)
         gens = sorted(int(m[1]) for x in (os.listdir(tdir) if os.path.isdir(tdir) else ())
                       if (m := rune.GEN.fullmatch(x)) and os.path.isdir(os.path.join(tdir, x)))
-    finally:
-        rune.set_tower(None)
     newest = os.path.join(tdir, f"gen-{gens[-1]}") if gens else os.path.join(tdir, "gen-0.md")
     idle = (now - os.path.getmtime(newest)) / 3600 if os.path.exists(newest) else 0.0
     missions = [x for x in os.listdir(newest) if x.startswith("mission-") and x.endswith(".md")] if gens else []
+    paid = [e for e in ledger if e.get("feature") == FEATURE and _charged_to(e.get("detail")) == name]
     row = {"name": name, "aspect": t["aspect"], "sealed": t["sealed"], "generation": t["generation"],
            "drift": t["drift"], "closed": runs[-1] if runs else None,
            "delta": runs[-1] - runs[-2] if len(runs) > 1 else None, "idle_h": round(idle, 1),
-           "spend": round(sum(float(e.get("usd") or 0) for e in ledger if e.get("feature") == FEATURE
-                              and _charged_to(e.get("detail")) == name), 4),
+           "spend": round(sum(budget.charged(e) for e in paid), 4), "assumed": budget.assumed_in(paid),
            "missions": len(missions), "newest": newest, "restarted": t.get("restarted"), "runs": runs,
            "stuck": len(runs) >= 3 and runs[-1] - runs[-2] <= 0 and runs[-2] - runs[-3] <= 0}
     row["state"] = _tower_state(row, stall_h)
@@ -1060,7 +1302,7 @@ def _watch_line(t):
     exam = "exam none" if t["closed"] is None else f"exam {t['closed']}" + (
         "" if t["delta"] is None else f" ({t['delta']:+d})")
     return (f"{t['name']}: {t['state']} · gen {t['generation']} · {exam} · drift {t['drift'] or 'none'} · "
-            f"idle {t['idle_h']:g}h · ${t['spend']:.2f} today · {t['missions']} open Mission(s)")
+            f"idle {t['idle_h']:g}h · {budget.money(t['spend'], t.get('assumed'))} today · {t['missions']} open Mission(s)")
 
 
 ACTS_SHOWN = 20  # status lists the newest this many acts; the ledger keeps every one
@@ -1147,11 +1389,8 @@ def steer(p, name, text):
     if rune._constraints(line):
         return _act(p, "steer_refused", name, "a steer can't carry a MUST: or NEVER: line: gen-0's rules stand",
                     undo="none: nothing was written") and None
-    rune.set_tower(name)
-    try:
+    with rune.tower_scope(name):
         path = os.path.join(rune.home(p), "steers.md")
-    finally:
-        rune.set_tower(None)
     with c.lock(p.dir):
         old = ""
         if os.path.exists(path):
@@ -1319,6 +1558,25 @@ def tower_lines(towers, width, last=None):
     return out
 
 
+def _depth_status(p, m):
+    from sampo import kalevala_stack
+    levels = kalevala_stack.levels_block(p)
+    if m.get("depth", 2) >= 3:
+        from sampo import kalevala_journal
+        return levels, kalevala_journal.across(p)
+    if m.get("depth") == 1:
+        levels = [{"level": 1, "round": m.get("rounds", 0)}]
+    sessions, compactions = set(), 0
+    for e in c.ledger_events(p, ["kalevala_round", "checkpoint"]):
+        if not (sid := e.get("session_id")):
+            continue
+        if e["event"] == "kalevala_round":
+            sessions.add(sid)
+        elif sid in sessions and (e.get("data") or {}).get("auto"):
+            compactions += 1
+    return levels, {"rounds": m.get("rounds", 0), "sessions": len(sessions), "compactions": compactions}
+
+
 def cmd_kalevala(args):
     from sampo import cli as scli
     p = scli.resolve(args)
@@ -1339,6 +1597,17 @@ def cmd_kalevala(args):
         lines = [f"halted: {m['halted']} (fm kalevala resume)"] if m.get("halted") else []
         if m.get("depth"):
             lines.append(f"depth {m['depth']}")
+            levels, counts = _depth_status(p, m)
+            r.update(levels=levels, across=counts)
+            if m["depth"] >= 3:
+                from sampo import kalevala_journal
+                lines.extend(kalevala_journal.lines(p))
+            else:
+                for level in levels:
+                    label = f"level {level['level']}"
+                    lines.append(f"{label}: {counts['rounds']} rounds" if level["level"] == 1 else
+                                 f"{label}: {level.get('chosen') or 'waiting'} (last round {level.get('round') or '-'})")
+            lines.append(f"across {counts['sessions']} sessions and {counts['compactions']} compactions")
         last = {s.get("tower"): s for s in m.get("steps") or ()}  # T-3841: each tower's newest step, and why it failed
         lines += tower_lines(r["towers"], shutil.get_terminal_size((100, 30)).columns, last)
         lines += [f"{a['act']} {a['tower'] or ''}: {a['reason']}\n    undo: {a['undo']}" for a in shown]
@@ -1365,6 +1634,10 @@ def cmd_kalevala(args):
                 f"Kalevala's share ${r['share']:.2f} today, ${r['spent']:.2f} spent")
         text = head + "".join(f"\n  {x['tower']}: {x['status']} ({x['stage']})" for x in r["results"]) \
             + (f"\n  queued past the share, thinnest first: {', '.join(r['queued'])}" if r["queued"] else "")
+        for projection in r.get("projection", []):
+            text += (f"\n  level {projection['level']}: Claude ${projection['claude']:.2f}, "
+                     f"{projection['local_hours']:.2f} local GPU hours, wall {projection['wall']:.0f}s"
+                     + (" (default rates)" if projection["default"] else ""))
         if r.get("halted"):  # T-3265: a halt prints its reason and exits 6 (3 is a lock timeout), so a script can tell it from a round
             scli.out(args, r, f"halted: {r['halted']} (fm kalevala resume --all)\n" + text)
             return 6
@@ -1386,4 +1659,15 @@ def cmd_kalevala(args):
             raise scli.UsageError("kalevala select needs the generation: fm kalevala select N")
         r = select(p, args.n)
         return scli.out(args, r, f"kalevala gen {r['gen']}: {r['verdict']}, seed base {r['base']}; {r['reason']}")
+    if action == "undo":  # T-4339: restores the parent of the live setup at a level (kalevala_setups.undo)
+        if args.level is None:
+            raise scli.UsageError("kalevala undo needs the level: sampo kalevala undo --level N")
+        from sampo import kalevala_setups
+        try:
+            r = kalevala_setups.undo(p, args.level)
+        except ValueError as e:
+            raise scli.UsageError(f"kalevala undo: {e}")
+        knobs = ", ".join(f"{k}={v}" for k, v in sorted(r["setup"]["knobs"].items()))
+        return scli.out(args, r, f"level {args.level}: restored setup {r['setup']['id']} ({knobs}); "
+                                 f"{r['reason']} (written to the setup history)")
     raise scli.UsageError(f"unknown kalevala action {action!r}")

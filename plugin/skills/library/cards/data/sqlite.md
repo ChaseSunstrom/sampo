@@ -5,6 +5,8 @@ area: data
 tags: [sql, sqlite, embedded, database, wal, migrations]
 detect: [dep:better-sqlite3, dep:sqlite3, dep:aiosqlite, dep:rusqlite, dep:sqlx, dep:mattn/go-sqlite3, dep:modernc.org/sqlite, dep:sqlite-jdbc, ext:.sqlite, ext:.db, file:*.sqlite3]
 related: [sql-migrations, query-tuning, postgres, duckdb]
+verified: 2026-12-22
+verified_version: sqlite 3.54.1
 ---
 SQLite: one writer, WAL mode, foreign keys opted in per connection, parameterized statements.
 

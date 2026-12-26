@@ -1,0 +1,4 @@
+{
+  "about": "test Sampo's UI mod and show failed assertions",
+  "steps": [["ui", "mod-test"]]
+}

@@ -1,0 +1,24 @@
+# Orphan processes: user ${owner}
+
+Find processes of ${owner} whose parent has exited, check they are not managed services, and stop the confirmed ones.
+
+## Dry run
+
+Read only. Lists the candidates (parent PID 1) and changes nothing:
+
+    ps -o pid=,ppid=,etime=,comm= -u ${owner} | grep -E '^ *[0-9]+ +1 '
+
+## Steps
+
+1. Read the dry run. Leave alone anything you do not recognise.
+2. For each candidate, check it is not a service unit: systemctl status PID. A managed service is restarted, not reaped.
+3. Stop the confirmed orphans politely first: kill -TERM PID. Wait 10 seconds, then kill -KILL only the PIDs still alive.
+4. Record each PID and command you stopped.
+
+## Verify
+
+Run the dry run again. None of the processes you stopped should be listed.
+
+## Rollback
+
+A stopped process cannot be resumed. Restart the job or service that started it from its own unit or script.

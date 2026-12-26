@@ -9,9 +9,13 @@ import glob
 import os
 import re
 import subprocess
+import unittest
+from types import SimpleNamespace
+from unittest import mock
 
-from helpers import ForemanTestCase, PLUGIN
+from helpers import ForemanTestCase, PLUGIN, shape_modules
 
+from sampo import cli
 from sampo import core as c
 from sampo import lanes as slanes
 from sampo import train
@@ -57,6 +61,88 @@ class OneList(ForemanTestCase):
                              f"{os.path.basename(path)} types the shape modules: build them with core.repo_shape_cmd()")
 
 
+class InventoryClasses(ForemanTestCase):  # T-13859: a changed library file names each inventory class that scans it
+    def test_a_changed_library_file_names_each_inventory_class_and_an_unrelated_file_none(self):
+        self.assertEqual(c.inventory_classes(["plugin/lib/sampo/cli.py"]),
+                         [n for n, g in c.REPO_INVENTORIES if "plugin/lib/*.py" in g])  # the hook-path ones name hooks only
+        self.assertEqual(c.inventory_classes(["docs/readme.md", "plugin/tests/test_x.py"]), [])
+        for name, _ in c.REPO_INVENTORIES:
+            module, cls = name.split(".")
+            with open(os.path.join(PLUGIN, "tests", module + ".py"), encoding="utf-8") as f:
+                self.assertRegex(f.read(), rf"(?m)^class {cls}\b", name)
+
+    # an *Inventory class that scans no library source, so no library change can break it: class -> why
+    NOT_OF_THE_LIBRARY = {"ReuseInventory": "tests lanepilot's helper list on a scratch repo",
+                          "HelperInventory": "tests quality's search for a helper on a scratch repo",
+                          "Inventory": "test_no_prose: docs/NO_PROSE.md against the tree"}
+
+    def unlisted(self, folder):
+        found = set()
+        for path in glob.glob(os.path.join(folder, "test_*.py")):
+            with open(path, encoding="utf-8") as f:
+                found |= {f"{os.path.basename(path)[:-3]}.{n}" for n in re.findall(r"(?m)^class (\w*Inventory)\(", f.read())
+                          if n not in self.NOT_OF_THE_LIBRARY}
+        return sorted(found - {n for n, _ in c.REPO_INVENTORIES})
+
+    def test_the_list_of_inventories_is_checked_against_the_test_folder(self):  # T-13859: this list too went stale by hand
+        self.assertEqual(self.unlisted(os.path.join(PLUGIN, "tests")), [],
+                         "add it to core.REPO_INVENTORIES, or sampo check --affected never runs it before the train")
+        with open(os.path.join(self.tmp, "test_new_thing.py"), "w", encoding="utf-8") as f:
+            f.write("class NewThingInventory(unittest.TestCase):\n    pass\n")
+        self.assertEqual(self.unlisted(self.tmp), ["test_new_thing.NewThingInventory"], "a missing one is named")
+
+    # T-8665: a class that walks the library and is no entry of the list, with why
+    LEFT_TO_THE_TRAIN = {"test_claude_gate.ClaudeGate": "26 CPU s", "test_rules_index.PathRules": "23 CPU s",
+                         "test_ship_waits_for_ship.Liveness": "19 CPU s",
+                         "test_resilience.Prune": "it lists the folder before and after its own run"}
+    WALK = re.compile(r"""\b(?:walk|i?glob|listdir|scandir|rglob)\([^\n]*(?:\bLIB\b|PLUGIN, "lib")|\blib_trees\(""")
+
+    def library_walkers(self, folder):
+        """{module.Class} of the test classes that walk the library, themselves or through a function of their module."""
+        import ast
+        out = set()
+        for path in sorted(glob.glob(os.path.join(folder, "test_*.py"))):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            lines = {text.count("\n", 0, m.start()) + 1 for m in self.WALK.finditer(text)}
+            if not lines:
+                continue
+            body = ast.parse(text).body
+            uses = {n: {x.id for x in ast.walk(n) if isinstance(x, ast.Name)} for n in body
+                    if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+            walks = {n for n in uses if any(n.lineno <= i <= n.end_lineno for i in lines)}
+            while more := {n for n, names in uses.items() if n not in walks
+                           and names & {w.name for w in walks if isinstance(w, ast.FunctionDef)}}:
+                walks |= more
+            out |= {f"{os.path.basename(path)[:-3]}.{n.name}" for n in walks if isinstance(n, ast.ClassDef)}
+        return out
+
+    def unregistered(self, folder):
+        known = {n for n, _ in c.REPO_INVENTORIES} | set(c.repo_shape_classes()) | set(self.LEFT_TO_THE_TRAIN)
+        gates = {*c.repo_shape_modules(), *train.live_scan_modules()}  # their whole modules run in a gate
+        return sorted(n for n in self.library_walkers(folder) - known if n.partition(".")[0] not in gates)
+
+    def test_a_class_that_walks_the_library_is_in_the_list_a_lane_runs(self):  # T-8665
+        self.assertEqual(self.unregistered(os.path.join(PLUGIN, "tests")), [],
+                         "add it to core.REPO_INVENTORIES, or a lane that breaks it learns so from the train")
+        with open(os.path.join(self.tmp, "test_new_thing.py"), "w", encoding="utf-8") as f:
+            f.write("import os\n\n\ndef files():\n    return list(os.walk(@))\n\n\ndef again():\n    return files()\n\n\n"
+                    "class Direct:\n    def test_a(self):\n        os.listdir(os.path.join(@, 'x'))\n\n\n"
+                    "class Through:\n    def test_a(self):\n        again()\n\n\nclass Other:\n    pass\n".replace("@", "LIB"))
+        self.assertEqual(self.unregistered(self.tmp), ["test_new_thing.Direct", "test_new_thing.Through"])
+
+    def test_the_shard_and_budget_classes_run_for_the_files_that_break_them(self):  # T-13859: named by its request
+        for path, cls in (("docs/map/files.md", "test_docs.MapShards"), ("plugin/lib/sampo/new_module.py", "test_docs.MapShards"),
+                          ("plugin/lib/sampo/hooks.py", "test_cost.SessionStartAddonsInBudget"),
+                          ("plugin/lib/sampo/core.py", "test_next.NextBudget")):
+            self.assertIn(cls, c.inventory_classes([path]), path)
+
+    def test_a_hook_path_change_names_the_hot_path_classes_and_a_docs_change_names_neither(self):  # T-8354
+        hot = ["test_bench_hooks.HotPathImports", "test_core.LazyPatterns"]
+        self.assertTrue(set(hot) <= set(c.inventory_classes(["plugin/lib/sampo/hooks.py"])))
+        self.assertFalse(set(hot) & set(c.inventory_classes(["docs/readme.md"])))
+
+
 class HeldShape(ForemanTestCase):
     def test_a_run_that_held_only_the_old_four_classes_does_not_hold_the_shape(self):
         old = ("test_docs.PluginFiles", "test_left_out.LeftOut", "test_rename_aliases.RenameAliases", "test_run.EnvClassified")
@@ -80,8 +166,8 @@ class AffectedSweep(ForemanTestCase):
         files = {"plugin/lib/sampo/zz.py": "N = 1\n", "docs/map/a.md": "a\n", "CHANGELOG.md": "x\n", "README.md": "r\n"}
         if sampo:
             files["plugin/tests/run.py"] = ""
-            if sweep_file:
-                files["plugin/tests/test_run.py"] = ""
+            if sweep_file:  # T-10996: a header-less module here is a standing rule, so `whole` would drop the sweep class
+                files["plugin/tests/test_run.py"] = "# map-links: plugin/lib/sampo/sweep_later.py\n"
         for rel, body in files.items():
             os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
             with open(os.path.join(self.repo, rel), "w") as f:
@@ -104,6 +190,38 @@ class AffectedSweep(ForemanTestCase):
         self.assertIsNotNone(cmd)
         self.assertIn(SWEEP, cmd)
         self.assertIn("plugin/tests/test_run.py", tests)
+
+    def test_model_proposal_must_reach_more_than_the_repository_sweep(self):
+        import time
+        from unittest import mock
+        p = self.tree()
+        path = "plugin/lib/sampo/zz.py"
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
+
+        before = git("rev-parse", "HEAD")
+        with open(os.path.join(self.repo, path), "a") as f:
+            f.write("N = 2\n")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "lane")
+        tip = git("rev-parse", "HEAD")
+
+        def prove():
+            return train._model_tests(p, self.repo, before, tip, [path], time.monotonic() + 60)
+
+        with mock.patch.object(train, "cpu_env", return_value={}), mock.patch.object(c, "wait_for_load"), \
+                mock.patch.object(c, "run_command", return_value=(0, "Ran 2 tests in 0.1s\nOK")) as run:
+            self.assertFalse(prove())
+            run.assert_not_called()
+            with open(os.path.join(self.repo, "plugin/tests/test_check.py"), "w") as f:
+                f.write("# map-links: " + path + "\n")
+            git("add", "plugin/tests/test_check.py")
+            git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "linked check")
+            self.assertTrue(prove())
+            names = run.call_args.args[1].split()
+            self.assertIn(SWEEP, names)
+            self.assertNotIn("test_run", names)
+            self.assertIn("test_check", names)
 
     def test_a_docs_only_change_does_not(self):
         p = self.tree()
@@ -128,6 +246,7 @@ class TaskNewShapeCriterion(ForemanTestCase):
             os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
             with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as f:
                 f.write("")
+            shape_modules(self.repo)  # T-8612: a criterion that names the classes names tests the repo holds
             for args in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed"]):
                 subprocess.run(["git", "-C", self.repo, *args], check=True)
         args = ["task", "new", "shape it", "--type", "FIX", "--tier", tier, "--step", "s"]
@@ -155,3 +274,35 @@ class TaskNewShapeCriterion(ForemanTestCase):
 
     def test_a_tree_without_the_runner_gets_none(self):
         self.assertNotIn(c.repo_shape_cmd(c.repo_shape_classes()), self.new("M", sampo=False))
+
+
+class ReachedClose(unittest.TestCase):  # T-13860, T-13861: a reached module a close waives or defers needs a pass for its classes
+    MOD = "plugin/tests/test_shape_set.py"
+    REACHED = {MOD: ["test_shape_set::ClassA", "test_shape_set::ClassB"]}
+
+    def require(self, recorded, defer=False):
+        b = SimpleNamespace(id="T-0001", passed_here=lambda cmd, tree, world: True)
+        p = SimpleNamespace(root="/nowhere", dir="/nowhere")
+        with mock.patch.object(c, "worktree_id", return_value="tree"), mock.patch.object(c, "world", return_value=("w",)), \
+                mock.patch.object(cli, "_recorded_checks", return_value=(recorded, {})), \
+                mock.patch.object(cli, "_gates_cover", return_value=None), mock.patch.object(cli, "_residual", return_value=None):
+            return cli._require_reached(p, b, self.REACHED, [self.MOD], {self.MOD}, defer=defer)
+
+    def test_T13860_a_k_check_on_one_class_is_refused_naming_the_other_class(self):
+        with self.assertRaises(c.PolicyError) as cm:
+            self.require(["python3 plugin/tests/run.py test_shape_set.ClassA -k foo"])
+        self.assertIn("ClassB", str(cm.exception))
+        self.assertIn("ClassA", str(cm.exception), "a -k run of ClassA ran only some of its tests: it is still owed")
+
+    def test_T13860_a_bare_module_under_a_k_filter_covers_no_class(self):
+        with self.assertRaises(c.PolicyError) as cm:
+            self.require(["python3 plugin/tests/run.py test_shape_set -k foo"])
+        self.assertIn("ClassA", str(cm.exception))
+        self.assertIn("ClassB", str(cm.exception))
+
+    def test_T13860_a_whole_module_pass_lets_the_close_finish(self):
+        self.assertEqual(self.require(["python3 plugin/tests/run.py test_shape_set.ClassA -k foo",
+                                       "python3 plugin/tests/run.py test_shape_set"]), [])
+
+    def test_T13861_a_deferred_close_records_the_unrun_classes_instead_of_refusing(self):
+        self.assertEqual(self.require([], defer=True), ["test_shape_set::ClassA", "test_shape_set::ClassB"])

@@ -21,7 +21,7 @@ ROOT = os.path.dirname(PLUGIN)
 LIB = os.path.join(PLUGIN, "lib")
 # files that may still say the old name as a string: the constant itself, the guard's own pair, and the user's link name
 # (setup, doctor and hooks name ~/.claude/rules/foreman.md through c.RULES_OLD, not as a literal)
-OLD_LITERAL_OK = {"plugin/lib/sampo/core.py", "plugin/lib/fmguard.py"}
+OLD_LITERAL_OK = {"plugin/lib/sampo/core.py", "plugin/lib/sampo/base/paths.py", "plugin/lib/fmguard.py"}  # T-11018: the constants moved to base
 
 
 def fake_plugin(root):
@@ -76,7 +76,10 @@ class GuardCore(ForemanTestCase):
     def test_both_names_are_core(self):
         fh = os.path.join(self.tmp, "fh")
         plugin = fake_plugin(fh)
-        ctx = fmguard.Ctx(cwd=self.tmp, project_root=self.tmp, home=self.tmp, foreman_home=fh)
+        # T-14615 review 5: HOME beside the project, not inside it (with HOME as the project, a path under HOME is judged
+        # as the project's own and the core check passes for the wrong reason, as the rm fixture did)
+        proj, home = os.path.join(self.tmp, "proj"), os.path.join(self.tmp, "home")
+        ctx = fmguard.Ctx(cwd=proj, project_root=proj, home=home, foreman_home=fh)
         for name in c.RULES_NAMES:
             self.assertTrue(fmguard._is_core(os.path.join(plugin, "rules", name), ctx), name)
         roots = {p for p, cat in fmguard._protected_roots(ctx) if cat == "core"}
@@ -134,7 +137,8 @@ class Links(unittest.TestCase):
                 mock.patch.dict(os.environ, {"HOME": self.home}):
             P = setup.paths()
         self.assertEqual(P["rules_target"], os.path.join(self.tmp, "fh", "plugin", "rules", "sampo.md"))
-        self.assertEqual(P["rules_link"], self.link, "the user's link keeps its name: installs already have it")
+        self.assertEqual(P["rules_old"], self.link, "the legacy name is recognized on update and uninstall")
+        self.assertEqual(P["rules_link"], os.path.join(os.path.dirname(self.link), c.RULES_FILE))
         os.symlink(os.path.join(self.plugin, "rules", c.RULES_OLD), P["rules_link"])
         self.assertEqual(setup._link_state(P), "ours", "a link made before the move still counts as ours")
 

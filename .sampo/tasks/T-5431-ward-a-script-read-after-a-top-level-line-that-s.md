@@ -84,10 +84,8 @@ Failure modes:
 - [x] rival approach: Measurement: generate a 3,566-line fixture script in a temp dir and time the whole check in-process, taking the median of N runs. Put it next to `plugin/tests/bench_hooks.py` and assert the ratio stays under about 1.2x. Time the real hook entry rather than a helper function. — answered: adopted as step 3 only: measure before and after; not the sole change
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-8155 [SECURITY M, blocked, 2 steps] SECURITY: the state guard misses a state variable set inside a relative script run after…
 - T-6675 [FIX M, active, 9 steps] Batch: The Ward resolves a relative path writt…; Ward: a builder in another project's la…; FIX: the coordinator can't m…
-- T-7678 [FIX L, planned, 3 steps] FIX!: guard refuses python3 plugin/tests/run.py in a builder's edited worktree, after a leading cd, and beside __pycache__ (T-6140, T-61…
-- decision 2026-11-27: Widen the inventory walk to plugin/lib's top level; cap 242 measured (was 238 on the sampo package)
+- decision 2026-11-27: Widen the inventory walk to plugin/lib's top level; cap N measured (was 238 on the sampo package)
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_guard.py, plugin/tests/test_guard_writer_index.py, plugin/tests/test_rename_scan.py
 ## Preflight
 Changed in scope since this was planned (2026-11-21): plugin/lib/fmguard.py; re-ground the plan against them before editing

@@ -33,6 +33,14 @@ class Base(ForemanTestCase):
 
 
 class Vacuous(Base):
+    def test_an_empty_suite_is_inconclusive_in_the_vacuity_report(self):
+        self.fm("task", "new", "Verify the result", "--type", "FEATURE", "--tier", "S",
+                "--ac", "suite ran :: python3 -c 'print(\"Ran 0 tests in 0.1s\")'", "--step", "s", "--focus")
+        r = self.fm("task", "prove", "T-0001", "--vacuous", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unproven", r.stdout + r.stderr)
+        self.assertNotIn("each tests the change", r.stdout)
+
     def test_a_check_that_already_passed_at_the_start_is_named(self):
         self.write("calc.py", "def add(a, b):\n    return a + b\n")
         self.commit("calc")
@@ -64,7 +72,7 @@ class SameBehaviour(Base):
 class Bisect(Base):
     def test_the_commit_that_broke_a_recheck_is_captured(self):
         self.fm("task", "new", "Ok file", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: grep -qx ok ok.txt",
-                "--step", "s", "--focus")
+                "--step", "Create ok.txt", "--focus")
         self.write("ok.txt", "ok\n")
         self.fm("task", "finish", "T-0001", "--audit", "self check", "--run", "true", "--commit", "Add ok")
         for i, text in enumerate(["ok\n", "broken\n", "broken\n"]):
@@ -91,16 +99,21 @@ class NotVerified(Base):
     def test_finish_names_changed_source_no_linked_test_covered(self):
         self.write("lib/a.py", "A = 1\n")
         self.write("lib/b.py", "B = 1\n")
-        self.write("tests/test_a.py", "import unittest\n")
+        self.write("tests/__init__.py", "")
+        self.write("tests/test_a.py", "import unittest\nfrom lib.a import A\n"
+                   "class Check(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(A, 2)\n")
         self.commit("base")
         self.fm("task", "new", "Change a and b", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s",
                 "--focus")
         self.write("lib/a.py", "A = 2\n")
         self.write("lib/b.py", "B = 2\n")
-        r = self.fm("task", "finish", "T-0001", "--audit", "self check", "--run", "python3 tests/test_a.py")
+        r = self.fm("task", "finish", "T-0001", "--audit", "self check", "--run", "python3 -m unittest tests.test_a")
         out = r.stdout + r.stderr
-        self.assertIn("lib/b.py", out)
-        self.assertNotIn("lib/a.py", out.split("sampo: warning: not verified")[1] if "sampo: warning: not verified" in out else "")
+        self.assertIn("sampo: warning: not verified", out)
+        warning = out.split("sampo: warning: not verified", 1)[1]
+        self.assertIn("lib/b.py", warning)
+        self.assertNotIn("lib/a.py", warning)
+        self.assertFalse(c.ran_green(["python3 tests/test_a.py"], "tests/test_a.py"))
 
     def test_a_passing_gate_run_covers_the_files_its_paths_match(self):
         # T-0736: the full suite is a gate, so a passing run of it verifies every file it covers

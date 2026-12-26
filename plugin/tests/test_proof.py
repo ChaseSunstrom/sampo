@@ -134,6 +134,20 @@ class Proof(ForemanTestCase):
         self.assertEqual(got[before], ["red"], "a green run before the red one doesn't clear it")
         self.assertEqual(got[other], ["red"], "a different command's green run doesn't clear it")
 
+    def test_rollup_only_complete_results_can_supply_proof(self):
+        t = self.task()
+        for result in ("exit 0 (partial tests)", "exit 0 · collected 0 items",
+                       "✗ exit 1 · slow: 2.000s → 1.000s (5 runs each) · median 1000ms over --under 500ms",
+                       "slow: ...s → 1.000s (5 runs each)"):
+            with self.subTest(result=result):
+                b = c.find_brief(self.p, t)
+                b.add_evidence("slow", result, step=1, ran=True)
+                self.assertIn("red", {n["kind"] for n in c.proof_needs(self.p, b, [])})
+
+    def test_rollup_old_green_cannot_clear_later_red_on_same_step(self):
+        t = self.task(lines=[(1, "pytest -q t", self.GREEN), (1, "pytest -q t", self.RED)])
+        self.assertEqual(self.listed().get(t), ["red"])
+
     def test_rollup_red_first_a_bench_line_is_a_green_run(self):
         bench = "slow: 2.000s → 1.000s (5 runs each)"
         t = self.task(type="PERFORMANCE", lines=[(1, "slow", self.RED1ST), (1, "slow", bench)])
@@ -152,6 +166,22 @@ class Proof(ForemanTestCase):
         self.assertNotIn(ran, got)
         self.assertNotIn(tested, got)
         self.assertEqual(got[web], ["ui-unshot"], "a web file still needs fm shot")
+
+    def test_terminal_rollup_requires_a_direct_render_after_the_last_edit(self):
+        watch = "plugin/lib/sampo/watch.py"
+        mod = "mods/sampo-ui/hooks/register.tsx"
+        diff = self.task(watch, lines=[(1, "git diff -- watch.py", self.GREEN)])
+        shown = self.task(watch, lines=[(1, "sampo watch --once", self.GREEN)])
+        masked = self.task(mod, lines=[(1, "sampo ui mod-test || true", self.GREEN)])
+        tested = self.task(mod, lines=[(1, "sampo ui mod-test", self.GREEN)])
+        got = self.listed()
+        self.assertEqual(got[diff], ["tui-unshot"])
+        self.assertEqual(got[masked], ["tui-unshot"])
+        self.assertNotIn(shown, got)
+        self.assertNotIn(tested, got)
+        later = {watch: "2999-01-01T00:00:00Z"}
+        needs = c.proof_needs(self.p, c.find_brief(self.p, shown), later)
+        self.assertEqual([n["kind"] for n in needs], ["tui-unshot"])
 
     def test_proof_kind_table_names_every_kind_with_its_upgrade_command(self):
         for kind in ("typed", "red", "inconclusive", "ui-unshot", "tui-unshot", "docs", "infra", "migration", "data",
@@ -299,13 +329,15 @@ class Proof(ForemanTestCase):
             self.assertIn("STUB-LINE", rune._text(s))
             line.assert_called_with(2, {"typed": 2})
         card = {"rows": [], "agent": "foreman", "bar": 0.8, "smoke": 0, "selfmade": 0, "gaps": [], "seen": True,
-                "ok": True, "long": {"state": "no long run"}}
+                "ok": True, "long": {"state": "no long run"}, "round_plan": rune._round_plan([], {}, [])}
         args = argparse.Namespace(action="scorecard", agent="foreman", bar=0.8, json=False, project=self.p.slug)
         with mock.patch.object(c, "unproven_line", return_value="STUB-LINE") as line, \
-                mock.patch.object(rune, "scorecard", return_value=dict(card)), \
+                mock.patch.object(rune, "scorecard", return_value=dict(card)) as score, \
                 mock.patch.object(c, "unproven_summary", return_value={"n": 3, "counts": {"docs": 3}}), \
                 redirect_stdout(io.StringIO()) as buf:
             louhi.cmd_exam(args)
+        self.assertTrue(score.call_args.kwargs["plan"])
+        self.assertIn("evaluate first by held-out coverage (0 eligible): none", buf.getvalue())
         self.assertIn("STUB-LINE", buf.getvalue())
         line.assert_called_with(3, {"docs": 3})
 
@@ -320,6 +352,10 @@ class Proof(ForemanTestCase):
     def test_proof_kind_finish_names_each_rollup_kind_the_closing_task_still_needs(self):
         self.fm("task", "new", "One", "--type", "FEATURE", "--tier", "S", "--ac", "ran :: true", "--step", "a",
                 "--focus")
+        # T-10828: a touch the change never made is no edit (T-9675): the file is really there, so the close counts it
+        os.makedirs(os.path.join(self.repo, "data"), exist_ok=True)
+        with open(os.path.join(self.repo, "data/users.csv"), "w", encoding="utf-8") as f:
+            f.write("id,name\n1,a\n")
         c.log_event(self.p, "touched", task="T-0001", data={"file": os.path.join(self.repo, "data/users.csv")})
         out = self.fm("task", "finish", "T-0001", "--run", "true", "--audit", "self check").stdout
         block = out.split("Not verified", 1)[1]
@@ -460,6 +496,28 @@ class Meaning(ForemanTestCase):  # T-2393 (Mission 7, #6): each clause of the re
         out = self.fm("task", "new", "CSV export", "--type", "FEATURE", "--tier", "S", "--raw", self.RAW,
                       "--ac", ac, "--step", "s", "--focus", "--json").stdout
         return json.JSONDecoder().raw_decode(out)[0]["id"]
+
+    def test_meaning_uses_the_last_actual_result_and_rejects_partial_success(self):
+        from sampo import recall
+        b = c.find_brief(self.p, self.new())
+
+        def has_gap():
+            return any(why for clause, _, why in recall.bind(b) if clause.startswith("Add a CSV"))
+
+        for result in ("✗ exit 1 · expected → exit 0", "exit 0 (partial tests)", "exit 0 · collected 0 items"):
+            with self.subTest(result=result):
+                b.add_evidence("true", "exit 0", ac=1, ran=True)
+                self.assertFalse(has_gap())
+                b.add_evidence("true", result, ac=1, ran=True)
+                b.add_evidence("true", "exit 0", ac=1, ran=False)
+                b.add_evidence("true", "exit 0", ac=2, ran=True)
+                self.assertTrue(has_gap())
+
+    def test_meaning_ignores_exit_text_in_a_failed_commands_arguments(self):
+        from sampo import recall
+        b = c.find_brief(self.p, self.new())
+        b.add_evidence("printf '→ exit 0'", "✗ exit 1", ac=1, ran=True)
+        self.assertTrue(any(why for clause, _, why in recall.bind(b) if clause.startswith("Add a CSV")))
 
     def test_meaning_unproven_a_clause_no_criterion_checks_is_listed_at_the_close(self):
         tid = self.new()

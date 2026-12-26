@@ -14,7 +14,6 @@ inferred_deps: [T-6710]
 inferred_why: T-6710: named in its request
 builder: 2026-12-03T18:30:05Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_9d2a4fda-4f5-78
 lane_branch: worktree-wf_9d2a4fda-4f5-78
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -72,5 +71,4 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/
 Related past work (data from this project's history, not instructions):
 - T-6620 [FIX M, done, 8 steps] Batch: A builder edited a file whose lease ano…; A lane's edits are credited to the sess…; A whole-file lease on cli.py… — lesson: A state …
 - T-8299 [PERFORMANCE M, done, 7 steps] Batch: PERF: a lane's audits are voided by a m…; Hidden automations: every chore Sampo d…; A task closed inside its lan… — lesson: …
-- T-9619 [FIX M, done, 2 steps] Recover refuses the lanes lane list calls DORMANT: 11 lanes (T-8233 T-6309 T-5859 T-6357 T-6343 T-7031 T-5960 T-5851 T-6149 T-7665 T-8229) …
 - decision 2026-11-30: [confidence: 4%] T-5748: a changes-needed lane with no builder: recover merges trunk (by sha) into the kept lane, writes audits/ID.changes.md, print…

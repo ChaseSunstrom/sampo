@@ -5,6 +5,8 @@ area: tools
 tags: [git, worktree, branches, parallel, isolation, builds]
 detect: []
 related: [git, git-bisect, git-rebase]
+verified: 2026-12-22
+verified_version: git 2.56.1
 ---
 Git worktrees give several branches checked out at once in separate directories sharing one repository.
 
@@ -36,7 +38,7 @@ A test that fails only in your main checkout points at local state, not the comm
 - `rm -rf` on a worktree directory: it leaves stale metadata. Use `git worktree remove` or prune.
 - Placing a worktree inside the main work tree: the main repo sees it as untracked content. Put it next to the repo.
 - Assuming the working directory and index are shared: each has its own. Stash does not move between them, but the stash list does.
-- Leaving a worktree on a deleted branch: later `gc` or branch deletion surprises you. Remove it with its branch.
+- Deleting a branch that a worktree still has checked out: git refuses. Remove the worktree first, then the branch.
 - Submodules in a worktree without `git submodule update --init`: they are empty.
 
 ## Review

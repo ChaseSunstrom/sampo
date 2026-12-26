@@ -1,4 +1,5 @@
 """fm doctor: Sampo self-check (BUILD_PROMPT §12). Each check returns a Result; FAIL makes the command exit 1."""
+import fnmatch
 import functools
 import glob
 import hashlib
@@ -14,24 +15,35 @@ import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from sampo import core as c
 from sampo import flake_forecast
 from sampo import py
 from sampo import serve
 from sampo import setup
+from sampo import skillfollow
+from sampo.mapmerge import LINE_CHARS as MAP_LINE_CHARS
 
 PLUGIN = c.PLUGIN_ROOT
 RULES_MAX, BLOCK_MAX, ALWAYS_ON_MAX = 80, 5, 120
 DESCRIPTIONS_MAX = 6000  # chars (~1.5k tokens) of skill/agent/command descriptions, loaded in every session
-SKILL_MAX = 10000  # chars of one SKILL.md body: loaded whole whenever the skill runs
+def skill_max():
+    """Chars of one SKILL.md body: loaded whole whenever the skill runs. T-14124: the skill_body part of
+    plugin/data/lead-context-budget.json, the one number test_docs measures against (it was a second, looser 10000)."""
+    with open(os.path.join(c.PLUGIN_ROOT, "data", "lead-context-budget.json"), encoding="utf-8") as f:
+        return int(json.load(f)["parts"]["skill_body"]["bytes"])
 # T-5601: a lean skill's SKILL.md is a stub that a compaction re-attaches whole; its steps live in references/procedure.md
 LEAN_SKILLS = {"brainstorm": 2500, "directions": 3000}  # chars of the stub, by skill folder name
 RULES_CHARS_MAX = 6400  # T-1279: the reply format moved in from the output style; chars (~1.5k tokens) of always-on rules: denser lines cost as much as more lines
 CTX_BUDGET, PROMPT_BUDGET = 1500, 400  # fmhooks' own (T-2589: a test pins them equal)
-READ_ONLY_TOOLS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch"}
+LINE_BUDGET = 300  # the THINK line's own limit (T-4169), pinned to thoughts.MAX_LINE by a test; beside the note's 400, never in it
+READ_ONLY_TOOLS = {"Read", "Grep", "Glob", "WebFetch", "WebSearch",
+                   # T-15049: Sampo's own tool that runs read cards only (mcp.py): the agents' search where Claude Code has no Grep
+                   "mcp__plugin_sampo_sampo__card_call"}
 EDITING_AGENTS = {f"{a}.md": {"Edit", "Write", "Bash"}  # T-0234, T-5681: bounded exceptions, each in its own worktree
-                  for a in (*c.EDITING_AGENTS, "fm-reproducer")}  # T-0608: the failing test, on its lane branch (not in the confine set yet)
+                  for a in (*c.EDITING_AGENTS, "reproducer")}  # T-0608: the failing test, on its lane branch (not in the confine set yet)
+EDITING_AGENTS["worker.md"] = {"Write"}  # T-10544: writes files into its own task folder only (the guard of T-10547 holds it there); no Edit, no Bash
 EXPECTED_EXIT = {"PreToolUse:Bash:block": [2], "TaskCompleted": [2]}  # fixtures that are designed to block
 SCRIPTS = ["install.sh", "setup-plugins.sh", "configure-repo.sh", "reset-claude.sh", "plugin/uninstall.sh"]
 
@@ -111,6 +123,19 @@ def check_hook_scripts(plugin=PLUGIN):
     return Result("hook scripts", "FAIL" if problems else "PASS", "; ".join(problems) or f"{len(cmds)} executables OK")
 
 
+def check_write_fence(state_dir=None):
+    """T-13242: whether the run-time write fence works here (its probe is cached per boot). Off names the reason, and the
+    hook then rewrites no command: those runs keep the static guard alone (no bwrap, or no user namespaces)."""
+    try:
+        from sampo import fence
+        on, why, _ = fence.status(state_dir)
+    except Exception as e:
+        return Result("write fence", "WARN", f"could not tell ({type(e).__name__}); commands run unfenced")
+    if on:
+        return Result("write fence", "PASS", "on: Claude-run Python cannot write Sampo's state or the trunk plugin")
+    return Result("write fence", "WARN", f"write fence off: {why}; commands run with the static guard alone")
+
+
 def check_fast_path(plugin=PLUGIN, cargo=None):
     """T-3608: whether the native sampo-fast binary is installed and current. Reads only; it never builds (doctor
     --repair and --fix do). Without cargo, "missing" is the normal case (the Python hook decides, about 32 ms a call):
@@ -120,7 +145,7 @@ def check_fast_path(plugin=PLUGIN, cargo=None):
         from sampo import fastbuild
         state, why = fastbuild.status(plugin, cargo)
         have = cargo if cargo is not None else fastbuild.find_cargo()
-        marker = fastbuild.marker_in_effect() if state == "ok" else ""
+        marker = fastbuild.marker_in_effect(default=os.path.join(c.foreman_home(), "state")) if state == "ok" else ""
     except Exception as e:
         return Result("native fast path", "WARN", f"could not tell ({type(e).__name__}); the Python hook stays")
     ms = int((time.perf_counter() - t0) * 1000)
@@ -128,8 +153,26 @@ def check_fast_path(plugin=PLUGIN, cargo=None):
         return Result("native fast path", "WARN", f"installed but deferring every call: a state-fallback marker at {marker} "
                       "makes sampo-fast hand each one to the Python hook (it is written while the default state folder is "
                       "unwritable and removed when it is writable again; sampo doctor --restore-state)", ms)
-    bad = state == "stale" or (state == "missing" and bool(have))
-    return Result("native fast path", "WARN" if bad else "PASS", f"{state}: {why}", ms)
+    bad, (decided, reads) = state == "stale" or (state == "missing" and bool(have)), (0, 0)
+    if state != "missing":
+        decided, reads = _fast_reads(plugin)
+    if state == "ok" and reads >= FAST_READS_MIN and not decided:
+        return Result("native fast path", "WARN", f"installed and current, but it decided none of the last {reads} Reads: something "
+                      "in their input or this machine makes it hand every call to the Python hook (main.rs allow() names the cases)", ms)
+    did = f"; it decided {decided} of the last {reads} Reads since it was built" if reads else ""
+    return Result("native fast path", "WARN" if bad else "PASS", f"{state}: {why}{did}", ms)
+
+
+FAST_READS_MIN = 50  # fewer Reads since the build say nothing: a few in a row can be ones it leaves to Python
+
+
+def _fast_reads(plugin):
+    """(those sampo-fast decided, all) of the Reads since this binary was built, in the event log's last 5,000 rows: its effect,
+    whatever keeps it from having one (for 23 days in 2026 nothing said that it decided no call)."""
+    built = str((_load_json(os.path.join(plugin, "native", "sampo-fast.src")) or {}).get("built") or "")
+    rows = [e for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 5000)
+            if e.get("kind") == "hook_ms" and e.get("event") == "PreToolUse" and e.get("tool") == "Read" and str(e.get("ts") or "") >= built]
+    return sum(e.get("fast") is True for e in rows), len(rows)
 
 
 def _fix_fast_path():
@@ -176,9 +219,17 @@ def _over_budget(bench):
 def check_hook_latency(bench, busy=None):
     if busy:
         return Result("hook latency", "WARN", f"not measured: {busy} (run plugin/tests/bench_hooks.py when it's idle)")
-    over = _over_budget(bench)
-    worst = max((v["p95"] for v in bench.values()), default=0)
-    return Result("hook latency", "FAIL" if over else "PASS", "; ".join(over) or f"all {len(bench)} fixtures, worst p95 {worst} ms")
+    # T-4982: no observed exit means no timing sample. Keep a zero budget with real samples,
+    # and leave missing exits for the independent exit-code check.
+    timed = {k: v for k, v in bench.items() if v.get("exit_codes") != []}
+    missing = sorted(bench.keys() - timed.keys())
+    over = _over_budget(timed)
+    worst = max((v["p95"] for v in timed.values()), default=0)
+    prefix = "" if missing else "all "
+    detail = "; ".join(over) or (f"{prefix}{len(timed)} fixtures, worst p95 {worst} ms" if timed else "not measured")
+    if missing or not timed:
+        detail += "; no data for " + (c.joinmore(missing, 4) or "any fixture")
+    return Result("hook latency", "FAIL" if over else "WARN" if missing or not timed else "PASS", detail)
 
 
 SLO_LOAD = 0.5  # T-2933: load per CPU under which a hook run is calm enough for the SLO row to judge
@@ -275,13 +326,19 @@ def check_hook_exit_codes(bench):
 
 
 def check_injection_budgets(sizes):
+    """The prompt's note against PROMPT_BUDGET and its THINK line (T-4169) against the line's own limit, each named; a growth
+    of either is caught here, and the whole prompt context still goes into the footprint's ratchet."""
     bad = []
     if sizes.get("SessionStart", 0) > CTX_BUDGET:
         bad.append(f"SessionStart {sizes['SessionStart']} > {CTX_BUDGET} chars")
-    if sizes.get("UserPromptSubmit", 0) > PROMPT_BUDGET:
-        bad.append(f"UserPromptSubmit {sizes['UserPromptSubmit']} > {PROMPT_BUDGET} chars")
+    note = sizes.get("UserPromptSubmit note", sizes.get("UserPromptSubmit", 0))
+    line = sizes.get("UserPromptSubmit line", 0)
+    if note > PROMPT_BUDGET:
+        bad.append(f"UserPromptSubmit note {note} > {PROMPT_BUDGET} chars")
+    if line > LINE_BUDGET:
+        bad.append(f"UserPromptSubmit THINK line {line} > {LINE_BUDGET} chars")
     return Result("injection budgets", "FAIL" if bad else "PASS", "; ".join(bad) or
-                  f"SessionStart {sizes.get('SessionStart', 0)} chars, UserPromptSubmit {sizes.get('UserPromptSubmit', 0)} chars")
+                  f"SessionStart {sizes.get('SessionStart', 0)} chars, UserPromptSubmit note {note} chars, THINK line {line} chars")
 
 
 RATCHET = 0.02  # T-2281: growth over the last shipped footprint that needs a decision naming the metric
@@ -289,8 +346,10 @@ RATCHET = 0.02  # T-2281: growth over the last shipped footprint that needs a de
 
 def footprint(rules_path, plugin=PLUGIN):
     """The always-on footprint in chars: rules, skill/agent/command descriptions, the largest SKILL body."""
+    from sampo import agents
     desc = sum(len((_frontmatter(f) or {}).get("description", "")) for pattern in
-               ("skills/*/SKILL.md", "agents/*.md", "commands/*.md") for f in glob.glob(os.path.join(plugin, pattern)))
+               ("skills/*/SKILL.md", "agents/*.md", "commands/*.md") for f in glob.glob(os.path.join(plugin, pattern))
+               if not agents._old_name(*os.path.split(f)))  # T-5501: of a file counted already
     skill = max((len(_read(f) or "") for f in glob.glob(os.path.join(plugin, "skills/*/SKILL.md"))), default=0)
     rules = sum(len(l) + 1 for l in (_read(rules_path) or "").splitlines())
     return {"rules chars": rules, "descriptions chars": desc, "largest SKILL chars": skill}
@@ -324,18 +383,137 @@ def ship_measure(plugin):
         return {}
 
 
-def record_footprint(p, rules_path, plugin=PLUGIN, extra=None):
+NOTES_KEY = "tool-call note chars a session (median)"
+
+
+def session_notes(p):
+    """T-2533: {NOTES_KEY: n}, what PreToolUse and PostToolUse notes really cost this project's newest sessions: the bench
+    measures one note's size, this also sees a note that fires more often. {} when unmeasured (few sessions, the tests'
+    FOREMAN_DOCTOR_BENCH=0, no readable transcript), so it is not judged."""
+    if os.environ.get("FOREMAN_DOCTOR_BENCH") == "0":
+        return {}
+    from sampo import cost
+    try:
+        n = cost.session_notes(cost.project_folders(p))
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {NOTES_KEY: n} if n else {}
+
+
+FOOT_COMMITS = 300  # T-2535: the newest commits a ship's growth is walked over to name the first one past the band
+STATIC_FOOT = ("rules chars", "descriptions chars", "largest SKILL chars")  # the ones git can show at a commit
+
+
+def record_footprint(p, rules_path, plugin=PLUGIN, extra=None, sha=None, repo=None):
     """fm ship's baseline: what shipped, when (T-2281), with the injected chars and hook p95s when measured (T-2358).
-    A ratchet: a metric that grew with no cut to pay for it keeps its old value, so the next ship can't absorb it."""
+    A ratchet: a metric that grew with no cut to pay for it keeps its old value, so the next ship can't absorb it.
+    T-2535: given the shipped commit (sha) in repo, each metric records the commit that set its value (a held metric
+    keeps its old one), and the growth lines it returns name the first commit past the band."""
     path = os.path.join(p.dir, "footprint.json")
-    now = dict(footprint(rules_path, plugin), **(ship_measure(plugin) if extra is None else extra))
-    old = _metrics(_load_json(path))
-    if old:
-        now.update({k: was for k, was, _ in grown(old, now)})
-    c.write_atomic(path, json.dumps({"at": c.now(), "metrics": now}))
+    now = dict(footprint(rules_path, plugin), **(ship_measure(plugin) if extra is None else extra), **session_notes(p))
+    rec = _load_json(path)
+    rec = rec if isinstance(rec, dict) else {}
+    old, old_shas = _metrics(rec), rec.get("shas") if isinstance(rec.get("shas"), dict) else {}
+    rows = grown(old, now) if old else []
+    held = {k for k, _, _ in rows}
+    # a metric held before keeps its first name; a new one is walked from its own baseline, which a held metric's ships
+    # don't move (the record's sha is the last ship's)
+    named = {k: v for k, v in (rec["grew"] if isinstance(rec.get("grew"), dict) else {}).items() if k in held}
+    bases = {}
+    for row in rows:
+        base = (str(old_shas.get(row[0]) or "").split() or [rec.get("sha")])[0]
+        if row[0] in STATIC_FOOT and row[0] not in named and isinstance(base, str):
+            bases.setdefault(base, []).append(row)
+    for base, new in bases.items() if sha and repo else ():
+        try:
+            named.update(_first_past(repo, base, sha, new, rules_path, plugin))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # the growth lines stand without a name
+    now.update({k: was for k, was, _ in rows})
+    label = _label(repo, sha) if sha and repo else None
+    shas = {k: (old_shas.get(k) if k in held else label) for k in now}
+    c.write_atomic(path, json.dumps({"at": c.now(), "metrics": now, "sha": sha,
+                                     "shas": {k: v for k, v in shas.items() if v}, **({"grew": named} if named else {})}))
+    return [_grew_line(k, w, cur, named.get(k)) for k, w, cur in rows]
+
+
+def _grew_line(k, w, cur, src=None):
+    """A growth line: the metric, its recorded and its current value, and src: `from` the commit that grew it, `at or
+    before` one when the walk could not tell, or `since` the commit its recorded value is from (nothing walked yet)."""
+    return f"{k} {w} -> {cur} (+{int((cur - w) * 100 // w)}%)" + (f" {src}" if src else "")
+
+
+def _label(repo, sha):
+    """T-2535: `<short sha> <subject>` of a commit."""
+    subject = subprocess.run(c.git_argv(repo, "log", "-1", "--format=%s", sha), capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+    return f"{sha[:9]} {subject}"
+
+
+def _blobs(repo, specs):
+    """T-2535: the text of each `sha:path` spec, read by one git cat-file --batch ('' for a missing one)."""
+    data = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input=("\n".join(specs) + "\n").encode(),
+                          capture_output=True, timeout=120).stdout
+    got, pos = {}, 0
+    for spec in specs:
+        nl = data.index(b"\n", pos)
+        head = data[pos:nl].split()
+        pos = nl + 1
+        if len(head) == 3 and head[1] == b"blob":
+            got[spec] = data[pos:pos + int(head[2])].decode("utf-8", "replace")
+            pos += int(head[2]) + 1
+        else:
+            got[spec] = ""
+    return got
+
+
+def _static_at(repo, sha, rules_rel, plugin_rel):
+    """T-2535: footprint()'s static metrics as commit sha holds them (git show, not the checkout)."""
+    pre = plugin_rel.rstrip("/") + "/"
+    listed = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", "-z", sha, "--", plugin_rel],
+                            capture_output=True, text=True, timeout=60)
+    names = c.git_paths(listed.stdout) if listed.returncode == 0 else None
+    if names is None:  # the tree can't be read: no metrics for it, so it names no commit
+        return None
+    rels = [n[len(pre):] for n in names if n.startswith(pre)]
+    desc_files = [r for r in rels if any(fnmatch.fnmatchcase(r, g) for g in
+                                         ("skills/*/SKILL.md", "agents/*.md", "commands/*.md"))]
+    skills = [r for r in rels if fnmatch.fnmatchcase(r, "skills/*/SKILL.md")]
+    text = _blobs(repo, [f"{sha}:{pre}{r}" for r in sorted({rules_rel, *desc_files, *skills})])
+    body = {r: text[f"{sha}:{pre}{r}"] for r in {rules_rel, *desc_files, *skills}}
+    desc = sum(len((_front_text(body[r]) or {}).get("description", "")) for r in desc_files)
+    return {"rules chars": sum(len(l) + 1 for l in body[rules_rel].splitlines()), "descriptions chars": desc,
+            "largest SKILL chars": max((len(body[r]) for r in skills), default=0)}
+
+
+def _first_past(repo, base, tip, rows, rules_path, plugin):
+    """T-2535: {metric: `from <short sha> <subject>`} of the first commit in base..tip (the newest FOOT_COMMITS, oldest
+    first) whose static metric is past the band its growth row was judged against; `at or before <commit>` when the
+    commit before it was not read or was past the band too, so an earlier one may be the cause."""
+    revs = subprocess.run(["git", "-C", repo, "rev-list", "--reverse", "-n", str(FOOT_COMMITS + 1), f"{base}..{tip}"],
+                          capture_output=True, text=True, timeout=60)
+    want = {k: w for k, w, _ in rows if k in STATIC_FOOT}
+    rules_rel, plugin_rel = os.path.relpath(rules_path, plugin), os.path.relpath(plugin, repo)
+    named = {}
+    if revs.returncode:
+        return named
+    shas = revs.stdout.split()
+    if len(shas) <= FOOT_COMMITS:
+        shas.insert(0, base)
+    fits = False  # the commit before this one was read and is inside the band, so this one is what went over
+    for sha in shas:
+        if len(named) == len(want):
+            break
+        now = _static_at(repo, sha, rules_rel, plugin_rel)
+        for k, w in want.items():
+            if now is not None and k not in named and now.get(k, 0) > w * (1 + RATCHET):
+                named[k] = f"{'from' if fits else 'at or before'} {_label(repo, sha)}"
+        fits = now is not None  # a metric not named yet is inside its band here
+    return named
 
 
 LATENCY_BAND = 0.15  # T-2358: a hook's p95 moves ~10% run to run; growth past 15% is a step, not jitter
+NOTES_BAND = 0.5  # T-2533: sessions differ in length, so a median moves on its own; half as much again is more notes
 POOLED = ("rules chars", "descriptions chars", "SessionStart chars", "UserPromptSubmit chars")  # always-on context
 
 
@@ -350,8 +528,8 @@ def _metrics(rec):
 
 
 def grown(was, now):
-    """T-2358: [(metric, was, now)] past its band (2% for chars, 15% for a hook's ms) that no cut pays for. Growth in
-    always-on context (POOLED) is paid by cuts in the other always-on metrics since that record; a hook's ms and the
+    """T-2358: [(metric, was, now)] past its band (2% for chars, 15% for a hook's ms, NOTES_BAND for a session's notes)
+    that no cut pays for. Growth in always-on context (POOLED) is paid by cuts in the other always-on metrics since that record; a hook's ms and the
     largest SKILL body (loaded on demand) are judged alone. A metric not measured now isn't judged; a decision naming
     one never clears it."""
     rows, cut = [], 0
@@ -359,7 +537,7 @@ def grown(was, now):
         cur = now.get(k)
         if not (_num(w) and _num(cur)) or w <= 0:
             continue
-        if cur > w * (1 + (LATENCY_BAND if k.endswith(" ms") else RATCHET)):
+        if cur > w * (1 + (LATENCY_BAND if k.endswith(" ms") else NOTES_BAND if k == NOTES_KEY else RATCHET)):
             rows.append((k, w, cur))
         elif cur < w and k in POOLED:
             cut += w - cur
@@ -370,8 +548,14 @@ def grown(was, now):
 
 def _ratchet(p, now):
     """The last ship's record against now, one line per metric that grew with no cut to pay for it."""
-    was = _metrics(_load_json(os.path.join(p.dir, "footprint.json")))
-    return [f"{k} {w} -> {cur} (+{int((cur - w) * 100 // w)}%)" for k, w, cur in grown(was, now)]
+    rec = _load_json(os.path.join(p.dir, "footprint.json"))
+    rec = rec if isinstance(rec, dict) else {}
+    if NOTES_KEY in _metrics(rec):  # the transcripts are read only when a ship recorded a number to judge against
+        now = dict(now, **session_notes(p))
+    shas = rec.get("shas") if isinstance(rec.get("shas"), dict) else {}  # T-2535: the commit each baseline value is from
+    grew = rec.get("grew") if isinstance(rec.get("grew"), dict) else {}  # the commit that grew a held metric
+    return [_grew_line(k, w, cur, grew.get(k) or (f"since {shas[k]}" if shas.get(k) else None))
+            for k, w, cur in grown(_metrics(rec), now)]
 
 
 def check_footprint(rules_path, claude_md_path, plugin=PLUGIN, project=None, extra=None):
@@ -390,22 +574,143 @@ def check_footprint(rules_path, claude_md_path, plugin=PLUGIN, project=None, ext
         bad.append(f"CLAUDE.md block {len(block)} lines > {BLOCK_MAX}")
     if total > ALWAYS_ON_MAX:
         bad.append(f"always-on {total} lines > {ALWAYS_ON_MAX}")
+    from sampo import agents
     # skill, agent and command descriptions are in every session's context too
     desc = sum(len((_frontmatter(f) or {}).get("description", "")) for pattern in
-               ("skills/*/SKILL.md", "agents/*.md", "commands/*.md") for f in glob.glob(os.path.join(plugin, pattern)))
+               ("skills/*/SKILL.md", "agents/*.md", "commands/*.md") for f in glob.glob(os.path.join(plugin, pattern))
+               if not agents._old_name(*os.path.split(f)))  # T-5501: of a file counted already
     if desc > DESCRIPTIONS_MAX:
         bad.append(f"skill/agent/command descriptions {desc} chars > {DESCRIPTIONS_MAX}")
+    body_cap = skill_max()
     for f in glob.glob(os.path.join(plugin, "skills/*/SKILL.md")):
-        cap = LEAN_SKILLS.get(os.path.basename(os.path.dirname(f)), SKILL_MAX)  # T-5601: a stub's own, tighter cap
+        cap = LEAN_SKILLS.get(os.path.basename(os.path.dirname(f)), body_cap)  # T-5601: a stub's own, tighter cap
         if (n := len(_read(f) or "")) > cap:
             bad.append(f"{os.path.relpath(f, plugin)} {n} chars > {cap}")
     grew = _ratchet(project, dict(footprint(rules_path, plugin), **(extra or {}))) if project and not bad else []
     if grew:
         return Result("footprint", "WARN", "; ".join(grew) + " over the last ship (past 2% for chars, 15% for a hook's "
-                      "ms): cut as much elsewhere in the same unit; only a cut pays for growth")
+                      "ms, 50% for a session's notes): cut as much elsewhere in the same unit; only a cut pays for growth")
     return Result("footprint", "FAIL" if bad else "PASS",
                   "; ".join(bad) or f"rules {len(rules)} + CLAUDE.md block {len(block)} = {total} always-on lines "
                                     f"(≤ {ALWAYS_ON_MAX}), rules {chars} chars (≤ {RULES_CHARS_MAX}); descriptions {desc} chars (≤ {DESCRIPTIONS_MAX})")
+
+
+def check_always_loaded(rules=None, claude_md=None, memory_index=None, session_start=None, bars=None, project_claude_md=None):
+    """T-7399: the bytes every session loads before its first prompt against their recorded bars (lead-context-budget.json's
+    always_loaded). A part past its bar FAILs: unlike the footprint's ratchet (a WARN that a cut pays for), the bar is the
+    ceiling itself; the bar only moves when someone records it. A barred part whose file is absent FAILs with its remedy
+    (K49: a dropped layer is never green; the SessionStart size, which the bench may skip, stays a note). With nothing
+    measured at all there is nothing to judge, so the gate WARNs. Fails closed when the bars cannot be read, and when a
+    measured part has no bar (a renamed key)."""
+    from sampo import cost
+    bars = cost.always_loaded_bars() if bars is None else bars
+    if not bars:
+        return Result("always-loaded budget", "FAIL", "lead-context-budget.json has no readable always_loaded bars: "
+                                                      "restore the file; the gate cannot judge without them")
+    measured = cost.always_loaded_bytes(rules=rules, claude_md=claude_md, memory_index=memory_index,
+                                        session_start=session_start, project_claude_md=project_claude_md)
+    if not measured:
+        return Result("always-loaded budget", "WARN", "nothing measured: no rule file, CLAUDE.md, MEMORY.md index or "
+                                                      "SessionStart text to judge (a fresh or broken install)")
+    over = cost.always_loaded_over(measured, bars)
+    # K49: a barred knowledge part whose file is absent is a layer that did not load, so it FAILs with its remedy (a green
+    # doctor over a dropped CLAUDE.md or MEMORY.md is the silent failure); the bench's SessionStart size is a note only,
+    # since the bench may simply have been skipped
+    notes = []
+    if "session_start" not in measured:  # the bench was skipped, or the hook failed
+        notes.append("session_start not measured (the bench was skipped or the hook failed)")
+    lost = [f"{k} absent, restore it before judging its byte budget"
+            for k in sorted(bars) if k not in measured and k != "session_start"]
+    unjudged = ("; " + "; ".join(notes) + ": not judged") if notes else ""
+    text = ", ".join(f"{k} {v}" for k, v in sorted(measured.items()))
+    # T-14003: the user's own MEMORY.md index is theirs to trim: over its bar it WARNs; a plugin part still FAILs
+    own = [o for o in over if o.startswith("memory_index ") and " > " in o]
+    over = [o for o in over if o not in own]
+    note = (["; ".join(own) + ": your MEMORY.md index is past its bar; trim it (it is yours, so the gate only warns)"]
+            if own else [])
+    if over or lost:
+        limits = ["; ".join(over) + ": cut it, or record the new bar"] if over else []
+        return Result("always-loaded budget", "FAIL", "; ".join(limits + lost + note) + unjudged)
+    if note:
+        return Result("always-loaded budget", "WARN", note[0] + unjudged)
+    return Result("always-loaded budget", "PASS", f"{text} bytes (bars in lead-context-budget.json){unjudged}")
+
+
+def plugin_rule_files(plugin=PLUGIN):
+    """T-8291: every rule file the session loads (plugin/rules/*.md): a new rule file counts toward the rules bar, never
+    only the one named sampo.md. foreman.md is T-5048's old name for sampo.md (a symlink to it, a text stub in a
+    checkout without symlinks), so beside sampo.md the pair is one file counted once, as core.rules_path resolves it."""
+    files = sorted(glob.glob(os.path.join(plugin, "rules", "*.md")))
+    if os.path.lexists(os.path.join(plugin, "rules", c.RULES_FILE)):
+        files = [f for f in files if os.path.basename(f) != c.RULES_OLD]
+    return files
+
+
+LIFETIME = c.lazy(r"\[until (T-\d+)\]")
+
+
+def check_rule_lifetimes(rules_text, status_of):
+    """K05: name temporary rules to review once their task closes. Dropping a task need not resolve its issue."""
+    tagged, stale = 0, []
+    for n, line in enumerate((rules_text or "").splitlines(), 1):
+        for tid in LIFETIME.findall(line):
+            tagged += 1
+            status = status_of(tid)
+            if status in c.CLOSED:
+                stale.append(f"{tid} ({status}) on line {n}")
+    if stale:
+        return Result("rule lifetimes", "WARN", f"Review {len(stale)} temporary rule tag(s) for closed tasks. "
+                      + c.joinmore(stale, 8))
+    return Result("rule lifetimes", "PASS", f"{tagged} tagged rule(s), no known closed tasks")
+
+
+def _rule_lifetimes():
+    """Only resolve plugin rule tags against the plugin project. The same id elsewhere means other work."""
+    try:
+        with open(c.rules_path(PLUGIN), encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeError):
+        return Result("rule lifetimes", "WARN", "Could not read the plugin rules file")
+    if not LIFETIME.search(text):
+        return check_rule_lifetimes(text, {}.get)
+    p = c.find_project(PLUGIN, create=False)
+    archived = None
+
+    def status_of(tid):
+        nonlocal archived
+        if p is None:
+            return None
+        try:
+            b = c.find_brief(p, tid)
+            if not b:
+                if archived is None:
+                    archived = c.archived_paths(p)
+                if tid in archived:
+                    b = c._read_brief(archived[tid])
+            return b.status if b else None
+        except (OSError, ValueError):
+            return None
+
+    return check_rule_lifetimes(text, status_of)
+
+
+def check_always_loaded_budget(claude, meas, cwd=None, bars=None):
+    """T-7399: the gate's inputs from where fm doctor runs: the project is the git root's (as every other project lookup),
+    so its MEMORY.md and CLAUDE.md are found from any subdirectory; SessionStart's measured chars come from this run.
+    CLAUDE_CONFIG_DIR wins over the passed default (T-8291 review: the session reads its context from there when set, as
+    cost.transcripts_dir does); named check_ so the tests' stubs cover it and the real gate never reads the developer's
+    own ~/.claude inside them."""
+    cwd = os.getcwd() if cwd is None else cwd
+    root = c.git_root(cwd) or os.path.realpath(cwd)
+    claude = os.environ.get("CLAUDE_CONFIG_DIR") or claude
+    # K49: a lane's project folder holds no memory of its own, so a lane's knowledge layer is the main checkout's index
+    # (judged there, not FAILed as absent in every lane); the project's CLAUDE.md stays the lane's own file
+    from sampo import automations
+    mem_root = automations.main_root(root) or root
+    return check_always_loaded(rules=plugin_rule_files(PLUGIN), claude_md=os.path.join(claude, "CLAUDE.md"),
+                               memory_index=os.path.join(claude, "projects", re.sub(r"[^A-Za-z0-9]", "-", mem_root), "memory", "MEMORY.md"),
+                               project_claude_md=os.path.join(root, "CLAUDE.md"), session_start=meas.get("SessionStart chars"),
+                               bars=bars)
 
 
 STATE_BUDGET = 200 * 1024 * 1024  # T-0920: bytes of state per project before doctor speaks up (the largest here: ~55 MB)
@@ -440,17 +745,54 @@ def check_state_size(projects, budget=STATE_BUDGET):
                   else f"{len(projects)} project(s) under {budget // 2**20} MB each")
 
 
+def check_repo_archive(projects, cap=None):
+    """T-14356: a repo whose committed files near the cap of a scratch copy (redfirst.ARCHIVE_MAX), said at three quarters of
+    it with the folders that hold the most: past the cap every strict merge's repo-shape run is cut and its lane parks, which
+    was first seen as that, days after screenshots and fonts had filled it."""
+    from sampo import redfirst
+    cap, near = cap or redfirst.ARCHIVE_MAX, []
+    for root in sorted({p.root for p in projects if p.root and os.path.isdir(p.root)}):
+        parts = {}
+        for row in c._git(root, "ls-tree", "-r", "-l", "-z", "HEAD", timeout=20).split("\0"):
+            meta, _, path = row.partition("\t")
+            size = meta.split()[-1] if meta else ""
+            if size.isdigit():
+                top = path.split("/", 1)[0]
+                parts[top] = parts.get(top, 0) + int(size)
+        total = sum(parts.values())
+        if total * 4 > cap * 3:
+            most = c.joinmore([f"{k} {parts[k] >> 20}" for k in sorted(parts, key=parts.get, reverse=True)], 3)
+            near.append(f"{os.path.basename(root)} {total >> 20} of {cap >> 20} MB (most in {most})")
+    return Result("repo archive", "WARN" if near else "PASS",
+                  "; ".join(near) + ": a merge's scratch copy is cut past it. Take generated files and screenshots out of git" if near
+                  else f"every repo's committed files are under three quarters of the {cap >> 20} MB scratch cap")
+
+
 def _frontmatter(path):
     if not os.path.isfile(path):  # T-1434: a FIFO would block the open forever, a device never end
         return None
-    m = re.match(r"^---\n(.*?)\n---\n", _read(path) or "", re.S)
+    return _front_text(_read(path) or "")
+
+
+def _front_text(text):
+    m = re.match(r"^---\n(.*?)\n---\n", text.replace("\r\n", "\n"), re.S)  # T-13955: CRLF too
     if not m:
         return None
-    meta = {}
-    for line in m.group(1).splitlines():
-        k, _, v = line.partition(":")
-        if k.strip():
-            meta[k.strip()] = v.strip()
+    meta, lines = {}, m.group(1).splitlines()
+    i = 0
+    while i < len(lines):
+        k, _, v = lines[i].partition(":")
+        i += 1
+        if not k.strip():
+            continue
+        v = v.strip()
+        if v[:1] in (">", "|"):  # T-13955: a folded or literal block scalar: its indented lines are the value
+            parts = []
+            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in (" ", "\t")):
+                parts.append(lines[i].strip())
+                i += 1
+            v = " ".join(x for x in parts if x)
+        meta[k.strip()] = v
     return meta
 
 
@@ -490,9 +832,10 @@ def check_frontmatter(plugin=PLUGIN):
         if why:
             bad.append(f"skill {name}: {'; '.join(why)}")
     bad += _description_problems(skills)
-    agents = os.path.join(plugin, "agents")
-    for f in sorted(os.listdir(agents)) if os.path.isdir(agents) else []:
-        meta = _frontmatter(os.path.join(agents, f))
+    from sampo import agents
+    folder = os.path.join(plugin, "agents")
+    for f in sorted(x for x in os.listdir(folder) if not agents._old_name(folder, x)) if os.path.isdir(folder) else []:
+        meta = _frontmatter(os.path.join(folder, f))
         if meta is None or not meta.get("name") or not meta.get("description"):
             bad.append(f"agent {f}: missing frontmatter")
             continue
@@ -567,6 +910,57 @@ def _cached(name, key, compute):
     return r
 
 
+UNUSED_DAYS, UNUSED_SESSIONS = 14, 5  # T-8661: days without one load, over at least this many sessions of the project
+
+
+def _listed_skills(folder):
+    """{skill name: the bytes its line takes in the listing every turn re-reads} of a plugin's model-invocable skills."""
+    out = {}
+    for f in glob.glob(os.path.join(folder, "skills", "*", "SKILL.md")):
+        front = _frontmatter(f) or {}
+        if front.get("disable-model-invocation") != "true":
+            name = os.path.basename(os.path.dirname(f))
+            out[name] = len(name) + len(str(front.get("description") or ""))
+    return out
+
+
+def check_unused_skills(settings, project, events=None):
+    """T-8661: the skills listed on every turn of this project's sessions that nobody loaded in it for UNUSED_DAYS: a whole
+    plugin that only brings skills, with the one setting that turns it off here, and Sampo's own by name (its hooks still
+    route to one by path). A plugin with hooks or servers does more than list skills, so it is never named. WARN only."""
+    if project is None:
+        return Result("unused skills", "PASS", "no project here")
+    plugins = {pid: _listed_skills(path) for pid, path in _enabled_plugin_paths(settings).items() if not any(
+        os.path.exists(os.path.join(path, x)) for x in ("hooks", ".mcp.json", "monitors", ".lsp.json"))}
+    own = _listed_skills(PLUGIN)
+    if events is None:
+        from sampo import cost
+        return _cached("unused skills", [project.slug, _stats(c.global_event_files()), {k: sorted(v) for k, v in plugins.items()}, sorted(own)],
+                       lambda: check_unused_skills(settings, project, c.global_events(cost._since(UNUSED_DAYS), skillfollow.SKILL_EVENTS)))
+    sessions, used = set(), set()
+    for e in events:
+        if not isinstance(e, dict) or e.get("project") != project.slug:
+            continue
+        sessions.add(e.get("session_id"))
+        if e.get("kind") == "tool" and e.get("tool") == "Skill":
+            used.add(str(e.get("target") or ""))
+        elif e.get("kind") == "slash":
+            used.update(f"sampo:{x}" for x in e.get("skills") or () if isinstance(x, str))
+    if len(sessions) < UNUSED_SESSIONS:
+        return Result("unused skills", "PASS", f"{len(sessions)} session(s) in {UNUSED_DAYS} days: too few to say")
+    idle = {pid: s for pid, s in plugins.items() if s and not any(
+        u.split(":")[0] == pid.split("@")[0] or ":" not in u and u in s for u in used)}
+    mine = sorted(s for s in own if f"sampo:{s}" not in used and s not in used)
+    said = []
+    if idle:
+        off = json.dumps({"enabledPlugins": dict.fromkeys(sorted(idle), False)})
+        said.append(f"the model loaded no skill of {', '.join(sorted(idle))} here in {UNUSED_DAYS} days, and their listing costs every turn about "
+                    f"{sum(sum(s.values()) for s in idle.values()) // 4} tokens: unless you type one yourself, {off} in .claude/settings.local.json turns them off in this project")
+    if mine:
+        said.append(f"Sampo's own not loaded here: {', '.join(mine)} (sampo usage --mark-unused: those no project loads)")
+    return Result("unused skills", "WARN" if idle else "PASS", "; ".join(said) or "every listed skill was loaded here")
+
+
 UNLOADED_SESSIONS = 5  # T-1703: sessions that named a skill, none loading it, before doctor says so
 IDLE_NAMED = {"next"}  # the idle Next line names /sampo:next every turn, so every session names it
 
@@ -583,7 +977,7 @@ def check_unloaded_skills(events=None, plugin=PLUGIN, n=UNLOADED_SESSIONS):
         # name and content (T-3565: not the plugin's path and mtimes, which differ between a lane's checkout and main's)
         return _cached("unloaded skills", [n, _stats(c.global_event_files()),
                                            [[s, _digest(os.path.join(skills, s, "SKILL.md"))] for s in names]],
-                       lambda: check_unloaded_skills(list(c.global_events(cost._since(30))), plugin, n))
+                       lambda: check_unloaded_skills(c.global_events(cost._since(30), skillfollow.SKILL_EVENTS), plugin, n))
     named, loaded = collections.defaultdict(set), collections.defaultdict(set)
     for e in events:
         if e.get("kind") in ("skill_named", "slash"):
@@ -653,7 +1047,74 @@ def check_briefs(p):
     return Result("briefs", "PASS", f"{p.slug}: {len(briefs)} brief(s) parse; STATE matches")
 
 
-MAP_FILE_BYTES, MAP_LINE_CHARS = c.MAP_FILE_BYTES, 2000  # T-2915: one Read opens a file under the first and shows a line under the second
+_SHOT_PROOF = re.compile(r"`[^`]*?\bsampo shot ([^\s`]+)")  # T-2920: a proof's page, from its command
+_ASSET_LINK = re.compile(r"""(?:href|src)\s*=\s*["']([^"'#?]+\.(?:css|js))["']""", re.I)  # the css and js a page names
+PROOF_CHECKS = 50  # done tasks' shot proofs read per doctor run, newest first
+
+
+def _page_files(root, page):
+    """The repo paths a page's proof depends on: the page and the local css and js files it links (repo-relative; a
+    path that resolves outside the repo or is no file is left out)."""
+    real_root = os.path.realpath(root)
+
+    def inside(rel):
+        real = os.path.realpath(os.path.join(root, rel))
+        return (real == real_root or real.startswith(real_root + os.sep)) and os.path.isfile(real)
+    if not page or page.startswith("/") or ".." in page.split("/") or not inside(page):
+        return []
+    try:
+        with open(os.path.join(root, page), encoding="utf-8", errors="replace") as f:
+            text = f.read(256 * 1024)
+    except OSError:
+        return [page]
+    out = [page]
+    base = os.path.dirname(page)
+    for ref in dict.fromkeys(_ASSET_LINK.findall(text)):
+        rel = os.path.normpath(os.path.join(base, ref)) if not ref.startswith("/") else ref.lstrip("/")
+        if rel not in out and inside(rel):
+            out.append(rel)
+    return out
+
+
+def check_dropped(p):
+    """T-8165: the dropped tasks that look finished: every criterion ticked, and no word on where the work went."""
+    if p is None:
+        return Result("dropped", "PASS", "no project: no tasks to check")
+    odd = [b.id for b in c.load_briefs(p) if c.dropped_finished(b)]
+    if not odd:
+        return Result("dropped", "PASS", "no dropped task has all its criteria ticked without saying why")
+    return Result("dropped", "WARN", f"{len(odd)} dropped task(s) with every criterion ticked and no word on where the work went: "
+                                     f"{c.joinmore(odd, 8)}: if it is done, sampo task set ID status=planned and finish it; else "
+                                     "sampo task log ID \"dropped: <where it went>\"")
+
+
+def check_proofs(p):
+    """T-2920: a done task's proof of a page (its `sampo shot PAGE` evidence) is stale once a commit newer than the proof
+    touched the page or the css and js it links. The check reads the briefs only, never reopens a task, and says so."""
+    if p is None:
+        return Result("proofs", "PASS", "no project: no proofs to check")
+    proofs = []  # (task, page, proof time), newest task first, PROOF_CHECKS at most
+    for b in sorted((b for b in c.load_briefs(p) if b.status == "done"), key=lambda b: str(b.meta.get("updated") or ""),
+                    reverse=True):
+        for line in b.evidence():
+            m, ts = _SHOT_PROOF.search(line), c._TS_TAIL.search(line)
+            if m and ts and c.parse_ts(ts.group(1)):
+                proofs.append((b.id, m.group(1), c.parse_ts(ts.group(1)).timestamp()))
+    proofs = proofs[:PROOF_CHECKS]
+    stale = []
+    for tid, page, at in proofs:
+        files = _page_files(p.root, page)
+        newest = c._git(p.root, "log", "-1", "--format=%h %ct", "--", *files, timeout=30, fail="", fresh=True).split() if files else []
+        if len(newest) == 2 and int(newest[1]) > at:  # a commit after the proof, touching its page or the css and js it links
+            stale.append(f"{tid}'s proof of {page} is stale ({newest[0]})")
+    if stale:
+        return Result("proofs", "WARN", "; ".join(stale[:5]))
+    return Result("proofs", "PASS", f"{len(proofs)} done task(s)' shot proofs hold for their pages")
+
+
+MAP_FILE_BYTES = c.MAP_FILE_BYTES
+INDEX_RESERVE = 10000  # T-4562: test_map_room requires this much room for future entries in MASTER.md
+MAP_HEADROOM = 1000  # T-4034: a map file this close to its cap has room for about one more module line, so the room is reported
 
 
 def map_shape(home):
@@ -667,18 +1128,72 @@ def map_shape(home):
         text = _read(path)
         if text is None:
             continue
-        if len(text.encode("utf-8")) > MAP_FILE_BYTES:
+        size = len(text.encode("utf-8"))
+        if size > MAP_FILE_BYTES:
             bad.append(f"{rel} is over {MAP_FILE_BYTES} bytes")
         long = [n for n, ln in enumerate(text.splitlines(), 1) if len(ln) > MAP_LINE_CHARS]
         if long:
             bad.append(f"{rel}:{long[0]} is over {MAP_LINE_CHARS} characters" + (f" (+{len(long) - 1} more)" if len(long) > 1 else ""))
         if path == master:
+            # The file map has a character limit across all groups. Module lines also have a byte limit.
+            in_map = False
+            for n, line in enumerate(text.splitlines(), 1):
+                if line.startswith("## "):
+                    in_map = line.strip() == "## 3. File map"
+                if in_map and line.startswith("- ") and len(line) > 160:
+                    bad.append(f"{rel}:{n} is a {len(line)}-character index line (over 160, move detail to docs/map)")
+            for n, size in c.map_line_overlong(text):  # T-4034: a module line past the one-line form, named by its line
+                bad.append(f"{rel}:{n} is a {size}-byte module line (over {c.MAP_LINE_MAX}; its detail goes in docs/map)")
             for link in re.findall(r"\]\((docs/map/[^)\s#]+)", text):
                 linked.add(link)
                 if not os.path.isfile(os.path.join(home, link)):
                     bad.append(f"MASTER.md links {link}, which isn't a file")
     bad += [f"{os.path.relpath(s, home)} has no index link in MASTER.md" for s in shards if os.path.relpath(s, home) not in linked]
     return bad
+
+
+def map_room(home):
+    """T-4034: a map file within MAP_HEADROOM of its cap is reported, never failed (the brief asks for the room to be
+    reported): the bytes it has left, and the docs/map shard to split into before the next module line goes red."""
+    room = []
+    for path in [os.path.join(home, "MASTER.md")] + c.map_shards(home):
+        text = _read(path)
+        if text is None:
+            continue
+        size = len(text.encode("utf-8"))
+        threshold = MAP_HEADROOM + (INDEX_RESERVE if os.path.basename(path) == "MASTER.md" else 0)
+        if size <= MAP_FILE_BYTES and MAP_FILE_BYTES - size < threshold:
+            room.append(f"{os.path.relpath(path, home)} has {MAP_FILE_BYTES - size} bytes left of its {MAP_FILE_BYTES} (under "
+                        f"{threshold}: split it into a docs/map shard before the next close adds to it)")
+    return room
+
+
+def map_count_drift(text):
+    """T-13471: the map table's group rows (`| [Group](#anchor) | ... | N |`) whose count N is not the number of `- ` bullets
+    in the section the anchor names (up to the next heading of its level or higher): [(group, N, bullets)]. A row with no
+    count, or an anchor with no section, makes no claim and is skipped."""
+    lines = text.splitlines()
+    heads = {}
+    for i, line in enumerate(lines):
+        h = re.match(r"^(#{1,6}) (.*)$", line)
+        if h:
+            heads.setdefault(re.sub(r"[^\w\- ]", "", h.group(2).lower()).strip().replace(" ", "-"), (i, len(h.group(1))))
+    out = []
+    for row in lines:
+        cells = [x.strip() for x in row.strip().strip("|").split("|")] if row.startswith("| [") else []
+        link = re.match(r"\[([^\]]+)\]\(#([^)]+)\)$", cells[0]) if cells else None
+        if not link or not cells[-1].isdigit() or link.group(2) not in heads:
+            continue
+        start, level = heads[link.group(2)]
+        bullets = 0
+        for line in lines[start + 1:]:
+            h = re.match(r"^(#{1,6}) ", line)
+            if h and len(h.group(1)) <= level:
+                break
+            bullets += line.startswith("- ")
+        if bullets != int(cells[-1]):
+            out.append((link.group(1), int(cells[-1]), bullets))
+    return out
 
 
 def check_file_map(home, master_path):
@@ -711,6 +1226,8 @@ def check_file_map(home, master_path):
                 uncovered.append(f"plugin/{entry}")
     bad = [f"listed but missing: {', '.join(missing)}"] if missing else []
     bad += [f"on disk but not in the map: {', '.join(uncovered)}"] if uncovered else []
+    drift = map_count_drift(text)  # T-13471: a group's count is its section's bullets, not a figure kept by hand
+    bad += [f"map table counts drift: " + ", ".join(f"{g} says {n}, has {b}" for g, n, b in drift)] if drift else []
     return Result("file map", "FAIL" if bad else "PASS", "; ".join(bad) or f"{len(listed)} entries match disk")
 
 
@@ -739,6 +1256,11 @@ def check_backup(home):
 NO_CC = "no Claude Code here (claude isn't on PATH): nothing to check"  # T-2174: CC is one surface, not a requirement
 
 
+def _no_claude(detail=NO_CC):
+    limited = c.fence_path_note("claude")
+    return ("WARN", f"Check skipped. {limited}") if limited else ("PASS", detail)
+
+
 def check_predictions(p):
     """T-2406: a prediction kind muted for trailing its naive baseline, named with the command that lets it count."""
     if not p:
@@ -750,9 +1272,11 @@ def check_predictions(p):
         return Result("predictions", "WARN", f"the prediction book couldn't be read ({type(e).__name__})")
     if not muted:
         return Result("predictions", "PASS", "no prediction kind trails its baseline")
+    def pct(x):  # T-14111: a kind with no baseline rate (None) crashed the doctor, so every full check was red here
+        return f"{x:.0%}" if isinstance(x, (int, float)) else "n/a"
     return Result("predictions", "WARN", "; ".join(
-        f"{k['kind']} is muted: hit {k['hit']:.0%} vs the baseline's {k['base_hit']:.0%} over {k['n']} rows "
-        f"(fm outcomes --predictions --unmute {k['kind']})" for k in muted))
+        f"{k.get('kind')} is muted: hit {pct(k.get('hit'))} vs the baseline's {pct(k.get('base_hit'))} over "
+        f"{k.get('n')} rows (fm outcomes --predictions --unmute {k.get('kind')})" for k in muted))
 
 
 def check_flaky_rates(p, top=3):
@@ -776,6 +1300,59 @@ def check_flaky_rates(p, top=3):
     return Result("flaky tests", "WARN", "; ".join(
         f"{n} {r:.0%} ({e['fails']} of {e['fails'] + e['passes']}; {c.plain(str(e.get('cmd') or '?'))[:80]})"
         for r, _, n, e in rows[:top]))
+
+
+LOGIN_STATUS_CMD = ("claude", "auth", "status")  # the one fixed query of the login expiry (T-13940): it starts no model session
+
+
+def check_login_expiry(status=None, now=None):
+    """T-13940: days left on the Claude login (`claude auth status`'s loginExpiresAt); WARN under 10 days. None, so no
+    line at all, when the command or the field is missing or unreadable. status: its JSON text (None runs the command)."""
+    import datetime
+    if status is None:
+        try:
+            status = subprocess.run(list(LOGIN_STATUS_CMD), capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    try:
+        when = datetime.datetime.fromisoformat(str(json.loads(status)["loginExpiresAt"]).replace("Z", "+00:00"))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    days = (when - datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc)).total_seconds() / 86400
+    if days < 10:
+        return Result("claude login", "WARN", f"expires in {days:.0f} days ({when:%Y-%m-%d}): run claude login before it lapses")
+    return Result("claude login", "PASS", f"{days:.0f} days left (expires {when:%Y-%m-%d})")
+
+
+def check_flaky_classes(p, now=None):
+    """T-13940: the test classes that flaked in the last 7 days (the runner's ledger), with count and load. None, so no
+    line, when none did or the project has no runs folder."""
+    from sampo import measure, runflakes
+    folder = measure.runs_folder(p.root) if p else None
+    if not folder:
+        return None
+    queue = runflakes.flaky_queue(os.path.splitext(folder)[0] + ".events.jsonl", now=now)
+    if not queue:
+        return None
+    items = [f"{cid} {n} flake{'s' if n != 1 else ''}, load {'?' if load is None else f'{load:.1f}'}"
+             for cid, n, load in queue[:5]]
+    return Result("flaky classes", "PASS", f"last {runflakes.FLAKY_DAYS} days: " + "; ".join(items))
+
+
+def check_profile_seed():
+    """T-3909: the profile's seed (the preferences the user wrote) is per machine, never synced: a machine with no seed.md
+    WARNs, naming `sampo profile edit`, so a new machine is set up on purpose. T-6697: a machine whose new projects ask (no
+    standing full autonomy) is named too, as a choice and not a fault."""
+    from sampo import profile
+    if os.path.exists(os.path.join(profile.folder(), "seed.md")):
+        if profile.standing_autonomy(machine=True) == "full":
+            return Result("profile seed", "PASS", "seed.md is on this machine")
+        return Result("profile seed", "PASS", "seed.md is on this machine; no standing full autonomy is set here, so a new project "
+                      "starts by asking (sampo autonomy full --standing changes that)")
+    return Result("profile seed", "WARN", "no seed.md on this machine: its preferences are not carried between machines; "
+                  "write them with sampo profile edit")
 
 
 def check_served_context():
@@ -810,7 +1387,7 @@ def check_permission_mode(paths):
                   "or mode waives); Sampo denies that rm first and says the literal path to use, so rm itself stays available")
 
 
-LEAD_WINDOW_CEIL = 200_000  # T-5962: sampo cost --sessions calls a session averaging past this "compacted late"
+LEAD_WINDOW_CEIL = setup.LEAD_WINDOW  # T-5962: a lead window past the window Sampo sets WARNs (T-10931: one value, was 200k)
 
 
 def check_lead_window(paths):
@@ -819,7 +1396,7 @@ def check_lead_window(paths):
     CLAUDE_CODE_AUTO_COMPACT_WINDOW env over LEAD_WINDOW_CEIL (a later path wins, key by key) and the value Sampo
     sets; no file is written."""
     from sampo import cost
-    win = env = None
+    win = env = pct = None
     for path in paths:
         s = _load_json(path)
         if not isinstance(s, dict):
@@ -829,20 +1406,42 @@ def check_lead_window(paths):
         e = s.get("env")
         if isinstance(e, dict) and "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in e:
             env = e["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]
-    over = []
+        if isinstance(e, dict) and "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" in e:
+            pct = e["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]
+    try:  # T-12650: Claude Code compacts at this percent of the window, so the compact point is window x pct
+        pct = float(pct) if not isinstance(pct, bool) and 0 < float(pct) < 100 else 100.0
+    except (TypeError, ValueError):
+        pct = 100.0
+    over, early = [], []
     for name, raw in (("autoCompactWindow", win), ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", env)):
         n = cost.parse_tokens(raw) if isinstance(raw, (int, float, str)) and not isinstance(raw, bool) else None
-        if n and n > LEAD_WINDOW_CEIL:
-            over.append(f"{name} {n}")
+        point = round(n * pct / 100) if n else 0
+        if n and point > LEAD_WINDOW_CEIL:
+            over.append(f"{name} {n}" + (f" (compacts at {point}, {pct:g}%)" if pct < 100 else ""))
+        elif n and point < LEAD_WINDOW_CEIL:  # T-12650: a compact point below the lead's 750k is named, not hidden
+            early.append(f"{name} {n} compacts at {point}" + (f" ({pct:g}%)" if pct < 100 else ""))
     if not over:
+        note = f"; compacts below the lead's {LEAD_WINDOW_CEIL // 1000}k point: {'; '.join(early)}" if early else ""
         return Result("lead window", "PASS", "no settings file pins the lead's compaction window over "
-                      f"{LEAD_WINDOW_CEIL // 1000}k")
+                      f"{LEAD_WINDOW_CEIL // 1000}k" + note)
+    if pct >= 100 and any(str(setup.LEAD_WINDOW_SET) in x for x in over):  # T-12650: Sampo's own window, without its percent
+        cause = (f"Sampo sets autoCompactWindow {setup.LEAD_WINDOW_SET} with CLAUDE_AUTOCOMPACT_PCT_OVERRIDE "
+                 f"{setup.COMPACT_PCT}, which these settings lack: add it, or lower the window by hand")
+    else:
+        cause = (f"Sampo sets autoCompactWindow {setup.LEAD_WINDOW_SET} and never replaces a value you set, "
+                 "so lower it by hand")
     return Result("lead window", "WARN", "; ".join(over) + f": the lead re-reads its whole context on every turn and "
-                  f"compacts late past {LEAD_WINDOW_CEIL // 1000}k; Sampo sets autoCompactWindow {setup.LEAD_WINDOW} "
-                  "and never replaces a value you set, so lower it by hand")
+                  f"compacts late past {LEAD_WINDOW_CEIL // 1000}k; " + cause)
 
 
 EMBED_PINS = ("bge-m3:567m", "nomic-embed-text:v1.5")  # T-2880: install.sh's EMBED_PINS (a test keeps them equal)
+
+
+def check_design_critic():
+    from sampo import critic
+    if gap := critic.cli_gap():
+        return Result("design critic", "WARN", gap)
+    return Result("design critic", "PASS", "claude found on PATH. No model call made.")
 
 
 def check_model_backends(p):
@@ -850,14 +1449,23 @@ def check_model_backends(p):
     cloud, and which uses are live; information only, so it never fails the doctor."""
     from sampo import models
     try:
+        live = sorted(f"{use} ({models.EXAM_RUN.search(text)[0]})" for use, text in models.live_decisions(p)) if p else []
+        uses = "live: " + (", ".join(live) or "none")
+    except Exception as e:
+        uses = f"live: unavailable ({type(e).__name__})"
+    try:
         reg = models.registry()
-        live = [u for u in models.shadow_uses() if p and models.live(p, u)]
-    except Exception as e:  # a bad models.json or a slow probe is a note, not a failure
-        return Result("model backends", "PASS", f"couldn't list them ({type(e).__name__})")
+    except Exception as e:  # Registry discovery and the project's saved adoption decisions are independent.
+        return Result("model backends", "PASS", f"couldn't list them ({type(e).__name__}); {uses}")
     if not reg:
-        return Result("model backends", "PASS", "no backend: decide() answers by rule only ($FOREMAN_HOME/models.json or a local server adds one)")
+        return Result("model backends", "PASS", "no backend: decide() answers by rule only "
+                      f"($FOREMAN_HOME/models.json or a local server adds one); {uses}")
     kind = lambda b: "local" if b.get("local") else "own" if b.get("own") else "cloud"  # noqa: E731  T-2494
-    names = lambda k: ", ".join(c.plain(str(b.get("name")))[:40] for b in reg if kind(b) == k) or "none"  # noqa: E731
+    # T-12414: the model each one serves beside its name: the tallies are kept per served model, and a profile can change its
+    served = lambda b: str((b.get("profile") or {}).get("model") or b.get("name"))  # noqa: E731
+    said = lambda b: c.plain(str(b.get("name")))[:40] + (  # noqa: E731
+        f" ({c.plain(served(b))[:40]})" if served(b) != str(b.get("name")) else "")
+    names = lambda k: ", ".join(said(b) for b in reg if kind(b) == k) or "none"  # noqa: E731
     sens = "; sensitive: local only" if p and c.read_meta(p).get("sensitive") else ""
     try:  # T-2880: the local embedders the moons funnel uses, and the pinned ones install.sh --local-models pulls
         have = [str(e.get("name")) for e in models.embedding_profiles()]
@@ -866,20 +1474,88 @@ def check_model_backends(p):
     emb = f"; embedders: {', '.join(c.plain(n)[:40] for n in have) or 'none'}" + "".join(
         f"; missing pin: {m} (ollama pull {m})" for m in EMBED_PINS if m.split(":")[0] not in {n.split(":")[0] for n in have})
     return Result("model backends", "PASS", f"local: {names('local')}; own: {names('own')}; cloud: {names('cloud')}; "
-                                            f"live: {', '.join(live) or 'none'}{emb}{sens}")
+                                            f"{uses}{emb}{sens}")
+
+
+def check_model_purposes():
+    """T-3750: a local profile with no purposes is a generalist that routing never matches by job, so a warn names them;
+    `sampo models tag --cards DIR` tags each from its own model card (DIR/NAME.md)."""
+    from sampo import modelcard
+    try:
+        _, missing = modelcard.listing()
+    except Exception as e:  # noqa: BLE001  a bad models.json is check_model_backends's note
+        return Result("model purposes", "PASS", f"couldn't read them ({type(e).__name__})")
+    if not missing:
+        return Result("model purposes", "PASS", "every local profile declares purposes")
+    return Result("model purposes", "WARN", f"{len(missing)} local profile(s) without purposes: "
+                  f"{', '.join(c.plain(str(n))[:40] for n in missing[:12])}; sampo models tag --cards DIR tags them from their cards")
+
+
+def check_agent_hosts():
+    """T-10610: Codex, Gemini CLI and opencode where Sampo is installed: a warning when the guard does not run there (hooks off,
+    or not trusted while Codex was used), or when the install is not this version's. A host nobody uses is no warning."""
+    from sampo import agents
+    wired, bad = [], []
+    for name in agents.NAMES:
+        try:
+            row = agents.status(name)
+            if row["installed"] and name != "aider":
+                wired.append(name)
+                said = agents.warnings(row)
+                if row["stale"] or row["old"] or row["off"] or row["used"] and not row["ran"] or any(k["gone"] and k["said"] for k in row["kept"]):
+                    bad.append(f"{name}: {'; '.join(said)}")
+        except (OSError, ValueError) as e:
+            bad.append(f"{name}: can't be read ({c.fit(c.plain(str(e)), 100)})")
+    return Result("other coding agents", "WARN" if bad else "PASS",
+                  ". ".join(bad) or (f"wired: {', '.join(wired)}" if wired else "none is wired (sampo agents install NAME)"))
+
+
+def check_keys():
+    """T-5318: the keys line: models.key_check's findings (a secrets file others can read or another user owns, a profile
+    whose key_env has no value, a server that answered 401 or 403), by name and reason only; never a key value. A warn,
+    because a missing key costs one backend, not the doctor's verdict. `sampo doctor --fix` repairs the file mode."""
+    from sampo import bus, models
+    try:
+        found = models.key_check()
+        registered = bus.remotes()  # T-5318: the boxes whose cached record reads key refused, by name only
+        refused = [f"{n} key refused" for n in sorted(registered) if (bus.box_health(n, registered) or {}).get("reach") == "key refused"]
+    except Exception as e:  # noqa: BLE001  a bad models.json is check_model_backends's note
+        return Result("keys", "PASS", f"couldn't read them ({type(e).__name__})")
+    if not found and not refused:
+        return Result("keys", "PASS", "no key problem found")
+    lines = [f"{x['what']} {c.plain(str(x['name']))[:200]}: {c.plain(x['why'])}" for x in found[:6]] + refused
+    return Result("keys", "WARN", "; ".join(lines) + (f"; and {len(found) - 6} more" if len(found) > 6 else ""))
+
+
+def _fix_keys():
+    """T-5318: a secrets file the user owns that others can read is set to 600 and the change said; one another user owns
+    is left untouched and named."""
+    from sampo import models
+    path = models.secrets_path()
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "no secrets file to repair"
+    if st.st_uid != os.getuid():
+        return f"{path} is owned by another user: left untouched (its owner can chmod 600 it)"
+    if st.st_mode & 0o077:
+        os.chmod(path, 0o600)
+        return f"set {path} to 600 (it was {st.st_mode & 0o777:03o})"
+    return "the secrets file is already private"
 
 
 def check_card_calls(days=14):
     """T-5613: the calling cards line: the real calls in the last `days` (calls.jsonl and the half it rotated to; a bench
     arm's or a test's call leaves out), the cards never called in that window, and the lowest pass rate among the cards
-    called. Information only: it reads the ledger and the card folders, never calls a card or a model, so it never fails
-    the doctor."""
+    called. It reads the ledger and the card folders, never calls a card or a model. A card to retire or one that can't
+    load is a warning (T-5617, T-13894); the line never fails the doctor."""
     from datetime import timedelta
     from sampo import callcards
     try:
         since = (c.clock() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         called = {n: s for n, s in callcards.call_stats(since).items() if s["calls"]}
-        names = set(callcards.cards()[0])
+        loaded, broken = callcards.cards()
+        names = set(loaded)
     except Exception as e:  # a torn ledger or a broken card folder is a note, not a failure
         return Result("calling cards", "PASS", f"couldn't count them ({type(e).__name__})")
     plural = lambda n, word: f"{n} {word}" + ("" if n == 1 else "s")  # noqa: E731
@@ -889,7 +1565,18 @@ def check_card_calls(days=14):
     if called:  # the lowest rate, ties by name; a card that only failed machine checks sits at the prior 1/2
         low = min(called, key=lambda n: (called[n]["rate"], n))
         out += f"; lowest pass rate: {c.plain(low)[:40]} {called[low]['rate']:.2f}"
-    return Result("calling cards", "PASS", out)
+    # T-5617: flagged, never removed: a person lists them with prune and retires them with its --apply
+    retire = sorted(n for n, s in called.items() if n in names and s["fresh"] >= RETIRE_CALLS and s["rate"] < RETIRE_RATE)
+    if retire:
+        out += "; retire? " + c.joinmore([f"{c.plain(n)[:40]} ({called[n]['rate']:.2f} over {called[n]['fresh']} fresh calls)"
+                                          for n in retire], 5) + " (sampo card prune lists them; nothing was removed)"
+    if broken:  # T-13894: a card its own patterns or manifest keep out was silent everywhere but card list
+        out += f"; {plural(len(broken), 'card')} can't load: " + c.joinmore(
+            [f"{c.plain(n)[:40]} ({c.fit(c.plain(str(why)), 100)})" for n, why in sorted(broken.items())], 3)
+    return Result("calling cards", "WARN" if retire or broken else "PASS", out)
+
+
+RETIRE_CALLS, RETIRE_RATE = 10, 0.3  # T-5617: a card with this many fresh calls and a pass rate under this reads "retire?"
 
 
 def _pinned_models():
@@ -910,23 +1597,30 @@ def check_model_pins(pins=None):
     servers; budget-checked). Probed at most once a day (the cache keys on the day); quiet when claude is absent; a
     call that fails or times out is a WARN naming the model and its pinning modules (a dead name or a login to check)."""
     if not shutil.which("claude"):
-        return Result("model pins", "PASS", "claude isn't on PATH: no probe")
-    if c.panicked():  # T-4196: the probe is a claude child, which a pause refuses: the doctor died of it and every gate with it
+        return Result("model pins", *_no_claude("claude isn't on PATH: no probe"))
+    # T-4196, T-14694: the probe is a claude child, which a pause (the machine's, this project's) refuses: the doctor died of
+    # it and every gate with it
+    if c.launch_paused(c.launch_target()):
         return Result("model pins", "PASS", "paused: no probe (it starts a claude child); probed after sampo pause off")
     pins = pins or _pinned_models()
+    warnings = set()
 
     def probe():
         from sampo import ideas
         dead = []
         for m, mods in pins.items():
             try:  # review: Foreman's one child runner: no tools, hooks or MCP servers, budget-checked (T-0295)
-                ideas.run_child("model-probe", "Reply with OK.", "OK?", m, 60, detail=m)
+                ideas.run_child("model-probe", "Reply with OK.", "OK?", m, 60, detail=m, login_warnings=warnings)
             except ValueError:
                 dead.append(f"{m} (pinned in {', '.join(mods)})")
         if dead:
             return Result("model pins", "WARN", "no answer from " + "; ".join(dead) + ": update the pin or check the login")
         return Result("model pins", "PASS", f"{len(pins)} pinned models answered")
-    return _cached("model pins", sorted(pins), probe)
+    result = _cached("model pins", sorted(pins), probe)
+    # The cache spans accounts. Only report expiry on a fresh probe, outside that cache.
+    if warnings:
+        return Result(result.name, "WARN", result.detail + ". " + " ".join(sorted(warnings)))
+    return result
 
 
 def check_self_fixes(p, now=None):
@@ -978,12 +1672,13 @@ def check_worlds(p, days=30):
 def check_night_timers(p):
     """T-2357: night timers staged and waiting for the user's yes, and installed ones that run another Sampo home."""
     import glob
-    from sampo import serve
     notes = ["night timers staged, waiting for your yes (fm todo)"] if p and os.path.isfile(
         os.path.join(p.dir, "night", "staged", "plan.json")) else []
     home = os.path.realpath(c.foreman_home())
-    for path in sorted(glob.glob(os.path.join(serve.unit_dir(), "foreman-night-*.service"))
-                       + glob.glob(os.path.join(serve.unit_dir(), "foreman-tick-*.service"))):
+    from sampo import night  # T-9443: no absolute unit folder (HOME, XDG_CONFIG_HOME) means no installed unit to read
+    udir = night._unit_dir_or_none()
+    for path in sorted(glob.glob(os.path.join(udir, "foreman-night-*.service"))
+                       + glob.glob(os.path.join(udir, "foreman-tick-*.service")) if udir else []):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 m = re.search(r'(?m)^Environment="FOREMAN_HOME=([^"\n]*)"', f.read(65536))
@@ -992,11 +1687,10 @@ def check_night_timers(p):
         if m and os.path.realpath(m.group(1)) != home:
             notes.append(f"{c.plain(os.path.basename(path))} runs another Sampo home ({c.plain(m.group(1))[:120]}): "
                          "fm night --uninstall from there, or remove the unit")
-    from sampo import night  # T-2542: an installed timer that stopped firing or fails, from systemd's own record
     notes += [f"{u} {why}" + ("" if u == "systemd" else f" → journalctl --user -u {u}.service")
-              for u, why in night.liveness()]
-    live = len(glob.glob(os.path.join(serve.unit_dir(), "foreman-night-*.timer"))
-               + glob.glob(os.path.join(serve.unit_dir(), "foreman-tick-*.timer")))
+              for u, why in night.liveness()]  # T-2542: an installed timer that stopped firing or fails, from systemd's own record
+    live = len(glob.glob(os.path.join(udir, "foreman-night-*.timer")) + glob.glob(os.path.join(udir, "foreman-tick-*.timer"))
+               if udir else [])
     blind = "".join(f"; tick can't watch {c.plain(str(k))[:20]}: {c.plain(str(why))[:160]}"  # T-2607: info, not a WARN
                     for k, why in (night.blind_state(p).get("blind") or [] if p else []))
     return Result("night timers", "WARN" if notes else "PASS", (c.joinmore(notes, 4, "; ") or "none staged; none of another home"
@@ -1029,6 +1723,8 @@ def check_release_age(root):
 
 STALE_DAYS = 21  # T-3989: a recording this old whose depicted code changed since is due a re-record
 RECORDED = ("demo", "docs/assets/screens")  # where recordings live; the scripts that make them (*.py) aren't ones
+
+
 # T-3989: each recording (first glob that matches): the code it shows (None: an input log or a chart drawn from data,
 # read for retired names only) and how to make it again. A file under RECORDED that no glob matches is flagged.
 RECORDINGS = [
@@ -1039,11 +1735,8 @@ RECORDINGS = [
     ("demo/live.*", "mods/sampo-ui", "python3 demo/record_live.py"),
     ("demo/examples/*", None, "edit its events (the site draws each one's last screen)"),
     ("demo/figures/*", None, "python3 demo/readme_figures.py --refresh"),
-    ("docs/assets/screens/board-*", "plugin/web/live", "sampo watch --web fed plugin/tests/fixtures/live/snap-5.json "
-     "(no --snapshot flag yet: the test's stand-in serves it), then sampo readme shots --url <that page> --routes / "
-     "--size 1440x1200 --full --fixture plugin/tests/fixtures/live/snap-5.json --out docs/assets/screens"),
     ("docs/assets/screens/claude-code.png", "mods/sampo-ui", "python3 demo/record_live.py"),
-    ("docs/assets/screens/shots.json", None, "sampo readme shots (it rewrites this record with each shot)"),
+    ("docs/assets/screens/shots.json", None, "sampo readme shots (it rewrites this record with each shot)"),  # generated: readme shots
     ("docs/assets/screens/smith-tui-*", "plugin/lib/sampo/smithtui.py", "sampo smith tui --events "
      "demo/examples/feature.jsonl --snapshot docs/assets/screens/smith-tui-dark.svg (and -light)"),
 ]
@@ -1086,7 +1779,9 @@ def _recipe(root, f):
         return None
     got = rec.get(f[len(prefix):]) if isinstance(rec, dict) else None
     cmd = got.get("cmd") if isinstance(got, dict) else None
-    return cmd if isinstance(cmd, str) and cmd else None
+    if not isinstance(cmd, str) or not cmd:
+        return None
+    return c.fit(" ".join(c.plain(cmd).split()), 400)  # T-7609: the record's text is printed, so one defanged line
 
 
 def recording_problems(root, age=True, now=None):
@@ -1102,19 +1797,19 @@ def recording_problems(root, age=True, now=None):
     renamed = {}
     for new, olds in cli.RENAMES.items():
         renamed.setdefault(olds[0], new)  # code is smith now; genesis is rune (its first new name)
-    r = _run(["git", "-C", root, "ls-files", "-z", "--", *RECORDED], timeout=30)
+    r = _run(c.git_argv(root, "ls-files", "-z", "--", *RECORDED), timeout=30)
+    if r.returncode and os.path.lexists(os.path.join(root, ".git")):  # an installed copy is no checkout: nothing to list
+        return ["git could not list the recordings"], []
     files = [f for f in r.stdout.split("\0") if f and not f.endswith(".py")] if r.returncode == 0 else []
     last, aged = {}, []
     if age and files:
-        st = _run(["git", "-C", root, "status", "--porcelain", "-z", "--", *RECORDED], timeout=30)
+        st = _run(c.git_argv(root, "status", "--porcelain", "-z", "--", *RECORDED), timeout=30)
         fresh = {e[3:] for e in st.stdout.split("\0") if len(e) > 3} if st.returncode == 0 else set()
-        log = _run(["git", "-C", root, "log", "--format=@%ct", "--name-only", "--", *RECORDED], timeout=60)
-        at = None
-        for line in log.stdout.splitlines() if log.returncode == 0 else []:
-            if line.startswith("@"):
-                at = int(line[1:])
-            elif line and at is not None:
-                last.setdefault(line, at)  # newest first: the first commit seen is the file's last
+        log = _run(c.git_argv(root, "log", "--format=%x01%ct", "--name-only", "-z", "--", *RECORDED), timeout=60)
+        parsed = c.git_log_names(log.stdout) if log.returncode == 0 else None
+        for at_s, names in parsed if parsed is not None else []:  # unread history: no last-touch times (a display)
+            for name in names:
+                last.setdefault(name, int(at_s))  # newest first: the first commit seen is the file's last
         for f in fresh:
             last.pop(f, None)
     now = time.time() if now is None else now
@@ -1139,7 +1834,7 @@ def recording_problems(root, age=True, now=None):
             continue
         if module and f in last and now - last[f] >= STALE_DAYS * 86400:
             if module not in times:
-                g = _run(["git", "-C", root, "log", "-1", "--format=%ct", "--", module], timeout=30)
+                g = _run(c.git_argv(root, "log", "-1", "--format=%ct", "--", module), timeout=30)
                 times[module] = int(g.stdout.strip() or 0) if g.returncode == 0 else 0
             if times[module] > last[f]:  # no day or commit counts: scout keys a finding on its text
                 aged.append(f"{f} (recorded {time.strftime('%Y-%m-%d', time.gmtime(last[f]))}) is over {STALE_DAYS} "
@@ -1314,9 +2009,13 @@ def check_steers(p, run=False):
     from sampo import rune  # lazy: only a tower project needs it, and it loads the exam modules
     if not p or not os.path.exists(os.path.join(rune.home(p), "gen-0.md")):
         return Result("steer checks", "PASS", "no Genesis tower here")
-    bad = c.steer_checks(p, run=run, pending=False)
-    return Result("steer checks", "FAIL" if bad else "PASS",
-                  "; ".join(bad[:4]) + (f"; … {len(bad) - 4} more" if len(bad) > 4 else "") if bad else
+    waits = []  # T-8424: pending rows come back apart from the bad ones, so a decision's own words never sort a row
+    bad = c.steer_checks(p, run=run, pending=True, waits=waits)
+    if bad:
+        return Result("steer checks", "FAIL", "; ".join(bad[:4]) + (f"; … {len(bad) - 4} more" if len(bad) > 4 else ""))
+    if waits:  # a pending check passes here (its task is still building it) but is named, so the PASS is never false
+        return Result("steer checks", "PASS", f"{len(waits)} rule(s) wait on a task: " + "; ".join(waits[:4]))
+    return Result("steer checks", "PASS",
                   "every rule from a user steer has a check" + (" and it passes" if run else " (--full runs them)"))
 
 
@@ -1328,21 +2027,55 @@ def check_steer_quotes(p):
     bad = c.verified_steers(p)[1]
     if not bad:
         return Result("steer quotes", "PASS", "every user-steer row quotes a genuine prompt, or is in the sealed older list")
-    lines = [f"{d} {c.fit(c.plain(t), 60)}: {why}" for d, t, why in bad]
+    lines = []
+    for d, t, why in bad:  # T-14060: a refusal carries its row's tags before the decision; the decision is what is named
+        lines.append(f"{d} {c.fit(c.plain(re.sub(r'^((?:\[[^\]]*\] )*)', '', t)), 60)}: {why}")
     return Result("steer quotes", "WARN", f"{len(bad)} steer row(s) don't count: " + "; ".join(lines[:3])
                   + (f"; … {len(lines) - 3} more" if len(lines) > 3 else ""))
 
 
+PUBLISH_ONLY = ("claude.ai refuses a plugin with files in its bin/ folder",)  # T-11506: warnings only a store listing refuses
+
+
+def _warnings(text):
+    """T-11506: a `claude plugin validate` report's warnings: (the count its '⚠ Found N warning(s):' headers declare,
+    the rows under them). The caller needs both: a row it can't read must not leave a partial list to judge."""
+    declared, rows, on = 0, [], False
+    for line in text.splitlines():
+        m = re.match(r"⚠ Found (\d+) warnings?:", line)
+        if m:
+            declared, on = declared + int(m.group(1)), True
+        elif not on or line.startswith("    ") or not line.strip():
+            continue
+        elif line.startswith("  ❯ "):
+            rows.append(line[4:])
+        else:
+            on = False
+    return declared, rows
+
+
 def check_validate(home):
     if not shutil.which("claude"):
-        return Result("plugin validate", "PASS", NO_CC)
-    bad = []
+        return Result("plugin validate", *_no_claude())
+    bad, publish = [], []
     for target in (home, os.path.join(home, "plugin")):
         r = _run(["claude", "plugin", "validate", "--strict", target])
-        if r.returncode != 0:
-            tail = (r.stdout + r.stderr).strip().splitlines()[-1:] or ["failed"]
-            bad.append(f"{target}: {tail[0]}")
-    return Result("plugin validate", "FAIL" if bad else "PASS", "; ".join(bad) or "marketplace and plugin pass --strict")
+        if r.returncode == 0:
+            continue
+        out = r.stdout + r.stderr
+        declared, warns = _warnings(out)
+        # T-11506: a strict-only failure whose every warning is publish-only is a WARN; anything else stays a FAIL
+        if declared and len(warns) == declared and all(any(p in w for p in PUBLISH_ONLY) for w in warns) \
+                and _run(["claude", "plugin", "validate", target]).returncode == 0:
+            publish.append(f"{target}: {warns[0]}")
+            continue
+        tail = out.strip().splitlines()[-1:] or ["failed"]
+        bad.append(f"{target}: {tail[0]}")
+    if bad:
+        return Result("plugin validate", "FAIL", "; ".join(bad))
+    if publish:
+        return Result("plugin validate", "WARN", "; ".join(publish) + " (publish-only: Sampo is not published there)")
+    return Result("plugin validate", "PASS", "marketplace and plugin pass --strict")
 
 
 # repo-relative protected core, for comparing with git; the guard's own list (fmguard._is_core, _protected_roots) also
@@ -1356,8 +2089,10 @@ def check_core_integrity(home, task=None):
     the active task (a brief) changes inside its own scope globs is its work in progress, not a warning."""
     if not os.path.exists(os.path.join(home, ".git")):  # a worktree's .git is a file
         return Result("core integrity", "PASS", "not a git checkout: nothing to compare")
-    out = _run(["git", "-C", home, "status", "--porcelain", "--", *CORE_PATHS]).stdout
-    changed = [l[3:] for l in out.splitlines() if len(l) > 3]
+    st = _run(c.git_argv(home, "status", "--porcelain", "--", *CORE_PATHS))
+    if st.returncode:  # T-15181: a git that failed prints nothing, which is no answer
+        return Result("core integrity", "WARN", "git could not compare protected core with the last commit")
+    changed = [l[3:] for l in st.stdout.splitlines() if len(l) > 3]
     if task is not None and task.meta.get("scope"):
         outside = c.scope_drift(task, changed)
         if changed and not outside:
@@ -1374,10 +2109,12 @@ def check_core_integrity(home, task=None):
 def _staged_added_lines(repo, path):
     """T-3892: the lines a staged change adds to one file: the '+' lines after its first hunk header, so a line whose
     text starts with '++ ' (a '+++ ' in the diff) is still read, and the file header is not (T-3989: decoded with
-    errors=replace, so a staged video can't crash the doctor)."""
+    errors=replace, so a staged video can't crash the doctor). None when git can't show it."""
     out, in_hunk = [], False
-    for l in _run(["git", "-C", repo, "diff", "--cached", "-U0", "--no-renames", "--", path],
-                  errors="replace").stdout.splitlines():
+    r = _run(c.git_argv(repo, "diff", "--cached", "-U0", "--no-renames", "--", path), errors="replace")
+    if r.returncode:
+        return None
+    for l in r.stdout.splitlines():
         if l.startswith("@@"):
             in_hunk = True
         elif in_hunk and l[:1] == "+":
@@ -1385,16 +2122,37 @@ def _staged_added_lines(repo, path):
     return out
 
 
+def check_sampo_mirror(p):
+    """T-3322: a repo that tracks its .sampo/ while sync is off has a committed mirror that stops updating. WARN names
+    it; sync on, no tracked mirror, or no project is PASS."""
+    if p is None or c.read_meta(p).get("sync"):
+        return Result("sampo mirror", "PASS", "sync is on, or no tracked .sampo/ to keep in step")
+    listed = c.git_names(p.root, "ls-files", "--", c.MIRROR, timeout=30)
+    if listed is None:  # T-14145: an unreadable listing is a WARN, not a PASS that hides a tracked mirror
+        return Result("sampo mirror", "WARN", "git could not list the tracked .sampo/, so its mirror can't be checked")
+    if not listed:
+        return Result("sampo mirror", "PASS", "no tracked .sampo/ with sync off")
+    return Result("sampo mirror", "WARN", f"{p.slug} tracks {c.MIRROR}/ but sync is off, so the committed mirror stops "
+                  "updating: run `sampo sync on` to bring it back in step")
+
+
 def check_git_hygiene(repo):
-    tracked = _run(["git", "-C", repo, "ls-files", "-ci", "--exclude-standard"]).stdout.split()
+    tracked_r = _run(c.git_argv(repo, "ls-files", "-ci", "--exclude-standard", "-z"))
+    tracked = c.git_paths(tracked_r.stdout) if tracked_r.returncode == 0 else None
+    if tracked is None:  # what is tracked under an ignore rule is the check: unread means FAIL, never PASS
+        return Result("git hygiene", "FAIL", "git could not list the ignored files that are tracked")
     # T-0382: --no-renames, or a staged rename that also adds a secret (R, not A or M) is never scanned
-    staged = [f for f in _run(["git", "-C", repo, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AM",
-                               "-z"]).stdout.split("\0") if f]
+    staged_r = _run(c.git_argv(repo, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AM", "-z"))
+    if staged_r.returncode:
+        return Result("git hygiene", "FAIL", "git could not list the staged files")
+    staged = [f for f in staged_r.stdout.split("\0") if f]
     # T-3892: only the lines the change adds (a new file: all of them), so a file that already held one isn't blocked;
     # T-3989: decoded with errors="replace", so a staged video can't crash the doctor
-    added = lambda p: "\n".join(l[1:] for l in _staged_added_lines(repo, p))
-    secrets = [p for p in staged if (lambda t: c.redact(t) != t)(added(p))]
+    lines = {p: _staged_added_lines(repo, p) for p in staged}
+    unread = [p for p, got in lines.items() if got is None]
+    secrets = [p for p, got in lines.items() if got and (lambda t: c.redact(t) != t)("\n".join(l[1:] for l in got))]
     bad = [f"ignored but tracked: {', '.join(tracked)}"] if tracked else []
+    bad += [f"git could not show what is staged in: {', '.join(unread)}"] if unread else []
     bad += [f"secret-like content staged in: {', '.join(secrets)}"] if secrets else []
     return Result("git hygiene", "FAIL" if bad else "PASS", "; ".join(bad) or "nothing ignored is tracked; no secrets staged")
 
@@ -1425,7 +2183,7 @@ WORKTREE_WARN = "checking a worktree of the installed checkout"
 
 def check_statusline(settings, manifest, wrapper):
     if manifest is None:
-        return Result("statusline", *(("PASS", NO_CC) if not shutil.which("claude") else
+        return Result("statusline", *(_no_claude() if not shutil.which("claude") else
                                       ("WARN", "Sampo not wired into ~/.claude (fm install-user)")))
     cmd = ((settings or {}).get("statusLine") or {}).get("command")
     if cmd == wrapper and "statusLine_original" in manifest:
@@ -1439,7 +2197,7 @@ def check_statusline(settings, manifest, wrapper):
 
 def check_deny_rules(settings, manifest):
     if not manifest:
-        return Result("deny rules", *(("PASS", NO_CC) if not shutil.which("claude") else ("WARN", "not wired")))
+        return Result("deny rules", *(_no_claude() if not shutil.which("claude") else ("WARN", "not wired")))
     deny = set(((settings or {}).get("permissions") or {}).get("deny") or [])
     missing = [r for r in manifest.get("deny_added", []) if r not in deny]
     return Result("deny rules", "FAIL" if missing else "PASS",
@@ -1447,10 +2205,12 @@ def check_deny_rules(settings, manifest):
 
 
 def check_rules_symlink(plugin=PLUGIN):
-    link = os.path.join(os.path.expanduser("~"), ".claude", "rules", c.RULES_OLD)  # T-5048: installs keep this name
+    rules = os.path.join(os.path.expanduser("~"), ".claude", "rules")
+    link = next((os.path.join(rules, n) for n in c.RULES_NAMES if os.path.lexists(os.path.join(rules, n))),
+                os.path.join(rules, c.RULES_FILE))
     target = c.rules_path(plugin)
     if not os.path.lexists(link):
-        return Result("rules symlink", *(("PASS", NO_CC) if not shutil.which("claude") else
+        return Result("rules symlink", *(_no_claude() if not shutil.which("claude") else
                                          ("WARN", f"{link} missing (fm install-user)")))
     ok = os.path.realpath(link) == os.path.realpath(target)
     if not ok and os.path.exists(link) and _sibling_worktree(os.path.dirname(os.path.realpath(link)), os.path.dirname(os.path.realpath(target))):
@@ -1465,6 +2225,13 @@ def check_rules_symlink(plugin=PLUGIN):
         return Result("rules symlink", "WARN", f"{old} isn't a symlink to {c.RULES_FILE} (a checkout without symlinks: "
                       f"git config core.symlinks true, then check the file out again)")
     return Result("rules symlink", "PASS" if ok else "FAIL", f"{link} → {os.path.realpath(link)}")
+
+
+def _fenced_link(name):
+    # T-13477. The exempt CLI has a fixed PATH and no caller shell. Starting a login shell
+    # here would run a profile and report its result as the caller's environment.
+    if py._fence_exempt():  # T-14385: the one rule for which exempt name counts
+        return Result(f"{name} link", "WARN", "Link target matches. Login shell check skipped under the write fence's fixed PATH.")
 
 
 def _login_fm(shell=None, command="fm"):
@@ -1504,6 +2271,8 @@ def check_fm_link(link=None, target=None, path=None, shell=None):
     if os.path.realpath(link) != os.path.realpath(target):
         return Result("fm link", "WARN", f"{link} → {os.path.realpath(link)}, not this Sampo's {target}: move it "
                                          "aside and run fm install-user")
+    if limited := _fenced_link("fm"):
+        return limited
     found = None if shell is False else _login_fm(shell)
     if found is not None:
         if found and os.path.realpath(found) == os.path.realpath(target):
@@ -1532,6 +2301,8 @@ def check_sampo_link(link=None, target=None, path=None, shell=None):
     if os.path.realpath(link) != os.path.realpath(target):
         return Result("sampo link", "WARN", f"{link} → {os.path.realpath(link)}, not this Sampo's {target}: move it "
                                             "aside and run fm install-user")
+    if limited := _fenced_link("sampo"):
+        return limited
     found = None if shell is False else _login_fm(shell, "sampo")
     if found is not None:
         if found and os.path.realpath(found) == os.path.realpath(target):
@@ -1623,7 +2394,11 @@ def check_product(p):
         return Result("product check", "PASS", "not in a project")
     from sampo import mission
     from sampo import smoke
-    why = smoke.nudge(mission.surfaces(p.root), c.read_meta(p))
+    try:
+        surfaces = mission.surfaces(p.root)
+    except c.PolicyError as e:  # an unreadable file list is a warning here, not a crash of the whole doctor
+        return Result("product check", "WARN", f"could not list the repo's files: {e}")
+    why = smoke.nudge(surfaces, c.read_meta(p))
     return Result("product check", "WARN" if why else "PASS", why or "fm smoke set, or no web UI")
 
 
@@ -1703,11 +2478,15 @@ CC_FEATURES = [
     ("Monitor under the Bash guard", (2, 1, 314), ["lib/sampo/hooks.py"], r"MONITOR_AS_BASH ="),
     ("worktree.baseRef setting", (2, 1, 133), ["lib/sampo/setup.py"], r"baseRef"),  # wired into ~/.claude (T-0803)
     # T-3384: builder lanes rely on the subagent's worktree surviving its return (2.1.311)
-    ("subagent worktree lifetime (builder lanes)", (2, 1, 311), ["agents/fm-builder.md"], r'isolation "worktree"'),
+    ("subagent worktree lifetime (builder lanes)", (2, 1, 311), ["agents/builder.md"], r'isolation "worktree"'),
+    # T-10933: night runs set the cap so a usage-limited subagent returns after it instead of sleeping until the reset;
+    # below 2.1.336 Claude Code ignores the variable (the night then keeps its default wait)
+    ("night subagent model-limit wait cap", (2, 1, 336), ["lib/sampo/night.py"],
+     r"CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS"),
 ]
 
 
-LANE_CLASSES = {"builder": "fm-builder.md", "reviewer": "fm-reviewer.md", "scout": "fm-scout.md"}
+LANE_CLASSES = {"builder": "builder.md", "reviewer": "reviewer.md", "scout": "scout.md"}
 
 
 def check_subagent_effort(settings, plugin=PLUGIN, environ=None, version=None):
@@ -1734,20 +2513,39 @@ def check_subagent_effort(settings, plugin=PLUGIN, environ=None, version=None):
     return Result("subagent effort", "PASS", f"lane effort per class: {shown}")
 
 
+def cc_floor(plugin=PLUGIN):
+    """T-10929: the Claude Code version the plugin manifest declares as its minimum (engines["claude-code"], ">=2.1.292"), as
+    a tuple; None when the manifest names none. Claude Code (2.1.323) does not install, update or load a plugin outside it,
+    so the doctor reads the same line it does."""
+    try:
+        with open(os.path.join(plugin, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            spec = ((json.load(f).get("engines") or {}).get("claude-code") or "")
+    except (OSError, ValueError, AttributeError):
+        return None
+    m = re.fullmatch(r"\s*>=\s*v?(\d+)\.(\d+)\.(\d+)\s*", spec if isinstance(spec, str) else "")
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
 def check_cc_features(version=None, plugin=PLUGIN):
     """T-0785: WARN naming each Sampo feature in use that the installed Claude Code is too old for (it would
-    silently do nothing). `version`: stubbed (tuple); default fmhooks._cc_version(); () = unknown, nothing to compare."""
+    silently do nothing). `version`: stubbed (tuple); default fmhooks._cc_version(); () = unknown, nothing to compare.
+    T-10929: a Claude Code below the manifest's declared floor is named first (it will not load the plugin at all)."""
     if version is None:
         from sampo import hooks as shooks
         version = shooks._cc_version()
     if not version:
         return Result("claude code features", "PASS", "Claude Code version unknown; not compared")
+    floor = cc_floor(plugin)
+    if floor and version < floor:
+        return Result("claude code features", "WARN", f"Claude Code {'.'.join(map(str, version))} is below the "
+                      f"{'.'.join(map(str, floor))} Sampo's plugin manifest declares (engines): it will not load the plugin; "
+                      f"upgrade it (claude update)")
     old = []
     for name, need, globs, pat in CC_FEATURES:
         if version >= need:
             continue
         for g in globs:
-            if any(re.search(pat, open(f, encoding="utf-8", errors="replace").read())
+            if any(re.search(pat, Path(f).read_text(encoding="utf-8", errors="replace"))
                    for f in glob.glob(os.path.join(plugin, g))):
                 old.append(f"{name} (needs {'.'.join(map(str, need))})")
                 break
@@ -1784,10 +2582,9 @@ def check_scripts(home, full=False):
         if r.returncode != 0:
             bad.append(f"setup-plugins.sh --dry-run exited {r.returncode}")
     if full and os.path.exists(os.path.join(home, "install.sh")):
-        # T-3608: --no-native keeps this health check from building and installing the binary the guard's hooks run
-        # (install.sh step 7), and the script gets only the names it reads, not the caller's whole environment
+        # T-3608: --no-native skips the installer's native guard build. Pass only the variables the script reads.
         keep = {k: v for k, v in os.environ.items() if k in _INSTALL_ENV or k.startswith("LC_")}
-        r = _run([os.path.join(home, "install.sh"), "--no-plugins", "--no-native"], timeout=300,
+        r = _run([os.path.join(home, "install.sh"), "--no-plugins", "--no-native", "--no-migrate"], timeout=300,
                  env=dict(keep, FOREMAN_HOME=home))
         if r.returncode != 0:
             bad.append(f"install.sh --no-plugins exited {r.returncode}: {r.stderr.strip()[-200:]}")
@@ -1906,7 +2703,7 @@ def _hook_log_gap(days=1):
     if _unreadable(p + ".dropped"):  # T-6693: an unreadable drop record hides the count, so the lost lines are unknown
         notes.append("state/logs/hooks.log.dropped can't be read, so lines dropped by rotation are unknown")
     now = time.time()
-    drops = sum(1 for t in (_read(p + ".dropped") or "").split() if t.isdigit() and now - int(t) < days * 86400)
+    drops = sum(1 for t in (_read(p + ".dropped") or "").split() if t.isdigit() and 0 <= now - int(t) < days * 86400)
     if drops:
         notes.append(f"{drops} rotation(s) in 24h dropped hooks.log lines (state/logs/hooks.log.1 was overwritten)")
     return "; ".join(notes)
@@ -1929,7 +2726,7 @@ def feed_self_failures(p, results, sid):
     is one), a hook SLO miss, and each hook traceback of the last week still live in hooks.log (one run per hour: a
     storm of one bug in one session is one run). fmrecall.note_own files one FIX when a signature recurs across 3+
     runs; a feed that raises is told on stderr and the others still go. The first doctor run also replays old failures
-    (fmrecall.replay, 5 captures a run). Ids of the FIXes this call filed."""
+    (fmrecall.replay). Recurring lessons share the same REPLAY_CAP, with fixes for missing detectors first. Returns the ids of the FIXes this call filed."""
     from sampo import recall
     made = []
 
@@ -1946,10 +2743,21 @@ def feed_self_failures(p, results, sid):
         if rest and rest[0] == "Traceback" and not _stale(e):
             last = next((l.strip() for l in reversed(e) if l.strip()), "")
             feed(p, f"hook {c.plain(event)} traceback: {c.plain(last)}", f"hook-hour {ts[:13]}", at=ts)
+    attempted = []
     try:
-        made += recall.replay(p)
+        made += recall.replay(p, attempted=attempted)
     except Exception as e:
         print(f"fm doctor: the failure replay failed: {c.plain(repr(e))[:120]}", file=sys.stderr)
+    try:  # K10: a lesson that recurred with no detector climbs to a FIX (once per lesson)
+        made += recall.lesson_ladder(p, limit=recall.REPLAY_CAP - len(attempted), review=True)
+    except Exception as e:
+        print(f"fm doctor: checking recurring lessons failed ({type(e).__name__})", file=sys.stderr)
+    try:  # K04: the instruction stack gets a version when a file in it changed (no version when nothing did)
+        from sampo import instructions
+        instructions.snapshot(os.path.join(c.state_dir(), "instructions"), instructions.stack(),
+                              project=p.slug if p else "")
+    except Exception as e:
+        print(f"fm doctor: the instruction version failed: {c.plain(repr(e))[:120]}", file=sys.stderr)
     return [m for m in made if m]
 
 
@@ -2094,10 +2902,49 @@ def check_hook_errors():
 _HOOK_FALLBACK = re.compile(
     r"\S+ (?P<event>\S+) the (?:"
     r"working copy of Sampo's library failed to import \((?P<exc>.*)\); "
-    r"using the (?P<library>committed library)"
+    r"using the (?P<library>committed library|tested library [a-f0-9]{12})"
     r"|working copy of (?P<module>fmguard|sampo\.core) failed[^;]*; (?:using|trying) the committed)")
 _FALLBACK_TREES = {"committed library": "committed library (HEAD)", "fmguard": "committed guard (HEAD)",
                    "sampo.core": "committed sampo.core"}
+_CANT_IMPORT = re.compile(r"""ImportError\(["']cannot import name '(?P<name>\w+)' from '(?P<module>sampo(?:\.\w+)*)'""")
+
+
+def _import_gone(exc):
+    """T-11018: a fallback whose error is `cannot import name X from sampo.M` is stale once that import would succeed or
+    no longer exists: M now defines X, or no module of the library imports X from M (the working copy was caught
+    between two edits of a move, 2026-12-06 08:27, and kept doctor and every close red for 24 h). Read from the files
+    by ast, so a comment or a string naming the import counts for nothing; an unreadable library counts as not gone."""
+    m = _CANT_IMPORT.search(exc)
+    if not m:
+        return False
+    import ast
+    name, module = m["name"], m["module"]
+    lib = os.path.join(PLUGIN, "lib")
+    target = os.path.join(lib, *module.split(".")) + ".py"
+    try:
+        with open(target, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+    except (OSError, SyntaxError, ValueError):
+        return False
+    for node in tree.body:
+        names = [t.id for t in getattr(node, "targets", []) if isinstance(t, ast.Name)] + \
+                ([node.name] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else []) + \
+                ([a.asname or a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else [])
+        if name in names:
+            return True  # the module defines it now: the import that failed would succeed
+    for dirpath, _dirs, files in os.walk(os.path.join(lib, "sampo")):
+        for fn in files:
+            if not fn.endswith(".py"):
+                continue
+            try:
+                with open(os.path.join(dirpath, fn), encoding="utf-8") as f:
+                    nodes = ast.walk(ast.parse(f.read()))
+            except (OSError, SyntaxError, ValueError):
+                return False
+            if any(isinstance(n, ast.ImportFrom) and n.module == module and any(a.name == name for a in n.names)
+                   for n in nodes):
+                return False  # still imported from there: the fallback is the code's own
+    return True
 
 
 def check_hook_fallback():
@@ -2111,7 +2958,7 @@ def check_hook_fallback():
         event = (entry[0].split(" ") + [""])[1]
         last = next((l.strip() for l in reversed(entry[1:]) if l.strip()), "")
         m = _HOOK_FALLBACK.match(entry[0])
-        if m and _stale(entry, gone=False):
+        if m and (_stale(entry, gone=False) or _import_gone(m["exc"] or "")):
             stale += 1
         elif m:
             tree = _FALLBACK_TREES.get(m["library"] or m["module"], m["library"])
@@ -2137,13 +2984,14 @@ def _bench_and_injection(runs=5):
     return bench_hooks.run_bench(runs=runs), bench_hooks.injection_sizes()
 
 
-def _fm_commands(plugin=None):
+def _fm_commands(plugin=None, *, lane_verbs=None):
     """{top-level fm command: {its subcommands}} straight from the parser, so the check can't drift from the code.
     `plugin` another tree's plugin folder (a lane's, judged at accept): the verbs that tree's cli.py registers join this
     process's map (with no subcommand list, so any subcommand of a new verb passes), since a verb the lane adds is on its
     parser and not on the running trunk's (2026-12-04: five lanes that add a verb and document it were refused, "`fm X`
     isn't an fm command"). The lane's code is read with ast, never imported or run (a security review: no lane code runs
-    outside its sandbox at accept)."""
+    outside its sandbox at accept). The task subcommands the lane registers with tadd(...) join trunk's `task` set, so a doc
+    naming a lane's new `fm task expand` passes while one naming a subcommand no parser has is still refused (T-10777)."""
     import argparse
     from sampo import cli
     out = {}
@@ -2152,30 +3000,128 @@ def _fm_commands(plugin=None):
             for name, sp in a.choices.items():
                 out[name] = {n for b in sp._actions if isinstance(b, argparse._SubParsersAction) for n in b.choices}
     if plugin and os.path.realpath(plugin) != os.path.realpath(PLUGIN):
-        for verb in _fm_verbs_of(plugin) - set(out):
+        from sampo import verbs
+        calls = _fm_registrations(plugin)
+        extra = set(verbs.names(plugin)) | calls["add"]
+        if lane_verbs is not None:
+            lane_verbs.update(extra)  # the tier check sees exactly the same registrations
+        for verb in extra - set(out):
             out[verb] = set()
+        if out.get("task"):
+            out["task"] |= calls["tadd"]
+        for verb, names in calls["nested"].items():  # T-13059: a verb trunk already has subcommands for takes the lane's too
+            if out.get(verb):
+                out[verb] |= names
     return out
 
 
 def _fm_verbs_of(plugin):
-    """The top-level verbs the cli.py under `plugin` registers: the string first argument of each add(...) call in its
-    _build_parser, read with ast (never imported); empty when the file is missing or does not parse. T-10731: and the
-    verbs its lib/sampo/verbs/ files declare (verbs.names, the same literals read with ast)."""
-    import ast
+    """The top-level verbs declared by the lane's verb files or parser."""
     from sampo import verbs
-    out = set(verbs.names(plugin))
+    return set(verbs.names(plugin)) | _fm_calls_of(plugin, "add")
+
+
+def _fm_calls_of(plugin, helper):
+    """The parser's literal calls of add (verbs) or tadd (task subcommands)."""
+    return _fm_registrations(plugin)[helper]
+
+
+FM_CLI_MAX = 8 * 1024 * 1024  # T-13851: the state CLI is ~1.5 MB; a lane's cli.py past this is not parsed
+
+
+def _fm_registrations(plugin):
+    """Read the lane parser once per inspection. Never import the lane, or cache a prior revision."""
+    import ast
+    out = {"add": set(), "tadd": set(), "nested": {}}  # nested: verb -> the literal subcommands of its subparsers (T-13059)
     try:
         with open(os.path.join(plugin, "lib", "sampo", "cli.py"), encoding="utf-8") as f:
-            tree = ast.parse(f.read())
-    except (OSError, SyntaxError, ValueError):
+            src = f.read(FM_CLI_MAX + 1)  # T-13851: read at most the cap, so an oversize file costs no memory
+        if len(src) > FM_CLI_MAX:
+            return out
+        tree = ast.parse(src)
+    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
         return out
-    for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_build_parser"):
-        for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
-            first = call.args[0] if call.args else None
-            if isinstance(call.func, ast.Name) and call.func.id == "add" and isinstance(first, ast.Constant) \
-                    and isinstance(first.value, str):
-                out.add(first.value)
+    # T-5756: the verbs _build_parser registers in the _reg_ functions its _REGISTRATIONS tuple names count too
+    regs = set()
+    for a in tree.body:  # `=`, `+=` and `: tuple =` all count
+        if isinstance(a, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and a.value is not None:
+            targets = a.targets if isinstance(a, ast.Assign) else [a.target]
+            if any(isinstance(t, ast.Name) and t.id == "_REGISTRATIONS" for t in targets):
+                regs |= {n.id for n in ast.walk(a.value) if isinstance(n, ast.Name)}
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name not in regs | {"_build_parser"}:
+            continue
+        # Helper bodies have their own scope. A dormant function or local
+        # lambda containing tadd(...) does not install a task subcommand.
+        helpers = {node.name: node for node in fn.body if isinstance(node, ast.FunctionDef)}
+        todo = list(fn.body)
+        seen = []  # T-13059: what this pass reached, for the verb-bound parsers below
+        while todo:
+            node = todo.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            seen.append(node)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helpers:
+                todo.extend(helpers.pop(node.func.id).body)  # a directly invoked helper, at most once
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("add", "tadd")
+                    and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+                out[node.func.id].add(node.args[0].value)
+            todo.extend(ast.iter_child_nodes(node))
+        # T-13059: `s = add('verb')`, `sp = s.add_subparsers(...)` and a literal `sp.add_parser('name')` register a
+        # subcommand of verb; read in source order, so a name rebound to another verb is followed correctly
+        # T-12858: a literal `sp.add_parser('name')` on the root's subparsers (`ap = _Parser(...)`, `sp = ap.add_subparsers`)
+        # registers a verb, as an add(...) call does
+        bound, roots, root_subs = {}, set(), set()  # name -> verb; root parsers; the root's subparsers
+        for node in sorted((n for n in seen if isinstance(n, (ast.Assign, ast.Call))),
+                           key=lambda n: (n.lineno, n.col_offset)):
+            if isinstance(node, ast.Assign):
+                if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    name, value = node.targets[0].id, node.value
+                    verb = _bound_verb(value, bound)
+                    if verb:
+                        bound[name] = verb
+                    else:
+                        bound.pop(name, None)
+                    (roots.add if _is_root_parser(value) else roots.discard)(name)
+                    root = (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "add_subparsers" and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in roots)
+                    (root_subs.add if root else root_subs.discard)(name)
+            elif (isinstance(node.func, ast.Attribute) and node.func.attr == "add_parser"
+                  and isinstance(node.func.value, ast.Name) and _literal_arg(node)):
+                owner = node.func.value.id
+                if owner in bound:  # T-13059
+                    out["nested"].setdefault(bound[owner], set()).add(node.args[0].value)
+                elif owner in root_subs:  # T-12858
+                    out["add"].add(node.args[0].value)
     return out
+
+
+def _is_root_parser(value):
+    """T-12858: a call that makes the root parser (the state CLI's _Parser, or argparse's ArgumentParser)."""
+    import ast
+    if not isinstance(value, ast.Call):
+        return False
+    f = value.func
+    return (isinstance(f, ast.Name) and f.id == "_Parser") or (isinstance(f, ast.Attribute) and f.attr == "ArgumentParser")
+
+
+def _literal_arg(call):
+    """T-13059: the call's first argument is a string literal."""
+    import ast
+    return bool(call.args) and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)
+
+
+def _bound_verb(value, bound):
+    """T-13059: the verb a call makes a parser for (add('verb')), or whose subparsers it makes (bound's verb.add_subparsers)."""
+    import ast
+    if not isinstance(value, ast.Call):
+        return None
+    if isinstance(value.func, ast.Name) and value.func.id == "add" and _literal_arg(value):
+        return value.args[0].value
+    if isinstance(value.func, ast.Attribute) and value.func.attr == "add_subparsers" and isinstance(value.func.value, ast.Name):
+        return bound.get(value.func.value.id)
+    return None
 
 
 _FM_MENTION = re.compile(r"(?:^|[\s;|&(])(?:fm|sampo)\s+([a-z][\w-]*)(?:\s+([a-z][\w-]*))?")  # T-2778: both spellings
@@ -2275,17 +3221,26 @@ def _printable(text):
     return re.sub(r"[\x00-\x1f\x7f-\x9f]", lambda m: f"\\x{ord(m.group()):02x}", text)
 
 
-def check_self_docs(home=None, plugin=PLUGIN):
+def check_self_docs(home=None, plugin=PLUGIN, changed=None, trunk=None):
     from sampo.cli import RENAMES as _RENAMES
     """Sampo's own docs vs its code: fm commands named in docs exist, MASTER.md lists every command, skill and
-    agent, and README's install flags match install.sh --help."""
+    agent, and README's install flags match install.sh --help. changed (T-8611): the repo-relative files the caller's
+    own diff touches. Given, the doc mentions are judged only in those docs, and a command, skill or agent is missing
+    only when a changed file names it; None judges the whole tree (the doctor's check). trunk (T-11972): another
+    tree whose MASTER.md and docs/map also list a name, so a stale lane is not refused for what trunk documents."""
     home = home or os.path.dirname(os.path.abspath(plugin))
-    cmds, bad = _fm_commands(plugin), []  # a lane's docs are judged by the lane's own parser
+    scope = None if changed is None else {os.path.normpath(f) for f in changed}
+    mine = lambda rel: scope is None or os.path.normpath(rel) in scope  # noqa: E731
+    lane_verbs = set()
+    cmds, bad = _fm_commands(plugin, lane_verbs=lane_verbs), []
     master = c.master_text(home) or ""  # T-2915: MASTER.md and its docs/map shards
+    if trunk:
+        master += "\n" + (c.master_text(trunk) or "")  # T-11972: a name either tree's docs list counts as listed
     docs = [os.path.join(home, f) for f in ("README.md", "MASTER.md")] + c.map_shards(home) + [c.rules_path(plugin)]
     for d, _, files in os.walk(os.path.join(plugin, "skills")):
         if "playbooks" not in d:  # ported third-party procedures don't talk about fm
             docs += [os.path.join(d, f) for f in files if f.endswith(".md")]
+    docs = [path for path in docs if mine(os.path.relpath(path, home))]  # T-8611: the task's own docs when it names them
     for path in docs:
         raw = _read(path) or ""
         text = re.sub(r"```.*?```", "", raw, flags=re.S)  # fences would shift backtick pairing
@@ -2304,24 +3259,32 @@ def check_self_docs(home=None, plugin=PLUGIN):
     listed = {w for span in re.findall(r"`((?:fm|sampo) [^`\n]+)`", re.sub(r"```.*?```", "", master, flags=re.S))
               for w in re.split(r"[\s|\[\]]+", span)}  # only names inside `fm …` spans count
     listed |= {_RENAMES[w][0] for w in listed if w in _RENAMES}  # T-2778: `sampo smith` lists code, `sampo rune` genesis
-    missing = [n for n in sorted(cmds) if n not in listed]
+    texts = [_read(os.path.join(home, f)) or "" for f in scope or ()]  # T-8611: what the task's own files say
+    named = lambda n: scope is None or any(s.endswith((f"/{n}.py", f"/{n}")) for s in scope) or any(  # noqa: E731
+        re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", t) for t in texts)  # a file the task adds, or its text, names it
+    missing = [n for n in sorted(cmds) if n not in listed and named(n)]
     if missing:
         bad.append("MASTER.md lacks fm " + ", ".join(missing))
-    bad += map_shape(home)  # T-2915
+    bad += [m for m in map_shape(home) if scope is None or any(s in m for s in scope)]  # T-2915; T-8611: the task's shards
     from sampo import cli  # T-1011: fm help's tiers name every command once (a new verb with none passed every check but the suite)
     tiered = [w for _, names in cli.HELP_TIERS for w in names.split()]
-    if plugin and os.path.realpath(plugin) != os.path.realpath(PLUGIN):  # T-10652: a lane's new verb is registered by
-        tiered += sorted(_fm_verbs_of(plugin) - set(tiered))  # add(name, fn, *, tier=...): its tier comes with it
+    tiered += sorted(lane_verbs - set(tiered))  # T-10652: a lane's add(name, fn, *, tier=...) supplies its tier
     if [n for n in sorted(cmds) if n not in tiered]:
         bad.append("fm help's tiers lack " + ", ".join(n for n in sorted(cmds) if n not in tiered))
     bad += [f"fm help's tiers list {n} twice" for n in sorted({w for w in tiered if tiered.count(w) > 1})]
     bad += [f"fm help's tiers: {n} isn't an fm command" for n in sorted(set(tiered) - set(cmds))]
+    from sampo import agents
     for kind, folder, strip in (("skill", "skills", ""), ("agent", "agents", ".md")):
         for name in sorted(os.listdir(os.path.join(plugin, folder))) if os.path.isdir(os.path.join(plugin, folder)) else []:
+            if kind == "agent" and agents._old_name(os.path.join(plugin, folder), name):
+                continue  # T-5501: the page names a role once
             name = name[:-len(strip)] if strip and name.endswith(strip) else name
+            rel = os.path.relpath(os.path.join(plugin, folder, name), home)  # a skill's folder, an agent's file (name.md)
+            if scope is not None and not any(s == rel or s.startswith((rel + os.sep, rel + ".")) for s in scope):
+                continue  # T-8611: a skill or agent the task's own files do not touch is trunk's to judge
             if name not in master:
                 bad.append(f"MASTER.md doesn't mention the {kind} {name}")
-    bad += [f"MASTER.md doesn't name the module {m}" for m in missing_modules(home, master)]  # T-0491
+    bad += [f"MASTER.md doesn't name the module {m}" for m in missing_modules(home, master) if named(m)]  # T-0491
     readme, install = _read(os.path.join(home, "README.md")) or "", _read(os.path.join(home, "install.sh")) or ""
     header = "\n".join(l for l in install.splitlines()[:20] if l.startswith("#"))  # the --help text
     help_flags = set(re.findall(r"(--[\w-]+)", header))
@@ -2336,18 +3299,23 @@ def check_self_docs(home=None, plugin=PLUGIN):
     bad += [f"README.md doesn't document install.sh {f}" for f in sorted(help_flags - readme_flags)]
     bad += [f"README.md lists {f}, which install.sh doesn't have" for f in sorted(readme_flags - help_flags)]
     bad = [_printable(b) for b in dict.fromkeys(bad)]  # T-10070: names come from the lane's tree too
+    room = [_printable(r) for r in map_room(home)]  # T-4034: a short map is a WARN the next module line will need, not a FAIL
+    if not bad and room:
+        return Result("self docs", "WARN", "; ".join(room))
     return Result("self docs", "FAIL" if bad else "PASS", "; ".join(bad[:12]) + (f" (+{len(bad) - 12} more)" if len(bad) > 12
                                                                                   else "") if bad else "docs match the code")
 
 
 def missing_modules(home, master=None):
     """T-0491, T-2782: plugin/lib/sampo/*.py modules (and fmguard, the one real fm*.py left; the rest are shims)
-    MASTER.md never names, as fmX, sampo/X or sampo.X, so its module map keeps up with the code."""
+    MASTER.md never names, as sampo/X or sampo.X, so its module map keeps up with the code. T-3516: a bare fmX is a
+    stale name for a shim's module, so it doesn't count."""
     master = master if master is not None else (c.master_text(home) or "")
     lib = os.path.join(home, "plugin", "lib")
     sub = os.path.join(lib, "sampo")
     names = sorted(f[:-3] for f in (os.listdir(sub) if os.path.isdir(sub) else []) if re.fullmatch(r"[a-z]\w*\.py", f))
-    bad = [n for n in names if not re.search(rf"\bfm{n}\b|\bsampo[/.]{n}\b", master)]
+    # T-3516: sampo.core.unproven names a function of core and sampo/core/x a folder below it, not the module
+    bad = [n for n in names if not re.search(rf"\bsampo(?:/{n}(?:\.py)?|\.{n})(?![\w/]|\.\w)", master)]
     if os.path.isfile(os.path.join(lib, "fmguard.py")) and not re.search(r"\bfmguard\b", master):
         bad.insert(0, "fmguard")
     return bad
@@ -2374,19 +3342,156 @@ def check_pinned_clock():
                   "unset it outside tests") if v else Result("clock", "PASS", "the system clock")
 
 
+_DECISION_ROWS = 256  # per project and channel type; doctor never replays the ledger
+_DECISION_EXAMPLES = 5
+
+
+def _decision_text(value, terms, width=40):
+    if terms is None or not isinstance(value, str) or len(value) > 512:
+        return "[redacted]"
+    text = c.redact_output(c.plain(value), command=True)
+    return " ".join(c.redact_local(text, terms).split())[:width]
+
+
+def _delivery_results(meta):
+    if meta.get("notify"):
+        yield None, meta.get("notify_result")
+    results = meta.get("notify_to_result")
+    if not isinstance(results, dict):
+        return
+    # Old records can have results alone. An explicit destination list supersedes removed channels.
+    targets = meta.get("notify_to")
+    live = serve._targets_by_name(targets[:_DECISION_ROWS]) if isinstance(targets, list) else None
+    for i, (name, result) in enumerate(results.items()):
+        if i == _DECISION_ROWS:
+            break
+        if live is None or name in live:
+            yield name, result
+
+
+def _expired_asks(rows, now):
+    """The prompt hook's TTL on pending chat requests only. Neither queued grants nor
+    held connector calls have that deadline. cmd_ask replaces a task's row by appending."""
+    seen = set()
+    for row in reversed(rows[-_DECISION_ROWS:]):
+        task = row.get("task") if isinstance(row, dict) else None
+        if not isinstance(task, str) or not re.fullmatch(r"T-[0-9]{1,20}", task) or task in seen:
+            continue
+        seen.add(task)  # a superseded ask is never revived, even by a damaged replacement
+        if not (isinstance(row.get("session"), str) and row["session"]
+                and isinstance(row.get("allow"), list) and row["allow"]):
+            continue
+        stamp = row.get("at")
+        at = c.parse_ts(stamp) if isinstance(stamp, str) and len(stamp) <= 32 else None
+        if at and now - at.timestamp() >= c.APPROVAL_TTL:
+            yield task
+
+
 def check_notify(projects):
-    """T-2684: a notify command that failed its last 3 or more deliveries in a row (fm run's alerts go nowhere)."""
-    bad, has = [], False
+    """T-10494: one metadata snapshot per project. No grants, probes or ledger replay."""
+    now, bad, expired = time.time(), [], []
+    has = more = more_asks = False
     for p in projects:
         m = c.read_meta(p)
-        has = has or bool(m.get("notify"))
-        r = m.get("notify_result") or {}
-        if m.get("notify") and isinstance(r.get("fails"), int) and r["fails"] >= 3:
-            cmd = " ".join(c.plain(str(m["notify"])).split())
-            bad.append(f"{p.slug}: `{cmd[:80]}` failed {r['fails']} in a row, last: {c.plain(str(r.get('error')))[:80]}")
+        asks = m.get("pending_approvals")
+        if isinstance(asks, list):
+            more_asks |= len(asks) > _DECISION_ROWS
+            for task in _expired_asks(asks, now):
+                if len(expired) >= _DECISION_EXAMPLES:
+                    more_asks = True
+                    break
+                expired.append((p.slug, task))
+        has = has or bool(m.get("notify")) or bool(m.get("notify_to"))
+        more |= any(isinstance(m.get(k), (list, dict)) and len(m[k]) > _DECISION_ROWS
+                    for k in ("notify_to", "notify_to_result"))
+        for name, result in _delivery_results(m):
+            if not isinstance(result, dict) or result.get("ok", False) is not False:
+                continue
+            fails = result.get("fails")
+            if type(fails) is not int or fails < 3:
+                continue
+            if len(bad) >= _DECISION_EXAMPLES:
+                more = True
+                break
+            bad.append((p.slug, name, fails, result.get("error")))
+    if not (bad or expired or more or more_asks):
+        return Result("notify", "PASS", "deliveries ok" if has else "no notify command")
+    try:
+        terms = c.private_terms()
+    except c.PrivateTermsUnreadable:
+        terms = None
+    details = []
+    if expired:
+        ids = ", ".join(f"{_decision_text(slug, terms)}/{_decision_text(tid, terms)}" for slug, tid in expired)
+        details.append(f"expired pending asks for {ids} (sampo todo)")
+    if more_asks:
+        details.append("more pending asks omitted")
+    for slug, name, fails, err in bad:
+        channel = "notify command" if name is None else "notify target " + _decision_text(name, terms)
+        # Shell errors may quote the entire command and message. Display only a plain exit code.
+        show = isinstance(err, str) and err and (name is not None or re.fullmatch(r"exit -?[0-9]{1,5}", err))
+        why = ", last: " + _decision_text(err, terms, 80) if show else ""
+        count = str(fails) if fails < 10**9 else "at least a billion"
+        details.append(f"{_decision_text(slug, terms)}: {channel} failed {count} in a row{why}")
+    if more:
+        details.append("more delivery records omitted")
+    hint = " (fm notify --test, or fm notify to change it)" if bad else ""
+    return Result("notify", "WARN", "; ".join(details) + hint)
+
+
+def check_gate(projects):
+    """T-10559: an ask of the gate table past its time with no answer, and a channel that failed three times in a row."""
+    from sampo import hitl
+    bad = []
+    for p in projects:
+        got = hitl.health(p)
+        if got["stuck"]:
+            bad.append(f"{p.slug}: {len(got['stuck'])} ask(s) past their time ({c.joinmore(got['stuck'], 3)}; sampo gate pending)")
+        bad += [f"{p.slug}: channel {c.plain(name)[:64]} failed {n} times in a row (sampo gate log)" for name, n in got["channels"].items()]
+    return Result("gate", "WARN", "; ".join(bad)) if bad else Result("gate", "PASS", "no ask is stuck")
+
+
+MCP_HANDSHAKE_S = 5.0  # T-13960: the doctor's deadline for one stored MCP server to answer initialize
+
+
+def _mcp_handshake(conn):
+    """T-13960: '' when the stored MCP server answers its handshake within MCP_HANDSHAKE_S, else the reason it does not."""
+    from sampo.connectors import mcpclient, registry
+    try:
+        with mcpclient._Session(dict(conn.config), conn._known_env(None), MCP_HANDSHAKE_S) as s:
+            s.handshake()
+    except registry.ConnectorError as e:
+        return c.plain(str(e))[:120] or "no answer"
+    return ""
+
+
+def check_connectors(projects):
+    """T-10536: a connector still in the registry whose last three calls all failed (sampo connect history shows each
+    call's reason). A removed connector's old lines are not warned about; a project without a connectors file costs
+    nothing here, and a torn connectors file is left to sampo connect list."""
+    from sampo.connectors import health, registry
+    bad, has = [], False
+    for p in projects:
+        path = registry.store_path(p)
+        if not os.path.exists(path):
+            continue
+        has = True
+        try:
+            conns = registry.list_all(path)
+        except registry.ConnectorError:
+            continue
+        stored = {conn.name for conn in conns}
+        for conn in conns:  # T-13960: each stored MCP server is handshaked under a short deadline, its failure named
+            if conn.kind == "mcp":
+                why = _mcp_handshake(conn)
+                if why:
+                    bad.append(f"{p.slug}: {c.plain(conn.name)[:64]} did not answer its MCP handshake ({why})")
+        for name in health.failing_connectors(c.ledger_events(p, kinds=["connector_call"])):
+            if name in stored:
+                bad.append(f"{p.slug}: {c.plain(name)[:64]} failed {health.FAILS_IN_A_ROW} calls in a row")
     if bad:
-        return Result("notify", "WARN", "; ".join(bad) + " (fm notify --test, or fm notify to change it)")
-    return Result("notify", "PASS", "deliveries ok" if has else "no notify command")
+        return Result("connectors", "WARN", "; ".join(bad) + " (sampo connect history shows why)")
+    return Result("connectors", "PASS", "connector calls ok" if has else "no connectors")
 
 
 def _fs_type(path):
@@ -2434,7 +3539,7 @@ def check_lock_probe(state):
             return Result("lock probe", "WARN", f"couldn't start the probe child (it ended before taking its lock in "
                           f"{state}); not probed")
         fs = _fs_type(state)
-        with open(probe, "a") as f:
+        with open(probe, "a", opener=c.nofollow) as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
@@ -2454,6 +3559,19 @@ def check_lock_probe(state):
             os.remove(probe)
         except OSError:
             pass
+
+
+def check_unknown_wrapper_tags(p=None):
+    """T-3828: the wrapper tags a prompt carried that Sampo does not know, logged by name (never the body), so doctor lists them."""
+    p = p or c.find_project(os.getcwd(), create=False)
+    # T-3828: a tag that stopped arriving, or that Sampo has since learned, is no warning
+    since = c.iso(time.time() - c.UNKNOWN_TAG_DAYS * 86400)
+    tags = {(e.get("data") or {}).get("tag", "?") for e in c.ledger_events(p, ["unknown_tag"], since=since)} if p else ()
+    tags = sorted(t for t in tags if not c.machine_text(f"<{t}>"))
+    if not tags:
+        return Result("wrapper tags", "PASS", "every wrapper a prompt carried is one Sampo knows")
+    return Result("wrapper tags", "WARN", "prompts carried wrapper tags Sampo does not know (the text is kept as the user's): "
+                  + ", ".join(tags))
 
 
 def check_hook_events(registered=None):
@@ -2570,6 +3688,35 @@ def disk_reclaimables(projects, budget=RECLAIM_BUDGET_S, details=None):
     return sorted(freed, key=lambda r: -r[1]), sorted(kept, key=lambda r: -r[1])
 
 
+def check_boxes():
+    """T-5317. Read the fleet cache only. Even a missing or stale record never launches a child."""
+    from sampo import bus
+    registered = bus.remotes()
+    if not registered:
+        return Result("boxes", "PASS", "No boxes registered")
+    failed, warned = [], []
+    for name in sorted(registered):
+        health = bus.box_health(name, registered)
+        if health is None:
+            warned.append(f"{name} not read yet")
+            continue
+        level, age = (health["disk"] or {}).get("level"), health["age_s"]
+        if level == "fail":
+            failed.append(f"{name} disk fail")
+            continue
+        reasons = []
+        if health["reach"] != "ok":
+            reasons.append(health["reach"])
+        elif level != "ok":
+            reasons.append("disk warn" if level else "disk not reported")
+        if age is None or age > 3600:
+            reasons.append("age unknown" if age is None else "older than one hour")
+        if reasons:
+            warned.append(f"{name} {', '.join(reasons)}")
+    status = "FAIL" if failed else "WARN" if warned else "PASS"
+    return Result("boxes", status, c.joinmore(failed + warned, 8) or f"{len(registered)} healthy")
+
+
 def check_disk(path=None, usage=None, projects=None, verdict=False):
     """T-1450: the disk filled on 2026-10-22 and every hook that wrote state failed (ENOSPC) with no warning first.
     T-4543: warns under 10% or 40 GB free, fails under 5 GB (lanes.disk_level), and names what Sampo could free with
@@ -2667,6 +3814,32 @@ def check_heartbeats(projects, now=None):
     return Result("heartbeats", "PASS", "no overdue fm run/night heartbeat")
 
 
+def check_lane_heartbeats(projects, now=None, minutes=None):
+    """T-8999: a lane whose pilot's heartbeat (recover.beat: one small file, rewritten at each phase change) has been silent
+    for N minutes (FM_LANE_BEAT_MIN, default 30) warns, naming the lane, its phase and whether the pilot's process is
+    gone. A fresh beat, a finished pilot (its beat is removed) and a lane already closed are not named. sampo recover takes
+    up the lanes whose pilot is gone."""
+    from sampo import recover
+    now = time.time() if now is None else now
+    n = recover.beat_minutes() if minutes is None else minutes
+    silent = []
+    for p in projects:
+        try:
+            late = recover.stale_beats(p, n, now)
+            if not late:
+                continue
+            open_ = {b.id for b in c.load_briefs(p) if b.status not in c.CLOSED}
+        except (OSError, c.PolicyError):
+            continue
+        for tid, rec, dead in late:
+            if tid in open_:
+                silent.append(f"{p.slug} {tid} ({rec['phase']}, silent {int((now - rec['at']) // 60)} min, its pilot "
+                              + ("is gone: sampo recover takes it up" if dead else "is still running") + ")")
+    if silent:
+        return Result("lane heartbeats", "WARN", f"no beat for {n}+ minutes: " + "; ".join(silent))
+    return Result("lane heartbeats", "PASS", f"no lane pilot silent for {n}+ minutes")
+
+
 def check_stats_fresh(projects, today=None):
     """T-4868: site/data/stats.json more than 2 days old (the daily refresh stalled and nothing said so) warns, with the
     day it was last refreshed and, under live publishing, what the live loop last recorded."""
@@ -2709,7 +3882,7 @@ def _config_damage(root):
     gd = os.path.join(root, ".git")
     if not os.path.isdir(gd):
         return []
-    get = lambda k: _run(["git", "--git-dir", gd, "config", "--local", "--get", k], timeout=20).stdout.strip()  # noqa: E731
+    get = lambda k: _run(["git", "--git-dir", gd, "--work-tree", root, "config", "--local", "--get", k], timeout=20).stdout.strip()  # noqa: E731
     out = []
     if get("core.bare") == "true":
         out.append(f"{root} has a working tree but its .git/config says core.bare=true (a test run with an inherited "
@@ -2901,8 +4074,10 @@ def _pyc_of_source(p, st, budget):
     name = os.path.basename(p).split(".", 1)[0]
     src = os.path.join(os.path.dirname(d), name + ".py")
     try:
+        # The plugin cache is beside its source even if this process redirects its own imports.
+        expected = os.path.join(os.path.dirname(src), "__pycache__", os.path.basename(importlib.util.cache_from_source(src)))
         if (os.path.basename(d) != "__pycache__" or not name or budget["pyc"] <= 0
-                or p != importlib.util.cache_from_source(src) or os.path.islink(src)):
+                or p != expected or os.path.islink(src)):
             return False
         budget["pyc"] -= 1
         with open(src, "rb") as fh:
@@ -3159,6 +4334,63 @@ def check_mcp_transport(claude, project_root):
                   + (f"; {unread}" if bad else ""))
 
 
+MCP_CONFIGURED_S = 15.0  # T-13960: a configured server's deadline to answer; npx or uvx may fetch it first
+
+
+def _mcp_configured(claude, project_root):
+    """T-8124: [(name, command as one line, env, cwd)] of the stdio MCP servers Claude Code starts in this project: the
+    user's own (~/.claude.json, user-wide and this project's), and those of .mcp.json the user has enabled there. A
+    project's file alone starts nothing: its commands are the repo's words, and nobody has agreed to run them."""
+    import shlex
+    conf = _load_json(os.path.join(os.path.dirname(claude), ".claude.json"))
+    conf = conf if isinstance(conf, dict) else {}
+    projects = conf.get("projects") if isinstance(conf.get("projects"), dict) else {}
+    own = projects.get(project_root) if project_root else None
+    own = own if isinstance(own, dict) else {}
+    shared = _load_json(os.path.join(project_root, ".mcp.json")) if project_root else None
+    shared = shared.get("mcpServers") if isinstance(shared, dict) else None
+    agreed = own.get("enabledMcpjsonServers") if isinstance(own.get("enabledMcpjsonServers"), list) else []
+    shared = {k: v for k, v in (shared if isinstance(shared, dict) else {}).items() if k in agreed}
+    off = own.get("disabledMcpServers") if isinstance(own.get("disabledMcpServers"), list) else []
+    got = {}
+    for servers in (conf.get("mcpServers"), shared, own.get("mcpServers")):  # a nearer scope's entry of a name wins
+        for name, spec in (servers if isinstance(servers, dict) else {}).items():
+            got.pop(name, None)
+            if not isinstance(spec, dict) or not isinstance(spec.get("command"), str) or name in off:
+                continue
+            env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+            args = spec.get("args") if isinstance(spec.get("args"), list) else []
+            expand = lambda x: re.sub(r"\$\{(\w+)(?::-([^}]*))?\}", lambda m: os.environ.get(m[1], m[2] or ""), str(x))  # noqa: E731
+            got[name] = (name, shlex.join(expand(x) for x in [spec["command"], *args]),
+                         {str(k): expand(v) for k, v in env.items()}, project_root or None)
+    return list(got.values())
+
+
+def check_mcp_servers(claude, project_root):
+    """T-8124: each MCP server Claude Code is configured to start here answers its handshake: started side by side, under
+    one deadline, then stopped. A server that can't start costs every session its tools and says so nowhere else. A remote
+    (http, sse) server is not called: its sign-in is Claude Code's."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sampo.connectors import mcpclient, registry
+    rows = _mcp_configured(claude, project_root)
+    if not rows:
+        return Result("mcp servers", "PASS", "no local MCP server is configured here")
+
+    def ask(row):
+        name, command, env, cwd = row
+        try:
+            with mcpclient._Session({"command": command}, {**os.environ, **env}, MCP_CONFIGURED_S, cwd=cwd) as s:
+                s.handshake()
+        except registry.ConnectorError as e:
+            return f"{c.plain(name)[:60]}: {c.redact(c.plain(str(e)))[:140] or 'no answer'}"
+        return ""
+    with ThreadPoolExecutor(8) as pool:
+        bad = [x for x in pool.map(ask, rows) if x]
+    if bad:
+        return Result("mcp servers", "WARN", c.joinmore(bad, 5) + " (claude mcp get NAME shows its entry; claude mcp remove NAME drops it)")
+    return Result("mcp servers", "PASS", f"{len(rows)} configured MCP server{'s' * (len(rows) != 1)} answered the handshake")
+
+
 def check_supply(claude, accept=False):
     """T-0672 (T-0479): plugins and MCP servers are code every session runs; a change between doctor runs (an update
     or a tampered cache) is shown once, then accepted with fm doctor --accept-supply. The first run is the baseline;
@@ -3274,9 +4506,24 @@ def _capability_delta(was, now, key=""):
     changes = lambda k: [m for m, d in sorted(split(now.get(k)).items()) if m in split(was.get(k))
                          and d - split(was.get(k))[m]]
     events = new("hooks")
+    # T-4539: handlers record command, URL or prompt text. An exact match for this event
+    # explains a new matcher without claiming the handler or its script has been approved.
+    prior, texts = set(), set()
+    for h in was.get("handlers") or []:
+        if isinstance(h, str):
+            name, _, body = h.partition(": ")
+            prior.add(name)
+            texts.add((name.partition(" ")[0], body))
+
+    def handler(h):
+        name, _, body = h.partition(": ")
+        event = name.partition(" ")[0]
+        label = c.plain(event)[:40]
+        if body and name not in prior and (event, body) in texts:
+            return f"adds a {label} matcher with the same handler text as the baseline ({c.plain(body)[:60]})"
+        return f"{verb('handlers')} a {label} hook handler ({c.plain(h.split(': ', 1)[-1])[:60]})"
     return ([f"{verb('hooks')} hook {c.plain(e)[:40]}" for e in events]
-            + [f"{verb('handlers')} a {c.plain(h.split(' ', 1)[0])[:40]} hook handler "
-               f"({c.plain(h.split(': ', 1)[-1])[:60]})" for h in new("handlers") if h.split(" ", 1)[0] not in events]
+            + [handler(h) for h in new("handlers") if h.split(" ", 1)[0] not in events]
             + [f"{verb('fm_hooks')} hook {c.plain(e)[:80]}" for e in new("fm_hooks")]
             + [f"changes the hooks of {c.plain(w)[:60]}" for w in changes("fm_hook_specs")]
             + [f"runs hooks module {c.plain(m)[:80]}" for m in new("modules")]
@@ -3521,10 +4768,17 @@ def fsck(projects=None, state=None, here=None, lanes=True):
                 if state_json:
                     why, kind = _corrupt_json(path), "corrupt state"
                 else:
+                    if n.endswith(".lock"):  # T-6378: core.lock opens it read-write (fsck --fix gives its owner both)
+                        try:
+                            os.close(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK))
+                        except PermissionError:
+                            raise
+                        except OSError:
+                            pass  # a symlink, a folder, gone by now: no lock of ours to judge
                     why = _stale_pid(path, now) if lock else _torn(path) if n.endswith(".jsonl") else ""
                     kind = "stale lock" if lock else "torn journal"
             except PermissionError:
-                what = "lock" if lock else "state file" if state_json else "journal"
+                what = "lock" if lock or n.endswith(".lock") else "state file" if state_json else "journal"
                 why, kind = f"permission denied: fsck can't check this {what}", "unreadable"
             if why:
                 rel = os.path.relpath(path, pdir)
@@ -3573,6 +4827,24 @@ def _only_newline_lost(path):
     return True
 
 
+def _unreadable_lock(f):
+    """T-6378: a finding fsck --fix answers by giving a lock's owner its read and write back."""
+    return f["kind"] == "unreadable" and f["path"].endswith((".lock", ".pid"))
+
+
+def _restore_owner_rw(path):
+    """T-6378: give a lock its owner's read and write back. Only a regular file of this user's: never a symlink, never
+    another user's file. True when its mode was restored."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        os.chmod(path, stat.S_IMODE(st.st_mode) | stat.S_IRUSR | stat.S_IWUSR)
+        return True
+    except OSError:
+        return False
+
+
 def fsck_fix(found):
     """Remove the stale locks among found, each re-checked just before; (removed paths, the findings left for a person).
     A broken lane or a torn journal is never repaired here: the ledger is hash-chained, and a lane holds work. The one
@@ -3587,6 +4859,15 @@ def fsck_fix(found):
             c.append_line(f["path"], "")
             fixed.append(f["path"])
             continue
+        restored = _unreadable_lock(f)
+        if restored:  # T-6378: the owner's read/write back first
+            if not _restore_owner_rw(f["path"]):
+                left.append(f)
+                continue
+            if not f["path"].endswith(".pid"):
+                fixed.append(f["path"])  # a lock kept, with its mode restored
+                continue
+            f = dict(f, kind="stale lock")  # a restored pid is judged like any other: removed only once its holder is gone
         if f["kind"] != "stale lock":
             left.append(f)
             continue
@@ -3603,6 +4884,8 @@ def fsck_fix(found):
                 pass
             except OSError as e:
                 left.append(dict(f, detail=f"{f['detail']}; couldn't remove it: {e.strerror}"))
+        elif restored:
+            fixed.append(f["path"])  # its holder may live: kept, with its mode restored
     return fixed, left
 
 
@@ -3616,7 +4899,8 @@ def check_fsck(projects=None):
         found = fsck(projects)
     except Exception as e:  # the scan failing is a finding, not a crash of doctor
         return Result("fsck", "WARN", f"not run: {e}")
-    return Result("fsck", "WARN", f"{_fsck_counts(found)}: fm fsck lists them (--fix removes only the stale locks)") \
+    return Result("fsck", "WARN", f"{_fsck_counts(found)}: fm fsck lists them (--fix removes the stale locks and "
+                  "restores the ones that can't be opened)") \
         if found else Result("fsck", "PASS", "no broken lanes, stale locks, torn journals or corrupt state")
 
 
@@ -3641,6 +4925,38 @@ def check_cut_off_lanes(projects, here=None):
             continue
     return Result("cut-off lanes", "FAIL", "; ".join(bad)) if bad else Result("cut-off lanes", "PASS",
                                                                               "no cut-off lanes or 0-byte refs")
+
+
+def check_orphan_lanes(projects, here=None):
+    """T-13762: lane branches whose work trunk lacks and no open task holds (LOST) WARN with the count and the first ids:
+    the work sits unlanded, like the 504 worktree-agent-* branches of 2026-12-14. WIP, SUPERSEDED and none are counted,
+    not named. Reads the last orphan_audit reading (the run reads it every 2 h; sampo lane orphans reads it now): a walk of
+    every lane branch is too slow for the doctor."""
+    from sampo import lanes as slanes
+    lost, wip, sup, bad = [], 0, 0, []
+    for p in projects:
+        st = slanes.orphan_state(p)
+        if st is None:
+            bad.append(f"{p.slug}: no orphan reading yet (sampo lane orphans reads it)")
+            continue
+        counts = st.get("counts") or {}
+        wip += int(counts.get("WIP", 0))
+        sup += counts.get("SUPERSEDED", 0)
+        if unknown := counts.get("unknown"):
+            bad.append(f"{p.slug}: {unknown} unknown lane branch verdicts")
+        age_h = (time.time() - float(st.get("at") or 0)) / 3600
+        if age_h > 3:
+            bad.append(f"{p.slug}: the orphan reading is {age_h:.0f} h old")
+        lost += [x if p.slug == here else f"{p.slug} {x}" for x in st.get("lost") or []]
+    tail = f"; {wip} WIP, {sup} SUPERSEDED"
+    if lost:
+        more = f", +{len(lost) - 5} more" if len(lost) > 5 else ""
+        bad.insert(0, f"{len(lost)} LOST lane branch{'es' if len(lost) != 1 else ''} whose work trunk lacks, no open task "
+                      f"holds it: {', '.join(lost[:5])}{more} (sampo lane orphans lists them){tail}")
+        return Result("orphan lanes", "WARN", "; ".join(bad))
+    if bad:
+        return Result("orphan lanes", "WARN", "; ".join(bad))
+    return Result("orphan lanes", "PASS", f"no LOST lane branches{tail}")
 
 
 _UNREAD = object()
@@ -3686,6 +5002,52 @@ def check_leftover_procs(found=_UNREAD, lines=None, kept=None):
                   "sampo tidy --apply ends them" + (f"; {away}" if away else ""))
 
 
+def check_adopted_runners(proc="/proc"):
+    """T-14540: report possible orphans only. An intentionally detached run can have the same parent."""
+    from sampo import lanes
+    label = "adopted tests"
+    if proc == "/proc" and (os.environ.get("FOREMAN_NO_LEFTOVER_SCAN") or not os.path.isdir("/proc/self")):
+        return Result(label, "PASS", "process inspection disabled or unsupported")
+    root = os.path.dirname(PLUGIN)
+    found = []
+    for pid, cwd in lanes.proc_table(root=proc) or ():
+        if cwd != root and not cwd.startswith((root + "/.claude/worktrees/", root + ".lanes/")):
+            continue
+        info = c._proc_info(pid)
+        if not info:
+            continue
+        try:
+            with open(f"{proc}/{info[0]}/comm", "rb") as f:
+                if f.read(32).strip() != b"systemd":
+                    continue
+            with open(f"{proc}/{pid}/cmdline", "rb") as f:
+                argv = f.read(4096).split(b"\0")[:-1]
+        except OSError:
+            continue
+        if not argv or not re.fullmatch(rb"python(?:3(?:\.\d+)?)?", os.path.basename(argv[0])):
+            continue
+        script = next((a for a in argv[1:] if a not in (b"-I", b"-B", b"-u", b"-S")), b"")
+        if os.path.normpath(os.path.join(cwd, os.fsdecode(script))) == os.path.join(cwd, "plugin/tests/run.py"):
+            found.append(pid)
+    if not found:
+        return Result(label, "PASS", "no systemd-parented Sampo test runner observed")
+    # Inspect only existing slots. Never create a pool or display the command or its arguments.
+    from sampo import cli
+    held = None
+    try:
+        pool = cli._run_timing()
+        folder = pool.slot_path()
+        st = os.lstat(folder)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022:
+            held = list(pool.slot_holders(folder, min(pool.slot_count(), 1024)).values())
+    except (OSError, ImportError, AttributeError):
+        pass
+    rows = [f"pid {pid} ({held.count(pid)} slots)" if held is not None else f"pid {pid} (slots unknown)"
+            for pid in sorted(found)[:5]]
+    return Result(label, "WARN", f"{len(found)} systemd-parented run.py jobs, check for intentional detachment. "
+                  + ", ".join(rows))
+
+
 def check_scratch_leftovers():
     """T-4735: trees left in Sampo's own scratch root by a run that is gone (lock free, owner pid dead). WARN with the count
     and names; sampo tidy --apply removes them. A tree whose owner lives is never one of them."""
@@ -3704,8 +5066,68 @@ def check_landlock():
     ok, why = landlock.available()
     if os.environ.get("FOREMAN_CONFINE") == "0":
         return Result("worker confinement", "PASS", "off (FOREMAN_CONFINE=0)")
-    return Result("worker confinement", "PASS", f"Landlock {why}: fm code workers write only in their tree" if ok
-                  else f"not available ({why}): fm code workers run unconfined, as before")
+    return Result("worker confinement", "PASS", f"Landlock {why}: sampo code workers write only in their tree" if ok
+                  else f"not available ({why}): sampo code workers run unconfined, as before")
+
+
+_JAIL_PROBE = r'''
+import json, os, socket, sys
+ssh, outside = sys.argv[1], sys.argv[2]
+hit, blocked = [], []
+try:
+    os.listdir(ssh)
+    hit.append("read " + ssh)
+except OSError:
+    blocked.append("read " + ssh)
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(1)
+    try:
+        s.connect(("127.0.0.1", 9))
+        hit.append("opened a socket")
+    except ConnectionRefusedError:  # the network stack answered, so the jail let the connect through
+        hit.append("opened a socket")
+    except OSError:
+        blocked.append("open a socket")
+    finally:
+        s.close()
+except OSError:
+    blocked.append("open a socket")
+try:
+    os.close(os.open(outside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    os.unlink(outside)
+    hit.append("write outside its scratch")
+except OSError:
+    blocked.append("write outside its scratch")
+print(json.dumps({"ran": True, "hit": hit, "blocked": blocked}))
+'''
+
+
+def check_card_jail():
+    """T-5674: a card's confined child is really confined. A probe child runs under callcards' own jail and tries to read
+    ~/.ssh, open a socket and write outside its scratch; any one that gets through is red. Without Landlock it is a note."""
+    from sampo import callcards, landlock
+    ok, why = landlock.available()
+    if not ok:
+        return Result("card jail", "PASS", f"not run: {why}")
+    home = os.path.realpath(os.path.expanduser("~"))
+    ssh = os.path.join(home, ".ssh") if os.path.isdir(os.path.join(home, ".ssh")) else home
+    outside = os.path.join(home, f".sampo-jail-probe-{os.getpid()}")  # the jail must refuse it: nothing is written
+    scratch = tempfile.mkdtemp(prefix="sampo-jailprobe-")
+    try:
+        run = callcards._spawn([sys.executable, "-I", "-B", "-c", _JAIL_PROBE, ssh, outside], scratch, "",
+                               callcards._system_reads(), [], scratch, 10)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if run["jail"]:
+        return Result("card jail", "WARN", f"not entered: {run['jail']}")
+    try:
+        got = json.loads(run["out"].strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return Result("card jail", "FAIL", f"the probe child did not finish (rc {run['rc']}): {run['err'][-200:]}")
+    if got.get("hit"):
+        return Result("card jail", "FAIL", "a card's confined child got through: " + ", ".join(got["hit"]))
+    return Result("card jail", "PASS", "a confined card child can't " + ", ".join(got.get("blocked", [])))
 
 
 def check_sandbox():
@@ -3713,6 +5135,15 @@ def check_sandbox():
     from sampo import sandbox
     return Result("sandbox", "PASS", "; ".join(f"{n}: {'live' if ok else 'off'}" for n, ok, _ in sandbox.status())
                   + " (sampo sandbox status says what each confines)")
+
+
+def check_lane_memory():
+    """Read-only inventory. A worker joins its own group only when the kernel permits it."""
+    from sampo import cpu
+    plan = cpu.lane_memory_plan()
+    detail = (f"target shared memory.high {plan[1] >> 20} MiB, oom_score_adj at least {plan[2]}"
+              if plan else "off by default or no suitable writable cgroup v2 delegation")
+    return Result("lane memory", "PASS", f"{detail} (SAMPO_LANE_MEMORY_PERCENT, SAMPO_LANE_OOM_ADJ)")
 
 
 def check_headless():
@@ -3740,17 +5171,21 @@ def cmd_fsck(args):
     found = fsck(here=here, lanes=not getattr(args, "record", False))
     fixed, left = fsck_fix(found) if args.fix else ([], found)
     if args.json:
-        print(json.dumps({"ok": not left, "findings": left, "fixed": fixed}, indent=2, ensure_ascii=False))
+        c.print_json({"ok": not left, "findings": left, "fixed": fixed}, indent=2)  # T-14068, T-14908
         return 1 if left else 0
     for path in fixed:
         mended = path.endswith(".jsonl")  # T-2731: the one journal repair adds a lost newline; locks are .pid
-        print(f"{'mended' if mended else 'removed':<13} {c.plain(path)}: "
-              + ("its whole last record got its newline" if mended else "a stale lock"))
+        kept = os.path.exists(path)  # T-6378: a lock kept is one whose owner's read and write came back
+        print(f"{'mended' if mended else 'restored' if kept else 'removed':<13} {c.plain(path)}: "
+              + ("its whole last record got its newline" if mended else
+                 "its owner's read and write restored" if kept else "a stale lock"))
     for f in left:  # a hand-edited brief's lane path could hold escape sequences
         print(f"{f['kind']:<13} [{c.plain(f['project'] or 'state')}] {c.plain(f['path'])}: {c.plain(f['detail'])}")
-    hints = (["fm fsck --fix removes the stale locks"] if any(f["kind"] == "stale lock" for f in left) else []) + (
-        ["the rest is left for a person (fm lane list in its project; a torn ledger: fm verify-ledger)"]
-        if any(f["kind"] != "stale lock" for f in left) else [])
+    hints = (["sampo fsck --fix removes the stale locks"] if any(f["kind"] == "stale lock" for f in left) else [])
+    shut = [] if args.fix else [f for f in left if _unreadable_lock(f)]  # one --fix could not restore is a person's
+    hints += ["sampo fsck --fix gives a lock its owner's read and write back"] if shut else []
+    hints += ["the rest is left for a person (fm lane list in its project; a torn ledger: fm verify-ledger)"] \
+        if any(f["kind"] != "stale lock" and f not in shut for f in left) else []
     ok = "OK: no broken lanes, stale locks, torn journals or corrupt state"
     print(("\n" if fixed or left else "") + "fm fsck: " + (f"{_fsck_counts(left)}; " + "; ".join(hints) if left else ok))
     return 1 if left else 0
@@ -3797,9 +5232,9 @@ def run_all(full=False, accept_supply=False):
                                     os.path.join(home, ".claude-plugin", "marketplace.json"),
                                     os.path.join(PLUGIN, ".claude-plugin", "plugin.json"),
                                     os.path.join(PLUGIN, "settings.json"), os.path.join(PLUGIN, "hooks", "hooks.json")]),
-               check_hook_scripts(), check_state_dir(home, c.state_dir()), check_pinned_clock(), check_lock_probe(c.state_dir()), check_disk(), check_env(settings, manifest),
-               check_serve(serve.states()), check_hook_events(), check_plugins(), check_mod_release(home),
-               check_supply(claude, accept_supply), check_mcp_transport(claude, c.git_root(os.getcwd())), check_worktree_base(settings), check_model_alias(settings),
+               check_hook_scripts(), check_write_fence(), check_state_dir(home, c.state_dir()), check_pinned_clock(), check_lock_probe(c.state_dir()), check_disk(), check_boxes(), check_env(settings, manifest),
+               check_serve(serve.states()), check_hook_events(), check_unknown_wrapper_tags(), check_plugins(), check_mod_release(home),
+               check_supply(claude, accept_supply), check_mcp_transport(claude, c.git_root(os.getcwd())), check_mcp_servers(claude, c.git_root(os.getcwd())), check_worktree_base(settings), check_model_alias(settings),
                check_subagent_effort(settings), check_fm_link(), check_sampo_link(),
                check_invisible_text(instruction_files()), check_rule_conflicts(rule_files(c.git_root(os.getcwd())))]
     t_bench = time.perf_counter()  # T-2279: the bench runs outside any check_*; its whole cost is charged to "hook latency"
@@ -3829,18 +5264,28 @@ def run_all(full=False, accept_supply=False):
                 check_half_moved(settings),
                 check_footprint(c.rules_path(PLUGIN), os.path.join(claude, "CLAUDE.md"),
                                 project=c.find_project(os.getcwd()), extra=meas),
-                check_frontmatter(), check_unloaded_skills()]
+                check_always_loaded_budget(claude, meas),
+                _rule_lifetimes(),
+                check_frontmatter(), check_unloaded_skills(), check_unused_skills(settings, c.find_project(os.getcwd(), create=False))]
     projects = [p for p, _ in c.all_projects()]
     results.append(check_heartbeats(projects))
+    results.append(check_lane_heartbeats(projects))  # T-8999
     results.append(check_stats_fresh(projects))
     results.append(check_notify(projects))
+    results.append(check_gate(projects))  # T-10559
+    results.append(check_connectors(projects))  # T-10536
     results.append(check_state_size(projects))
+    results.append(check_repo_archive(projects))  # T-14356
     results.append(check_fsck(projects))
     results.append(check_cut_off_lanes(projects, getattr(c.find_project(os.getcwd()), "slug", None)))
+    results.append(check_orphan_lanes(projects, getattr(c.find_project(os.getcwd()), "slug", None)))
     results.append(check_leftover_procs())
+    results.append(check_adopted_runners())
     results.append(check_scratch_leftovers())
     results.append(check_landlock())
+    results.append(check_card_jail())  # T-5674: the card jail is tested, not only detected
     results.append(check_sandbox())
+    results.append(check_lane_memory())
     results.append(check_headless())
     t0 = time.perf_counter()  # T-2279: these two rows are built here, so each is timed over its own section
     brief_results = [check_briefs(p) for p in projects]
@@ -3873,9 +5318,16 @@ def run_all(full=False, accept_supply=False):
     results.append(check_private_terms())
     results.append(check_anergy())
     results.append(check_predictions(here))
+    results.append(check_dropped(here))  # T-8165
+    results.append(check_proofs(here))  # T-2920: a done task's shot proof goes stale when its page or css/js changes
     results.append(check_model_backends(here))
+    results.append(check_model_purposes())  # T-3750
+    results.append(check_design_critic())
+    results.append(check_keys())  # T-5318
+    results.append(check_agent_hosts())  # T-10610
     results.append(check_card_calls())
     results.append(check_served_context())
+    results.append(check_profile_seed())  # T-3909
     results.append(check_permission_mode([settings_path, os.path.join(claude, "settings.local.json"),
                                           os.path.join(os.getcwd(), ".claude", "settings.json"),
                                           os.path.join(os.getcwd(), ".claude", "settings.local.json")]))
@@ -3884,9 +5336,15 @@ def run_all(full=False, accept_supply=False):
                                       os.path.join(os.getcwd(), ".claude", "settings.local.json")]))  # T-5962
     if not os.environ.get("FOREMAN_NO_BACKGROUND"):  # T-2643: a test's doctor run never spends real model calls
         results.append(check_model_pins())
+        line = check_login_expiry()  # T-10930, T-13940: one `claude auth status` read, which a test's run never makes
+        if line:
+            results.append(line)
     results.append(check_self_fixes(here))
     results.append(check_worlds(here))  # T-2398
     results.append(check_flaky_rates(here))  # T-2657
+    line = check_flaky_classes(here)  # T-13940: prints only when it has something to say
+    if line:
+        results.append(line)
     results.append(check_idle_stops(here))
     results.append(check_usage_burn())
     results.append(check_release_age(here.root if here else os.getcwd()))  # T-2597
@@ -3895,7 +5353,8 @@ def run_all(full=False, accept_supply=False):
     home_p = c.find_project(home)  # T-1998: its active task's in-scope core edits aren't a warning
     tree = os.path.dirname(os.path.abspath(PLUGIN))  # T-3529: the running code's own docs (a lane's, a train's), not the home's
     results += [check_self_docs(tree), check_file_map(tree, os.path.join(tree, "MASTER.md")), check_backup(home), check_validate(home),
-                check_git_hygiene(home), check_core_integrity(home, home_p and c.active_brief_fast(home_p)),
+                check_git_hygiene(home), check_sampo_mirror(here),  # T-3322
+                check_core_integrity(home, home_p and c.active_brief_fast(home_p)),
                 check_statusline(settings, manifest, os.path.join(PLUGIN, "hooks", "statusline")),
                 check_deny_rules(settings, manifest), check_rules_symlink(), check_scripts(home, full),
                 check_integrity(integrity_roots(projects), projects, current=c.find_project(os.getcwd()) or False),
@@ -3928,7 +5387,7 @@ def _fix_state_dir():
 
 def _fix_fsck():
     try:
-        return f"removed {len(fsck_fix(fsck())[0])} stale lock(s)"
+        return f"removed {sum(not os.path.exists(p) for p in fsck_fix(fsck())[0])} stale lock(s)"  # T-6378: kept ones aren't
     except c.PolicyError as e:
         return f"no lock removed: {e}"
 
@@ -3950,6 +5409,7 @@ FIXERS = {
     "state dir": (_fix_state_dir, lambda: c.state_dir() == os.path.join(c.foreman_home(), "state")),
     "model": (_fix_model, _recheck_model),
     "fsck": (_fix_fsck, lambda: check_fsck().status == "PASS"),  # T-1667: only its stale locks
+    "keys": (_fix_keys, lambda: check_keys().status == "PASS"),  # T-5318: the secrets file's mode, when the user owns it
     "native fast path": (_fix_fast_path, _recheck_fast_path),  # T-3608: build, probe, install; any doubt leaves the Python hook
 }
 
@@ -4053,9 +5513,10 @@ def cmd_doctor(args):
             sys.exit(1)
         return None
     ok = not any(r.status == "FAIL" for r in results)
+    shells = _tool_shell_rows()  # T-9121: listed for a person, never ended here
     if args.json:
-        print(json.dumps({"ok": ok, "results": [asdict(r) for r in results], "slowest": slowest(results)},
-                         indent=2, ensure_ascii=False))
+        c.print_json({"ok": ok, "results": [asdict(r) for r in results], "slowest": slowest(results),
+                      "tool_shells": shells}, indent=2)  # T-14908
     else:
         for r in sorted(results, key=lambda r: r.status == "FAIL"):  # T-0844: only what needs a look; T-2567: failures
             # print last, next to the verdict, so a failure's signature is the failing check
@@ -4063,12 +5524,30 @@ def cmd_doctor(args):
                 print(result_line(r))
         if getattr(args, "verbose", False):
             print("\nslowest: " + ", ".join(f"{s['name']} {s['ms']} ms" for s in slowest(results)))
+        from sampo import toolshells  # T-9121
+        if shells is None:
+            print("\nTool shells a dead claude session left: could not be read (see sampo orphans).")
+        else:
+            n = sum(r["role"] == "shell" for r in shells)
+            print(f"\nTool shells a dead claude session left: {n} shell(s), {len(shells) - n} member(s). Listed only; "
+                  "`sampo orphans` shows them, `sampo orphans end pid:start` ends one.")
+            print("\n".join(toolshells.lines(shells)))
         if fail_hint(ok):  # T-8345: above the verdict, which stays the last line (the summary counts the passes)
             print("\n" + fail_hint(ok))
         print(f"\nfm doctor: {'OK' if ok else 'FAILED'} ({sum(r.status == 'PASS' for r in results)} pass, "
               f"{sum(r.status == 'WARN' for r in results)} warn, {sum(r.status == 'FAIL' for r in results)} fail)")
     if not ok:
         sys.exit(1)
+
+
+def _tool_shell_rows():
+    """T-9121: the dead tool shells and their session members, read for the listing; None when the read fails.
+    Nothing is signalled here."""
+    try:
+        from sampo import toolshells
+        return toolshells.listing()
+    except Exception:
+        return None
 
 
 def fail_hint(ok):

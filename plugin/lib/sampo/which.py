@@ -32,6 +32,22 @@ FOREMAN_ONLY = {"release", "release-check", "bench", "burden", "evals"}  # Forem
 _USER_ONLY = re.compile(r"^disable-model-invocation:[ \t]*true[ \t]*$", re.M | re.I)
 
 
+# K51 (recurrence batch 6): plain words that stand for something measurable. A request that says one gets its definition
+# first, so "everything" is the open queue, named by id, and "by morning" is a deadline the plan runs back from.
+PHRASES = {
+    "everything": 'Suggested scope for "everything" is every task in the requested queue at the time of the request. '
+                  'List each ID and report what finished and what remains.',
+    "by morning": 'Suggested deadline for "by morning" is 08:00 local time. Aim for the last close at 07:30 '
+                  'and report what remains. Use any deadline or time zone the request specifies.',
+}
+
+
+def phrases(task):
+    """K51: the PHRASES a request says, as [(phrase, definition)] in PHRASES' order; whole words, any case."""
+    text = " ".join((task or "").split())
+    return [(k, v) for k, v in PHRASES.items() if re.search(rf"\b{re.escape(k)}\b", text, re.I)]
+
+
 def words(text):
     from sampo import recall
     return recall.words(text, cut=STEM)
@@ -98,9 +114,58 @@ def commands():
                            "(a refused lane brief writes the skeleton)",
                 "text": "task plan --file PLANS.json plan fill a whole plan several tasks in one call interpretation "
                         "approach criteria steps one JSON file skeleton every gap at once"})
+    out.append({"name": "task expand T-X --spec SPEC.txt", "load": "fm task expand T-X --spec SPEC.txt",  # T-10666
+                "summary": "a terse spec file (title, files:, ac:, avoid:) becomes a gate-checked plan, written by a cheap "
+                           "model; one screen read back (--dry-run prints the prompt, no model call)",
+                "text": "task expand T-X --spec SPEC.txt terse spec plan cheap model gate expand plan_file one screen readback "
+                        "files ac avoid dry-run"})
+    out.append({"name": "task set ID --disallow CATEGORY", "load": "fm task set ID --disallow CATEGORY",  # T-15175
+                "summary": "take a guard permission back from a task", "text": "task set ID --disallow guard category take back revoke "
+                                                                               "remove withdraw a permission grant from a task"})
     out.append({"name": "task set ID --allow CATEGORY", "load": "fm task set ID --allow CATEGORY",
                 "summary": "allow a guard category on a task", "text": "task set ID --allow guard category allow a task"})
+    out.append({"name": "task drop ID --done-in OTHER", "load": "fm task drop ID --done-in OTHER",  # T-6001
+                "summary": "close a task that another task did or took in: it closes as done there, with no reason to write",
+                "text": "task drop ID --done-in close a task as done in or folded into another task that already did it "
+                        "duplicate superseded", "asked": "close folded another already duplicate"})
     return out
+
+
+CARD_HEAD = "Sampo command examples"
+CARD_POINTER = "full card: sampo which --card"  # T-6583: a lead or builder card names the whole card
+CARD_SELF = {"which": "a need in plain words: every shelf of past fixes, tools and commands that match it",  # SELF is
+             "help": "every command, in tiers: the everyday ones first"}  # left out of commands(); the card still names them
+CARD_MAX = 2000
+_BUILD = (("task show", "ID --section NAME"), ("edit", "--replace-fn FILE::NAME --from SRC"),
+          ("edit", "--append FILE --from SRC"), ("check", "--affected"), ("task ac", "ID list"),
+          ("outline", "FILE"), ("quiet", "-- COMMAND"))
+_LEAD = (("which", "WORDS"), ("focus", "ID"), ("help", ""), ("task ac", "ID list"), ("task plan", "--file PLANS.json"),
+         ("task show", "ID --section NAME"), ("task set", "ID KEY=VALUE"), ("intake", "--file FILE"))
+
+
+def verb_card(max_bytes=CARD_MAX, *, role=None):
+    """T-6583. Whole command lines only, restricted to the current command index. A lead or builder card names the
+    whole card in its head line; the whole card (role None) is what `sampo which --card` prints."""
+    head = CARD_HEAD if role is None else f"{CARD_HEAD}; {CARD_POINTER}"
+    if max_bytes < len(head) + 2:
+        return ""
+    # The short role cards are validated against commands() and the parser by test_which.
+    # Neither SessionStart nor an individual builder needs a cold catalog scan.
+    catalog = {**{x["name"]: x["summary"] for x in commands()}, **CARD_SELF} if role is None else None
+    entries = _LEAD if role == "lead" else _BUILD if role == "builder" else (
+        *_BUILD, *_LEAD, ("find", ""), ("next", ""))
+    lines = [head]
+    for verb, usage in dict.fromkeys(entries):
+        if catalog is not None and verb not in catalog:
+            continue
+        line = f"- sampo {verb}"
+        if catalog is not None:
+            line += " — " + c.fit(catalog[verb].split(". ")[0].split(" (")[0], 70)
+        if usage:
+            line += (" / " if catalog is not None else " ") + usage
+        if len(("\n".join([*lines, line]) + "\n").encode("utf-8")) <= max_bytes:
+            lines.append(line)
+    return "\n".join(lines) + "\n" if len(lines) > 1 else ""
 
 
 # ---- T-2371: the other shelves. Local files only: no network, no process; a shelf that fails is skipped and said.
@@ -198,12 +263,10 @@ def installed(p):
 
 def fixes(p):
     from sampo import fixes as sfixes
-    out = []
+    out, terms = [], c.private_terms()  # T-6001: read once; unreadable raises, and the shelf is named as failed
     for f in sfixes.known(p)[:300]:
-        mine = f["trusted"]
-        out.append(_row(f["sig"], f["do"], f["sig"], "learned here" if mine else
-                        "this repo's fixes, not learned here: check it before running anything it names",
-                        text=f"{f['sig']} {f['do']}"))
+        if f["trusted"] and not any(c.redact_local(t, terms) != t or c.redact_output(t) != t for t in (f["sig"], f["do"])):
+            out.append(_row(f["sig"], f["do"], f["sig"], "learned here", text=f"{f['sig']} {f['do']}"))  # a private term: no row
     return out
 
 
@@ -284,12 +347,14 @@ def rank(task, found=None):
     found = found or {"skills": skills(), "playbooks": playbooks(task), "commands": commands()}
     # T-2248: a name's last segment only; a folder (release/) is shared by every book in it, so as a name word it ties
     # them all and the alphabet picks; it still counts once in the text
-    docs = [(kind, x, set(words(x["text"])), set(words(x["name"].rsplit("/", 1)[-1].replace("-", " "))))
+    # T-6001: "asked": the words people use for a flag of a verb, which its name does not hold; they weigh as the name does
+    docs = [(kind, x, set(words(x["text"])), set(words(x["name"].rsplit("/", 1)[-1].replace("-", " ") + " " + x.get("asked", ""))))
             for kind, rows in found.items() for x in rows]
     df = {w: sum(w in d for _, _, d, _ in docs) for w in want}
     idf = {w: math.log(1 + len(docs) / df[w]) for w in want if df[w]}
     scored = [(sum(v for w, v in idf.items() if w in d) + NAMED * sum(v for w, v in idf.items() if w in n), kind, x,
-               d & set(want)) for kind, x, d, n in docs if 2 * len(d & set(want)) >= len(want) or n & set(want)]
+               d & set(want)) for kind, x, d, n in docs
+             if 2 * len(d & set(want)) >= len(want) or (kind != "fixes" and n & set(want))]  # T-6001: a fix needs half the words
     top = max((r[0] for r in scored), default=0)
     best = {kind: max((r[0] for r in scored if r[1] == kind), default=0) for kind in found}
     out, covered = {kind: [] for kind in found}, set()
@@ -306,27 +371,34 @@ def cmd(args):
     if getattr(args, "instruments", False):  # T-2461: fm instruments folded in here
         from sampo import instr
         return instr.cmd_instruments(args)
+    if getattr(args, "card", False):  # T-6583: the whole verb card, the pointer a lead or builder card names
+        print(verb_card(), end="")
+        return 0
     task = " ".join(args.task)
     if not words(task):
         raise cli.UsageError(f"nothing to look up in {task!r}, only words like the, with and need: name the work, "
                                "e.g. fm which add a 3D hero with motion")
     p, failed = c.find_project(os.getcwd(), create=False), []
     got = search(task, p, failed)
+    found = phrases(task)  # K51: a plain word that stands for a measurable thing is defined before the search results
+    head = [d for _, d in found]
     data = {"task": task, **{k: [{x: r.get(x, "") for x in ("name", "load", "summary", "score", "source", "grant")}
-                                 for r in v] for k, v in got.items()}, "skipped": failed}
+                                 for r in v] for k, v in got.items()}, "skipped": failed,
+            "phrases": [k for k, _ in found], "definitions": dict(found)}
     if p:  # the receipt: what was searched and how much each shelf held, a search that found nothing included
         b = c.active_brief_fast(p, p.lane)  # T-2372: a build is held to a receipt made on its own task
         c.log_event(p, "tool_search", task=b and b.id, data={"need": task[:200], "sources": list(got),
                                             "hits": {k: len(v) for k, v in got.items()}, "failed": failed})
     if not any(got.values()):
-        cli.out(args, data, f"Nothing matches {c.fit(c.plain(task), 60)!r}: no past fix, project tool, MCP server, "
+        cli.out(args, data, "\n".join(head + [f"Nothing matches {c.fit(c.plain(task), 60)!r}: no past fix, project tool, MCP server, "
                   "binary, skill, playbook, fm command, stack card or plugin holds enough of its words.\n"
                   "sampo help --all lists every command; say what the work is in other words, or build it: sampo new tool NAME."
-                  + ("\n" + skipped_note(failed) if failed else ""))
+                  + ("\n" + skipped_note(failed) if failed else "")]))
         return 1
-    lines = []
+    lines = list(head)
     ours = ("skills", "playbooks", "commands")  # T-1908: Foreman's own, the strongest kind first
-    order = list(HERE) + sorted(ours, key=lambda k: -max((r["score"] for r in got[k]), default=0)) + ["library", "plugins"]
+    # T-6001: the skills, playbooks and commands print before the solved-before shelf
+    order = sorted(ours, key=lambda k: -max((r["score"] for r in got[k]), default=0)) + list(HERE) + ["library", "plugins"]
     for kind in order:
         if got[kind]:
             w = max(len(r["load"]) for r in got[kind]) + 2

@@ -25,7 +25,7 @@ INTERPRETATION: One daily autonomy budget counts destructive asks, reverts and f
 APPROACH: (a) Extend `fmbudget` with a risk ledger. (b) A new `fmrisk` module. (c) Put the count in `meta`. Choose (b), because C8 has many ideas. `fmrisk.spent(p)` counts today's ledger events by weight: guard_block category git-destructive, revert, `done_blocked`. `fm risk` prints the budget, what is spent and a consent envelope (what is allowed at which level). `fmrisk.slow(p)` is wired into `fmbudget.degrade()` and `c.waits_on_user`. Split into M pieces: 1. budget, `fm risk` and slowing, plus the ladder view and quarantine. 2. envelope, capability chains, secrets broker and hold/witness points. 3. sterile cockpit, load-shedding order and turnaround contract.
 AC: `fm risk --json` reports spent, cap and slowed, and the slowing rises once the cap is reached :: python3 plugin/tests/run.py test_risk
 AC: when spent, `degrade()` returns a reason and `fm risk set --day N --because` changes the cap :: python3 plugin/tests/run.py test_risk
-STEP: Failing tests: log 3 weighted events, set a cap of 2, and `fm risk` shows "slowed". `fmbudget.degrade()` is non-empty. The ledger-day boundary resets the count.
+STEP: Failing tests: log 3 weighted events, set a cap of N and `fm risk` shows "slowed". `fmbudget.degrade()` is non-empty. The ledger-day boundary resets the count.
 STEP: Create `plugin/lib/fmrisk.py` and a lazy `risk` command in `fmcli.py`.
 STEP: Hook `slow()` into `degrade()` in `fmbudget.py`.
 SCOPE: plugin/lib/fmrisk.py, plugin/lib/fmbudget.py, plugin/lib/fmcli.py, plugin/tests/test_risk.py

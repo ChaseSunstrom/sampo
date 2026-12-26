@@ -127,7 +127,10 @@ class Table(unittest.TestCase):
     def test_the_table_names_the_hot_paths_with_a_max_ratio(self):
         # T-5028: the hot read verbs (status, task list, queue) are promised too
         self.assertEqual(set(sp.PROMISES), {"sampo next", "sampo task show", "sampo state", "sampo which",
-                                            "sampo status", "sampo task list", "sampo queue"})
+                                            "sampo status", "sampo task list", "sampo queue",
+                                            # T-5110: the rest of the budget's hot verbs
+                                            "sampo task set", "sampo task evidence", "sampo lane list",
+                                            "sampo lease take", "sampo outline", "sampo sym"})
         self.assertEqual(sp.PROMISES["sampo status"]["argv"], ["status"])
         self.assertEqual(sp.PROMISES["sampo task list"]["argv"], ["task", "list"])
         self.assertEqual(sp.PROMISES["sampo queue"]["argv"], ["queue"])
@@ -287,6 +290,25 @@ class LiveRetryMoreRuns(unittest.TestCase):
             with self.assertRaises(AssertionError) as caught:
                 Live("test_the_hook_budgets_hold_in_the_live_bench").test_the_hook_budgets_hold_in_the_live_bench()
         self.assertIn("184 ms, then 170 ms", str(caught.exception))
+
+
+class RunnerFactorPatched(unittest.TestCase):  # T-7370: the factor reads the loop a test patches, and only an exact "true" scales
+    def test_runner_factor_uses_the_calibrate_ms_a_test_patches(self):
+        with mock.patch.object(sp, "calibrate_ms", return_value=sp.CALIB_REF_MS * 2), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(sp.runner_factor({"GITHUB_ACTIONS": "true"}), 2.0)
+
+    def test_github_actions_scales_the_budget_only_when_it_is_exactly_true(self):
+        calib = mock.Mock(return_value=sp.CALIB_REF_MS * 2)
+        for value in ("1", "yes", "TRUE", "false", "0", ""):
+            self.assertEqual(sp.runner_factor({"GITHUB_ACTIONS": value}, calib=calib), 1.0, value)
+        calib.assert_not_called()
+
+    def test_the_reference_loop_is_a_knob_measured_on_the_dev_box(self):  # the CALIB_REF_MS estimate: set the measured value, no code edit
+        ci = {"GITHUB_ACTIONS": "true", "SAMPO_CALIB_REF_MS": "40"}
+        self.assertEqual(sp.runner_factor(ci, calib=lambda: 80.0), 2.0)
+        bad = {"GITHUB_ACTIONS": "true", "SAMPO_CALIB_REF_MS": "x"}
+        self.assertEqual(sp.runner_factor(bad, calib=lambda: sp.CALIB_REF_MS * 2), 2.0, "a bad value keeps the estimate")
 
 
 if __name__ == "__main__":

@@ -3,14 +3,18 @@
 # `sampo smoke` answering "nothing to check yet" in a repo with no smoke target: a check that can never pass there is not
 # applicable, so its lane closes; a red test beside it, or a target that really fails, still refuses the close.
 import json
+import os
+from unittest import mock
 
-from helpers import ForemanTestCase  # noqa: F401  (puts plugin/lib on sys.path)
+from helpers import ForemanTestCase, PLUGIN  # noqa: F401  (puts plugin/lib on sys.path)
 from sampo import core as c
 
 
 class SmokeTarget(ForemanTestCase):
     def setUp(self):
         super().setUp()
+        # Evidence and finish both execute the stored command. Use this checkout's CLI on a clean machine.
+        self.enterContext(mock.patch.dict(os.environ, PATH=os.path.join(PLUGIN, "bin") + os.pathsep + os.environ["PATH"]))
         self.fm("init")
         self.p = c.find_project(self.repo)
 

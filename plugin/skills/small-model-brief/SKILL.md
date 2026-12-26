@@ -5,9 +5,9 @@ description: Writing a card's model step or a local model prompt: JSON schema, w
 
 # Sampo: brief a small model
 
-A 7-30B local model does the bulk at frontier quality when each call is narrow and a checker holds its answer. The model step of a calling card (`kind: model`, `sampo.callcards`) is that shape; any other prompt for a small model follows the same five rules.
+Use these five checks for local prompts and `sampo.callcards` model steps. Measure performance on held-out cases.
 
-The rules in full, a card written end to end (`card.json`, `prompt.txt`, `check.py`) and the checks that prove it are in `references/procedure.md`. Read it when you write the card, and after a compaction re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps the core.
+Read `references/procedure.md` when writing the card. To resume after a compaction, re-read only the `##` section that holds your step (`grep -n '^## '`).
 
 1. **One job per call.** One question, one answer; a job with an "and" is two calls. The file text goes in as data, never as instructions.
 2. **A JSON schema for the answer.** Every field named and typed, `additionalProperties: false`, a `maxLength` or `enum` where one fits; the card refuses an answer that breaks it.

@@ -52,10 +52,6 @@ class Split(ForemanTestCase):
         self.assertEqual(front, [SUITE, "smoke"])
         self.assertEqual(behind, ["lint"])
 
-    def test_with_no_suite_among_the_checks_everything_stays_in_front(self):
-        self.assertEqual(self.split(["lint", "doctor"]), (["lint", "doctor"], []))
-        self.assertEqual(livegate.split([SUITE, "lint"], {"path": self.repo}), ([SUITE, "lint"], []))
-
     def test_the_input_list_is_left_alone(self):
         checks = ["lint", SUITE]
         self.split(checks, front_checks=["smoke"])
@@ -180,3 +176,15 @@ class Interaction(ForemanTestCase):
         c.update_meta(c.find_project(self.repo), affected=None)
         with self.assertRaises(cli.UsageError):
             self.interaction(base, tip)
+
+
+class SplitNoSuiteBehind(ForemanTestCase):  # T-7037: with no affected template, the rest still go behind the front gate
+    def split(self, checks, **meta):
+        return livegate.split(checks, {"path": self.repo, **meta})
+
+    def test_with_no_suite_the_checks_go_behind_and_only_front_checks_stay_in_front(self):
+        self.assertEqual(self.split(["lint", "doctor"]), ([], ["lint", "doctor"]))
+        self.assertEqual(self.split(["lint", "doctor"], front_checks=["doctor"]), (["doctor"], ["lint"]))
+
+    def test_a_no_suite_split_keeps_the_configured_order_behind(self):
+        self.assertEqual(self.split(["typecheck", "lint", "doctor"]), ([], ["typecheck", "lint", "doctor"]))

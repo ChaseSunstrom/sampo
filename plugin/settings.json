@@ -1,6 +1,9 @@
 {
   "subagentStatusLine": {
     "type": "command",
-    "command": "\"${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/foreman/plugin}\"/hooks/subagent-statusline"
+    "command": "p=${CLAUDE_PLUGIN_ROOT:-}; h=${SAMPO_HOME:-${FOREMAN_HOME:-}}; if [ -z \"$p$h\" ]; then h=\"$HOME/.claude/sampo\"; [ -e \"$h/plugin/hooks/subagent-statusline\" ] || h=\"$HOME/.claude/foreman\"; fi; \"${p:-$h/plugin}/hooks/subagent-statusline\""
+  },
+  "permissions": {
+    "denyInsteadOfPrompting": true
   }
 }

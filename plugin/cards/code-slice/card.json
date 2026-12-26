@@ -1,0 +1,33 @@
+{
+  "name": "code-slice",
+  "kind": "py",
+  "read": true,
+  "deterministic": true,
+  "purpose": "Show one file's lines around the ones that match patterns or sit in line ranges: numbered slices, overlapping or touching ones merged, each headed by the def, class, function or heading that encloses it, so you read only those slices instead of grep -n then sed.",
+  "examples": ["show the code around each call of total in billing.py, headed by its def",
+               "numbered code slices of lines 40-80 in client.rs, each headed by its def",
+               "grep then sed on one file: the context of each hit, under its heading",
+               "print the code around these two spans of deploy.sh with the function each is in",
+               "where does the shutdown path run in main.py, with the enclosing def"],
+  "inputs": {"type": "object", "required": ["path"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*\\.(py|pyi|rs|md|sh|bash|js|jsx|ts|tsx|mjs|cjs|go|json)",
+             "description": "the file, relative to the worktree"},
+    "patterns": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 200},
+                 "description": "regular expressions (or, when one is not a valid regex, a literal) that a line matches to be a hit"},
+    "ranges": {"type": "array", "maxItems": 20, "items": {"type": "object", "required": ["start", "end"], "properties": {
+      "start": {"type": "integer", "minimum": 1}, "end": {"type": "integer", "minimum": 1}}},
+      "description": "line ranges to show whole, 1-based and inclusive"},
+    "before": {"type": "integer", "minimum": 0, "maximum": 20, "description": "context lines above each hit, 2 by default"},
+    "after": {"type": "integer", "minimum": 0, "maximum": 20, "description": "context lines below each hit, 2 by default"},
+    "max_hits": {"type": "integer", "minimum": 1, "maximum": 100, "description": "the most hits shown, 20 by default"},
+    "max_lines": {"type": "integer", "minimum": 20, "maximum": 400, "description": "the most numbered lines printed for the file, 100 by default (a longer answer is cut at the model's text limit)"}
+  }},
+  "hand_patterns": [
+    "\\bsed[ \\t]{1,16}-n[ \\t]{1,16}['\"]?\\d{1,9}[ \\t]{0,8},[ \\t]{0,8}\\d{1,9}[ \\t]{0,8}p\\b",
+    "\\bsed[ \\t]{1,16}-n[ \\t]{1,16}['\"]?/[^/\\n]*/[ \\t]{0,8},[ \\t]{0,8}/[^/\\n]*/[ \\t]{0,8}p\\b",
+    "\\b(?:grep|rg)\\b[^|;&\\n]*[ \\t]-[A-Za-z]{0,16}[ABC][ \\t]{0,16}\\d",
+    "\\bgrep\\b[^|;&\\n]*[ \\t]-[A-Za-z]{0,16}n[A-Za-z]{0,16}[ \\t][^|;&\\n]*\\.(?:py|rs|md|sh|js|ts|go)\\b"
+  ],
+  "suggest": false,
+  "files": ["$path"]
+}

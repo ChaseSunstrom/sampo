@@ -42,11 +42,13 @@ def _kept(rs, f):
 
 
 def _keepers(p, ids):
-    """{id: the base models of its kill, tier and novelty `kept` events}: the models that kept it. One pass over the funnel."""
+    """{id: the base models of its kill, tier and novelty `kept` events, and its writer}: the models that may not judge it.
+    One pass over the funnel."""
     out = collections.defaultdict(set)
     for e in ms._read(os.path.join(ms._dir(p), ms.FUNNEL)):
-        if e.get("id") in ids and e.get("verdict") == "kept" and e.get("stage") in ("kill", "tier", "novelty") \
-                and isinstance(e.get("model"), str) and e["model"]:
+        if e.get("id") in ids and isinstance(e.get("model"), str) and e["model"] and (
+                e.get("stage") == "write"  # T-14154: the writer of a moon never judges its own moon
+                or e.get("verdict") == "kept" and e.get("stage") in ("kill", "tier", "novelty")):
             out[e["id"]].add(ms._base(e["model"]))
     return out
 

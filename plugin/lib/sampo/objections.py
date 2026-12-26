@@ -15,10 +15,19 @@ PER_CLASS = 2  # one common cue word (lock, race) must not fill the list
 TIMEOUT = 120  # s: a git diff of a huge change  # ponytail: no size cap on the diff, a 60 MB change reads whole
 
 
-def _class_of(text):
-    """The defect class a finding's text falls in: the first DEFECT_CLASSES keyword it carries (as lanes.defect_classes)."""
+# T-7827: the classifier's answer (lanes.FINDING_CLASSES) as the diff-side class it means; the ones left out have no cue
+CLASSED = {"cost": "hot path / cost", "failopen": "half-done on failure", "race": "race / lock", "test": "untested branch",
+           "input": "untrusted input"}
+
+
+def _class_of(text, known):
+    """T-7827: the defect class a finding's text falls in: what the builder brief's classifier said of it (known, its
+    cache; no model is asked here), else the first DEFECT_CLASSES keyword that starts a word of it."""
+    said = known.get(lanes._finding_key(" ".join(re.sub(r"^(?:CRITICAL|HIGH|MEDIUM|LOW) ", "", text).split())))
+    if said:
+        return CLASSED.get(said, "other")
     low = text.lower()
-    return next((n for n, ks in lanes.DEFECT_CLASSES if any(k in low for k in ks)), "other")
+    return next((n for n, ks in lanes.DEFECT_CLASSES if any(re.search(r"\b" + re.escape(k), low) for k in ks)), "other")
 
 
 def _cued(added):
@@ -33,7 +42,7 @@ def _cued(added):
     return sorted(hits, key=lambda n: -hits[n])
 
 
-def likely(p, files, added, tid=None, cap=CAP):
+def likely(p, files, added, tid=None, cap=CAP, *, since=""):
     """[{file, text, lens, task, why}] for a diff: the same files, then the same folders, then the classes its added
     lines cue; at most cap rows, each finding once, and at most PER_CLASS per cued class."""
     rows, seen = [], set()
@@ -46,7 +55,7 @@ def likely(p, files, added, tid=None, cap=CAP):
         rows.append({"file": file, "text": text, "lens": lens, "task": task, "why": why})
         return True
 
-    found = list(cli.past_findings(p, tid))
+    found = list(cli.past_findings(p, tid, since=since))
     want = set(files)
     for where, text, lens, task in found:
         if cli.named_by(where, want):
@@ -55,10 +64,12 @@ def likely(p, files, added, tid=None, cap=CAP):
     for where, text, lens, task in found:
         if os.path.dirname(where) in folders:
             add(where, text, lens, task, "same directory")
-    for name in _cued(added):
+    cued = _cued(added)
+    known = lanes._classes_cache(p)[0] if cued else {}
+    for name in cued:
         taken = 0
         for where, text, lens, task in found:
-            if taken < PER_CLASS and _class_of(text) == name and add(where, text, lens, task,
+            if taken < PER_CLASS and _class_of(text, known) == name and add(where, text, lens, task,
                                                                      f"class: {name} (a cue in the diff)"):
                 taken += 1
     return rows

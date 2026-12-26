@@ -5,11 +5,13 @@ area: tools
 tags: [git, rebase, history, squash, conflicts, autosquash]
 detect: []
 related: [git, git-bisect, conventional-commits]
+verified: 2026-12-22
+verified_version: git 2.56.1
 ---
 Rebase to linearize and tidy unpublished history, with a recovery path ready before you start.
 
 ## Verify
-- `git range-diff origin/main@{1} origin/main HEAD`: for an update after a rebase, the patches are the same apart from intended changes. Use the old and new tips you actually have.
+- `git range-diff origin/main ORIG_HEAD HEAD`: right after a rebase, the old and the new commits pair up (`=`) apart from intended changes. The order is base, old tip, new tip; after a later reset or merge take the old tip from the reflog.
 - `git diff ORIG_HEAD HEAD --stat`: a rebase that only reordered or squashed changed no file content.
 - `git log --oneline origin/main..HEAD`: the final commit list is what you intended.
 - `git reflog -n 10`: the pre-rebase commit is findable if you must go back.

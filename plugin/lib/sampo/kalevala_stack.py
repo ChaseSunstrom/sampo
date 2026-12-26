@@ -7,6 +7,15 @@ them (kalevala_trials: each pair once through the shared cache), and kalevala_le
 floor. A chosen setup other than the live one is adopted as an act with an undo; below the floor or on a tie the live setup
 stays and the row says "not enough signal".
 
+In real rounds (no runner given) level 2 compares two neighbouring spans of equal length (T-4339, _trial_tick): one untried
+candidate is live until its span holds MIN_RUNS graded runs (at most TRIAL_TICKS ticks), then the chosen setup is live again for
+as many rounds, and only then the two are compared, by the runs that finished in those two spans. The chosen setup comes second,
+so what the towers gain with time alone counts for it and never for the candidate; no score from before the trial is read. A
+candidate that leads past luck (_verdict) is "ahead once, to be confirmed": the same pair of spans runs again, and it is adopted
+only when the second pair, on its own runs, passes the same bar. A run or a span can be good or bad as a whole, and more
+scenarios don't average that out; another pair does. Each candidate gets one trial; when none is left the chosen setup stays.
+A level above 2 tries nothing: no process reads the setups below it yet, so a trial there would measure noise.
+
 A tick stops at its budget share (levelcache.budget of the level), its level's wall-clock cap (kalevala_levels.cap) or the
 caller's deadline, and its row in kalevala/stack.jsonl records the spend, wall seconds, local seconds, cache hits and the
 measured cost per rung (kalevala_screen.rates reads them back). A row on record is never ticked again, and a pair already
@@ -29,6 +38,9 @@ FLOOR = 3          # the fewest graded scenarios a setup needs to count (rune's 
 MAX_SCREEN = 32    # scenarios on the screen rung, at most
 MAX_FULL = 64      # scenarios on the full rung, at most
 ERROR_CHARS = 200  # the error text a row keeps
+TRIAL_TICKS = 3    # due ticks a candidate stays live at most, waiting for MIN_RUNS graded runs
+Z = 1.64           # one-sided 95%: how far past luck a candidate must lead to be adopted (worksarm.bar's idea)
+MIN_RUNS = 3       # graded runs each of the two spans needs before they are compared
 SHOWN = 80         # characters of a journal field the page block keeps
 
 
@@ -91,7 +103,12 @@ def rate_rows(p):
 
 
 def _number(x):
-    return None if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) else float(x)
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
+    try:  # T-3318: math.isfinite and float raise on an int too large for a float (a hand-edited journal row)
+        return float(x) if math.isfinite(x) else None
+    except OverflowError:
+        return None
 
 
 def _depth(p, depth, dry_run):
@@ -119,8 +136,10 @@ def _mean(xs):
 
 def _level_tick(p, k, rnd, runner, deadline, base, frac, clock, floor, scn):
     level = k - 1  # the setups this tick varies are the ones live at the level below
-    live = ks.live(p, level)
-    cands = [live] + ks.variants(live, ks.known(p, level))
+    if runner is None and level == 1:
+        return _trial_tick(p, k, rnd, lc.budget(k - 1, base, frac), kl.cap(k), floor, clock)
+    live = ks.home(p, level)
+    cands = [live] + ks.variants(live, ks.known(p, level, chosen=True))
     budget, cap = lc.budget(k - 1, base, frac), kl.cap(k)
     d = kt.cache_dir(p)
     run = kt.runner(p, runner if runner is not None else kt.spans_run(p, level))
@@ -209,12 +228,116 @@ def _level_tick(p, k, rnd, runner, deadline, base, frac, clock, floor, scn):
             reason = why
         except ValueError as e:
             chosen, reason = kl.NOT_ENOUGH_SIGNAL, f"{kl.NOT_ENOUGH_SIGNAL}: the adoption was refused ({e}); the live setup stays"
-    row = {"level": k, "round": rnd, "at": c.now(), "live": live["id"], "chosen": chosen, "reason": reason, "act": act,
+    row = {"level": k, "round": rnd, "session": c.session_id(), "at": c.now(), "live": live["id"], "chosen": chosen, "reason": reason, "act": act, "trial": None,
            "candidates": [s["id"] for s in cands], "survivors": ids, "pending": st["pending"], "graded": len(common),
            "scores": {"screen": screened, "full": results}, "pairs": st["pairs"], "hits": st["hits"], "spend": st["spend"],
            "local": st["local"], "wall": clock() - t0, "budget": budget, "cap": cap, "stopped": st["stopped"],
            "error": st["error"], "rungs": [r for r in rungs.values() if r["pairs"]]}
     return row
+
+
+def _trial_tick(p, k, rnd, budget, cap, floor, clock):
+    """One tick over real rounds: a step of the one trial under way (module docstring). It asks no model and reads no stored
+    score: both setups are graded by the runs that finished inside their own spans. A row's first_win is the pair of spans its
+    candidate already won; only a second pair, on runs of its own, adopts it."""
+    t0, level = clock(), k - 1
+    live, now_live, hist = ks.home(p, level), ks.live(p, level)["id"], ks.history(p, level)
+    cands = [live] + ks.variants(live, ks.known(p, level, chosen=True))
+    rows = [r for r in journal(p) if r.get("level") == k]
+    last = rows[-1] if rows else {}
+    rest, first = (last.get(n) if isinstance(last.get(n), dict) else None for n in ("rest", "first_win"))
+    chosen, act, trial, resting, graded, scores, reason = kl.NOT_ENOUGH_SIGNAL, None, None, None, 0, {}, ""
+    s = next((x for x in cands[1:] if x["id"] == last.get("trial") == now_live and hist and hist[-1].get("trial")), None)
+    if s is not None:  # its span is running
+        mine = []
+        for r in reversed(rows):
+            if r.get("trial") != s["id"]:
+                break
+            mine.append(r)
+        n, ran = kt.runs_since(p, hist[-1]["at"]), rnd - mine[-1]["round"]
+        if ran >= first["rounds"] if first else n >= MIN_RUNS:  # the second pair is as long as the first
+            ks.trial(p, level, None, f"level {k}: the chosen setup runs as many rounds as {s['id']} did, then the two are compared")
+            resting = {"id": s["id"], "round": rnd, "rounds": ran}
+            reason = f"{s['id']} had {n} graded runs in {ran} rounds; the chosen setup now runs as many, then they are compared"
+        elif first or len(mine) < TRIAL_TICKS:
+            trial, reason = s["id"], f"still trying {s['id']}: {n} graded runs in {ran} rounds so far"
+        else:
+            reason = f"{kl.NOT_ENOUGH_SIGNAL}: {s['id']} had {n} graded runs in {ran} rounds (it needs {MIN_RUNS})"
+    elif rest and _neighbours(hist, rest, live) and rest["id"] in {x["id"] for x in cands}:
+        ran = rnd - rest["round"]
+        if ran < rest["rounds"]:
+            resting, reason = rest, f"the chosen setup has run {ran} of the {rest['rounds']} rounds it is compared over with {rest['id']}"
+        elif ran > rest["rounds"]:
+            reason = f"{kl.NOT_ENOUGH_SIGNAL}: the chosen setup ran {ran} rounds and {rest['id']} {rest['rounds']}, so they can't be compared"
+        else:
+            a, b = kt.neighbours(p, hist[-2]["at"], hist[-1]["at"])
+            s = next(x for x in cands if x["id"] == rest["id"])
+            if min(a["runs"], b["runs"]) >= MIN_RUNS and a["scores"]:
+                graded, scores = len(a["scores"]), {x["id"]: _mean(list(g["scores"].values())) for x, g in ((s, a), (live, b))}
+            verdict, told = _verdict(a, b, floor)
+            knob = next(n for n in ks.KNOBS if s["knobs"][n] != live["knobs"][n])
+            what = f"{knob} {s['knobs'][knob]} against {live['knobs'][knob]}"
+            pair = f"rounds {rnd - 2 * ran + 1} to {rnd}: {told}"
+            if verdict == "ahead" and not first:
+                ks.trial(p, level, s, f"level {k}: ahead once, tried again to confirm it")
+                trial, first = s["id"], {"id": s["id"], "rounds": ran, "pair": pair}
+                reason = f"ahead once, to be confirmed: {s['id']} over {live['id']} ({what}); {pair}"
+            elif verdict == "ahead":
+                why = (f"level {k} round {rnd}: {s['id']} beat {live['id']} ({what}) in two pairs of neighbouring spans; "
+                       f"{first['pair']}; {pair}")
+                try:
+                    act, chosen, reason = ks.adopt(p, level, s, why)["id"], s["id"], why
+                except ValueError as e:
+                    reason = f"{kl.NOT_ENOUGH_SIGNAL}: the adoption was refused ({e}); the live setup stays"
+            else:
+                chosen = live["id"] if verdict == "behind" else chosen
+                reason = (("ahead once, not confirmed; " if first else "")
+                          + (f"the live setup {chosen} holds against {s['id']}" if verdict == "behind" else
+                             f"{kl.NOT_ENOUGH_SIGNAL} between {s['id']} and the live setup")
+                          + f" ({what}); " + (f"{first['pair']}; " if first else "") + pair)
+    if act is None and trial is None and resting is None:
+        trial, said = _next_trial(p, k, cands, rows)
+        first, reason = None, (reason or f"{kl.NOT_ENOUGH_SIGNAL}: no candidate has been compared; the live setup stays") + said
+    tried = {r.get("trial") for r in rows}
+    return {"level": k, "round": rnd, "session": c.session_id(), "at": c.now(), "live": live["id"], "chosen": chosen, "reason": reason,
+            "act": act, "trial": trial, "rest": resting, "first_win": None if act else first,
+            "candidates": [x["id"] for x in cands], "survivors": sorted(scores),
+            "pending": [x["id"] for x in cands[1:] if x["id"] not in tried], "graded": graded, "scores": {"screen": {}, "full": scores},
+            "pairs": {"screen": 0, "full": 0}, "hits": 0, "spend": 0.0, "local": 0.0, "wall": clock() - t0, "budget": budget,
+            "cap": cap, "stopped": None, "error": None, "rungs": []}
+
+
+def _verdict(a, b, floor):
+    """("ahead", "behind" or "" for the first of two neighbouring spans, what was compared in words). Ahead takes MIN_RUNS
+    graded runs in each, a higher mean and a lead beyond noise: with d scenarios on which the two differ, equal setups lead by
+    luck with a spread of sqrt(d), so Z of those is needed, and never less than the floor."""
+    x, y = a["scores"], b["scores"]
+    told = f"{len(x)} scenarios, {a['runs']} and {b['runs']} graded runs"
+    if min(a["runs"], b["runs"]) < MIN_RUNS or len(x) < floor:
+        return "", told
+    up, down = sum(x[i] > y[i] for i in x), sum(x[i] < y[i] for i in x)
+    one, two, need = _mean(list(x.values())), _mean(list(y.values())), max(floor, Z * math.sqrt(up + down))
+    told += f", {one:.3f} vs {two:.3f}, better on {up}, worse on {down}, a lead of {need:.1f} needed"
+    return "ahead" if one > two and up - down >= need else "behind" if two > one else "", told
+
+
+def _neighbours(hist, rest, live):
+    """Whether the last two spans are still the trial and, right after it, the chosen setup: an undo or another choice in
+    between leaves nothing to compare."""
+    return (len(hist) > 1 and all(isinstance(rest.get(n), int) for n in ("round", "rounds")) and bool(hist[-2].get("trial"))
+            and hist[-2]["setup"]["id"] == rest.get("id") and not hist[-1].get("trial") and not hist[-1].get("undo")
+            and hist[-1]["setup"]["id"] == live["id"])
+
+
+def _next_trial(p, k, cands, rows):
+    """(the id of the candidate made live now or None, what the row says of it). Each candidate gets one trial."""
+    had = {r.get("trial") for r in rows}
+    s = next((s for s in cands[1:] if s["id"] not in had), None)
+    if s is None:
+        return None, "; the trials are over" if ks.trial(p, k - 1, None, f"level {k}: no candidate is left to try") else ""
+    knob = next(n for n in ks.KNOBS if s["knobs"][n] != cands[0]["knobs"][n])
+    ks.trial(p, k - 1, s, f"level {k}: tried")
+    return s["id"], f"; trying {s['id']} ({knob} {s['knobs'][knob]})"
 
 
 def tick(p, rnd, runner=None, dry_run=False, deadline=None, base=None, frac=lc.FRAC, clock=time.monotonic, depth=None,
@@ -275,10 +398,14 @@ def levels_block(p):
     for k in range(1, depth + 1):
         r = last.get(k, {})
         try:
-            below = ks.live(p, k - 1)["id"] if k > 1 else None
+            below = ks.home(p, k - 1)["id"] if k > 1 else None
         except (OSError, ValueError, KeyError, TypeError):
             below = None
-        out.append({"level": k, "below": below, "round": r.get("round"), "chosen": _text(r.get("chosen"), SHOWN),
-                    "reason": _text(r.get("reason"), 200), "spend": _number(r.get("spend")), "at": _text(r.get("at"), 40),
-                    "cap": kl.cap(k)})
+        item = {"level": k, "below": below, "round": r.get("round"), "chosen": _text(r.get("chosen"), SHOWN),
+                "reason": _text(r.get("reason"), 200), "spend": _number(r.get("spend")), "at": _text(r.get("at"), 40),
+                "cap": kl.cap(k)}
+        for key in ("wall", "hits", "local"):  # T-3318: the tick row's numbers; a row written before one lacks it
+            if key in r:
+                item[key] = _number(r[key])
+        out.append(item)
     return out

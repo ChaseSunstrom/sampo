@@ -5,7 +5,7 @@ tier: HUGE
 status: captured
 priority: normal
 scope: []
-depends_on: [T-10505, T-10506, T-10507, T-10508, T-10509, T-10510, T-10511, T-10512, T-10513, T-10514, T-10515, T-10516, T-10517, T-10518, T-10519, T-10520]
+depends_on: [T-10505, T-10506, T-10507, T-10508, T-10510, T-10511, T-10512, T-10513, T-10514, T-10515, T-10516, T-10517, T-10518, T-10519, T-10520]
 source: user
 created: 2026-11-25T13:58:53Z
 updated: 2026-12-04T00:45:53Z
@@ -63,7 +63,6 @@ risk: docker is not available to every gate run: tests use a fake docker (SAMPO_
 - 2026-12-03T19:01:02Z set tier=XL
 - 2026-12-03T19:01:06Z big plan: skeleton written (Design, Breakdown, Integration)
 - 2026-12-03T19:03:51Z set tier=HUGE
-- 2026-12-03T19:04:10Z big expand: c1=T-10505, c2=T-10506, c3=T-10507, c4=T-10508, c14=T-10509, c5=T-10510, c8=T-10511, c10=T-10512, c6=T-10513, c11=T-10514, c12=T-10515, c7=T-10516, c9=T-10517, c13=T-10518, c15=T-10519, c16=T-10520
 ## Follow-ups captured
 ## Design
 note: Done = one container runs the hub (orgs, tokens, API, events, machines, collaboration, deployments, providers, UI) on one port with state in one SQLite file on one volume; each machine runs the same package as an agent; nothing is reachable beyond loopback until the security gate passes.
@@ -265,19 +264,3 @@ criterion: the whole factory runs end to end over a real socket: org, token, enr
 covers: 1, 4, 9
 criterion: the repo's doc and alias tests still pass with the new package and web folder :: python3 plugin/tests/run.py test_docs test_rename_aliases
 ## Children
-c1 → T-10505  Store: one SQLite file, schema registry, hash-chained audit  (block 24312df9)
-c2 → T-10506  Roles, scopes and scoped tokens  (block e78738b9)
-c3 → T-10507  HTTP server, route tables, errors and the event stream  (block f7cedbb9)
-c4 → T-10508  Organizations, teams, members, roles, projects and repos  (block 4949d813)
-c14 → T-10509  Security: exposure gate, headers, rate limit, review record  (block 52376889)
-c5 → T-10510  Machines: enrollment, reports and presence  (block 17bebf07)
-c8 → T-10511  Deployments: environments, gate, state machine, rollback, l…  (block eaa91fb9)
-c10 → T-10512  Providers and harness integrations with server-side keys  (block 80ea856b)
-c6 → T-10513  The machine agent  (block 6537b5ba)
-c11 → T-10514  Usage, cost per org and project, routing and failover  (block 8d480f7a)
-c12 → T-10515  Web UI shell: sign-in, navigation, organizations and machin…  (block f24f013e)
-c7 → T-10516  Cross-machine collaboration: claims view and message relay  (block 75a6d8d4)
-c9 → T-10517  Deployment targets: docker, compose and systemd runners  (block 62508b65)
-c13 → T-10518  Web UI views: sessions, tasks, lanes, trains, costs, deploy…  (block da3bd4c5)
-c15 → T-10519  One container: serve verb, Dockerfile, health check  (block ed63f234)
-c16 → T-10520  Docs and the container end-to-end test  (block 07da11ce)

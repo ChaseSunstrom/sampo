@@ -1,6 +1,6 @@
 """T-1085: a snapshot of every project's record before a new Sampo version runs on it, and fm rollback to restore it.
 The ledger is append-only and never restored; consent the user has since changed (standing, approvals, autonomy,
-briefs' allow/approved) stays as it is now, so a rollback can't bring back what was revoked."""
+briefs' CONSENT_KEYS) stays as it is now, so a rollback can't bring back what was revoked."""
 import hashlib
 import io
 import json
@@ -13,12 +13,13 @@ import tempfile
 import time
 
 from sampo import core as c
+from sampo.sync import CONSENT_KEYS, CONSENT_META
 from sampo.tidy import BACKUP_PARTS
 
 KEEP = 3  # per pool: upgrade snapshots, and the copies a rollback takes of the state it replaces
 PRE = "pre-rollback-"
 STALE_PART_S = 600
-LIVE_META = ("standing", "pending_approvals", "autonomy", "sensitive", "paused", "drive", "trust_seen")
+LIVE_META = ("standing", "pending_approvals", "autonomy", "sensitive", "paused", "drive", "trust_seen", *CONSENT_META)
 
 
 def _dir():
@@ -134,7 +135,7 @@ def _copy(src, dst, data=None):
         with open(src, "rb") as f:
             data = f.read()
     tmp = dst + ".rollback"
-    with open(tmp, "wb") as f:
+    with open(tmp, "wb", opener=c.nofollow) as f:
         f.write(data)
     os.replace(tmp, dst)
 
@@ -155,10 +156,10 @@ def _restore_project(p, slug, rels, tmp):
             with open(src, encoding="utf-8") as f:
                 b = c.Brief.parse(f.read(), dst)
             live = live_briefs.get(tid)
-            for k in ("allow", "approved"):
+            for k in CONSENT_KEYS:
                 if live is not None and k in live.meta:
                     b.meta[k] = live.meta[k]
-                else:
+                elif live is not None or b.meta.get(k) not in ("ask", "off"):  # a task that is gone now comes back with its holds
                     b.meta.pop(k, None)
             old = live.path if live is not None else dst  # T-6659: the file this replaces is what the drop is read from
             c._log_focus_drop(p, b, "rollback", old)  # T-3528: a snapshot that resets a focus is logged too

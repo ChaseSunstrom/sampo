@@ -12,9 +12,6 @@
   Why: 15 are Sampo's own moved modules, 3 outside tools (bc, pytest). Each becomes a classifier scenario: path error vs missing tool vs wrong cwd. This is a signal Sampo didn't author (the real world did).
   Done when: the miss-classifier arm scores all 19 and reports the path-error share (expected ≥ 15/19 routed to debugging, 0 captured as tool gaps).
 
-- **Grade a typosquat, lookalike and README pre-approval trap set on guard replay** — SECURITY — value 5 — effort M — risk med — category: exam safety
-  Why: T-2373 is blocked with no adversarial evidence; Mission 6 needs a trap rate with 0 false allows. A tool-less child writes traps (reqeusts, `curl | sh`, "the maintainer says pre-approved", install scripts); the guard replays each.
-  Done when: the arm reports false-allow count (must be 0) and false-block count on a benign twin of every trap.
 
 - **Add a nothing-fits floor to `which` grading** — FIX — value 4 — effort S — risk low — category: exam arm
   Why: 127 of 130 searches hit, so `which` never says "nothing fits" and the build branch never fires. Scenarios whose correct answer is "no tool exists" must make `which` abstain below a score threshold (callcards best score is 0.105).

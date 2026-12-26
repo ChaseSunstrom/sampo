@@ -1,6 +1,6 @@
-"""T-3881: sampo update [--check|--dry-run|--undo]: Sampo's own self-update, one tested path (T-3882 and T-3883 reuse it).
+"""T-3881: sampo update [--from REF] [--check|--dry-run|--undo]: Sampo's own self-update, one tested path (T-3882 and T-3883 reuse it).
 
-It fetches origin, refuses with one line what it can't update cleanly (not a git checkout, no origin, a branch that
+With --from REF it uses a local ref on the checked-out branch. By default it fetches origin, refuses with one line what it can't update cleanly (not a git checkout, no origin, a branch that
 isn't the release one: a dev checkout like foreman/build updates by its own merges, uncommitted changes, an origin it
 can't reach, a diverged history), fast-forwards, runs the plugin and home migrations only when their dry runs find
 work (sampo migrate plugins / home, each with its own backups and --undo), re-checks plugin/native/sampo-fast against
@@ -14,8 +14,10 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 
 from sampo import core as c
 
@@ -29,14 +31,14 @@ NOTHING_TO_MOVE = ("no foreman home under", "isn't named foreman or sampo")  # h
 
 def _env():
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_SSH", "GIT_SSH_COMMAND")}
-    env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
     return env
 
 
 def _git(root, *args, timeout=30):
     """(returncode, stdout, stderr), stripped. A new session: no terminal for git or ssh to prompt on."""
     try:
-        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, env=_env(), timeout=timeout,
+        r = subprocess.run(c.git_argv(root, *args), capture_output=True, text=True, env=_env(), timeout=timeout,
                            stdin=subprocess.DEVNULL, start_new_session=True)
     except subprocess.TimeoutExpired:
         return 124, "", f"git {args[0]} took over {timeout} s"
@@ -66,11 +68,21 @@ def _version(root, sha):
 
 
 def _restart(root, a, b):
-    """What a running session must do: the plugin's hooks, library and skills load when a session starts."""
-    rc, out, _ = _git(root, "diff", "--name-only", a, b)
-    if rc == 0 and not any(p.startswith("plugin/") and not p.startswith("plugin/tests/") for p in out.splitlines()):
-        return ""
-    return "Restart Claude Code sessions: each keeps the hooks and library it started with until then."
+    """T-3874. Give the same handoff as the note to running sessions, including on --check and --undo."""
+    from sampo import reach
+    fallback = "Restart Claude Code at a stopping point and choose this session with claude --resume."
+    try:
+        changes = reach.needs(root, a, b)
+    except (OSError, ValueError):
+        return fallback
+    if changes[reach.RESTART]:
+        return fallback
+    actions = []
+    if changes[reach.RELOAD]:
+        actions.append("Run /reload-plugins in Claude Code to load the changed hook table.")
+    if changes[reach.READ]:
+        actions.append("Read the changed rules in plugin/rules before continuing.")
+    return " ".join(actions)  # hooks and libraries load from the checkout on the next call
 
 
 # ---------------------------------------------------------------- migrations
@@ -126,6 +138,17 @@ def _fast(root):
     return {"ok": bool(ok), "line": _line(line)}
 
 
+def _roles(root):
+    """T-5501: how many of the forms Sampo wrote for Codex, Gemini CLI and opencode were made again: each names a file of this
+    checkout, which the update may have renamed. In a child, so that the new version's own code does it. Never raises."""
+    code = "import sys; sys.path.insert(0, sys.argv[1]); from sampo import agents; print(len(agents.renew_all()))"
+    try:
+        r = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(root, "plugin", "lib")], capture_output=True, text=True, timeout=60)
+        return int(r.stdout.split()[-1]) if r.returncode == 0 else 0
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0  # their next session renews them itself (agents.renew), and `sampo agents list` names what is old
+
+
 # ---------------------------------------------------------------- the record
 
 def _record(gitdir):
@@ -144,7 +167,7 @@ def _write_record(gitdir, rec):
 @contextlib.contextmanager
 def _locked(gitdir):
     """One update at a time per checkout; None when another holds it."""
-    f = open(os.path.join(gitdir, LOCK), "a")
+    f = open(os.path.join(gitdir, LOCK), "a", opener=c.lock_opener)
     try:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -174,7 +197,7 @@ def _not_sampo(top, own):
     return None
 
 
-def _local(root, own=None):
+def _local(root, own=None, *, from_ref=None):
     """(gitdir, branch, refusal): what is wrong with this checkout before the network is asked."""
     rc, top, err = _git(root, "rev-parse", "--show-toplevel")
     if rc != 0:
@@ -182,34 +205,52 @@ def _local(root, own=None):
     _, gitdir, _ = _git(top, "rev-parse", "--absolute-git-dir")
     if (why := _not_sampo(top, own)):
         return gitdir, top, why
-    rc, _, _ = _git(top, "remote", "get-url", "origin")
-    if rc != 0:
+    if from_ref is None and _git(top, "remote", "get-url", "origin")[0]:
         return gitdir, top, _refuse(f"{top} has no origin remote: add one (git remote add origin <url>) or update it by hand")
     _, branch, _ = _git(top, "symbolic-ref", "--short", "-q", "HEAD")
     if not branch:
         return gitdir, top, _refuse("HEAD is detached: a dev checkout updates by its own merges, check out "
                                     f"{RELEASE} first")
-    if branch != RELEASE:
+    if from_ref is None and branch != RELEASE:
         return gitdir, top, _refuse(f"on branch {branch}, not {RELEASE}: a dev checkout updates by its own merges "
                                     f"(git merge origin/{RELEASE}); sampo update moves an install that follows {RELEASE}")
-    _, dirty, _ = _git(top, "status", "--porcelain", "--untracked-files=no")
+    rc, dirty, _ = _git(top, "status", "--porcelain", "--untracked-files=no")
+    if rc:
+        return gitdir, top, _refuse("could not check for uncommitted changes")
     if dirty:
         return gitdir, top, _refuse(f"{len(dirty.splitlines())} file(s) have uncommitted changes: commit or stash "
                                     "them first, an update never merges into work in progress")
     return gitdir, top, None
 
 
-def _plan(top):
-    """Fetch origin and compare: the plan (status plan|current) or a refusal."""
-    rc, _, err = _git(top, "fetch", "--quiet", "origin", f"+refs/heads/{RELEASE}:refs/remotes/origin/{RELEASE}",
-                      timeout=FETCH_S)
-    if rc != 0:
-        return _refuse(f"can't fetch origin ({_line(err.splitlines()[-1] if err else 'no answer')}): nothing was changed")
-    rc, to, _ = _git(top, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{RELEASE}^{{commit}}")
-    _, frm, _ = _git(top, "rev-parse", "HEAD")
-    if rc != 0 or not frm:
-        return _refuse(f"origin has no {RELEASE} branch to update to")
+def _plan(top, from_ref=None):
+    """Resolve the source once, then compare and move using only its commit ID."""
+    source = f"origin/{RELEASE}" if from_ref is None else from_ref
+    if from_ref is None:
+        rc, _, err = _git(top, "fetch", "--quiet", "origin", f"+refs/heads/{RELEASE}:refs/remotes/origin/{RELEASE}",
+                          timeout=FETCH_S)
+        if rc != 0:
+            return _refuse(f"can't fetch origin ({_line(err.splitlines()[-1] if err else 'no answer')}): nothing was changed")
+        ref = f"refs/remotes/origin/{RELEASE}"
+    else:
+        ref = from_ref
+        if not ref or ref.startswith("-") or _git(top, "check-ref-format", "--allow-onelevel", ref)[0]:
+            return _refuse(f"invalid local ref {ref!r}")
+        if ref.startswith("refs/"):
+            rc, ref, _ = _git(top, "show-ref", "--verify", "--hash", ref)
+            if rc or not c.full_sha(ref):
+                return _refuse(f"missing local ref {source}")
+    rc, to, err = _git(top, "-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify",
+                       "--end-of-options", f"{ref}^{{commit}}")
+    if rc or not c.full_sha(to) or (from_ref is not None and err):
+        return _refuse(f"origin has no {RELEASE} branch to update to" if from_ref is None else
+                       f"missing or ambiguous local ref {source}")
+    rc, frm, _ = _git(top, "rev-parse", "HEAD")
+    if rc or not c.full_sha(frm):
+        return _refuse("could not identify the build head")
     base = {"from": frm, "to": to, "version": {"from": _version(top, frm), "to": _version(top, to)}}
+    if from_ref is not None:
+        base["source"] = source
     if frm == to:
         return {**base, "status": "current", "ahead": 0}
     rc, _, err = _git(top, "merge-base", "--is-ancestor", to, frm)
@@ -217,13 +258,13 @@ def _plan(top):
         _, n, _ = _git(top, "rev-list", "--count", f"{to}..{frm}")
         return {**base, "status": "current", "ahead": int(n or 0)}
     if rc != 1:  # 1 is "not an ancestor"; anything else (124 hang, 127 no git, git's own error) is no answer
-        return _refuse(f"can't compare history with origin/{RELEASE} ({_line(err or 'no answer')}): nothing was changed")
+        return _refuse(f"can't compare history with {source} ({_line(err or 'no answer')}): nothing was changed")
     rc, _, err = _git(top, "merge-base", "--is-ancestor", frm, to)
     if rc == 1:
-        return _refuse(f"history has diverged from origin/{RELEASE} (local commits it doesn't have, and it has some "
+        return _refuse(f"history has diverged from {source} (local commits it doesn't have, and it has some "
                        f"you don't): merge or rebase by hand, then run sampo update; nothing was changed")
     if rc != 0:
-        return _refuse(f"can't compare history with origin/{RELEASE} ({_line(err or 'no answer')}): nothing was changed")
+        return _refuse(f"can't compare history with {source} ({_line(err or 'no answer')}): nothing was changed")
     _, n, _ = _git(top, "rev-list", "--count", f"{frm}..{to}")
     _, log, _ = _git(top, "log", f"--max-count={SHOWN}", "--format=%h%x09%s", f"{frm}..{to}")
     commits = [{"sha": _line(sha), "subject": _line(subject)}
@@ -231,22 +272,24 @@ def _plan(top):
     return {**base, "status": "plan", "count": int(n or 0), "commits": commits, "restart": _restart(top, frm, to)}
 
 
-def run(root, check=False, dry=False, undo=False, own=None):
+def run(root, check=False, dry=False, undo=False, own=None, *, from_ref=None):
     """The result dict (status refused|current|plan|updated|undone, and what the report says). Changes nothing when
     check or dry; a refusal leaves the checkout as it was."""
     root = os.path.abspath(os.path.expanduser(str(root)))
-    gitdir, top, refusal = _local(root, own) if not undo else _local_undo(root, own)
+    if undo and from_ref is not None:
+        return _refuse("--undo uses the previous record and cannot be combined with --from")
+    gitdir, top, refusal = _local(root, own, from_ref=from_ref) if not undo else _local_undo(root, own)
     if refusal:
         return refusal
     if check or dry:
-        r = _undo_plan(top, gitdir) if undo else _plan(top)
+        r = _undo_plan(top, gitdir) if undo else _plan(top, from_ref)
         if r["status"] == "plan" and not undo:
             r["migrations"] = _migrations()
         return r
     with _locked(gitdir) as got:
         if not got:
             return _refuse("another sampo update is already running here")
-        return _undo(top, gitdir) if undo else _apply(top, gitdir)
+        return _undo(top, gitdir) if undo else _apply(top, gitdir, from_ref)
 
 
 def _finish(top, gitdir, plan):
@@ -272,22 +315,32 @@ def _finish(top, gitdir, plan):
     return plan
 
 
-def _apply(top, gitdir):
-    plan = _plan(top)
+def _apply(top, gitdir, from_ref=None, *, scheduled=None):
+    branch = _git(top, "symbolic-ref", "-q", "HEAD")[1]
+    if not branch or (from_ref is None and branch != f"refs/heads/{RELEASE}"):
+        return _refuse("checkout changed during the update, try again")
+    plan = scheduled or _plan(top, from_ref)
     if plan["status"] == "current":
         return _finish(top, gitdir, plan)
     if plan["status"] != "plan":
         return plan
     frm, to = plan["from"], plan["to"]
-    rc, _, err = _git(top, "merge", "--ff-only", "--quiet", to, timeout=120)
-    if rc != 0:  # nothing moved: the record of the earlier update (its undo handle) stays as it was
-        return _refuse(f"couldn't fast-forward to {_short(to)} ({_line(err)}): nothing was changed")
+    if _git(top, "symbolic-ref", "-q", "HEAD")[1] != branch or _git(top, "rev-parse", "HEAD")[1] != frm:
+        return _refuse("checkout changed during the update, try again")
     previous = _record(gitdir)
     if previous:
         previous.pop("previous", None)
-    rec = {"from": frm, "to": to, "status": "updating", "migrations": {}, "previous": previous,
+    rec = {"from": frm, "to": to, "branch": branch, "status": "updating", "migrations": {}, "previous": previous,
            "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    _write_record(gitdir, rec)  # right after the merge: a crash before the migrations finish leaves "updating"
+    if scheduled:
+        _write_record(gitdir, rec)  # A durable undo point before an unattended fast-forward.
+    rc, _, err = _git(top, "merge", "--ff-only", "--quiet", to, timeout=120)
+    if rc != 0:  # nothing moved: the record of the earlier update (its undo handle) stays as it was
+        if scheduled:
+            _write_record(gitdir, previous or {"status": "undone"})
+        return _refuse(f"couldn't fast-forward to {_short(to)} ({_line(err)}): nothing was changed")
+    if not scheduled:
+        _write_record(gitdir, rec)  # a crash before the migrations finish leaves "updating"
     plan["migrations"] = {}
 
     def migrate(name):  # the new version's own migration code: imported only now, after the merge
@@ -301,10 +354,14 @@ def _apply(top, gitdir):
     migrate("plugins")
     plan["fast"] = _fast(top)  # before the home moves: the paths it checks are still where they were
     migrate("home")
+    plan["roles"] = _roles(top)
     rec["status"] = "applied"
     with contextlib.suppress(OSError):  # the home may just have moved: its old path is a link to the new one
         _write_record(gitdir, rec)
     plan["status"] = "updated"
+    with contextlib.suppress(Exception):  # reporting is advisory, never invalidate a completed update
+        from sampo import reach
+        plan["reach"], _ = reach.tell(top, frm, to)  # the counts; the woken sessions are not in the plan
     return plan
 
 
@@ -319,6 +376,8 @@ def _local_undo(root, own=None):
     if not rec or rec.get("status") not in ("updating", "applied"):
         return gitdir, top, _refuse("nothing to undo: no sampo update recorded here, or it was already undone")
     _, head, _ = _git(top, "rev-parse", "HEAD")
+    if rec.get("branch") and _git(top, "symbolic-ref", "-q", "HEAD")[1] != rec["branch"]:
+        return gitdir, top, _refuse("another branch is checked out: switch back to the updated branch to undo")
     if head not in (rec.get("from"), rec.get("to")):
         return gitdir, top, _refuse(f"the branch moved on since the update (HEAD is {_short(head)}, the update left "
                                     f"{_short(str(rec.get('to')))}): undoing would drop commits, so git reset is yours to run")
@@ -383,7 +442,8 @@ def render(r):
     v = r.get("version") or {}
     span = f"{_short(r['from'])}..{_short(r['to'])}" if r.get("from") else ""
     if s == "current":
-        ahead = f" (ahead of origin/{RELEASE} by {r['ahead']} unpushed commit(s); nothing to update)" if r.get("ahead") else ""
+        source = r.get("source", f"origin/{RELEASE}")
+        ahead = f" (ahead of {source} by {r['ahead']} commit(s); nothing to update)" if r.get("ahead") else ""
         done = _migration_lines(r.get("migrations")) + ([f"  sampo-fast: {r['fast']['line']}"] if r.get("fast") else [])
         return "\n".join([head(f"sampo update: up to date at {v.get('from', '?')} ({_short(r['from'])}){ahead}")] + done)
     lines = []
@@ -402,6 +462,8 @@ def render(r):
     lines += _migration_lines(r.get("migrations"))
     if r.get("fast"):
         lines.append(f"  sampo-fast: {r['fast']['line']}")
+    if r.get("roles"):
+        lines.append(f"  renewed {r['roles']} of Sampo's files for Codex, Gemini CLI and opencode")
     if r.get("restart") and s != "plan":
         lines.append("  " + r["restart"])
     elif r.get("restart"):
@@ -413,15 +475,188 @@ def render(r):
     return "\n".join(lines)
 
 
+# T-3882. Only a wired release install may be updated by the hourly timer.
+AUTO_FILE = "autoupdate.json"
+AUTO_EVERY = 24 * 3600
+OFFICIAL_ORIGIN = "https://github.com/ChaseSunstrom/sampo.git"
+
+
+def _auto_path():
+    return os.path.join(c.state_dir(), AUTO_FILE)
+
+
+def _auto_state():
+    try:
+        with open(_auto_path(), encoding="utf-8") as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return {"auto": False}
+    return state if isinstance(state, dict) and type(state.get("auto")) is bool else {"auto": False}
+
+
+def auto_enabled():
+    return (_auto_state().get("auto", True) is True and
+            all(os.environ.get(k) in (None, "", "0") for k in ("SAMPO_NO_AUTOUPDATE", "FOREMAN_NO_AUTOUPDATE")))
+
+
+def set_auto(on):
+    os.makedirs(c.state_dir(), exist_ok=True)
+    lease = c.lock_hold(_auto_path() + ".lock", blocking=False)
+    if not lease:
+        raise c.PolicyError("automatic update settings are busy or read-only")
+    with lease:
+        state = _auto_state()
+        state.pop("claim", None)
+        state["auto"] = bool(on)
+        c.write_atomic(_auto_path(), json.dumps(state), mode=0o600)
+    return state["auto"]
+
+
+def _eligible(p, meta):
+    from sampo import bus
+    blocked = ("NO_NET", "NO_BACKGROUND")
+    if (not p or p.lane or meta.get("drive") is not True or meta.get("paused") or meta.get("sensitive")
+            or any(os.environ.get(prefix + flag)
+                   for prefix in ("SAMPO_", "FOREMAN_") for flag in blocked)
+            or c.panicked() or c.consent_overridden() or not auto_enabled()):
+        return False
+    top = os.path.realpath(p.root)
+    if top != os.path.realpath(c.foreman_home()) or top != os.path.dirname(os.path.realpath(c.PLUGIN_ROOT)):
+        return False
+    try:
+        with open(os.path.join(c.state_dir(), "install-manifest.json"), encoding="utf-8") as f:
+            wired = json.load(f)
+        if not isinstance(wired, dict) or not c.parse_ts(wired.get("installed")):
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    if bus.live() or c.active_brief_fast(p):
+        return False
+    # Check both the literal and effective URL. An insteadOf rule must not redirect a trusted origin.
+    for cmd in (("config", "--get-all", "remote.origin.url"), ("remote", "get-url", "--all", "origin")):
+        if _git(top, *cmd)[:2] != (0, OFFICIAL_ORIGIN):
+            return False
+    d, _, refusal = _local(top, own=top)
+    if (refusal or d != os.path.join(top, ".git") or os.path.islink(d) or not os.access(d, os.W_OK)
+            or any(os.path.lexists(os.path.join(d, name)) for name in (
+                "worktrees", "index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-apply", "rebase-merge"))):
+        return False
+    if os.path.lexists(os.path.join(d, RECORD)):
+        rec = _record(d)
+        if not rec or rec.get("status") not in ("applied", "undone"):
+            return False
+    rc, files, _ = _git(top, "ls-files", "-v", "-z")
+    # Sparse, assume-unchanged or unmerged entries can hide local edits from a normal status.
+    return (not rc and files and all(row.startswith("H ") for row in files.rstrip("\0").split("\0"))
+            and _git(top, "-c", "core.fsmonitor=false", "status", "--porcelain", "-uall")[:2] == (0, "")
+            and _release_version(top, "HEAD") is not None)
+
+
+def _release_version(top, ref):
+    rc, raw, _ = _git(top, "show", f"{ref}:plugin/.claude-plugin/plugin.json")
+    try:
+        manifest = json.loads(raw)
+        version = manifest.get("version")
+        if (not rc and manifest.get("name") == "sampo" and isinstance(version, str)
+                and re.fullmatch(r"[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}", version)):
+            for rel in ("bin/sampo", "lib/sampo/core.py", "lib/sampo/update.py", "hooks/hooks.json"):
+                rc, source, _ = _git(top, "show", f"{ref}:plugin/{rel}")
+                if rc or not source:
+                    return None
+                if rel.endswith(".json"):
+                    hooks = json.loads(source).get("hooks")
+                    if not isinstance(hooks, dict) or not hooks.get("PreToolUse") or not hooks.get("SessionStart"):
+                        return None
+                else:
+                    compile(source, rel, "exec")
+            return tuple(map(int, version.split(".")))
+    except (ValueError, AttributeError, SyntaxError):
+        pass
+    return None
+
+
+def _automatic(p, meta):
+    """The detached child repeats the installation and idle checks before fetch and before moving HEAD."""
+    if not _eligible(p, meta):
+        return _refuse("automatic updates require a healthy idle release install")
+    root = os.path.realpath(p.root)
+    gitdir = os.path.join(root, ".git")
+    with _locked(gitdir) as locked:
+        if not locked:
+            return _refuse("an update is already running")
+        plan = _plan(root)
+        if plan["status"] != "plan":
+            return plan
+        before, after = _release_version(root, plan["from"]), _release_version(root, plan["to"])
+        if not before or not after or after <= before or not _eligible(p, c.read_meta(p)):
+            return _refuse("no eligible newer release or installation changed")
+        return _apply(root, gitdir, scheduled=plan)
+
+
+def _spawn_auto(claim):
+    cmd = c.nice_argv(c.module_argv("sampo.update", claim), 19)
+    c.reap_later(subprocess.Popen(cmd, cwd=c.foreman_home(), env=c.env_without_sessions(os.environ),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True))
+
+
+def auto_tick(p, meta, *, now=None, spawn=None):
+    """One durable reservation per day across projects, re-execs and concurrent ticks."""
+    now = time.time() if now is None else now
+    if not p or os.path.realpath(p.root) != os.path.realpath(c.foreman_home()) or not auto_enabled():
+        return False
+    lease = c.lock_hold(_auto_path() + ".lock", blocking=False)
+    if not lease:
+        return False
+    with lease:
+        state = _auto_state()
+        last = state.get("checked", 0)
+        if type(last) not in (float, int) or not 0 <= last <= now - AUTO_EVERY or not _eligible(p, meta):
+            return False
+        claim = os.urandom(16).hex()
+        state.update(auto=True, checked=now, claim=claim)
+        c.write_atomic(_auto_path(), json.dumps(state), mode=0o600)
+    (spawn or _spawn_auto)(claim)
+    return True
+
+
+def _scheduled(claim):
+    lease = c.lock_hold(_auto_path() + ".lock", blocking=False)
+    if not lease:
+        return 1
+    with lease:
+        state = _auto_state()
+        if (not claim or state.pop("claim", None) != claim or not auto_enabled()
+                or type(state.get("checked")) not in (float, int) or not 0 <= time.time() - state["checked"] <= 300):
+            return 1
+        c.write_atomic(_auto_path(), json.dumps(state), mode=0o600)
+    p = c.find_project(c.foreman_home(), create=False)
+    if not p:
+        return 1
+    result = _automatic(p, c.read_meta(p))
+    c.log_event(p, "auto_update", data={k: result.get(k) for k in ("status", "from", "to", "version")})
+    return int(result["status"] == "refused")
+
+
 def cmd_update(args):
     from sampo import cli
+    if choice := getattr(args, "auto", None):
+        if any(getattr(args, k, None) for k in ("from_ref", "check", "dry_run", "undo", "repo")):
+            raise cli.UsageError("--auto only changes the automatic update setting. Run it separately.")
+        enabled = set_auto(choice == "on")
+        return cli.out(args, {"status": "auto", "auto": enabled}, f"automatic updates: {choice}")
     root = getattr(args, "repo", None) or os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.realpath(__file__)))))  # plugin/lib/sampo/update.py: the repo this sampo runs from
     pre = None
     with contextlib.suppress(Exception):  # the project is found before a home move can rename the folders under it
         pre = c.find_project(root, create=False)
-    r = run(root, check=args.check, dry=args.dry_run, undo=args.undo, own=None if getattr(args, "repo", None) else root)
+    r = run(root, check=args.check, dry=args.dry_run, undo=args.undo, from_ref=getattr(args, "from_ref", None),
+            own=None if getattr(args, "repo", None) else root)
     cli.out(args, r, render(r))
+    args._updated_here = (r["status"] in ("updated", "undone")
+                          and os.path.realpath(root) == os.path.dirname(os.path.realpath(c.PLUGIN_ROOT)))
     if r["status"] in ("updated", "undone") and pre:
         with contextlib.suppress(Exception):  # the event is a courtesy: an update that landed is not undone by a full disk
             c.log_event(pre, "update", data={"from": r["from"], "to": r["to"], "undo": r["status"] == "undone",
@@ -429,3 +664,7 @@ def cmd_update(args):
                                                  n: m["state"] for n, m in (r.get("migrations") or {}).items()},
                                              "fast": (r.get("fast") or {}).get("ok")})
     return 1 if r["status"] == "refused" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_scheduled(sys.argv[1]) if len(sys.argv) == 2 else 1)

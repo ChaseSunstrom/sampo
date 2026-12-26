@@ -59,9 +59,14 @@ class _Tree(list):
 
 
 def _tree(p):
-    """Every tracked or untracked-but-not-ignored file of the repo, as repo-relative paths ([] outside git)."""
-    out = c._git(p.root, "ls-files", "--cached", "--others", "--exclude-standard", timeout=10)
-    return _Tree(f for f in out.splitlines() if f)
+    """Every tracked or untracked-but-not-ignored file of the repo, as repo-relative paths ([] outside git). A repo git
+    can't list refuses: an empty tree would read as "clear", with no collisions and no files."""
+    names = c.git_paths(c._git(p.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=10, fail=None))
+    if names is None:
+        if c.git_root(p.root) is None:  # not a git project: no tracked files, as before
+            return _Tree([])
+        raise c.PolicyError(f"{p.slug}: git could not list the repo's files for kickoff. Retry.")
+    return _Tree(names)
 
 
 def names(text):

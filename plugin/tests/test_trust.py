@@ -18,7 +18,7 @@ class TrustCase(ForemanTestCase):
 
     def new(self, title, tier="S", focus=False):
         tid = json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", tier, "--ac", "works :: true",
-                                 "--step", "do it", "--json").stdout)["id"]
+                                 "--step", "work in notes.md; check: true", "--json").stdout)["id"]
         if tier != "S":
             for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
                 self.fm("task", "set", tid, "--section", sec, "--text", f"{title}: planned. Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -63,6 +63,12 @@ class ExplainBlock(TrustCase):
         self.assertIn("npm publish", data["inputs"]["command"])
         self.assertTrue(any(e["event"] == "focus" for e in data["ledger"]))
 
+    def test_a_block_outside_a_builders_worktree_keeps_its_own_words(self):
+        c.log_event(self.project(), "guard_block", data={"category": "confine", "detail": "/elsewhere/x.py", "rule": "confine:write"})
+        said = self.fm_json("explain", "block")["said"]
+        self.assertIn("/elsewhere/x.py is outside this builder's worktree", said)
+        self.assertIn(f"{self.project().root}/.fm-scratch/", said)
+
     def test_a_drive_decision_is_explained_with_its_settings_and_breaker(self):
         tid = self.new("Fix login", focus=True)
         self.fm("drive", "on")
@@ -87,6 +93,14 @@ class ExplainBlock(TrustCase):
         data = self.fm_json("explain")
         self.assertEqual((data["kind"], data["decision"]), ("drive", "drive"))
         self.assertEqual(data["inputs"]["task"], tid)
+
+    def test_a_drive_that_gave_up_on_a_task_is_explained_too(self):  # T-12356: T-8914's drive_stop
+        tid = self.new("Fix login", focus=True)
+        with open(os.path.join(self.home, "state", "events.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": c.now(), "kind": "drive_stop", "session_id": "sess-1", "task": tid, "reason": "cap"}) + "\n")
+        out = self.fm("explain", "drive").stdout
+        self.assertIn("no more pushes for it", out)
+        self.assertIn(tid, out)
 
     def test_a_stop_evidence_gate_is_a_drive_decision_too(self):
         tid = self.new("Fix login", focus=True)

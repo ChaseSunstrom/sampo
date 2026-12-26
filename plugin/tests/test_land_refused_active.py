@@ -13,6 +13,7 @@ from unittest import mock
 
 from test_lane_land import OLD, LandCase
 from test_lane_train import first
+from helpers import read_text
 
 from sampo import core as c
 
@@ -25,7 +26,7 @@ class RefusedWhileActive(LandCase):
 
     def land_log(self):
         path = os.path.join(c.find_project(self.repo).dir, "land.log")
-        return open(path).read() if os.path.exists(path) else ""
+        return read_text(path) if os.path.exists(path) else ""
 
     def dirty(self, *names):
         """T-4692: the active task's uncommitted work in files the lanes change: the one thing that holds a land."""
@@ -126,7 +127,7 @@ class SingleLand(LandCase):
         os.symlink(target, os.path.join(directory, ".lock"))
         with self.assertRaises(OSError):  # ELOOP: the symlink is never opened, so nothing is truncated or written
             train._take_land_lock(p)
-        self.assertEqual(open(target).read(), "keep me\n")
+        self.assertEqual(read_text(target), "keep me\n")
         self.assertFalse(train._LAND, "no land lock is held after the refusal")
 
     def test_single_land_a_view_asked_for_while_the_land_holds_the_lock_waits_for_its_release(self):
@@ -148,7 +149,7 @@ class SingleLand(LandCase):
         p = c.find_project(self.repo)
         with self.held(), mock.patch.dict(os.environ), mock.patch.object(subprocess, "Popen") as popen:
             os.environ.pop("FOREMAN_NO_BACKGROUND", None)
-            self.assertIsNone(train.spawn_land(p, self.repo))
+            self.assertIsNone(train.spawn_land(p, self.repo, approved=False))
         popen.assert_not_called()
 
     def test_single_land_the_restart_execs_while_the_lock_is_still_held_by_the_inherited_descriptor(self):
@@ -272,6 +273,43 @@ class NoNewRed(LandCase):
     def wait(self, *ids):
         self.lanes.pm_wait(self.p, self.repo, list(ids) or None)
 
+    def test_red_trunk_fixer_files_once_for_a_refused_land_with_each_first_red_record(self):
+        # T-9045: two landed merges in a row red on one class, only the second red on another.
+        tid = self.lane(1, "a.txt")
+        older = self.record([self.RED], state="red")
+        self.git("commit", "--allow-empty", "-qm", "newer")
+        newer = self.record([self.RED, "test_y.Other"], state="red")
+        self.lanes.pm_set(self.p, newer, n=2)
+        with self.known(), mock.patch.object(self.lanes, "pm_spawn"):
+            for _ in range(2):
+                with self.assertRaisesRegex(c.PolicyError, self.WAIT):
+                    self.wait(tid)
+        fixes = [b for b in c.load_briefs(self.p) if b.meta.get("trunk_red")]
+        self.assertEqual(len(fixes), 1)
+        b = fixes[0]
+        self.assertEqual((b.status, b.priority), ("planned", "urgent"))
+        self.assertEqual(b.meta["trunk_red"], [self.RED, "test_y.Other"])
+        self.assertIn(f"{self.RED} at {older[:12]}", b.section("Raw request"))
+        self.assertIn(f"test_y.Other at {newer[:12]}", b.section("Raw request"))
+        self.assertEqual(self.lanes._pm_rec(self.p, older)["state"], "red")
+
+    def test_red_trunk_fixer_skips_an_excused_lane_and_a_strict_non_land_check(self):
+        tid = self.lane(1, "a.txt")
+        self.record([self.RED], state="red")
+        with self.known(self.RED):
+            self.wait(tid)
+            with self.assertRaisesRegex(c.PolicyError, self.WAIT):
+                self.wait()
+        self.assertFalse(any(b.meta.get("trunk_red") for b in c.load_briefs(self.p)))
+
+    def test_red_trunk_fixer_a_capture_failure_cannot_silence_the_hold(self):
+        tid = self.lane(1, "a.txt")
+        self.record([self.RED], state="red")
+        with self.known(), mock.patch.object(self.lanes, "trunk_red_capture", side_effect=OSError()) as capture:
+            with self.assertRaisesRegex(c.PolicyError, self.WAIT):
+                self.wait(tid)
+        capture.assert_called_once()
+
     def excused(self):
         return [e for e in c.ledger_tail(self.p, 200) if e.get("event") == "pm_excused"]
 
@@ -331,4 +369,108 @@ class NoNewRed(LandCase):
         with mock.patch.object(self.lanes, "pm_wait", side_effect=RuntimeError("stop")) as pm, \
                 self.assertRaises(RuntimeError):
             self.lanes.merge(self.p, b, self.repo)
-        pm.assert_called_once_with(self.p, self.repo, [tid])
+        pm.assert_called_once_with(self.p, self.repo, [tid], mock.ANY, files=["a.txt"])  # T-9133: the lane tip the hold judges; T-9079: the lane's files judge the check
+
+
+class LandLockProbe(LandCase):
+    """T-13504/T-5759/T-13648: a probe's instant hold is no land (the land waits it out, bounded); a hold a live process
+    marks is a land (refused at once, naming the holder and that the trunk lock is separate); a dead holder's mark waits
+    out the deadline and is then refused, never endless."""
+
+    def lock_path(self):
+        p = c.find_project(self.repo)
+        directory = os.path.join(p.dir, "land")
+        os.makedirs(directory, exist_ok=True)
+        return p, os.path.join(directory, ".lock")
+
+    def test_eta_and_lock_probes_ignore_a_released_lock_and_a_reused_pid(self):
+        from sampo import train, eta
+        p, path = self.lock_path()
+        pid = os.getpid()
+        with train._land_lock(p):
+            self.assertTrue(train.landing(p))
+            self.assertEqual(eta._holder(p)[0], pid)
+        self.assertIsNone(eta._holder(p), "the holder is still alive but released the lock")
+        with train._land_lock(p):
+            with open(path, "w") as mark:
+                mark.write(f"{pid} 123.0 sampo lane land ticks={c.proc_ticks(pid) + 1}")
+            self.assertFalse(train.landing(p))
+            self.assertIsNone(eta._holder(p))
+            with open(path, "w") as mark:
+                mark.write(f"{pid} 123.0 sampo lane land")
+            self.assertTrue(train.landing(p))
+            self.assertEqual(eta._holder(p), (pid, 123.0))
+
+    def test_failed_holder_mark_releases_the_lock_and_descriptor(self):
+        from sampo import train
+        p, path = self.lock_path()
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        with mock.patch.object(train, "_open_land_lock", return_value=fd), \
+                mock.patch.object(os, "pwrite", side_effect=OSError("full")), self.assertRaises(OSError):
+            train._take_land_lock(p)
+        self.assertFalse(train._LAND)
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        with train._land_lock(p):
+            self.assertTrue(train.landing(p))
+
+    def test_a_probes_instant_hold_neither_refuses_a_land_nor_reads_as_a_running_land(self):
+        import fcntl
+        import threading
+        from sampo import train
+        p, path = self.lock_path()
+        held, release = threading.Event(), threading.Event()
+
+        def probe():  # a concurrent probe (sampo ui --json polls landing): holds the lock an instant, writes no mark
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            held.set()
+            release.wait(5)
+            os.close(fd)
+        t = threading.Thread(target=probe)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(release.set)
+        self.assertTrue(held.wait(5))
+        self.assertFalse(train.landing(p), "a busy lock with no live holder mark is no running land")
+        threading.Timer(0.2, release.set).start()  # the probe lets go shortly: the land is taken, not refused
+        t0 = time.monotonic()
+        fd = train._take_land_lock(p)
+        self.addCleanup(train._drop_land)
+        self.assertLess(time.monotonic() - t0, train.LAND_PROBE_WAIT_S, "taken within the wait, not at its end")
+        self.assertTrue(train.landing(p), "now a live land holds it")
+        self.assertEqual(train._LAND["fd"], fd)
+
+    def test_a_live_holder_refuses_at_once_and_the_refusal_names_the_lock_and_the_trunk_path(self):
+        from sampo import train
+        p, _path = self.lock_path()
+        train._take_land_lock(p)  # this process's own land: its mark names a live pid
+        self.addCleanup(train._drop_land)
+        t0 = time.monotonic()
+        with self.assertRaises(c.LockTimeout) as got:
+            train._take_land_lock(p)
+        self.assertLess(time.monotonic() - t0, train.LAND_PROBE_WAIT_S, "a live holder is never waited for")
+        err = train._land_busy("closes the lanes it lands", train._held_text(got.exception))
+        self.assertIn("the land lock (land/.lock) is held", str(err))
+        self.assertIn("last known holder: pid", str(err))
+        self.assertIn("sampo lane merge --now takes the trunk lock alone", str(err))
+
+    def test_a_dead_holders_mark_waits_out_the_deadline_then_refuses(self):
+        import fcntl
+        import subprocess as sp
+        from sampo import train
+        p, path = self.lock_path()
+        child = sp.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        dead = child.pid  # reaped: no live process holds this pid
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.pwrite(fd, f"{dead} {time.time():.1f} sampo lane land".encode(), 0)
+        self.assertFalse(train.landing(p), "a hold whose mark names no live process is no land")
+        with mock.patch.object(train, "LAND_PROBE_WAIT_S", 0.3):
+            t0 = time.monotonic()
+            with self.assertRaises(c.LockTimeout):
+                train._take_land_lock(p)
+            waited = time.monotonic() - t0
+        self.assertTrue(0.25 <= waited < 3.0, f"waited for the deadline, not forever: {waited:.2f} s")

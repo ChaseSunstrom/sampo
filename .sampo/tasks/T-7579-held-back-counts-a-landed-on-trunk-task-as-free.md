@@ -14,8 +14,6 @@ batched_in: T-8311
 ---
 # _held_back counts a landed (on-trunk) task as free in its held-back tally; the pool…
 ## Raw request
-> _held_back counts a landed (on-trunk) task as free in its held-back tally; the pool skips it now (T-7369 _on_trunk)
-> (a follow-up captured on T-7369)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

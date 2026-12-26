@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rune · Sampo</title>
-<meta name="description" content="Sampo's Rune, live: one message became a tower of prompts that write, test and rewrite each other, under a sky of moonshots. Every generation, mission, task, moon and doc.">
+<title>Kalevala · Sampo</title>
+<meta name="description" content="Sampo's Kalevala, live: one message became a tower of prompts that write, test and rewrite each other, under a sky of moonshots. Every generation, mission, task, moon and doc.">
 <meta name="color-scheme" content="dark light">
 <link rel="icon" href="../assets/sampo.svg" type="image/svg+xml">
 <link rel="icon" href="../assets/favicon.ico" sizes="32x32">
@@ -22,7 +22,7 @@ if(!matchMedia("(prefers-reduced-motion: reduce)").matches)d.classList.add("anim
 <main id="main">
 <section class="thero" id="hero" aria-labelledby="h1">
   <div class="tcopy">
-    <p class="eyebrow rise">Sampo · Rune · <span id="gen-label">live</span></p>
+    <p class="eyebrow rise">Sampo · Kalevala · <span id="gen-label">live</span></p>
     <h1 id="h1" class="struck"><span class="ln">One message in.</span><span class="ln"><em>A harness that builds itself.</em></span></h1>
     <div class="vswitch rise" id="view-switch" role="group" aria-label="View" style="--d:.15s">
       <button type="button" id="vs-genesis" data-view="genesis" aria-pressed="true">Genesis<small>the root tower</small></button>
@@ -45,7 +45,7 @@ if(!matchMedia("(prefers-reduced-motion: reduce)").matches)d.classList.add("anim
     <canvas id="vfx" aria-hidden="true"></canvas>
     <ol class="moonkeys" id="moon-keys" aria-label="The moons, wildest first: arrow keys move, Enter opens"></ol>
     <svg class="art" id="art" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMax meet" aria-labelledby="art-t">
-      <title id="art-t">The tower of Rune: a carved stone course for each generation on the foundation of your message, a fire on its crown, and a moon above it for each moonshot.</title>
+      <title id="art-t">The tower of Kalevala: a carved stone course for each generation on the foundation of your message, a fire on its crown, and a moon above it for each moonshot.</title>
       <g id="arcs"></g>
       <g id="still-moons" class="still-moons" aria-hidden="true"></g>
       <g id="tower-art"></g>
@@ -129,6 +129,7 @@ if(!matchMedia("(prefers-reduced-motion: reduce)").matches)d.classList.add("anim
         <label>Search<input id="cat-q" type="search" placeholder="a title or its line" autocomplete="off"></label>
         <label>Grid<select id="cat-grid"><option value="">Any grid</option><option value="user">User grid</option><option value="sampo">Sampo grid</option></select></label>
         <label>Tier<select id="cat-tier"><option value="">Any tier</option></select></label>
+        <label>Grounding<select id="cat-ground"><option value="">Any grounding</option><option value="new">New</option><option value="partial">Partial</option><option value="built">Built</option></select></label>
         <label>Family<input id="cat-fam" type="search" placeholder="F-000123" autocomplete="off"></label>
       </div>
       <div id="cat-rows" class="cat-list"></div>
@@ -141,7 +142,7 @@ if(!matchMedia("(prefers-reduced-motion: reduce)").matches)d.classList.add("anim
   <div class="ghead">
     <p class="eyebrow">D · Louhi, the exam</p>
     <h2 id="e-label">Held-out repos <em>decide “done”</em></h2>
-    <p class="intro"><code>sampo exam gen</code> plants defects in throwaway repos in six languages (Python, JS, TS, Ruby, Rust, C) and keeps the answer key outside each repo; a third of every kind is held out. Each agent's answers are graded against the keys: found, false alarms, fixed, tests written first. A model with no tools writes every kind of scenario itself (bugs, holes, slow code, missing packages, untested and clean code, false docs, flaky tests, vague, ambiguous and out-of-reach requests, asks for what already exists, three-part requests and scheduled work, and the README and request lines of the projects Rune itself is graded on), kept only when a check passes them, and only those decide the scorecard: Sampo's own templates never grade Sampo. The same agent, with and without Sampo, answers the same held-out repos, each score with its cost.</p>
+    <p class="intro"><code>sampo louhi gen</code> plants defects in throwaway repos in six languages (Python, JS, TS, Ruby, Rust, C) and keeps the answer key outside each repo; a third of every kind is held out. Each agent's answers are graded against the keys: found, false alarms, fixed, tests written first. A model with no tools writes every kind of scenario itself (bugs, holes, slow code, missing packages, untested and clean code, false docs, flaky tests, vague, ambiguous and out-of-reach requests, asks for what already exists, three-part requests and scheduled work, and the README and request lines of the projects Rune itself is graded on), kept only when a check passes them, and only those decide the scorecard: Sampo's own templates never grade Sampo. The same agent, with and without Sampo, answers the same held-out repos, each score with its cost.</p>
   </div>
   <div id="exam"></div>
   <h3 class="sc-h" id="long-label">Long horizon: Sampo vs the same agent plain, same goals</h3>

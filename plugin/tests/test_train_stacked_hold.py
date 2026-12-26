@@ -206,5 +206,34 @@ class RealMutateOnBusyLock(unittest.TestCase):
         self.assertEqual(ran, [], "the change is not applied without the lock")
 
 
+class GitFaultHoldsTheStack(unittest.TestCase):  # T-9713: a git fault (124 timeout, 127 missing, 128 fatal) is no answer that
+    # the base's tip is on main, so the stack waits; only git's "not an ancestor" (1) and "an ancestor" (0) are answers
+    def setUp(self):
+        self.p = mock.Mock(root="/nowhere", dir="/nowhere/.sampo")
+        self.lane = FakeBrief("T-9713", "planned", {"stacked_on": "T-5731", "lane_branch": "foreman/T-9713"})
+        self.base = FakeBrief("T-5731", "planned", {"lane_branch": "foreman/T-5731"})
+        patches = [
+            mock.patch.object(train.c, "load_briefs", side_effect=lambda p: [self.lane, self.base]),
+            mock.patch.object(train, "_lane_tip", return_value="tip1"),
+        ]
+        for m in patches:
+            m.start()
+            self.addCleanup(m.stop)
+
+    def hold(self, returncode):
+        with mock.patch.object(train, "_git", return_value=mock.Mock(returncode=returncode, stdout="")):
+            return train._dep_hold(self.p, self.lane, "main")
+
+    def test_a_git_fault_holds_the_stack(self):
+        for rc in (124, 127, 128):
+            why = self.hold(rc)
+            self.assertIsNotNone(why, f"git exit {rc} is no answer that the base is on main")
+            self.assertIn("T-5731", why)
+
+    def test_an_ancestor_releases_the_stack_and_not_an_ancestor_holds_it(self):
+        self.assertIsNone(self.hold(0), "the base's tip is on main: nothing holds the stack")
+        self.assertIn("joins once", self.hold(1))
+
+
 if __name__ == "__main__":
     unittest.main()

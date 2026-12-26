@@ -7,6 +7,9 @@ the scenario the user names end to end at two sizes and profiles it; its SCENARI
 planner beside the user's cause, labelled a guess; and a plan whose first criterion does not run that scenario is
 refused with it named. A scenario that can't be measured leaves a note and the old path. The scripted fake model is
 test_code's."""
+# map-links: plugin/lib/sampo/smith.py plugin/lib/sampo/models.py plugin/lib/sampo/cli.py plugin/lib/sampo/core.py
+# map-links: plugin/lib/sampo/edit.py plugin/lib/sampo/killsafe.py plugin/lib/sampo/prove.py plugin/lib/sampo/budget.py
+# map-links: plugin/lib/sampo/serve.py plugin/lib/sampo/smallcards.py plugin/lib/sampo/vsearch.py plugin/bin/fm plugin/bin/sampo
 import json
 import os
 import subprocess
@@ -27,7 +30,28 @@ MEASURED = ("1000 lines: 0.4 s; 10000 lines: 41 s (grows with the square of the 
 FIELDS = f"SCENARIO: {SCENARIO}\nMEASURED: {MEASURED}"
 PERF = dict(PLAN, type="PERFORMANCE", title="Make the report fast",
             criteria=[{"text": "the report runs in time", "verify": "nice " + SCENARIO}])  # a wrapper every host has: macOS ships no `timeout` (T-4633)
-PART = dict(PERF, criteria=[{"text": "parse_line is fast", "verify": 'python3 -c "import calc; calc.add(1, 2)"'}])
+# T-4447: a PERFORMANCE close needs a gain the harness times itself (PERF_GAIN of the before time). A scenario that is two
+# interpreter starts, about 40 to 80 ms either side, shows no gain, only noise (the first run also compiles the files). So the
+# scenario's time follows the repo: a second per run while calc.add is still wrong, none once the scripted edit has mended it.
+SLOW = 1.0
+PART = dict(PERF, criteria=[{"text": "parse_line is fast", "verify":
+                             f'python3 -c "import sys; sys.dont_write_bytecode = True; import calc, time; '
+                             f'calc.add(2, 3) == 5 or time.sleep({SLOW})"'}])
+
+
+class TimedRepo:
+    """The seeded project, with a test_calc.py that takes SLOW seconds to fail: the timed scenario (python3 test_calc.py)
+    is slow before the fix and fast after it, however loaded the host is. No bytecode is written: calc.py is edited to
+    the same size inside the second its .pyc was made, and Python takes such a .pyc for current (the old code runs)."""
+    repo_seed = ("seed a project with documents", tuple(
+        (path, f"import sys\nsys.dont_write_bytecode = True\nimport calc, time\nok = calc.add(2, 3) == 5\nif not ok:\n"
+               f"    time.sleep({SLOW})\nassert ok, calc.add(2, 3)\nprint('ok')\n" if path == "test_calc.py" else text)
+        for path, text in SurveyCase.repo_seed[1]))
+
+    def unfix(self):
+        """calc.py as seeded: a test that runs the scripted fix more than once in one repo puts the bug back between runs."""
+        with open(os.path.join(self.repo, "calc.py"), "w", encoding="utf-8") as h:
+            h.write(dict(SurveyCase.repo_seed[1])["calc.py"])
 
 
 def judged(speed_up=True, wants_change=True):
@@ -115,7 +139,7 @@ class SpeedUpJudgment(SurveyCase):
         self.assertFalse(real.speed_up, "the fallback word lists decide wants_change only, never this")
 
 
-class MeasureFirst(SurveyCase):
+class MeasureFirst(TimedRepo, SurveyCase):
     def sent(self, f, marker):
         return [i for i, s in enumerate(f.seen) if marker in json.dumps(s["messages"][0])]
 

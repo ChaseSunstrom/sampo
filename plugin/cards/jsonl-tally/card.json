@@ -1,0 +1,69 @@
+{
+  "name": "jsonl-tally",
+  "kind": "py",
+  "kinds": [
+    "exam:bug"
+  ],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Tally, tail or project a JSON or JSON-lines state document in one call: count its rows by a field (a count table), print the last N rows, or print only some fields of each row; where keeps the rows whose field equals a value. Bad JSON records are counted and skipped, a missing field reads (missing), and output shows up to 50 groups or 60 rows. The clipped count flags previews of labels or rows over 500 encoded bytes.",
+  "examples": [
+    "count the events in run.jsonl by type",
+    "show the last 20 rows of the state jsonl",
+    "tally the status field of each record",
+    "print only id and status from state.jsonl",
+    "which fields does each row of this json array have",
+    "count rows where level is error in the log"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": [
+      "path"
+    ],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "path",
+        "pattern": ".*\\.jsonl?",
+        "description": "the .json or .jsonl file, relative to the worktree"
+      },
+      "group_by": {
+        "type": "string",
+        "pattern": "[^.\\r\\n]+(\\.[^.\\r\\n]+)*",
+        "maxLength": 200,
+        "description": "tally: count the rows by this dotted field, e.g. status or user.role"
+      },
+      "where": {
+        "type": "string",
+        "maxLength": 300,
+        "description": "keep only the rows where dotted.field=value; a string is compared unquoted, numbers and true, false, null as JSON writes them"
+      },
+      "fields": {
+        "type": "string",
+        "maxLength": 400,
+        "description": "project: comma-separated dotted fields printed for each row, e.g. id,user.name"
+      },
+      "tail": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "description": "the last N rows after the filter"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "description": "rows printed from the start when there is no tail (default 20)"
+      }
+    }
+  },
+  "files": [
+    "$path"
+  ],
+  "instead": "sampo card call jsonl-tally --inputs '{\"path\": \"PATH\", \"group_by\": \"FIELD\"}'",
+  "hand_patterns": [
+    "\\bpython3?\\s{1,16}-c\\b[^|&\\n]{0,200}\\bjson\\.loads?\\b",
+    "\\bpython3?\\b[\\s\\S]{0,16}<<[\\s\\S]{0,255}json\\.loads",
+    "(?:^|[;&|]\\s{0,16})tail\\s{1,16}(?:-n\\s{0,4})?\\d{1,4}\\s{1,16}[^|;&\\n<>]*\\.jsonl?\\b"
+  ]
+}

@@ -1,127 +1,205 @@
 {
-  "app.theme": "night",
+  "app.theme": "board",
   "app.motion": "full",
   "app.palette": "default",
   "app.border": "rounded",
+  "app.live_theme": "modern",
   "app.colors.screen": {
-    "fg": "#E7ECF4",
-    "bg": "#0D1420"
+    "fg": "#d6deeb",
+    "bg": "#0a0e16"
   },
   "app.colors.text": {},
   "app.colors.strong": {
-    "fg": "#E7ECF4",
+    "fg": "#d6deeb",
     "bold": true
   },
   "app.colors.dim": {
-    "fg": "#8A98AE"
+    "fg": "#717e97"
   },
   "app.colors.said": {
-    "fg": "#9AA8BC",
+    "fg": "#98a4ba",
     "italic": true
   },
   "app.colors.accent": {
-    "fg": "#86A8FF",
+    "fg": "#4cc9f0",
     "bold": true
   },
   "app.colors.ok": {
-    "fg": "#47C98B"
+    "fg": "#5ee6a0"
   },
   "app.colors.bad": {
-    "fg": "#FF6B6B",
+    "fg": "#ff5d6c",
     "bold": true
   },
   "app.colors.warn": {
-    "fg": "#FFC83D"
+    "fg": "#f5c84c"
   },
   "app.colors.border": {
-    "fg": "#33445F"
+    "fg": "#1c2433"
   },
   "app.colors.title": {
-    "fg": "#86A8FF",
+    "fg": "#4cc9f0",
     "bold": true
   },
   "app.colors.track": {
-    "fg": "#2E3D58"
+    "fg": "#1c2433"
   },
   "app.colors.chart": {
-    "fg": "#86A8FF"
+    "fg": "#4cc9f0"
   },
   "app.colors.shade": {
-    "fg": "#2A3650"
+    "fg": "#141b28"
   },
   "app.colors.select": {
-    "fg": "#0D1420",
-    "bg": "#86A8FF"
+    "fg": "#0a0e16",
+    "bg": "#4cc9f0"
   },
   "app.colors.brand": {
-    "fg": "#0D1420",
-    "bg": "#86A8FF",
+    "fg": "#0a0e16",
+    "bg": "#4cc9f0",
     "bold": true
   },
   "app.colors.header": {
-    "fg": "#E7ECF4",
-    "bg": "#131C2B"
+    "fg": "#d6deeb",
+    "bg": "#0e1420"
   },
   "app.colors.header_dim": {
-    "fg": "#8A98AE",
-    "bg": "#131C2B"
+    "fg": "#717e97",
+    "bg": "#0e1420"
   },
   "app.colors.bar": {
-    "fg": "#C9D3E3",
-    "bg": "#1B2638"
+    "fg": "#d6deeb",
+    "bg": "#141b28"
   },
   "app.colors.bar_dim": {
-    "fg": "#8A98AE",
-    "bg": "#1B2638"
+    "fg": "#717e97",
+    "bg": "#141b28"
   },
   "app.colors.key": {
-    "fg": "#FFC83D",
-    "bg": "#1B2638",
+    "fg": "#f5c84c",
+    "bg": "#141b28",
+    "bold": true
+  },
+  "app.colors.cap": {
+    "fg": "#d6deeb",
+    "bg": "#1c2433",
     "bold": true
   },
   "app.colors.input": {
-    "fg": "#E7ECF4",
-    "bg": "#1B2638",
+    "fg": "#d6deeb",
+    "bg": "#141b28",
     "bold": true
   },
   "app.colors.chip_ok": {
-    "fg": "#0D1420",
-    "bg": "#47C98B",
+    "fg": "#0a0e16",
+    "bg": "#5ee6a0",
     "bold": true
   },
   "app.colors.chip_bad": {
-    "fg": "#0D1420",
-    "bg": "#FF6B6B",
+    "fg": "#0a0e16",
+    "bg": "#ff5d6c",
     "bold": true
   },
   "app.colors.chip_warn": {
-    "fg": "#0D1420",
-    "bg": "#FFC83D",
+    "fg": "#0a0e16",
+    "bg": "#f5c84c",
     "bold": true
   },
   "app.colors.chip_accent": {
-    "fg": "#0D1420",
-    "bg": "#86A8FF",
+    "fg": "#0a0e16",
+    "bg": "#4cc9f0",
     "bold": true
   },
   "app.colors.chip_todo": {
-    "fg": "#8A98AE",
-    "bg": "#1B2638"
+    "fg": "#717e97",
+    "bg": "#141b28"
   },
   "app.colors.accent2": {
-    "fg": "#C792FF"
+    "fg": "#9d8cff"
   },
   "app.colors.ok2": {
-    "fg": "#B8F26B"
+    "fg": "#5ee6a0"
   },
   "app.colors.bad2": {
-    "fg": "#FFA26B"
+    "fg": "#ff9f43"
   },
   "app.colors.glow": {
     "fg": "#FFFFFF"
   },
   "app.colors.panel": {
-    "bg": "#111B2B"
+    "bg": "#0e1420"
+  },
+  "app.colors.hot": {
+    "fg": "#f5c84c",
+    "bold": true
+  },
+  "app.colors.steel": {
+    "fg": "#5ee6a0"
+  },
+  "app.colors.chip_steel": {
+    "fg": "#0a0e16",
+    "bg": "#5ee6a0",
+    "bold": true
+  },
+  "app.colors.todo": {
+    "fg": "#717e97"
+  },
+  "app.colors.yellow": {
+    "fg": "#f5c84c"
+  },
+  "app.colors.green": {
+    "fg": "#5ee6a0"
+  },
+  "app.colors.pink": {
+    "fg": "#ff6b9a"
+  },
+  "app.colors.cyan": {
+    "fg": "#4cc9f0"
+  },
+  "app.colors.violet": {
+    "fg": "#9d8cff"
+  },
+  "app.colors.orange": {
+    "fg": "#ff9f43"
+  },
+  "app.colors.chip_yellow": {
+    "fg": "#0a0e16",
+    "bg": "#f5c84c",
+    "bold": true
+  },
+  "app.colors.chip_green": {
+    "fg": "#0a0e16",
+    "bg": "#5ee6a0",
+    "bold": true
+  },
+  "app.colors.chip_pink": {
+    "fg": "#0a0e16",
+    "bg": "#ff6b9a",
+    "bold": true
+  },
+  "app.colors.chip_cyan": {
+    "fg": "#0a0e16",
+    "bg": "#4cc9f0",
+    "bold": true
+  },
+  "app.colors.chip_violet": {
+    "fg": "#0a0e16",
+    "bg": "#9d8cff",
+    "bold": true
+  },
+  "app.colors.chip_orange": {
+    "fg": "#0a0e16",
+    "bg": "#ff9f43",
+    "bold": true
+  },
+  "app.colors.line": {
+    "fg": "#1c2433"
+  },
+  "app.colors.bracket": {
+    "fg": "#4cc9f0"
+  },
+  "app.colors.muted": {
+    "fg": "#98a4ba"
   },
   "app.layout.top": [
     "track"
@@ -161,6 +239,23 @@
     1
   ],
   "app.layout.narrow_below": 80,
+  "app.layout.grid": [
+    "lanes",
+    "train",
+    "cpu",
+    "loop",
+    "library",
+    "models",
+    "sampo",
+    "state",
+    "tests",
+    "bigs",
+    "asks",
+    "sessions",
+    "ship",
+    "usage",
+    "guard"
+  ],
   "app.keys.q": "quit",
   "app.keys.n": "new",
   "app.keys.s": "stop",
@@ -191,10 +286,13 @@
   "app.keys.F": "photo",
   "app.keys.B": "breakout",
   "app.keys.I": "backlog",
+  "app.keys.v": "board",
   "plugin.freshAt": 40,
   "plugin.freshTokens": 200000,
-  "plugin.mascot": "blue",
+  "plugin.mascot": "sampo",
+  "plugin.idleSeconds": 900,
   "plugin.motion": "full",
   "plugin.palette": "default",
+  "plugin.look": "board",
   "plugin.chat": "tree"
 }

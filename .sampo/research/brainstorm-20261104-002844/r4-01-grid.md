@@ -43,7 +43,7 @@
   Done when: intake writes `glossary` entries (word → chosen reading), the lane brief includes them, and a test shows two lanes receive identical readings.
 
 - **Run a five-sample local-model jury on every done claim** — FEATURE (wild) — 4 — M — low — verification
-  Why: the free arm costs $0 against a $200 cap. Votes are cheap, and only dissent escalates to a cold Sonnet read. Cell: hooks × agent × wrong.
+  Why: the free arm costs $N against a $N cap. Votes are cheap, and only dissent escalates to a cold Sonnet read. Cell: hooks × agent × wrong.
   Done when: against the six false dones, the jury flags at least as many as a single cold read, at zero API tokens.
 
 - **Add a kill-and-compaction variant to `roundtrip.py`** — FEATURE — 4 — M — low — ship gate

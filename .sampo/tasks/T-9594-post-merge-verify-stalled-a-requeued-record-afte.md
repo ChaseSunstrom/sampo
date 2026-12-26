@@ -26,7 +26,6 @@ run_kept: ~/.claude/foreman.lanes/T-9594
 parked_tip: 36187c1d1c51696f5e5c788ac223b397bd239b8c
 parked_for: T-10127
 builder: 2026-12-03T06:00:17Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Post-merge verify stalled: a requeued record (after_reverts) turns off HEAD cover for every pending merge; 609 of 686 pending go one full suite each, oldest first
 ## Raw request
@@ -41,7 +40,6 @@ Reading 1 (chosen): the verify must settle the backlog in a few HEAD runs: a HEA
 ## Approach (options → choice → why)
 1. Use what exists: in _pm_pass, with after_reverts records pending, keep the HEAD flake check (_pm_cmd_green_at at HEAD) and add a base check of the red classes at the oldest pending merge's parent; classes red there go to _pm_trunk_red as inherited; none left -> _pm_cover(todo); a class red at HEAD alone -> first-red narrowing over plain records only, requeued ones keep pm_verify oldest first. likely outcome: one 1.5 h HEAD run plus two short class reruns settle all 686. 2. Do less: drop the after_reverts guard on the flake check only. fails if: the standing reds are real (red alone), so nothing is covered and the stall stays. 3. Excuse a fixed list of known trunk-red classes from the HEAD verdict. fails if: the list goes stale and a merge that breaks a listed class again is never reverted. 4. Run requeued records partially (affected classes) instead of the whole suite. fails if: a reverted merge's removal reaches classes no affected pick names; still one run per merge. Choice 1 (80%): reuses the parent-check idea pm_verify already applies per merge (inherited), at HEAD, so one run judges every pending record and attribution stays exact.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/lib/sampo/train.py, plugin/lib/sampo/cli.py, plugin/tests/test_recover.py, plugin/lib/sampo/core.py; past FIXes T-5906, T-5907, T-6332, T-6548, T-6745.
 ## Execution prompt
 ## Steps
 1. [x] Failing tests in test_postmerge class RequeuedHeadCover: (a) pending requeued + plain records, HEAD full run red in classes also red at oldest^1 -> every record covered (inherited, logged via _pm_trunk_red), pm_verify never called; (b) one class red at HEAD only -> plain records narrowed by _pm_first_red, requeued ones keep pm_verify; (c) all green alone at HEAD -> flaky cover as today
@@ -109,11 +107,9 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/
 - [ ] FIX: FIX: test_postmerge PmShapeFirst fails on the base commit f2316e74e7 too (4 of 13: timed-out alone rerun tests expect a full-suite fallthrough; found while closing T-9594) (f-a6f08dbc folded)
 - [ ] PERFORMANCE: the requeued excuse loop in _pm_pass runs one narrowed worktree test per pending record (_pm_excused → _pm_failed_at); memoize by first parent or batch so a 600-record backlog is not 600 runs (T-9594 review) (f-68586e0d folded)
 ## Context
-Measured 2026-12-01: 686 pending verify records (609 requeued with after_reverts, from 2026-11-22 on), about 6 settled in 16 h. The one verify runner walks T-5498/T-5496 (2026-11-22) one full suite each (~1.5 h): pm_verify sets part=None when gone is set, and _pm_pass passes since=None and skips the red narrowing whenever any todo record has after_reverts. HEAD's full run is red only in standing trunk classes (16, e.g. test_docs.PluginFiles, test_map_room.MapRoom, test_suite_hygiene.SuiteHygiene), so it covers nothing; each new merge (a new 'newest') reruns that 1.5 h HEAD probe too. The narrowing skip is right for _pm_first_red (a requeued merge's own commit still holds the reverted code) but not for the HEAD flake check or a base check at the oldest pending merge's parent. Out of scope: a red or inherited sweep leaving the sweep counts due is T-6573 (T-6831, another session's). Overlap: T-5083's branch worktree-agent-acf1f3f9dfe7938a7 also edits pm logic in lanes.py; read its diff and keep both.
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-7665 [FIX M, active, 4 steps] Post-merge verify starved 21 h behind back-to-back red ships: bound its total ship yield across passes, re-execs and respawns
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - T-7666 [FIX M, active, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forgi…
 - decision 2026-11-19: T-5365: a train's confirm after a lane is left out reruns only the red names (and flaky ones) and the other gates whole, no longer every test the le…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_close_fields_tail.py, plugin/tests/test_close_fields_why.py, plugin/tests/test_lane_behaviour_lock.py, plugin/tests/test_lane_brief.py, plug…

@@ -61,7 +61,6 @@ Reading 1: do T-3876, T-6562 as one batch: one plan read, one gate run, one revi
 ## Approach (options → choice → why)
 1. One test-first pass for both members, then two fixes in one tree: fails if the which-listing change and the doctor change share a test module and one breaks the other's output; likely outcome: a small merge of two test edits, no real conflict. 2. use what exists: reuse Sampo's existing description lint and doctor's current _hook_log checks, adding only the user-only branch and the unreadable/rotation WARN path: fails if the lint's input is not available for user-only skills, in which case read the skill file frontmatter directly. 3. do less: fix only the doctor WARN (T-6562) and leave the which wording and the lint extension (T-3876) for later: likely outcome: the which listing stays misleading for user-only skills. Choice 1 (65%): fix both now with per-step -k runs, because both are small, touch separate functions, and the brief asks for one gate and one review.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/lib/fmguard.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-6757.
 ## Execution prompt
 ## Steps
 1. [x] T-3876: Sampo which lists a user-only skill (disable-model-invocation) as '(you type…

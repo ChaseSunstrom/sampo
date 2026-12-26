@@ -41,8 +41,13 @@ EXEMPT = {
     ("lib/sampo/lanes.py", "_reexec_if_code_changed"): (1, "re-runs the process's own orig_argv on new code (same as "
                                                            "reexec_on_new_code)"),
     ("lib/sampo/live.py", "cmd_live"): (1, "re-runs this server's own argv on new code (T-3852)"),
+    ("lib/sampo/bus.py", "watch_reexec"): (1, "re-runs the watcher's own argv on new code (T-5199, as reexec_on_new_code)"),
+    ("lib/sampo/workers.py", "run_pyargs"): (1, "runs one test class handed over by run.py (T-11091): the class runner "
+                                                "imports the repo's tests from the tree, as run.py's own class spawn does"),
     ("lib/sampo/core.py", "steer_checks"): (1, "runs a task's Check command's arguments under python: the brief's "
                                                "command, which may name a module in its cwd"),
+    ("lib/sampo/core.py", "_no_pytest"): (1, "asks whether the user's own python3 finds pytest, its user site included, "
+                                              "which -I would hide; it runs from / and imports only the stdlib"),
     ("lib/sampo/rune.py", "_blind_row"): (1, "runs a task's Check command's arguments under python (as steer_checks)"),
     ("lib/sampo/repro.py", "_run_builder"): (1, "runs the repro brief's own build command with {out} filled in: the "
                                                 "build tool's argv, not a helper"),
@@ -286,6 +291,8 @@ def _sources():
 # racemetrics keeps the caller's empty temp dir: both are DEVIATIONS from the request's cwd=/, kept on purpose (the gate
 # runner resolves its relative paths and git calls in the repo it gates; racemetrics' caller passes an empty dir that
 # is never the tree), and they need the user's sign-off. louhi and racemetrics pass the caller's env (`env`) and -B.
+# louhi's lane-drill review (T-11010) runs from `/` with the caller's env and no -B: it finds its project by the folder
+# it is given (argv[5]), so its cwd is no part of what it runs.
 # core.py has two isolated spawn calls: _runq_refresh (from /, detached env) and unrunnable's `python -m` probe, which
 # keeps the repo's cwd (it asks whether the repo holds the module, as `python -m` does there). module_argv, the argv
 # builder of the `-m sampo.*` runs (train, pilotsig: their callers choose the cwd), returns a list, not a call, and is
@@ -294,9 +301,12 @@ SPAWN_SITES = {
     "lib/sampo/cpu.py": [("os.sep", "c.detached_env()", False)],
     "lib/sampo/core.py": [("os.sep", "detached_env()", False),
                           ("cwd if os.path.isdir(cwd) else root", None, False)],
-    "lib/sampo/risk.py": [("os.sep", "c.detached_env()", False)],
-    "lib/sampo/doctor.py": [("os.sep", "c.detached_env()", False)],
-    "lib/sampo/louhi.py": [("src", "env", True)],
+    # risk.py: two isolated spawns, the tell child (T-6343) and the rule nominator (T-5287), both from / with the detached env
+    "lib/sampo/risk.py": [("os.sep", "c.detached_env()", False), ("os.sep", "c.detached_env()", False)],
+    # doctor.py's second: the card jail's probe (T-5674), whose cwd is callcards._spawn's second argument, an empty mkdtemp
+    "lib/sampo/doctor.py": [("os.sep", "c.detached_env()", False), (None, None, True)],
+    "lib/sampo/fleet.py": [("os.sep", None, False)],  # T-6343: refusal's fleet refresh child, from / like the rest
+    "lib/sampo/louhi.py": [("src", "env", True), ("os.sep", "env", False)],
     "lib/sampo/racemetrics.py": [("cwd", "env", True)],
     "lib/sampo/py.py": [("os.sep", None, False)],
 }
@@ -323,7 +333,7 @@ class IsolatedHelpers(SampoTestCase):
     maxDiff = None
 
     def test_each_named_spawn_runs_from_its_pinned_cwd(self):
-        # the sites the request names (cpu, core, risk, doctor, louhi, racemetrics; fleet.py is gone with T-3330's revert)
+        # the sites the request names (cpu, core, risk, doctor, fleet, louhi, racemetrics)
         # and py.py's find, each one isolated spawn in its file: a cwd or env change at any of them fails here
         for rel, want in SPAWN_SITES.items():
             with open(os.path.join(PLUGIN, rel), encoding="utf-8") as f:
@@ -600,6 +610,26 @@ class IsolatedHelpers(SampoTestCase):
             seen = subprocess.run([sys.executable, "-I", "-c", "import os; print(os.environ['FOREMAN_STATE'])"],
                                   cwd=os.sep, env=child_env, capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(seen, os.path.abspath("rel-state"))
+
+
+class PyenvFind(unittest.TestCase):  # T-7315: a pyenv shim that fails from / is passed by its real versions/ entry
+    def test_find_takes_the_pyenv_version_when_the_shim_fails_from_root(self):
+        home = tempfile.mkdtemp(prefix="fm-home-")
+        self.addCleanup(shutil.rmtree, home, True)
+        bin_dir = os.path.join(home, ".pyenv", "versions", "3.12.1", "bin")
+        os.makedirs(bin_dir)
+        os.symlink(sys.executable, os.path.join(bin_dir, "python3.12"))
+        shims = os.path.join(home, ".pyenv", "shims")
+        os.makedirs(shims)
+        shim = os.path.join(shims, "python3.12")
+        with open(shim, "w") as f:  # what a pyenv shim does from /: it resolves the global version, which here fails
+            f.write('#!/bin/sh\n[ "$(pwd)" = / ] && exit 1\nexec "%s" "$@"\n' % sys.executable)
+        os.chmod(shim, 0o755)
+        with mock.patch.dict(os.environ, {"HOME": home, "PATH": shims}):
+            self.assertEqual(py.find(names=("python3.12",), uv="python3.1[2-9]x"), os.path.join(bin_dir, "python3.12"))
+        os.remove(os.path.join(bin_dir, "python3.12"))
+        with mock.patch.dict(os.environ, {"HOME": home, "PATH": shims}):
+            self.assertIsNone(py.find(names=("python3.12",), uv="python3.1[2-9]x"), "the shim alone is no interpreter")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 Breakdown, a Children line, meta parent, a dependency), sampo big fold merges an unplanned item into a big task and closes
 it, and sampo big check refuses a plan that names a folded item nowhere."""
 import json
+from pathlib import Path
 
 from helpers import ForemanTestCase
 
@@ -47,7 +48,8 @@ class Base(ForemanTestCase):
         if scope:
             args += ["--scope", scope]
         if ac:
-            args += ["--ac", "it works :: grep -q works lib/adopted.py", "--step", "make it work"]
+            own = scope or "lib/adopted.py"  # each its own check: a plan refuses two pieces with one
+            args += ["--ac", f"it works :: grep -q works {own}", "--step", f"write {own}"]
         self.fm(*args)
         tid = self.newid()
         b = self.brief(tid)
@@ -146,6 +148,237 @@ class Adopt(Base):
         r = self.adopt(tid, kid)
         self.assertIn("already a child", r.stdout)
         self.assertEqual((self.brief(tid).render(), self.brief(kid).render()), before)
+
+    def drop_scope(self, tid):
+        k = self.brief(tid)
+        k.meta["scope"] = []
+        c.save_brief(self.p, k)
+
+    def test_adopt_again_after_its_scope_was_removed_is_a_no_op(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        self.drop_scope(kid)
+        before = (self.brief(tid).render(), self.brief(kid).render())
+        r = self.adopt(tid, kid)
+        self.assertIn("already a child", r.stdout)
+        self.assertEqual((self.brief(tid).render(), self.brief(kid).render()), before)
+        data = json.loads(self.fm("big", "adopt", tid, kid, "--json").stdout)
+        self.assertEqual((data["adopted"], data["key"]), (False, "a1"))
+
+    def test_adopt_again_with_a_partial_binding_and_no_scope_is_still_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        k = self.brief(kid)
+        k.meta.pop("big_sig")
+        c.save_brief(self.p, k)
+        self.drop_scope(kid)
+        self.assertIn("scope", self.refused("adopt", tid, kid))
+        self.assertNotIn("big_sig", self.brief(kid).meta)
+
+    def test_adopt_again_with_a_conflicting_signature_and_no_scope_is_still_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        k = self.brief(kid)
+        k.meta["big_sig"] = "00000000"
+        c.save_brief(self.p, k)
+        self.drop_scope(kid)
+        self.assertIn("scope", self.refused("adopt", tid, kid))
+        self.assertEqual(self.brief(kid).meta["big_sig"], "00000000")
+
+    def test_adopt_again_when_the_children_record_has_another_block_sig_and_no_scope_is_still_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        p = self.brief(tid)
+        sig = big._children(p)["a1"][1]
+        p.set_section("Children", p.section("Children").replace(sig, "00000000"))
+        c.save_brief(self.p, p)
+        self.drop_scope(kid)
+        self.assertIn("scope", self.refused("adopt", tid, kid))
+
+    def test_adopt_again_after_the_child_was_dropped_is_still_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        self.fm("task", "drop", kid, "gone")
+        self.assertIn("dropped", self.refused("adopt", tid, kid))
+
+    def test_adopt_again_after_its_tier_changed_is_still_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        k = self.brief(kid)
+        k.meta["tier"] = "L"
+        c.save_brief(self.p, k)
+        self.assertIn("split it or re-tier it", self.refused("adopt", tid, kid))
+
+    def test_repeated_plan_from_passes_an_exact_binding_whose_scope_was_removed(self):  # T-11758
+        tid, kid = self.parent(plan=False), self.task()
+        plan = Path(self.tmp, "proposal.json")
+        plan.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C1, Integration=INTEGRATION, adopt=[kid])))
+        first = json.loads(self.fm("big", "plan", tid, "--from", str(plan), "--json", check=False).stdout)
+        self.assertEqual(first["adopted"], [kid])
+        self.assertEqual(self.brief(kid).meta["big_key"], "a1")
+        k = self.brief(kid)
+        k.meta["scope"] = []
+        c.save_brief(self.p, k)
+        # A save in the same second used to hide a spurious parent update on replay.
+        parent = self.brief(tid)
+        parent.meta["updated"] = "2001-01-01T00:00:00Z"
+        c.save_brief(self.p, parent, touch=False)
+        before = (self.brief(tid).render(), self.brief(kid).render())
+        events = self.events("big_plan")
+        again = json.loads(self.fm("big", "plan", tid, "--from", str(plan), "--json", check=False).stdout)
+        self.assertEqual((again["wrote"], again["adopted"]), ([], []))
+        self.assertEqual((self.brief(tid).render(), self.brief(kid).render()), before)
+        self.assertEqual(self.events("big_plan"), events)
+
+    def test_repeated_plan_from_still_refuses_a_new_child_with_no_scope(self):  # T-11758
+        tid, bound, fresh = self.parent(plan=False), self.task(), self.task("Fresh", scope="")
+        plan = Path(self.tmp, "proposal.json")
+        plan.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C1, Integration=INTEGRATION, adopt=[bound])))
+        first = json.loads(self.fm("big", "plan", tid, "--from", str(plan), "--json", check=False).stdout)
+        self.assertEqual(first["adopted"], [bound])  # the first run really bound it, so the repeat below is a repeat
+        plan.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C1, Integration=INTEGRATION, adopt=[bound, fresh])))
+        before = self.brief(tid).render()
+        self.assertIn("scope", self.refused("plan", tid, "--from", str(plan)))
+        self.assertEqual(self.brief(tid).render(), before)
+
+    def test_direct_edits_keep_a_bound_block_and_its_record_together(self):
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid, "--key", "custom")
+        parent = self.brief(tid)
+        original = parent.section("Breakdown")
+        changed = original.replace("lib/adopted.py", "lib/different.py")
+        self.assertNotEqual(changed, original)
+        before = parent.render(), self.brief(kid).render()
+        for sec, text in (("Breakdown", ""), ("Breakdown (plan)", changed),
+                          ("Breakdown", changed + "\n" + original), ("Children", "")):
+            with self.subTest(section=sec, length=len(text)):
+                r = self.fm("task", "set", tid, "--section", "Design", "--text", "discard this edit",
+                            "--section", sec, "--text", text, check=False)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("Children", r.stderr)
+                self.assertEqual((self.brief(tid).render(), self.brief(kid).render()), before)
+        self.fm("task", "set", tid, "--section", "Breakdown", "--text", "# same plan\n" + original,
+                "--section", "Children", "--text", parent.section("Children") + "\nA note to the lead")
+        self.assertIn("A note", self.brief(tid).section("Children"))
+        self.assertEqual(big._exact_binding(self.brief(tid), self.brief(kid)), "custom")
+
+    def test_a_direct_clear_cannot_interrupt_an_adoption_waiting_for_the_child_save(self):
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        k = self.brief(kid)
+        for key in ("parent", "big_key", "big_sig"):
+            k.meta.pop(key)
+        c.save_brief(self.p, k)
+        before = self.brief(tid).render()
+        r = self.fm("task", "set", tid, "--section", "Children", "--text", "",
+                    "--section", "Breakdown", "--text", "", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.brief(tid).render(), before)
+        self.adopt(tid, kid)
+        self.assertEqual(big._exact_binding(self.brief(tid), self.brief(kid)), "a1")
+
+    def lose_breakdown(self, tid):
+        # An old or interrupted write left only Children. Exercise recovery from that
+        # state independently of task set, which refuses to produce it now.
+        b = self.brief(tid)
+        b.set_section("Breakdown", "")
+        c.save_brief(self.p, b)
+
+    def test_plan_from_refuses_a_breakdown_that_drops_a_block_children_binds(self):  # T-11758
+        tid, kid = self.parent(plan=False), self.task()
+        plan = Path(self.tmp, "proposal.json")
+        plan.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C1, Integration=INTEGRATION, adopt=[kid])))
+        first = json.loads(self.fm("big", "plan", tid, "--from", str(plan), "--json", check=False).stdout)
+        self.assertEqual(first["adopted"], [kid])
+        self.assertIn("[a1]", self.brief(tid).section("Breakdown"))
+        self.lose_breakdown(tid)
+        drop = Path(self.tmp, "drop.json")
+        drop.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C2, Integration=INTEGRATION)))
+        before = self.brief(tid).render()
+        self.assertIn("a1", self.refused("plan", tid, "--from", str(drop)))
+        self.assertIn("a1", self.refused("plan", tid, "--from", str(drop), "--dry-run"))
+        self.assertEqual(self.brief(tid).render(), before)
+        self.assertEqual(self.brief(kid).meta["big_key"], "a1")
+
+    def test_plan_from_restores_an_identical_bound_block_and_keeps_the_binding(self):  # T-11758
+        tid, kid = self.parent(plan=False), self.task()
+        plan = Path(self.tmp, "proposal.json")
+        plan.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C1, Integration=INTEGRATION, adopt=[kid])))
+        self.fm("big", "plan", tid, "--from", str(plan), "--json", check=False)
+        saved = self.brief(tid).section("Breakdown")
+        self.lose_breakdown(tid)
+        restore = Path(self.tmp, "restore.json")
+        restore.write_text(json.dumps(dict(Design=DESIGN, Breakdown=saved, Integration=INTEGRATION, adopt=[kid])))
+        again = json.loads(self.fm("big", "plan", tid, "--from", str(restore), "--json", check=False).stdout)
+        self.assertEqual((again["wrote"], again["adopted"]), (["Breakdown"], []))
+        self.assertEqual(self.brief(tid).section("Breakdown").strip(), saved.strip())
+        self.assertEqual((self.brief(kid).meta["parent"], self.brief(kid).meta["big_key"]), (tid, "a1"))
+        self.assertIn(kid, self.brief(tid).section("Children"))
+
+    def test_missing_block_is_a_conflict_but_exact_restore_needs_no_new_scope(self):
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        original = self.brief(tid).section("Breakdown")
+        self.lose_breakdown(tid)
+        before = self.brief(tid).render()
+        with self.subTest(case="missing"):
+            self.assertIn("missing block", self.refused("adopt", tid, kid))
+        plan = Path(self.tmp, "restore.json")
+        spec = dict(Design=DESIGN, Breakdown=original.replace("lib/adopted.py", "lib/different.py"),
+                    Integration=INTEGRATION, adopt=[kid])
+        self.assertNotEqual(spec["Breakdown"], original)
+        plan.write_text(json.dumps(spec))
+        self.assertIn("changes block a1", self.refused("plan", tid, "--from", str(plan)))
+        self.drop_scope(kid)
+        plan.write_text(json.dumps(dict(spec, Breakdown=original)))
+        self.fm("big", "plan", tid, "--from", str(plan), "--dry-run")
+        self.assertEqual(self.brief(tid).render(), before)
+        result = self.fm("big", "plan", tid, "--from", str(plan), "--json", check=False)
+        self.assertEqual(json.loads(result.stdout)["adopted"], [])
+        self.assertEqual(self.brief(tid).section("Breakdown").strip(), original.strip())
+        self.assertEqual(self.brief(kid).meta["scope"], [])
+
+    def test_replanning_can_omit_a_dropped_child_but_keeps_its_history(self):
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        self.fm("task", "drop", kid, "obsolete")
+        self.fm("task", "set", tid, "--section", "Breakdown", "--text", "")
+        plan = Path(self.tmp, "replacement.json")
+        plan.write_text(json.dumps(dict(Design=DESIGN, Breakdown=C1, Integration=INTEGRATION)))
+        self.fm("big", "plan", tid, "--from", str(plan), "--dry-run")
+        self.fm("big", "plan", tid, "--from", str(plan), check=False)
+        self.assertEqual(self.brief(tid).section("Breakdown").strip(), C1.strip())
+        self.assertIn(kid, self.brief(tid).section("Children"))
+        self.assertEqual(self.brief(kid).status, "dropped")
+
+    def test_adopt_again_with_a_contradictory_signature_and_scope_is_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        k = self.brief(kid)
+        k.meta["big_sig"] = "00000000"
+        c.save_brief(self.p, k)
+        before = (self.brief(tid).render(), self.brief(kid).render())
+        self.assertIn("disagrees", self.refused("adopt", tid, kid))
+        self.assertEqual((self.brief(tid).render(), self.brief(kid).render()), before)
+
+    def test_adopt_again_when_the_children_line_disagrees_and_scope_is_kept_is_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        p = self.brief(tid)
+        sig = big._children(p)["a1"][1]
+        p.set_section("Children", p.section("Children").replace(sig, "00000000"))
+        c.save_brief(self.p, p)
+        self.assertIn("disagrees", self.refused("adopt", tid, kid))
+        self.assertEqual(self.brief(kid).meta["big_sig"], sig)
+
+    def test_adopt_again_after_its_acceptance_was_removed_is_still_refused(self):  # T-11758
+        tid, kid = self.parent(), self.task()
+        self.adopt(tid, kid)
+        k = self.brief(kid)
+        k.set_section("Acceptance criteria", "")
+        c.save_brief(self.p, k)
+        self.assertIn("has no acceptance criterion", self.refused("adopt", tid, kid))
+        self.assertEqual(self.brief(kid).meta["big_key"], "a1")
 
     def test_adopt_finishes_a_half_done_adoption(self):
         tid, kid = self.parent(), self.task()

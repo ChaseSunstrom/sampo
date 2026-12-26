@@ -32,7 +32,20 @@ class FocusDropLedger(ForemanTestCase):
         c.save_brief(self.p, b)
         [e] = self.drops("T-0001")
         self.assertEqual((e["data"]["from"], e["data"]["to"]), ("active", "planned"))
-        self.assertTrue(e["data"]["by"])  # names the writer, so the next reset can be traced
+        self.assertEqual(e["data"]["by"], self._testMethodName)
+
+    def test_unreadable_focus_is_reported_without_overwriting_it_or_logging_a_drop(self):
+        b = c.find_brief(self.p, "T-0001")
+        damaged = b"private line\n\xff"
+        with open(b.path, "wb") as f:
+            f.write(damaged)
+        with self.assertRaises(c.CorruptState) as caught:
+            c.save_brief(self.p, b)
+        self.assertIn("T-0001", str(caught.exception))
+        self.assertNotIn("private line", str(caught.exception))
+        with open(b.path, "rb") as f:
+            self.assertEqual(f.read(), damaged)
+        self.assertEqual(self.drops("T-0001"), [])
 
     def test_a_sync_or_rollback_write_that_drops_an_active_focus_is_logged_by_its_path(self):
         # sync and rollback write the file themselves (their copy, not a save): the path they write is what is read

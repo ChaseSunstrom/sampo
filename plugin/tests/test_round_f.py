@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 
-from helpers import FM, ForemanTestCase
+from helpers import ForemanTestCase
 
 from sampo import core as c
 from sampo import recall
@@ -48,6 +48,10 @@ class RoundF(ForemanTestCase):
 
     def _counting_gate(self):
         runs = os.path.join(self.tmp, "gate-runs")
+        runner = os.path.join(self.repo, "plugin", "tests", "run.py")
+        if not os.path.exists(runner):  # T-10769: a pass holds over a changed CHANGELOG only where a runner reads it clean
+            os.makedirs(os.path.dirname(runner), exist_ok=True)
+            self._write("plugin/tests/run.py", "open('CHANGELOG.md').read()\n")
         self.fm("check", "add", f"echo x >> {runs}")
         self.fm("check")
         return runs
@@ -150,6 +154,33 @@ class RoundF(ForemanTestCase):
         self.assertNotIn("reusing", self.fm("check", "--fresh").stdout)
         self.assertEqual(len(open(runs).read().split()), 2)
 
+    def test_code_tree_filters_mirror_records_in_bulk_and_never_changes_the_real_index(self):
+        from unittest import mock
+        for folder in c.MIRRORS:
+            os.makedirs(os.path.join(self.repo, folder, "nested"), exist_ok=True)
+            self._write(folder + "/policy.toml", "production = false\n")
+            self._write(folder + "/nested/.gitattributes", "* text\n")
+        self._write("other.md", "tracked\n")
+        self.git("add", "-f", *c.MIRRORS, "other.md")
+        def git_tree():
+            return subprocess.check_output(["git", "-C", self.repo, "write-tree"], text=True).strip()
+        before = git_tree()
+        for folder in c.MIRRORS:
+            for f in ("/.gitattributes", "/notes.md", "/nested/spaces and\ntabs\t.md", "/nested/-a.jsonl"):
+                self._write(folder + f, "bookkeeping\n")
+        self._write("CHANGELOG.md", "release\n")
+        self.git("add", "-f", *c.MIRRORS, "CHANGELOG.md")
+        staged = git_tree()
+        self.assertNotEqual(before, staged)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertEqual(c.code_tree(self.repo, staged), before)
+        self.assertEqual(git_tree(), staged)
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertFalse(any("rm" in args for args in calls), "rm rescans large mirrors on every close")
+        self.assertEqual(sum("update-index" in args for args in calls), 1)
+        self.assertEqual(c.code_tree(self.repo, before), before)
+        self.assertIsNone(c.code_tree(self.repo, "unreadable-snapshot"))
+
     def test_a_non_markdown_file_in_the_mirror_is_code(self):
         # T-3120: .sampo/policy.toml is read as repo policy; only the mirror's .md files are bookkeeping
         os.makedirs(os.path.join(self.repo, ".sampo"), exist_ok=True)
@@ -164,13 +195,14 @@ class RoundF(ForemanTestCase):
 
     def test_a_close_on_another_task_reuses_the_full_pass_and_says_so(self):
         # T-3120: the full gates cost the close; task B, whose only change is a CHANGELOG line, doesn't rerun them
+        self.own_commands_on_path()
         runs = self._counting_gate()
         self.fm("task", "new", "A", "--type", "FEATURE", "--tier", "S", "--step", "s", "--ac", "a :: true", "--focus")
-        out = self.fm("task", "finish", "T-0001", "--run", f"{FM} check", "--audit", "checked").stdout
+        out = self.fm("task", "finish", "T-0001", "--run", "fm check", "--audit", "checked").stdout
         self.assertIn("reusing the full run", out)
         self._write("CHANGELOG.md", "- T-0001: closed\n")
         self.fm("task", "new", "B", "--type", "FEATURE", "--tier", "S", "--step", "s", "--ac", "a :: true", "--focus")
-        out = self.fm("task", "finish", "T-0002", "--run", f"{FM} check", "--audit", "checked").stdout
+        out = self.fm("task", "finish", "T-0002", "--run", "fm check", "--audit", "checked").stdout
         self.assertIn("reusing the full run", out)
         self.assertIn("same code tree", out)
         self.assertEqual(len(open(runs).read().split()), 1, "the gates never ran again")
@@ -181,6 +213,24 @@ class RoundF(ForemanTestCase):
         self.assertIn("changed during the gates", self.fm("check").stdout)
         self.assertNotIn("cached", self.fm("check").stdout, "stamp.txt was never on the tree the gates passed")
         self.assertIn("cached", self.fm("check").stdout, "this run did test the tree with stamp.txt")
+
+    def test_a_gate_that_changed_the_files_cannot_prove_the_original_tree_either(self):
+        from sampo import cli
+        self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--step", "s", "--ac", "a :: true", "--focus")
+        cmd = "echo changed > generated.txt"
+        self.fm("check", "add", cmd)
+        start = c.worktree_id(self.repo)
+        self.fm("check", "--evidence", "T-0001", "--step", "1")
+        os.unlink(os.path.join(self.repo, "generated.txt"))
+        self.assertEqual(c.worktree_id(self.repo), start)
+        from unittest import mock
+        row = c.ledger_tail(self.p, 100, kinds=("check_run",))[-1]["data"]
+        self.assertEqual(row["tree"], start)
+        with mock.patch.object(c, "env_id", return_value=row["env"]):
+            self.assertFalse(cli._full_pass(self.p))
+            self.assertFalse(cli._paths_unchanged(self.p, cmd, ["*.txt"], start))
+        self.assertFalse(c.find_brief(self.p, "T-0001").has_evidence(step=1))
+        self.assertIn("changed during the gates", self.fm("check").stdout)
 
     def test_an_edit_during_a_full_check_is_noted(self):
         # T-1963: an edit made while the gates run lands in the tree they test

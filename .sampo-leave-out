@@ -1,0 +1,28 @@
+# What `sampo sync` keeps out of the public folder .sampo/ (docs/map/ops-1.md says how).
+open-security                 # weaknesses that are not repaired yet
+day-budget                    # the amounts of the owner's daily cap and spend; the text around them stays
+research/T-8691-review.md     # a raw session record
+research/brainstorm-20261108-012223/deep-3-01-deepen-privacy.md    # shows a mail address
+# the owner's own machines, devices, budget and other projects
+T-4002
+T-10349
+T-10786
+T-10831
+T-11274
+T-11276
+T-11870
+T-12488
+T-12627
+T-12641
+T-12676
+T-12697
+T-12738
+T-12833
+T-12876
+T-12878
+T-12882
+T-12883
+T-12982
+T-12963
+T-13125
+T-13163

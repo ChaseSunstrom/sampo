@@ -29,6 +29,7 @@ class RunQueueShare(SampoTestCase):
         self.now, self.sleeps = 1000.0, []
         for p in (mock.patch.dict(os.environ, {"FOREMAN_STATE": os.path.join(self.tmp, "state"), "FOREMAN_HOST": ""}),
                   mock.patch.object(c, "PROC_ROOT", self.proc),
+                  mock.patch.object(c, "PSI_CPU_PATH", os.path.join(self.tmp, "no-pressure")),  # T-4248: never the real one
                   mock.patch.object(c, "_pause", self.sleeps.append),
                   mock.patch.object(c, "_wall", lambda: self.now),
                   mock.patch.object(c.os, "getloadavg", lambda: (60.0, 60.0, 60.0)),
@@ -59,6 +60,27 @@ class RunQueueShare(SampoTestCase):
         self.assertIn("loaded", c.host_strain(nice_free=True))
         os.environ["FOREMAN_HOST"] = "load=60,cpus=16,mem_mb=8192"  # no share at all: the whole load stands
         self.assertIn("loaded", c.host_strain(nice_free=True))
+
+    def test_psi_a_load_left_over_from_a_burst_refuses_no_lane_once_nothing_waits_for_a_cpu(self):  # T-4248
+        os.environ["FOREMAN_HOST"] = "load=26.9,cpus=16,mem_mb=8192,psi=0.4"
+        self.assertIsNone(c.host_strain(nice_free=True))
+        self.assertIn("loaded", c.host_strain(), "a caller that is no lane gate keeps the load")
+        os.environ["FOREMAN_HOST"] = "load=26.9,cpus=16,mem_mb=8192,psi=35"
+        self.assertIn("loaded", c.host_strain(nice_free=True), "the load is there now")
+        os.environ["FOREMAN_HOST"] = "load=26.9,cpus=16,mem_mb=100,psi=0.4"
+        self.assertIn("low on memory", c.host_strain(nice_free=True))
+        os.environ["FOREMAN_HOST"] = "load=0.5,cpus=16,mem_mb=8192,psi=60"
+        self.assertIsNone(c.host_strain(nice_free=True), "niced test runs wait for a CPU; a lane still starts")
+
+    def test_psi_is_read_from_the_kernel_and_without_it_the_load_stands(self):  # T-4248
+        fake_proc(self.proc, [("R", 0)] * 100)
+        with open(c.PSI_CPU_PATH, "w") as f:
+            f.write("some avg10=0.40 avg60=9.00 avg300=9.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+        self.assertIsNone(c.host_strain(nice_free=True))
+        for text in ("some avg10=11.00 avg60=0.00 avg300=0.00 total=1\n", "garbage\n", ""):
+            with open(c.PSI_CPU_PATH, "w") as f:
+                f.write(text)
+            self.assertIn("loaded", c.host_strain(nice_free=True), text)
 
     def test_runq_falls_back_to_the_cpu_time_share_without_task_folders_or_over_the_cap(self):
         with mock.patch.object(c, "niced_share", lambda: 0.9):
@@ -167,6 +189,26 @@ class RunQueueShare(SampoTestCase):
         with mock.patch.object(c, "_runq_pass", no_sampling), mock.patch.object(c, "niced_share", lambda: 0.95), \
                 mock.patch.dict(os.environ, {"FOREMAN_NO_BACKGROUND": "1"}):
             self.assertTrue(hooks.lanes_free([]))
+
+
+class NicedShareReadsOnly(unittest.TestCase):
+    """T-8164: niced_share reads the stored samples and never writes them; record_host_cpu is the one writer."""
+
+    def setUp(self):
+        import tempfile
+        import shutil
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.enterContext(mock.patch.object(c, "state_dir", lambda: self.dir))
+        self.enterContext(mock.patch.object(c, "_cpu_times", lambda: (100, 10)))
+
+    def test_niced_share_never_writes_host_cpu_json(self):  # T-8164
+        c.niced_share()
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "host_cpu.json")), "a read must not change the samples")
+
+    def test_record_host_cpu_persists_the_sample(self):  # T-8164: the one writer
+        c.record_host_cpu()
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "host_cpu.json")))
 
 
 if __name__ == "__main__":

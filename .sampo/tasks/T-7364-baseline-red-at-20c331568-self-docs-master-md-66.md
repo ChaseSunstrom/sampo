@@ -5,7 +5,7 @@ tier: M
 status: done
 priority: urgent
 scope: [MASTER.md, plugin/lib/sampo/doctor.py, plugin/lib/sampo/docs.py, release.py, plugin/tests/test_doctor.py]
-depends_on: [T-7368]
+depends_on: []
 source: discovered
 created: 2026-11-27T13:51:54Z
 updated: 2026-11-30T15:23:53Z
@@ -98,13 +98,9 @@ Blast radius (sampo graph blast): co-changes docs/map/files-lib-4.md, plugin/lib
 - 2026-11-27T13:52:09Z set priority=urgent
 - 2026-11-27T14:00:29Z planning pass: wrote interpretation, approach from one model call
 - 2026-11-27T14:00:47Z planning pass: scope MASTER.md, plugin/lib/sampo/doctor.py, plugin/lib/sampo/docs.py, release.py, plugin/tests/test_doctor.py
-- 2026-11-27T14:04:58Z steer: the MASTER.md:669 run --service red is a code loss, not a doc error: T-7368 restores it; the skills mention and the three index lines are fixed by the lead after the land
 - 2026-11-28T01:46:55Z lane: ~/.claude/foreman.lanes/T-7364 on foreman/T-7364
 - 2026-11-28T01:46:56Z focused
 - 2026-11-28T01:46:56Z predicted from its closes: 30 min, 1 attempt(s)
-- 2026-11-28T01:50:54Z set depends_on=['T-7368']
-- 2026-11-28T01:51:03Z step 1 culprits: test_docexamples MASTER.md:673 run --service: 5cd9b8847 (T-7061 review fix) deleted cmd_run_service, the run --service parser arg and its test_serve tests: code wrong, restored by T-7368 (now a dependency). test_map_room index lines (11 over 160 chars, 1242 bytes) and room (8838 < 10000): index lines grew in later tasks (e.g. fmpulse, fmrecover, fmmeasure): doc wrong, fixed by cutting each to <=160 with its shard link (shards hold the rest)
-- 2026-11-28T01:51:15Z blocked: Blocked on T-7368: test_docexamples' MASTER.md:673 run --service red is the code loss from 5cd9b8847 (T-7061 review fix), which T-7368 restores; the criterion's class stays red until it lands. Done here: the file-map index lines are cut to 160 characters with their shard links and MASTER.md room is 10149 bytes (WIP commit on foreman/T-7364). Not done: release-check passes, but fm doctor still exits 1 on the steer checks FAIL (captured as T-7548). plan_verify's 'python3 release.py check' is malformed (release.py takes a VERSION); the gate is fm release-check, exit 0.
 - 2026-11-28T03:00:48Z lane pilot: changes needed: intent after 1 fix round (the fix session made no commit (it changed nothing): I made no edits. The edit hook refused both attempts: "no active task in lane ~/.claude/foreman.lanes/T-7364" (branch foreman/T-7364). I have no shell to run `sampo focus`, so I stopped rather th
 - 2026-11-28T03:48:29Z lane pilot: reviewed at 761aab1fb3ff, changes needed: waiting for the builder's next commit
 - 2026-11-28T04:38:46Z lane pilot: reviewed at 761aab1fb3ff, changes needed: waiting for the builder's next commit
@@ -125,7 +121,6 @@ Blast radius (sampo graph blast): co-changes docs/map/files-lib-4.md, plugin/lib
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-7366 [FIX M, done, 2 steps] Baseline red at 20c331568, misc: local_shadow rollup key case (S/feature vs S/FEATURE) breaks Record and site ProvingData, watchdog Ticks N…
 - T-3339 [FEATURE M, blocked, 2 steps] Landscape scan: weekly, four fixed tracks (what users want or miss; models, APIs and MCP servers; Codex/Cursor/Gemini CLI/opencode/A…
 - T-5553 [FIX M, done, 4 steps] Trunk red in four more places: test_core.LazyPatterns (hooks.py:7514 _REVIEW_BRIEF compiled at import, from T-5516), test_map_room (MASTER.…
 - decision 2026-11-13: [confidence: 90%] Snapshot before a one-way step: failing tests in plugin/tests/test_disk_pressure.py (doctor thresholds with a patched disk reading…

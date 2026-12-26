@@ -16,7 +16,7 @@ Status: `fm genesis check` counts this file's cells (each `- stage × surface:` 
 - find × CLI: F: plugin/lib/fmideas.py — the brainstorm skill runs `fm ideas`, whose tool-less lens children return deduplicated ideas, each naming the finished task it may repeat
 - understand × CLI: F: plugin/lib/fmmission.py — mission lenses and surfaces enumerate every reading of an open request
 - plan × CLI: F: plugin/lib/fmsecond.py — cold second opinion, debate and dissent kept open in the brief
-- verify × Claude Code: F: plugin/agents/fm-reviewer.md — one read-only reviewer per audit lens (intent, adversary, edge, operator, maintainer)
+- verify × Claude Code: F: plugin/agents/reviewer.md — one read-only reviewer per audit lens (intent, adversary, edge, operator, maintainer)
 - verify × CLI: F: plugin/lib/fmauditrun.py — fm audit run starts one headless claude per lens with only Read, Grep and Glob allowed and merges what they return
 - learn × CLI: F: plugin/lib/fmtaste.py — lens keep rates feed which lenses get more weight next brainstorm
 
@@ -130,10 +130,10 @@ Status: `fm genesis check` counts this file's cells (each `- stage × surface:` 
 - learn × headless/server: I: the nightly digest settles the day's bets and adjusts the bars, so a project with no sessions still learns (plugin/lib/fmnight.py)
 
 ## 9. Orchestration
-- find × Claude Code: F: plugin/agents/fm-debugger.md — fresh-eyes debugger returns ranked hypotheses with a probe each
-- understand × Claude Code: F: plugin/agents/fm-recon.md — read-only recon subagent with a bounded, cited summary
+- find × Claude Code: F: plugin/agents/debugger.md — fresh-eyes debugger returns ranked hypotheses with a probe each
+- understand × Claude Code: F: plugin/agents/recon.md — read-only recon subagent with a bounded, cited summary
 - plan × CLI: I: fm next offers fm task split when an L task's files fall into independent groups, so lanes can take the children (plugin/lib/fmsplit.py)
-- build × Claude Code: F: plugin/agents/fm-builder.md — one S/M task built test-first in a worktree on its own branch
+- build × Claude Code: F: plugin/agents/builder.md — one S/M task built test-first in a worktree on its own branch
 - build × other agents: F: plugin/lib/fmsession.py — fm session runs detached claude, codex, gemini and opencode sessions
 - build × CLI: F: plugin/lib/fmlanes.py — fm lane runs git worktrees as lanes with their own active task
 - ship × CLI: F: plugin/lib/fmpr.py — fm pr train merges approved green PRs in order, each spending its task's publish grant (fm ask ID publish, the user's yes) before it posts

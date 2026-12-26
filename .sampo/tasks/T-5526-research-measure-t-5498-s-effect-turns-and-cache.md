@@ -9,7 +9,6 @@ depends_on: []
 source: followup
 created: 2026-11-22T02:39:41Z
 updated: 2026-11-28T00:06:04Z
-done_in: T-6770
 ---
 # RESEARCH: measure T-5498's effect: turns and cache-read tokens per builder run over the…
 ## Raw request
@@ -27,6 +26,4 @@ done_in: T-6770
 ## Verification evidence
 ## Log
 - 2026-11-22T02:39:41Z created
-- 2026-11-26T01:51:08Z batched into T-6770
-- 2026-11-28T00:06:04Z done in T-6770 (batch)
 ## Follow-ups captured

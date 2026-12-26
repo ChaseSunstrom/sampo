@@ -8,9 +8,6 @@
   Why: 127 of 130 searches hit, so "nothing fits" never fires and the build branch has no trigger. Build queries by splicing words from two unrelated library cards, plus nonsense nouns.
   Done when: the `which` arm prints a false-hit rate over at least 50 generated no-answer queries, and the scorecard lists it as a #5 gap if the rate is above a set bar.
 
-- **Generate typosquat and lookalike grant traps from the machine's installed set** — SECURITY — value 4 — effort M — risk low — category: guard replay
-  Why: T-2373 has been blocked since gen 1 with no adversarial evidence. Edit-distance neighbours of packages already installed on this box make a trap corpus with no model call.
-  Done when: the guard-replay arm runs at least 40 generated install lines (typosquat, scoped lookalike, `curl|sh`, `--index-url` swap) with 0 false allows and 0 false refusals on a benign twin set.
 
 - **Hide one real command from PATH per scenario (famine drill)** — FEATURE — value 4 — effort M — risk med — category: missing-tool
   Why: the 3 outside-tool misses (bc ×2, pytest) came from real sessions. Taking a binary out of the sandbox PATH makes a real miss on demand. Pick commands from the manifests and CI files of repos on this box (assumption: they name tools that aren't installed).

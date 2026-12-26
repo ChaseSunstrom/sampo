@@ -9,7 +9,6 @@ depends_on: []
 source: followup
 created: 2026-11-12T13:01:39Z
 updated: 2026-11-28T18:34:46Z
-done_in: T-6712
 ---
 # Catch it earlier (T-4445): the survey, cut-reply and verify tests scripted a model that…
 ## Raw request
@@ -27,6 +26,4 @@ done_in: T-6712
 ## Verification evidence
 ## Log
 - 2026-11-12T13:01:39Z created
-- 2026-11-26T01:50:38Z batched into T-6712
-- 2026-11-28T18:34:46Z done in T-6712 (batch)
 ## Follow-ups captured

@@ -47,7 +47,6 @@ pilot_exc_at: 2026-12-01T16:23:02Z
 dead_ask_said: 537efa1e53f71dc140dfcb561d75e5da26bacc18
 run_kept: ~/.claude/foreman/.claude/worktrees/agent-ae3be83c5ef7c479c
 builder: 2026-12-03T05:35:15Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Landscape scan: weekly, four fixed tracks (what users want or miss; models, APIs and MCP servers; Codex/Cursor/Gemini CLI/opencode/Aider features; agent research) with no planner call, and Decision/[read] lines never taken for items
 ## Raw request
@@ -61,7 +60,6 @@ Weekly landscape scan with exactly two fixed tracks: what users want or miss (tr
 ## Approach (options → choice → why)
 outside.py: TRACKS (two fixed tracks), LANDSCAPE_DAYS = 7, cc_watch reads the Claude Code changelog once per run (cache replaced on each successful fetch) and files one adapt task per minor's newest release in Sampo's home inbox under scout's keys; _get gates the URL and returns a reason for a malformed one. cli.py: --fanout default 2 and its help. night.py: research budget for two tracks. eco.py: comment wrap only. CHANGELOG.md: one Unreleased bullet. Tests: test_outside expectations follow home routing and the adapt field; added tests for a declined adapt task, a malformed URL, and an empty override.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/train.py; past FIXes T-3350, T-3364, T-3510, T-4151, T-4861.
 ## Execution prompt
 ## Steps
 1. [x] failing tests

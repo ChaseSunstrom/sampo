@@ -21,6 +21,11 @@ class Chaos(ForemanTestCase):
         rng, here = random.Random(int(os.environ.get("FOREMAN_CHAOS_SEED", "20261009"))), os.getcwd()  # other seeds: an env var
         os.chdir(self.repo)
         seen = set()
+        interruptions = 0
+
+        class InterruptedWrite(OSError):
+            pass
+
         try:
             for i in range(80):
                 ids = [b.id for b in c.load_briefs(p)]
@@ -36,16 +41,18 @@ class Chaos(ForemanTestCase):
                 left = [rng.randint(1, 8) if rng.random() < 0.4 else 10 ** 6]
                 real = c.write_atomic
 
-                def crashing(path, text):
+                def crashing(path, text, *args, **kwargs):
+                    nonlocal interruptions
                     left[0] -= 1
                     if left[0] <= 0:
-                        raise OSError("chaos: the write never happened")
-                    return real(path, text)
+                        interruptions += 1
+                        raise InterruptedWrite("chaos: the write never happened")
+                    return real(path, text, *args, **kwargs)
                 with mock.patch.object(c, "write_atomic", crashing), \
                         mock.patch("sys.stdout"), mock.patch("sys.stderr"):
                     try:
                         cli.main(argv)
-                    except BaseException:
+                    except InterruptedWrite:
                         pass
                 after = {b.id: b.status for b in c.load_briefs(p)}  # always loads
                 for t, st in after.items():
@@ -55,6 +62,7 @@ class Chaos(ForemanTestCase):
         finally:
             os.chdir(here)
         c.regen_views(p)
+        self.assertGreater(interruptions, 0, "no write was interrupted")
         self.assertTrue(seen, "the run changed some statuses")
 
 
@@ -69,9 +77,25 @@ class Prune(ForemanTestCase):
         out = self.fm("usage", "--prune").stdout
         self.assertIn("orders", out)
         self.assertNotIn(" queue,", out.split("Not run")[1] if "Not run" in out else out)
-        self.assertIn("fm capture", out)
+        self.assertIn("sampo capture", out)
         self.assertIn("CLEAN", out)
         self.assertEqual(sorted(os.listdir(os.path.join(PLUGIN, "lib"))), before, "nothing is deleted")
+        # T-10686: a judged command comes with its verdict and is not proposed for review again
+        self.assertIn("fold goal into mandate", out)
+        self.assertIn("retire desk (your yes first)", out)
+        self.assertRegex(out, r"kept on purpose, needed rarely: .*\brollback\b")
+        self.assertNotIn("rollback", out.split("no verdict yet:")[1])
+
+    def test_every_recorded_verdict_names_a_real_command_and_says_why(self):  # T-10686
+        from sampo import cli, cost
+        verbs, table = set(cost._verbs(cli)), cost.verb_verdicts()
+        self.assertGreater(len(table), 100)
+        for name, row in table.items():
+            with self.subTest(verb=name):
+                self.assertIn(name, verbs)
+                self.assertIn(row["verdict"], ("keep", "fold", "retire"))
+                self.assertTrue(row["why"].strip())
+                self.assertTrue(row["verdict"] != "fold" or row["to"] in verbs)
 
 
 class Wiring(ForemanTestCase):

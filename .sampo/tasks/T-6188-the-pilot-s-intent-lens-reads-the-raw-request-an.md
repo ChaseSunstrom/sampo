@@ -93,10 +93,8 @@ lane_stop: merged 2026-11-28T11:29:24Z
 - [captured T-7656] FIX: lanepilot.py:747 (the local reviewer's brief) embeds audits/ files without labelling the paths in the brief text; use auditrun._embed marks + mark_embedded like run() does (T-7418 review) (f-3605af2b discovered)
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6357 [FIX M, blocked, 3 steps] Pilot git guard trips on Sampo's own writes to the shared .git/info/exclude: T-6335's fix round was spent (2026-11-25 03:30) because a l…
 - T-5960 [PERFORMANCE M, blocked, 3 steps] Lanes run end to end without the lead: headless builders, the pilot runs review, fix rounds and accept, the lead gets one digest
 - T-6843 [FEATURE M, planned, 8 steps] Batch: Test gap in the lane pilot: no test dri…; Pilot findings are checked before a pai…; A pilot that ends 'not await…
-- decision 2026-11-27: [confidence: 75%] [revisit: when plugin/lib/sampo/lanepilot.py changes @24d833e9cf2d] T-6357 ANDON: option 1, the pilot's guard lock. Every Sampo wr…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_lanepilot.py, plugin/tests/test_lanepilot_fix.py, plugin/tests/test_pilotsig.py, plugin/tests/test_steer.py
 ## Preflight
 Changed in scope since this was planned (2026-11-23): plugin/lib/sampo/lanepilot.py, plugin/lib/sampo/pilotsig.py, plugin/lib/sampo/steer.py; re-ground the plan against them before editing

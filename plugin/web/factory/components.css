@@ -1,0 +1,317 @@
+/* The Factory UI's components: the Sight glass direction (DESIGN.md, T-11207), revised 2026-12-09. Colour, glass, blur,
+   radius, depth, type and motion come from tokens.css only (no hex, no rgb here: test_factory_design). Motion moves
+   transform and opacity only; hover and state changes may change colours. Each component is one class: fx-nav,
+   fx-panel, fx-card, fx-icon, fx-counter, fx-table, fx-chart, fx-spark, fx-bars, fx-ring, fx-timeline, fx-tank, fx-cmd,
+   fx-toast, fx-sheet, fx-chip, fx-button, fx-swatch, fx-skel. An area (data-area="tasks|lanes|trains|costs|deploy|
+   machines") sets --fx-area; every area-coloured part reads that one variable. */
+
+/* ---- The page ------------------------------------------------------------------------------------------------- */
+.fx-root{margin:0;min-height:100dvh;background-color:var(--fx-ground);color:var(--fx-text);
+  background-image:radial-gradient(70% 45% at 50% 108%,var(--fx-ambient),transparent 70%),
+    radial-gradient(40% 30% at 85% 100%,var(--fx-ambient-2),transparent 70%);background-attachment:fixed;
+  font-family:var(--fx-font-text);font-size:var(--fx-size-md);line-height:var(--fx-leading-text);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.fx-root *,.fx-root *::before,.fx-root *::after{box-sizing:border-box}
+.fx-root :focus-visible{outline:2px solid var(--fx-focus);outline-offset:2px}
+.fx-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.fx-kicker{margin:0 0 var(--fx-space-2);font-family:var(--fx-font-text);font-size:var(--fx-size-sm);font-weight:600;
+  line-height:1.3;letter-spacing:.01em;color:var(--fx-bronze)}
+.fx-muted{color:var(--fx-text-muted)}
+.fx-mono{font-family:var(--fx-font-mono);font-size:var(--fx-size-sm);font-variant-numeric:tabular-nums}
+
+/* ---- Areas: one accent per part of the Factory, the same wherever it appears ---------------------------------------- */
+[data-area="tasks"]{--fx-area:var(--fx-area-tasks)}
+[data-area="lanes"]{--fx-area:var(--fx-area-lanes)}
+[data-area="trains"]{--fx-area:var(--fx-area-trains)}
+[data-area="costs"]{--fx-area:var(--fx-area-costs)}
+[data-area="deploy"]{--fx-area:var(--fx-area-deploy)}
+[data-area="machines"]{--fx-area:var(--fx-area-machines)}
+
+/* ---- Glass: three layers, each blurred, edged and lit on top ---------------------------------------------------- */
+.fx-panel,.fx-nav{background:var(--fx-glass-1);border:1px solid var(--fx-glass-edge);
+  -webkit-backdrop-filter:blur(var(--fx-blur-1)) saturate(var(--fx-saturate-glass));
+  backdrop-filter:blur(var(--fx-blur-1)) saturate(var(--fx-saturate-glass));
+  box-shadow:inset 0 1px 0 var(--fx-glass-top),var(--fx-shadow-1)}
+.fx-sheet,.fx-cmd-box{background:var(--fx-glass-2);border:1px solid var(--fx-glass-edge);
+  -webkit-backdrop-filter:blur(var(--fx-blur-2)) saturate(var(--fx-saturate-glass));
+  backdrop-filter:blur(var(--fx-blur-2)) saturate(var(--fx-saturate-glass));
+  box-shadow:inset 0 1px 0 var(--fx-glass-top),var(--fx-shadow-2)}
+.fx-toast{background:var(--fx-glass-3);border:1px solid var(--fx-glass-edge);
+  -webkit-backdrop-filter:blur(var(--fx-blur-3)) saturate(var(--fx-saturate-glass));
+  backdrop-filter:blur(var(--fx-blur-3)) saturate(var(--fx-saturate-glass));
+  box-shadow:inset 0 1px 0 var(--fx-glass-top),var(--fx-shadow-3)}
+
+/* ---- Panel, with the forge light that follows focus (signature move 1) ------------------------------------------ */
+.fx-panel{--fx-lx:50%;--fx-ly:0%;position:relative;isolation:isolate;border-radius:var(--fx-radius-panel);
+  padding:var(--fx-space-4) var(--fx-space-5);min-width:0;transition:transform var(--fx-duration-small) var(--fx-ease-out)}
+.fx-panel::before,.fx-panel::after{content:"";position:absolute;pointer-events:none;border-radius:inherit;opacity:0;
+  transition:opacity var(--fx-duration-move) var(--fx-ease-out)}
+.fx-panel::before{inset:0;z-index:calc(var(--fx-z-base) - 1);
+  background:radial-gradient(var(--fx-light-size) circle at var(--fx-lx) var(--fx-ly),color-mix(in srgb,var(--fx-light) 13%,transparent),transparent 70%)}
+.fx-panel::after{inset:-1px;padding:1px;
+  background:radial-gradient(calc(var(--fx-light-size) * .6) circle at var(--fx-lx) var(--fx-ly),var(--fx-light),transparent 72%);
+  -webkit-mask:linear-gradient(black 0 0) content-box,linear-gradient(black 0 0);-webkit-mask-composite:xor;
+  mask:linear-gradient(black 0 0) content-box exclude,linear-gradient(black 0 0)}
+.fx-panel[data-fx-lit]::before,.fx-panel[data-fx-lit]::after{opacity:1}
+.fx-panel[data-area] .fx-kicker{color:var(--fx-area)}
+.fx-panel-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--fx-space-2) var(--fx-space-3);margin-bottom:var(--fx-space-3)}
+.fx-panel-head .fx-kicker{margin:0}
+.fx-panel[data-lift]{transition:transform var(--fx-duration-small) var(--fx-ease-out)}
+.fx-panel[data-lift]:hover{transform:translate3d(0,var(--fx-lift-y),0)}
+
+/* Panes arrive once, staggered by their place (--fx-i), never all on one delay. "backwards" holds the start only, so a
+   finished arrival never pins the transform that a hover lifts. */
+.fx-arrive{--fx-i:0;animation:fx-in var(--fx-duration-stage) var(--fx-ease-spring) backwards;
+  animation-delay:calc(var(--fx-i) * var(--fx-duration-tap) / 2)}
+
+/* ---- Icon: a round glyph in its area's gradient, the first thing a card shows ----------------------------------- */
+.fx-icon{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:var(--fx-radius-chip);
+  color:var(--fx-area,var(--fx-accent));
+  background:linear-gradient(135deg,color-mix(in srgb,var(--fx-area,var(--fx-accent)) 34%,transparent),
+    color-mix(in srgb,var(--fx-area,var(--fx-accent)) 8%,transparent));
+  box-shadow:inset 0 1px 0 var(--fx-glass-top),0 0 0 1px color-mix(in srgb,var(--fx-area,var(--fx-accent)) 30%,transparent),
+    0 6px 18px color-mix(in srgb,var(--fx-area,var(--fx-accent)) 22%,transparent)}
+.fx-icon svg{width:20px;height:20px}
+
+/* ---- Card and counter: a stat tile (signature move 2: lit numerals) ------------------------------------------------ */
+.fx-card{display:grid;align-content:start;gap:var(--fx-space-3);padding:var(--fx-space-4) var(--fx-space-5);
+  transition:transform var(--fx-duration-small) var(--fx-ease-out);
+  background-image:radial-gradient(120% 90% at 100% 0%,color-mix(in srgb,var(--fx-area,var(--fx-accent)) 20%,transparent),transparent 62%)}
+.fx-card:hover{transform:translate3d(0,var(--fx-lift-y),0)}
+.fx-card-top{display:flex;align-items:center;gap:var(--fx-space-3)}
+.fx-card-top .fx-kicker{margin:0}
+.fx-counter{display:block;font-family:var(--fx-font-display);font-weight:620;font-size:var(--fx-size-3xl);
+  line-height:var(--fx-leading-tight);letter-spacing:-.02em;font-variant-numeric:tabular-nums lining-nums;color:var(--fx-text)}
+.fx-card .fx-unit{color:var(--fx-text-muted);font-size:var(--fx-size-sm);line-height:1.35}
+.fx-delta{display:inline-flex;align-items:center;gap:6px;justify-self:start;font-size:var(--fx-size-sm);font-weight:500;color:var(--fx-text-muted)}
+.fx-delta[data-dir="up"]{color:var(--fx-success)}
+.fx-delta[data-dir="down"]{color:var(--fx-warning)}
+.fx-delta::before{content:"";width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent}
+.fx-delta[data-dir="up"]::before{border-bottom:6px solid currentColor}
+.fx-delta[data-dir="down"]::before{border-top:6px solid currentColor}
+
+/* ---- Spark and bars: the shape of a number, drawn in its area's colour ---------------------------------------------- */
+.fx-spark{display:block;width:100%;height:44px}
+.fx-spark svg{display:block;width:100%;height:100%;overflow:visible}
+.fx-spark .fx-line{fill:none;stroke:var(--fx-area,var(--fx-accent));stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.fx-spark .fx-area{fill:color-mix(in srgb,var(--fx-area,var(--fx-accent)) 18%,transparent)}
+.fx-bars{display:flex;align-items:stretch;gap:var(--fx-space-2);height:156px}
+.fx-bar{--fx-h:0;--fx-i:0;flex:1 1 0;min-width:0;display:grid;grid-template-rows:minmax(0,1fr) auto;justify-items:center;gap:var(--fx-space-2)}
+.fx-bar i{display:block;width:100%;max-width:48px;height:100%;border-radius:8px 8px 3px 3px;transform-origin:50% 100%;
+  transform:scaleY(var(--fx-h,0));
+  background:linear-gradient(to top,color-mix(in srgb,var(--fx-area,var(--fx-accent)) 90%,transparent),
+    color-mix(in srgb,var(--fx-area,var(--fx-accent)) 28%,transparent));
+  box-shadow:inset 0 1px 0 var(--fx-glass-top);
+  animation:fx-grow var(--fx-duration-grow) var(--fx-ease-out) backwards;animation-delay:calc(var(--fx-i,0) * var(--fx-duration-tap) / 2)}
+.fx-bar span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--fx-font-mono);font-size:var(--fx-size-xs);color:var(--fx-text-muted)}
+
+/* ---- Ring: a share of a whole, the number in its centre ------------------------------------------------------------- */
+.fx-ring{position:relative;display:inline-grid;place-items:center;width:120px;height:120px;flex:none;color:var(--fx-area,var(--fx-accent))}
+.fx-ring svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.fx-ring-track{fill:none;stroke:var(--fx-hair);stroke-width:10}
+.fx-ring-arc{fill:none;stroke:currentColor;stroke-width:10;stroke-linecap:round}
+.fx-ring-value{position:relative;font-family:var(--fx-font-display);font-weight:620;letter-spacing:-.02em;font-size:var(--fx-size-2xl);line-height:1;font-variant-numeric:tabular-nums lining-nums;color:var(--fx-text)}
+.fx-ring-value small{display:block;margin-top:4px;font-family:var(--fx-font-text);font-size:var(--fx-size-xs);color:var(--fx-text-muted);text-align:center}
+
+/* ---- Timeline: the ledger as a line of dated points --------------------------------------------------------------- */
+.fx-timeline{position:relative;list-style:none;margin:0;padding:0;display:grid;gap:0}
+.fx-timeline li{position:relative;display:grid;grid-template-columns:14px auto minmax(0,1fr);align-items:center;gap:var(--fx-space-3);
+  min-height:var(--fx-space-row);padding:var(--fx-space-1) 0}
+.fx-timeline li::before{content:"";width:10px;height:10px;margin-left:2px;border-radius:50%;background:var(--fx-dot,var(--fx-accent));
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--fx-dot,var(--fx-accent)) 20%,transparent)}
+.fx-timeline li::after{content:"";position:absolute;left:6.5px;top:calc(50% + 8px);bottom:calc(-50% + 8px);width:1px;background:var(--fx-hair)}
+.fx-timeline li:last-child::after{display:none}
+.fx-timeline time{font-family:var(--fx-font-mono);font-size:var(--fx-size-sm);color:var(--fx-text-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.fx-timeline .fx-tl-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fx-size-md)}
+.fx-timeline li[data-state="ok"]{--fx-dot:var(--fx-success)}
+.fx-timeline li[data-state="warn"]{--fx-dot:var(--fx-warning)}
+.fx-timeline li[data-state="error"]{--fx-dot:var(--fx-error)}
+.fx-timeline li[data-state="live"]{--fx-dot:var(--fx-ember)}
+
+/* ---- Table: dense rows, ids in mono, numbers right-aligned; a row opens its sheet -------------------------------- */
+.fx-table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0}
+.fx-table th{position:sticky;top:0;z-index:var(--fx-z-raised);height:var(--fx-space-row-dense);padding:0 var(--fx-space-3) 0 0;text-align:left;
+  font-family:var(--fx-font-text);font-size:var(--fx-size-sm);font-weight:600;color:var(--fx-text-muted);
+  border-bottom:1px solid var(--fx-hair);background:var(--fx-glass-2);border-radius:var(--fx-radius-cell)}
+.fx-table td{height:var(--fx-space-row);padding:0 var(--fx-space-3) 0 0;border-bottom:1px solid var(--fx-hair);font-size:var(--fx-size-md);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative;border-radius:var(--fx-radius-cell)}
+.fx-table .fx-num{text-align:right;font-variant-numeric:tabular-nums}
+.fx-table .fx-id{font-family:var(--fx-font-mono);font-size:var(--fx-size-sm);color:var(--fx-text-muted)}
+.fx-table tbody tr{cursor:pointer;transition:background-color var(--fx-duration-small) var(--fx-ease-out)}
+.fx-table tbody tr:hover{background-color:color-mix(in srgb,var(--fx-area,var(--fx-accent)) 10%,transparent)}
+.fx-table tbody tr:focus-visible{outline:2px solid var(--fx-focus);outline-offset:-2px}
+.fx-table[data-dense] td,.fx-table[data-dense] th{height:var(--fx-space-row-dense)}
+/* a streamed row: a gold wash under the glass that fades (a fade only, so reduced motion keeps it, shorter) */
+.fx-new td::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:color-mix(in srgb,var(--fx-light) 16%,transparent);
+  animation:fx-out max(calc(var(--fx-duration-stage) * 2),var(--fx-duration-small)) var(--fx-ease-out) both}
+.fx-meter{--fx-p:0;position:relative;display:block;width:100%;max-width:96px;height:6px;border-radius:var(--fx-radius-chip);background:var(--fx-hair);overflow:hidden}
+.fx-meter i{position:absolute;inset:0;border-radius:inherit;background:var(--fx-area,var(--fx-accent));transform-origin:0 50%;transform:scaleX(var(--fx-p,0))}
+
+/* ---- Chart: a line and an area over a hair grid; labels are HTML so text never scales ---------------------------- */
+.fx-chart{display:grid;gap:var(--fx-space-2)}
+.fx-chart-plot{position:relative;height:140px}
+.fx-chart-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fx-chart .fx-grid{stroke:var(--fx-hair);stroke-width:1;vector-effect:non-scaling-stroke}
+.fx-chart .fx-line{fill:none;stroke:var(--fx-area,var(--fx-chart-1));stroke-width:2.5;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.fx-chart .fx-area{fill:color-mix(in srgb,var(--fx-area,var(--fx-chart-1)) 20%,transparent);stroke:none}
+.fx-chart .fx-line[data-series="2"]{stroke:var(--fx-chart-2)}
+.fx-chart .fx-dot{fill:var(--fx-light);stroke:var(--fx-ground);stroke-width:2;vector-effect:non-scaling-stroke}
+.fx-chart-axis{position:relative;height:18px;font-family:var(--fx-font-mono);font-size:var(--fx-size-xs);color:var(--fx-text-muted)}
+.fx-chart-axis>span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
+.fx-chart-axis>span[data-edge="start"]{transform:none}
+.fx-chart-axis>span[data-edge="end"]{transform:translateX(-100%)}
+
+/* ---- Tank: a capacity gauge, a glass tube filled to its level ---------------------------------------------------- */
+.fx-tank{--fx-level:0;display:grid;grid-template-columns:30px 1fr;gap:var(--fx-space-3);align-items:end}
+.fx-tank-tube{position:relative;height:120px;overflow:hidden;border-radius:var(--fx-radius-chip);
+  border:1px solid var(--fx-border);background:var(--fx-ground-2);box-shadow:inset 0 1px 0 var(--fx-glass-top)}
+.fx-tank-fill{position:absolute;inset:0;transform-origin:50% 100%;transform:scaleY(var(--fx-level));
+  background:linear-gradient(to top,color-mix(in srgb,var(--fx-area,var(--fx-light)) 85%,transparent),color-mix(in srgb,var(--fx-area,var(--fx-light)) 34%,transparent));
+  transition:transform var(--fx-duration-move) var(--fx-ease-spring)}
+.fx-tank[data-high] .fx-tank-fill{background:linear-gradient(to top,var(--fx-warning),color-mix(in srgb,var(--fx-warning) 40%,transparent))}
+.fx-tank-value{font-family:var(--fx-font-display);font-weight:620;letter-spacing:-.02em;font-size:var(--fx-size-2xl);line-height:var(--fx-leading-tight);font-variant-numeric:tabular-nums}
+
+/* ---- Chip: a state word; the colour repeats the word, never replaces it ------------------------------------------ */
+.fx-chip{position:relative;display:inline-flex;align-items:center;gap:7px;height:26px;max-width:100%;padding:0 11px 0 10px;border-radius:var(--fx-radius-chip);
+  font-family:var(--fx-font-text);font-size:var(--fx-size-xs);font-weight:600;line-height:1;letter-spacing:.01em;
+  color:var(--fx-text-muted);border:1px solid color-mix(in srgb,currentColor 40%,transparent);
+  background:color-mix(in srgb,currentColor 9%,transparent);vertical-align:middle;white-space:nowrap}
+.fx-chip::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+.fx-chip[data-state="ok"]{color:var(--fx-success)}
+.fx-chip[data-state="warn"]{color:var(--fx-warning)}
+.fx-chip[data-state="error"]{color:var(--fx-error)}
+.fx-chip[data-state="live"]{color:var(--fx-accent)}
+.fx-card .fx-chip{height:auto;min-height:26px;padding:5px 11px 5px 10px;line-height:1.3;white-space:normal;border-radius:var(--fx-radius-control)}
+/* a live point: one ring per beat from the dot, growing and fading (transform and opacity only) */
+.fx-chip[data-state="live"]::after{content:"";position:absolute;left:10px;top:50%;width:7px;height:7px;margin-top:-3.5px;border-radius:50%;
+  background:currentColor;pointer-events:none;animation:fx-pulse var(--fx-duration-pulse) var(--fx-ease-out) infinite}
+
+/* ---- Button: one primary per view, then glass, then quiet -------------------------------------------------------- */
+.fx-button{display:inline-flex;align-items:center;justify-content:center;gap:var(--fx-space-2);height:38px;padding:0 16px;
+  border-radius:var(--fx-radius-control);border:1px solid var(--fx-glass-edge);background-color:var(--fx-glass-1);
+  color:var(--fx-text);font-family:var(--fx-font-text);font-size:var(--fx-size-md);font-weight:600;cursor:pointer;
+  box-shadow:inset 0 1px 0 var(--fx-glass-top);
+  transition:transform var(--fx-duration-tap) var(--fx-ease-out),background-color var(--fx-duration-small) var(--fx-ease-out),border-color var(--fx-duration-small) var(--fx-ease-out)}
+.fx-button:hover{border-color:var(--fx-border);transform:translate3d(0,-1px,0)}
+.fx-button:active{transform:scale(.97)}
+.fx-button[data-kind="primary"]{background-color:var(--fx-accent);color:var(--fx-on-accent);border-color:transparent;
+  box-shadow:inset 0 1px 0 var(--fx-glass-top),0 8px 20px color-mix(in srgb,var(--fx-accent) 30%,transparent)}
+.fx-button[data-kind="quiet"]{background-color:transparent;border-color:transparent;box-shadow:none;color:var(--fx-accent)}
+.fx-button svg{width:16px;height:16px;flex:none}
+.fx-kbd{font-family:var(--fx-font-mono);font-size:var(--fx-size-xs);padding:2px 6px;border-radius:var(--fx-radius-control);
+  border:1px solid var(--fx-hair);color:var(--fx-text-muted)}
+
+/* ---- Nav: a glass rail at the left; a bottom bar on a phone ------------------------------------------------------ */
+.fx-nav{position:fixed;z-index:var(--fx-z-nav);top:var(--fx-space-3);bottom:var(--fx-space-3);left:var(--fx-space-3);width:216px;
+  display:flex;flex-direction:column;gap:2px;padding:var(--fx-space-3);border-radius:var(--fx-radius-panel)}
+.fx-nav-title{display:flex;align-items:center;gap:var(--fx-space-2);padding:var(--fx-space-1) var(--fx-space-2) var(--fx-space-4);
+  font-family:var(--fx-font-display);font-weight:620;letter-spacing:-.02em;font-size:var(--fx-size-lg)}
+.fx-nav a{position:relative;display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;border-radius:var(--fx-radius-control);
+  color:var(--fx-text-muted);font-size:var(--fx-size-md);font-weight:500;text-decoration:none;
+  transition:background-color var(--fx-duration-small) var(--fx-ease-out),color var(--fx-duration-small) var(--fx-ease-out)}
+.fx-nav a:hover{color:var(--fx-text);background-color:color-mix(in srgb,var(--fx-text) 7%,transparent)}
+.fx-nav a[aria-current="page"]{color:var(--fx-text);background-color:color-mix(in srgb,var(--fx-accent) 14%,transparent)}
+.fx-nav a[aria-current="page"]::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:var(--fx-radius-chip);background:var(--fx-accent)} /* design-lint: allow afterglow the bar exists only on the current view and is drawn with the page */
+.fx-nav a svg{width:18px;height:18px;flex:none;color:var(--fx-area,var(--fx-accent))}
+
+/* ---- Command bar: Ctrl+K or ⌘K ----------------------------------------------------------------------------------- */
+.fx-cmd{position:fixed;inset:0;z-index:var(--fx-z-cmd);display:none;align-items:start;justify-items:center;padding:12vh var(--fx-space-3) 0;
+  background:var(--fx-scrim)}
+.fx-cmd[data-open="1"]{display:grid}
+.fx-cmd-box{width:min(640px,100%);overflow:hidden;border-radius:var(--fx-radius-panel)}
+.fx-cmd-box[data-fx-enter]{animation:fx-in var(--fx-duration-enter) var(--fx-ease-spring) backwards}
+.fx-cmd input{display:block;width:100%;height:56px;padding:0 var(--fx-space-4);border:0;border-bottom:1px solid var(--fx-hair);
+  background:transparent;color:var(--fx-text);font-family:var(--fx-font-text);font-size:var(--fx-size-lg);outline:none}
+.fx-cmd input:focus-visible{outline:none;border-bottom-color:transparent;box-shadow:inset 0 -2px 0 var(--fx-focus)}
+.fx-cmd input::placeholder{color:var(--fx-text-muted)}
+.fx-cmd [role="listbox"]{max-height:min(52vh,380px);overflow:auto;padding:6px;margin:0;list-style:none}
+.fx-cmd [role="option"]{display:flex;align-items:center;gap:var(--fx-space-3);min-height:var(--fx-space-row);padding:0 12px;
+  border-radius:var(--fx-radius-control);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--fx-size-md);
+  transition:background-color var(--fx-duration-tap) var(--fx-ease-out)}
+.fx-cmd [role="option"][aria-selected="true"]{background-color:color-mix(in srgb,var(--fx-accent) 18%,transparent)}
+.fx-cmd [role="option"] span:not(.fx-id){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fx-cmd [role="option"] .fx-id{flex:none;font-family:var(--fx-font-mono);font-size:var(--fx-size-sm);color:var(--fx-text-muted)}
+.fx-cmd-empty{padding:var(--fx-space-4);color:var(--fx-text-muted)}
+
+/* ---- Toasts: announced, spring in, pause on hover and focus ------------------------------------------------------ */
+.fx-toasts{position:fixed;z-index:var(--fx-z-toast);right:var(--fx-space-4);bottom:var(--fx-space-4);display:flex;flex-direction:column;
+  gap:var(--fx-space-2);width:min(380px,calc(100vw - 32px));pointer-events:none}
+.fx-toast{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--fx-space-1) var(--fx-space-3);align-items:start;padding:14px 16px;
+  border-radius:var(--fx-radius-toast);pointer-events:auto}
+.fx-toast p{margin:0;grid-column:1;font-size:var(--fx-size-md);line-height:1.4}
+.fx-toast .fx-chip{justify-self:start}
+.fx-toast .fx-button{grid-row:1 / span 2;grid-column:2;height:30px;padding:0 10px;font-size:var(--fx-size-sm)}
+
+/* ---- Sheet: opens from what it describes, holds focus, gives it back --------------------------------------------- */
+.fx-scrim{position:fixed;inset:0;z-index:calc(var(--fx-z-sheet) - 1);display:none;background:var(--fx-scrim)}
+.fx-scrim[data-open="1"]{display:block}
+.fx-sheet{position:fixed;z-index:var(--fx-z-sheet);top:var(--fx-space-3);right:var(--fx-space-3);bottom:var(--fx-space-3);
+  width:min(460px,calc(100vw - 24px));display:none;flex-direction:column;gap:var(--fx-space-4);padding:var(--fx-space-5);
+  overflow:auto;border-radius:var(--fx-radius-sheet)}
+.fx-sheet[data-open="1"]{display:flex}
+.fx-sheet[data-area]{box-shadow:inset 3px 0 0 var(--fx-area),inset 0 1px 0 var(--fx-glass-top),var(--fx-shadow-2)}
+.fx-sheet h2{margin:0;font-family:var(--fx-font-display);font-weight:620;font-size:var(--fx-size-xl);line-height:var(--fx-leading-tight)}
+.fx-sheet dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--fx-space-2) var(--fx-space-4);margin:0}
+.fx-sheet dt{color:var(--fx-text-muted);font-size:var(--fx-size-sm);align-self:center}
+.fx-sheet dd{margin:0}
+.fx-sheet-head{display:flex;justify-content:space-between;align-items:start;gap:var(--fx-space-3)}
+::view-transition-group(fx-share){animation-duration:var(--fx-duration-move);animation-timing-function:var(--fx-ease-spring)}
+
+/* ---- Swatch: an area's colour, its chip and its value, measured not invented ------------------------------------ */
+.fx-swatches{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--fx-space-3)}
+.fx-swatch{display:grid;gap:var(--fx-space-2);padding:var(--fx-space-3);border-radius:var(--fx-radius-control);
+  background:color-mix(in srgb,var(--fx-area) 12%,transparent);border:1px solid color-mix(in srgb,var(--fx-area) 42%,transparent)}
+.fx-swatch-chip{height:34px;border-radius:var(--fx-radius-control);
+  background:linear-gradient(100deg,var(--fx-area),color-mix(in srgb,var(--fx-area) 35%,transparent));box-shadow:inset 0 1px 0 var(--fx-glass-top)}
+.fx-swatch b{font-size:var(--fx-size-md);font-weight:600;color:var(--fx-area)}
+.fx-swatch span{font-family:var(--fx-font-mono);font-size:var(--fx-size-xs);color:var(--fx-text-muted)}
+
+/* ---- Skeleton: a placeholder shape while data loads; a sheen crosses it (transform only) ----------------------- */
+.fx-skel{position:relative;overflow:hidden;border-radius:var(--fx-radius-control);background:color-mix(in srgb,var(--fx-text) 7%,transparent)}
+.fx-skel::after{content:"";position:absolute;inset:0;transform:translateX(-100%);
+  background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--fx-text) 12%,transparent) 50%,transparent 70%);
+  animation:fx-shimmer var(--fx-duration-shimmer) var(--fx-ease-inout) infinite}
+
+/* ---- A phone: the rail becomes a bottom bar, sheets rise from the bottom, targets grow -------------------------- */
+@media (max-width: 700px){
+  .fx-panel{-webkit-backdrop-filter:none;backdrop-filter:none}
+  .fx-nav{top:auto;left:0;right:0;bottom:0;width:auto;flex-direction:row;justify-content:space-around;gap:0;
+    padding:6px 6px calc(6px + env(safe-area-inset-bottom));border-radius:var(--fx-radius-sheet) var(--fx-radius-sheet) 0 0;
+    border-bottom:0}
+  .fx-nav-title{display:none}
+  .fx-nav a{flex-direction:column;justify-content:center;gap:2px;height:var(--fx-space-tap);min-width:var(--fx-space-tap);padding:0 6px;
+    font-size:var(--fx-size-xs)}
+  .fx-nav a[aria-current="page"]::before{left:30%;right:30%;top:auto;bottom:0;width:auto;height:3px}
+  .fx-button{height:var(--fx-space-tap)}
+  .fx-sheet{top:auto;left:0;right:0;bottom:0;width:auto;max-height:82vh;border-radius:var(--fx-radius-sheet) var(--fx-radius-sheet) 0 0}
+  .fx-toasts{right:var(--fx-space-3);bottom:calc(72px + env(safe-area-inset-bottom))}
+  .fx-counter{font-size:var(--fx-size-2xl)}
+  .fx-swatches{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* ---- Fallbacks: reduced motion fades only; more contrast and forced colours draw every edge ---------------------- */
+@media (prefers-reduced-motion: reduce){
+  .fx-arrive,.fx-cmd-box[data-fx-enter]{animation-name:fx-fade;animation-duration:var(--fx-duration-small);animation-delay:0ms}
+  .fx-panel::before,.fx-panel::after{transition:none}
+  .fx-panel[data-lift]:hover,.fx-card:hover,.fx-button:hover,.fx-button:active{transform:none}
+  .fx-chip[data-state="live"]::after,.fx-skel::after{animation:none;display:none}
+  .fx-bar i{animation:none}
+}
+@media (prefers-contrast: more){
+  .fx-panel,.fx-nav,.fx-sheet,.fx-cmd-box,.fx-toast{box-shadow:none}
+  .fx-chip{border-color:currentColor}
+}
+@media (forced-colors: active){
+  .fx-panel,.fx-nav,.fx-sheet,.fx-cmd-box,.fx-toast,.fx-button,.fx-chip,.fx-tank-tube{border:1px solid CanvasText}
+  .fx-panel::before,.fx-panel::after{display:none}
+  .fx-tank-fill,.fx-bar i,.fx-meter i{background:Highlight}
+  .fx-ring-arc{stroke:Highlight}
+}
+
+@keyframes fx-in{from{opacity:0;transform:translate3d(0,10px,0) scale(.985)}to{opacity:1;transform:none}}
+@keyframes fx-fade{from{opacity:0}to{opacity:1}}
+@keyframes fx-out{from{opacity:1}to{opacity:0}}
+@keyframes fx-grow{from{transform:scaleY(0)}}
+@keyframes fx-shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes fx-pulse{from{transform:scale(1);opacity:.7}to{transform:scale(3.4);opacity:0}}

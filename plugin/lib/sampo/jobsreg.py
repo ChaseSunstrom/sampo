@@ -8,6 +8,8 @@ import contextlib
 import json
 import os
 import re
+import shlex
+import stat
 import tempfile
 import time
 import types
@@ -50,10 +52,13 @@ def log_ok(p, path):
 
 
 def _path(p, jid):
-    return os.path.join(recover._dir(p), f"{KIND}-{jid}.json")
+    return os.path.join(p.dir, recover.RUNNING, f"{KIND}-{jid}.json")
 
 
-def _alive(pid):
+def _alive(pid, started=0):
+    from sampo import killsafe
+    if started and pid > 1:  # T-12148: a pid reused during the wait is another process
+        return killsafe.alive(pid, started)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -95,7 +100,7 @@ def state(e, now_boot=None):
     if not now_boot and _began_before_boot(e):
         return "gone"  # no boot id here: the boot time is the only sign of a reboot
     pid = e.get("pid")
-    return "gone" if isinstance(pid, int) and not _alive(pid) else "running"
+    return "gone" if isinstance(pid, int) and not c.same_process(pid, e.get("ticks")) else "running"  # T-14810: pid and start
 
 
 def _prune(p, now):
@@ -143,6 +148,21 @@ def add(p, name, why, pid=None, log=None, ticks=None):
     return e
 
 
+def progress(p, jid, name, phase):
+    """Update a manual job from its own registered process, before it ends."""
+    if not isinstance(jid, str) or len(jid) != 6 or not all(x in "0123456789abcdef" for x in jid):
+        return False
+    with c.lock(recover._dir(p)):
+        path = _path(p, jid)
+        entry = _read(path)
+        if (not entry or entry.get("end") or entry.get("name") != name or entry.get("id") != jid
+                or entry.get("pid") != os.getpid() or not c.same_process(os.getpid(), entry.get("ticks"))):
+            return False
+        entry["phase"] = _clean(phase, 40)
+        c.write_atomic(path, json.dumps(entry))
+    return True
+
+
 def _find(p, ident):
     ident = str(ident or "").strip()
     hits = [(f, e) for f in _files(p) if (e := _read(f)) and ident and e["id"].startswith(ident)]
@@ -178,13 +198,15 @@ def rows(p, now=None):
         e = _read(f)
         if e is not None:
             out.append({**{k: e.get(k) for k in ("id", "kind", "name", "why", "pid", "log", "cwd", "start", "end", "result", "gone_at")},
+                        **({"phase": e["phase"]} if e.get("phase") else {}),
                         "state": state(e, boot), "source": "manual"})
     for e in recover.entries(p):
         if not boot or e.get("boot") in (boot, "", None):
             pid = e.get("pid")
             out.append({"id": os.path.basename(e["file"])[:-5], "kind": e["kind"], "name": "sampo " + " ".join(e["argv"]),
                         "why": None, "pid": pid, "log": None, "cwd": e.get("cwd"), "start": e.get("start"), "end": None,
-                        "result": None, "state": "running" if not isinstance(pid, int) or _alive(pid) else "gone",
+                        "result": None, "state": "running" if not isinstance(pid, int) or c.same_process(pid, e.get("ticks"))
+                        else "gone",  # T-14810: the pid and its start time, as state() reads it
                         "source": "journal"})
     order = {"running": 0, "gone": 1, "ended": 2}
     return sorted(out, key=lambda r: (order[r["state"]], -(r.get("start") or 0)))
@@ -221,6 +243,12 @@ def cmd_jobs(args):
         except ValueError as err:
             raise cli.UsageError(str(err))
         return cli.out(args, e, f"Registered {e['id']}: {e['name']} · {e['why']}")
+    if action == "wait":  # T-5659: one call waits for a job to end, then shows its last log lines
+        if len(words) != 1:
+            raise cli.UsageError("sampo jobs wait ID|NAME [--max S]")
+        ns = types.SimpleNamespace(**{**vars(args), "job": words[0], "pid": None, "path": None, "grep": None,
+                                      "timeout": getattr(args, "max", None)})
+        return cmd_wait(ns)
     if action == "end":
         if not words:
             raise cli.UsageError("sampo jobs end ID [RESULT]")
@@ -231,5 +259,180 @@ def cmd_jobs(args):
         if e.get("again"):
             return cli.out(args, e, f"{e['id']} had already ended ({e['result']}); kept.")
         return cli.out(args, e, f"Ended {e['id']}: {e['result']}")
+    if action == "stop":  # T-15144: the command the overrun watch names for a job that is slow but still moves
+        if len(words) != 1:
+            raise cli.UsageError("sampo jobs stop ID|PID")
+        from sampo import overrun
+        try:
+            j = overrun.stop(p, words[0])
+        except KeyError as err:
+            raise cli.UsageError(err.args[0])
+        return cli.out(args, j, f"Asked `sampo {j['kind']}` (pid {j['pid']}) and its process tree to stop.")
     rs = rows(p)
     return cli.out(args, {"jobs": rs}, text(rs))
+
+
+WAIT_CAP_S = 570  # T-13825: standalone waits only
+_WAIT_READ = 1 << 20  # a --grep reads the file's last MiB at most, however large it grows
+
+
+def _match_wait(lines, rx):
+    """Bound each poll even for a slow user expression. Leave other timers intact."""
+    import signal
+    from sampo import cli
+
+    def expire(*_):
+        raise TimeoutError
+
+    if signal.getitimer(signal.ITIMER_REAL) != (0, 0):
+        raise cli.UsageError("--grep cannot run while another alarm is active")
+    try:
+        old = signal.signal(signal.SIGALRM, expire)
+    except ValueError:
+        raise cli.UsageError("--grep needs the main thread to limit the match time") from None
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.5)
+        return any(rx.search(line) for line in lines)
+    except TimeoutError:
+        raise cli.UsageError("--grep took too long, use a simpler pattern") from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _changed_file(path, rx, root):
+    """(changed, what) for a file condition: it exists (no --grep), or its last MiB holds a line that matches rx. Only a
+    regular file is watched: a FIFO would block the read, a directory or device never changes, so each is a usage error.
+    Opened O_NONBLOCK, so the poll never holds on a pipe either."""
+    from sampo import cli
+    try:  # existence needs no read permission: a stat, not an open, so a file mode 000 still exists
+        st = os.lstat(path)
+        if is_secret(path, root):
+            raise cli.UsageError("--file never watches a credential (.env, keys, tokens): name another file")
+    except FileNotFoundError:
+        return False, "not there yet"
+    except OSError:
+        return False, "unreadable"
+    if not stat.S_ISREG(st.st_mode):
+        raise cli.UsageError(f"--file watches a regular file, and {path} is not one")
+    if rx is None:
+        return True, f"{path} exists"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False, "not there yet"
+    except PermissionError:  # T-14541: a --grep that can never read the file ends now, not at the timeout
+        raise cli.UsageError(f"--file cannot read {path} to match --grep: permission denied")
+    except OSError:
+        return False, "unreadable"
+    with os.fdopen(fd, "rb") as f:
+        if not os.path.samestat(st, os.fstat(fd)) or is_secret(path, root):  # the path may have changed to a FIFO since the stat
+            raise cli.UsageError(f"--file watches a regular file, and {path} is not one")
+        try:
+            size = f.seek(0, os.SEEK_END)
+            offset = max(0, size - _WAIT_READ)
+            f.seek(max(0, offset - 1))
+            partial = offset and f.read(1) not in (b"\r", b"\n")
+            lines = f.read(_WAIT_READ).decode("utf-8", "replace").splitlines()
+        except OSError:
+            return False, "unreadable"
+    if partial:
+        lines = lines[1:]
+    return (True, "a line matched") if _match_wait(lines, rx) else (False, "no line matches yet")
+
+
+def cmd_wait(args):
+    """T-5593: block until one condition changes, or --timeout passes (default and cap 570 s): a job from sampo jobs
+    (its state leaves running: ended or gone), a --pid (that process is gone), or a --file (it exists, or with --grep a
+    line matches). Exit 0 when it changed, 124 at the timeout, 1 for a usage error. It polls every 0.5 s."""
+    from sampo import cli
+    p = cli.resolve(args)
+    job, pid, path, grep = (getattr(args, k, None) for k in ("job", "pid", "path", "grep"))
+    timeout = getattr(args, "timeout", None)
+    timeout = float(WAIT_CAP_S if timeout is None else timeout)
+    if not 0 <= timeout <= WAIT_CAP_S:  # also refuses nan
+        raise cli.UsageError(f"--timeout is 0 to {WAIT_CAP_S} seconds, not {timeout:g}")
+    if len([x for x in (job, pid, path) if x is not None]) != 1:
+        raise cli.UsageError("sampo wait JOB | --pid PID | --file PATH [--grep RE] [--timeout S]: name one condition")
+    if pid is not None and not 1 <= pid <= 2**31 - 1:
+        raise cli.UsageError(f"pid must be a positive process id, not {pid!r}")
+    if path is not None and not path:
+        raise cli.UsageError("--file needs a path")
+    if grep is not None and path is None:
+        raise cli.UsageError("--grep reads a --file: sampo wait --file PATH --grep RE")
+    if path is not None and is_secret(path, p.root):  # T-13825: refuse before waiting and again before reading
+        raise cli.UsageError("--file never watches a credential (.env, keys, tokens): name another file")
+    rx = None
+    if grep is not None:
+        try:
+            rx = re.compile(grep)
+        except (re.error, OverflowError, RecursionError) as err:
+            raise cli.UsageError(f"--grep is not a regular expression: {err}")
+    ident = None
+    if job is not None:
+        try:
+            record, entry = _find(p, job)
+            ident = entry["id"]
+        except (KeyError, ValueError) as err:
+            raise cli.UsageError(err.args[0])
+    target = f"job {ident}" if ident else f"pid {pid}" if pid is not None else path
+    seen = {}
+    from sampo import killsafe
+    started = killsafe._start_ticks(pid) if pid is not None else 0
+
+    def check():
+        if ident:
+            e = _read(record)
+            if e is None or e.get("id") != ident:
+                raise cli.UsageError(f"cannot verify the state of {target}")
+            st = state(e)
+            return st != "running", f"{target} {st}"
+        if pid is not None:
+            gone = not _alive(pid, started)
+            return gone, f"{target} is gone" if gone else f"{target} is running"
+        try:
+            st = os.lstat(path)
+            now = (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        except OSError:
+            now = None
+        if now is None or now != seen.get("stat"):  # T-14541: an unchanged file is not read again, up to 1 MiB every 0.5 s
+            seen["was"] = _changed_file(path, rx, p.root)
+            seen["stat"] = now  # the state before the read: a write during it is read at the next look
+        return seen["was"]
+
+    start = time.monotonic()
+    end = start + timeout
+    changed, what = check()
+    if changed and pid is not None:  # T-14541: gone at the first look means it never ran
+        what = f"{target} was not running when the wait began"  # (or ended before it), so the wait says so; exit 0
+    while not changed and time.monotonic() < end:
+        time.sleep(min(0.5, max(0.0, end - time.monotonic())))
+        changed, what = check()
+    tail = []
+    if changed:
+        msg = f"{what}."
+        e = _read(record) if ident else None
+        tail = _tail(p, e.get("log") if e else None)  # T-5659: the job's last log lines, in the same reply
+        if tail:
+            msg += "\n" + "\n".join(tail)
+    else:  # T-5659: the command that continues this condition (sampo jobs wait takes only a job)
+        again = (f"`sampo jobs wait {ident}`" if ident else f"`sampo wait --pid {pid}`" if pid is not None else
+                 f"`sampo wait --file {shlex.quote(path)}`" + (f" --grep {shlex.quote(grep)}" if grep else ""))
+        msg = f"still waiting after {round(time.monotonic() - start, 1):g} s: {target} ({what}). {again} again for the rest."
+    cli.out(args, {"target": target, "changed": changed, "what": what, "timeout": timeout, "tail": tail}, msg)
+    return 0 if changed else 124
+
+
+def _tail(p, path, n=10):
+    """T-5659: the last n lines of a job's log, read as sampo pulse reads a row's log; [] when the registry may not read
+    it (log_ok refuses a credential or a path outside the state, cache and temp roots)."""
+    if not path or not log_ok(p, path) or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - _WAIT_READ))
+            data = f.read(_WAIT_READ).decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    return [_clean(x, 200) for x in data[-n:]]

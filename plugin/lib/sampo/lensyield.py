@@ -101,16 +101,21 @@ def groups(b, ptiers=()):
     return out
 
 
-def skips(data, b, lenses, pclass, sensitive, probe, ptiers=lambda: ()):
+def skips(data, b, lenses, pclass, sensitive, probe, ptiers=lambda: (), cut=()):
     """(kept lenses, {lens: why}): the lenses whose yield says they do not pay on this class, taken out of the plan. Nothing
     is skipped on a sensitive lane, on a lane of no known class, on a probe lane (the sample that keeps the ledger honest),
     or when it would leave a lane with no lens or a close-gate group with none of its lenses in the plan. `ptiers` is a
-    function giving the process tiers to read the groups at, called only when a lens has no yield to show."""
+    function giving the process tiers to read the groups at, called only when a lens has no yield to show. `cut` (T-12188)
+    names the lenses an operator cut for this lane (lensledger.cut_on): they drop by the same guards."""
     kept, out = list(lenses), {}
     if sensitive or probe or not pclass:
         return kept, out
     tier = str(b.tier)
-    cands = [x for x in lenses if x not in NEVER_SKIPPED and never_pays(data, x, tier, pclass)]
+    why = {x: f"no finding in its last {YIELD_WINDOW} runs on {tier}/{pclass}" for x in lenses
+           if x not in NEVER_SKIPPED and never_pays(data, x, tier, pclass)}
+    why.update({x: f"cut by sampo lens act on {tier}/{pclass} (lane outside slot 0)" for x in cut
+                if x in lenses and x not in NEVER_SKIPPED and x not in why})
+    cands = [x for x in lenses if x in why]
     if not cands:
         return kept, out
     need = groups(b, ptiers())
@@ -121,7 +126,7 @@ def skips(data, b, lenses, pclass, sensitive, probe, ptiers=lambda: ()):
         if any(x in g and any(y in g for y in kept) and not any(y in g for y in rest) for g in need):
             continue  # the last lens of a group the close gate asks for
         kept = rest
-        out[x] = f"no finding in its last {YIELD_WINDOW} runs on {tier}/{pclass}"
+        out[x] = why[x]
     return kept, out
 
 
@@ -248,7 +253,7 @@ def local_pick():
     from sampo import models
     try:
         local = [x["profile"] for x in models.registry() if x["local"] and x["profile"].get("kind") != "systemone"]
-        able = [x for x in models.for_purpose(local, "structured") if "structured" in (x.get("purposes") or ["structured"])]
+        able = models.route("structured", local)
     except Exception:
         return None
     return able[0] if able else None

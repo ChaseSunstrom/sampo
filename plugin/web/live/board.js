@@ -8,7 +8,7 @@
 const SampoBoard = (() => {
   const KINDS = ["tests", "claude", "models", "hooks", "other"];
   const STAGES = ["captured", "planning", "ready", "executing", "verifying", "documenting", "auditing", "closing"];
-  const LANE_STATES = ["building", "stalled", "waiting", "parked", "merged"];  // T-7153: stalled, its builder gone
+  const LANE_STATES = ["building", "stalled", "waiting", "lease wait", "parked", "merged"];
   const TEST_STATES = ["cached", "running", "pass", "fail", "idle"];
   const PANELS = [
     {key: "lanes", name: "Lanes", what: "builders and the files they hold", accent: "cyan"},
@@ -20,11 +20,11 @@ const SampoBoard = (() => {
     {key: "sampo", name: "Sampo", what: "commands and the queue", accent: "cyan"},
     {key: "state", name: "State", what: "the files Sampo keeps", accent: "yellow"},
     {key: "tests", name: "Tests", what: "every module, cached or run", accent: "green"},
-    {key: "bigs", name: "Big tasks", what: "each big task's children, wave by wave", accent: "pink"},  // T-5029
+    {key: "bigs", name: "Big tasks", what: "each big task's children, and each plan shared with other projects, wave by wave", accent: "pink"},  // T-5029, T-6404
     {key: "asks", name: "Asks", what: "your asks this week, by stage", accent: "pink", wide: true},  // T-3731
     {key: "sessions", name: "Sessions", what: "live sessions and their context", accent: "violet"},
     {key: "ship", name: "Ship & CI", what: "the last push through CI", accent: "green"},
-    {key: "usage", name: "Usage", what: "the 5-hour and weekly tanks", accent: "orange"},
+    {key: "usage", name: "Usage", what: "the weekly tank and the day's spend", accent: "orange"},
     {key: "guard", name: "Guard", what: "commands through the Ward gate", accent: "red"},
   ];
 
@@ -303,6 +303,7 @@ const SampoBoard = (() => {
     if (A) rows = rows.filter(A.vis);
     const n = rows.length;  // the server sends the newest, oldest first: keep the newest (each project's, turn about)
     rows = (A ? spread(rows.slice().reverse(), 60) : rows.slice(-60)).map((r) => ({...(A ? A.mark(r) : {}), id: str(r.id, 12), title: str(r.title, 90),
+      ...(r.stage === "blocked" && r.block ? {block: str(r.block, 136)} : {}),
       stage: r.stage, age: Math.round(clamp(r.age_h, 0, days * 24) * 10) / 10}));
     rows.sort((x, y) => y.age - x.age || (x.id < y.id ? -1 : 1));
     return {known: !!b.asks, rows, days, more: Math.min(1e6, int(p.more) + n - rows.length)};
@@ -325,7 +326,7 @@ const SampoBoard = (() => {
     return {known: ships.length > 0, ships, more: Math.min(1e6, all.length - src.length)};
   }
 
-  const TANKS = [["five_hour", "5 h"], ["seven_day", "week"]];
+  const TANKS = [["seven_day", "week"]];  // T-3848: no 5-hour tank
   function mUsage(b) {
     const u = obj(b.usage), W = obj(u.windows), sp = obj(u.spend);
     const tanks = TANKS.map(([key, label]) => {
@@ -337,7 +338,7 @@ const SampoBoard = (() => {
     const wk = arr(u.week).map(arr).filter((r) => isFinite(r[0]) && isFinite(r[1])), step = Math.max(1, Math.ceil(wk.length / 84));
     const week = wk.filter((_, i) => (wk.length - 1 - i) % step === 0).slice(-84)
       .map((r) => [Math.round(clamp(r[0], 0, 168) * 100) / 100, Math.round(clamp(r[1], 0, 100))]);
-    const spend = {today: Math.min(1e6, r2(sp.today)), cap: Math.min(1e6, r2(sp.cap)), hourly: arr(sp.hourly).slice(-24).map((v) => Math.min(1e6, r2(v)))};
+    const spend = {today: Math.min(1e6, r2(sp.today)), assumed: Math.min(1e6, r2(sp.assumed)), cap: Math.min(1e6, r2(sp.cap)), hourly: arr(sp.hourly).slice(-24).map((v) => Math.min(1e6, r2(v)))};
     return {known: !!b.usage && (tanks.some((t) => t.used != null) || spend.today > 0), tanks, spend, week};
   }
 
@@ -404,7 +405,7 @@ const SampoBoard = (() => {
     },
     library: (d) => ({label: `${fmt(d.total)} kept`,
       foot: {text: LIB_GRIDS.map((k) => `${k} ${fmt(d.counts[k])}`).join(" · "), stat: `${fmt(d.hourly[23])} / h`}}),
-    models: (d) => ({label: `${fmt(d.cpm)} calls / min`,
+    models: (d) => ({label: `${plural(d.cpm, "call")} / min`,
       foot: {text: d.gpu ? `GPU ${d.gpu.util}% · VRAM ${(d.gpu.used / 1024).toFixed(1)} of ${(d.gpu.total / 1024).toFixed(1)} GB`
         : "no GPU reading", stat: `${d.loaded} loaded`, pct: d.gpu ? d.gpu.util : null}}),
     sampo: (d) => {
@@ -435,8 +436,10 @@ const SampoBoard = (() => {
     asks: (d) => {
       const n = {};
       for (const r of d.rows) n[r.stage] = (n[r.stage] || 0) + 1;
+      const held = d.rows.find((r) => r.block);
+      const cause = held ? [held.tag, held.id, held.block].filter(Boolean).join(" ") + " · " : "";
       return {label: `${plural(d.rows.length + d.more, "ask")} · ${d.days} d`,
-        foot: {text: d.rows.length ? ASK_STAGES.filter((k) => n[k]).map((k) => `${k} ${n[k]}`).join(" · ") : `no asks in ${d.days} days`,
+        foot: {text: cause + (d.rows.length ? ASK_STAGES.filter((k) => n[k]).map((k) => `${k} ${n[k]}`).join(" · ") : `no asks in ${d.days} days`),
           stat: d.rows.length ? `${n.landed || 0} landed` : ""}};
     },
     sessions: (d) => {
@@ -459,10 +462,11 @@ const SampoBoard = (() => {
           pct: J.length ? pct(J.filter((j) => j.status === "completed").length, J.length) : null}};
     },
     usage: (d) => {
-      const [f, wk] = d.tanks, say = (t) => `${t.label} ${t.used == null ? "unknown" : Math.round(t.used) + "%"}`;
-      return {label: d.spend.cap ? `$${d.spend.today.toFixed(2)} of $${fmt(d.spend.cap)}` : `$${d.spend.today.toFixed(2)} today`,
-        foot: {text: d.known ? `${say(f)} · ${say(wk)}${f.used != null && f.left ? ` · resets in ${dur(f.left)}` : ""}` : "no usage reading yet",
-          stat: f.projected != null ? `heading for ${f.projected}%` : "", pct: f.used}};
+      const wk = d.tanks[0], say = (t) => `${t.label} ${t.used == null ? "unknown" : Math.round(t.used) + "%"}`;
+      return {label: (d.spend.cap ? `$${d.spend.today.toFixed(2)} of $${fmt(d.spend.cap)}` : `$${d.spend.today.toFixed(2)} today`)
+          + (d.spend.assumed ? ` + $${d.spend.assumed.toFixed(2)} assumed` : ""),
+        foot: {text: d.known ? `${say(wk)}${wk.used != null && wk.left ? ` · resets in ${dur(wk.left)}` : ""}` : "no usage reading yet",
+          stat: wk.projected != null ? `heading for ${wk.projected}%` : "", pct: wk.used}};
     },
     guard: (d) => ({label: `${fmt(d.refused)} refused`,
       foot: {text: d.allowed + d.refused ? `${fmt(d.allowed)} allowed · ${fmt(d.refused)} refused in the last hour` : "no command in the last hour",
@@ -475,7 +479,12 @@ const SampoBoard = (() => {
       sampo: mSampo(s, b, A), state: mState(b), tests: mTests(b), bigs: mBigs(b, A),
       asks: mAsks(b, A), sessions: mSessions(b, A), ship: mShip(b, A), usage: mUsage(b), guard: mGuard(b, A)};
     data.train = mTrain(b, data.lanes, A);
-    return {at: str(s.at, 32), panels: PANELS.map((P, i) => {
+    // The All snapshot carries hashes for its original selection only. Never reuse one after hiding a project.
+    const project = s.all ? "all" : str(obj(s.project).slug, 100);
+    const kit = !project || (s.all && arr(hidden).length) ? [] : arr(b.kit).filter(e =>
+      obj(e).view === "board" && /^[0-9a-f]{64}$/.test(e.hash));
+    const extra = kit.filter(e => !PANELS.some(p => p.key === e.key));  // T-5170: one panel per entry, even an empty one (its reason picture)
+    return {at: str(s.at, 32), project, extra, kit, panels: PANELS.map((P, i) => {
       const f = FOOT[P.key](data[P.key]);
       return {n: String(i + 1).padStart(2, "0"), key: P.key, name: P.name, what: P.what, accent: P.accent, label: f.label,
         foot: f.foot, data: data[P.key]};
@@ -700,7 +709,8 @@ const SampoBoard = (() => {
     },
   };
 
-  const LANE_COL = (T) => ({building: T.cyan, stalled: T.orange, waiting: T.yellow, parked: T.violet, merged: T.green});
+  const LANE_COL = (T) => ({building: T.cyan, stalled: T.orange, waiting: T.yellow, "lease wait": T.orange,
+    parked: T.violet, merged: T.green});
   DRAW.lanes = {  // 01: a force cluster per lane, its leased files around a hub, the task as a pill
     base(g, d, w, h, T, mem) {
       const C = d.clusters, col = LANE_COL(T);
@@ -2311,14 +2321,14 @@ const SampoBoard = (() => {
     },
   };
 
-  DRAW.usage = {  // 13: the 5-hour and weekly tanks, each filled to what's used with its projection marked; the day's spend
+  DRAW.usage = {  // 13: the weekly tank, filled to what's used with its projection marked; the day's spend
     base(g, d, w, h, T, mem) {
       mem.t = [];
       mem.last = null;
       mem.quiet = true;
       if (!d.known) return waiting(g, w, h, T, "waiting for a usage reading from the statusline");
       const pad = 14, narrow = w < 330, cap = h >= 150;
-      const colW = narrow ? (w - 2 * pad) / 2 : Math.round(clamp(w * 0.17, 84, 120)), tw = Math.round(clamp(colW * 0.5, 22, 56));
+      const colW = narrow ? (w - 2 * pad) / d.tanks.length : Math.round(clamp(w * 0.17, 84, 120)), tw = Math.round(clamp(colW * 0.5, 22, 56));
       const ty0 = pad + 30, ty1 = h - pad - (cap ? 25 : 0) - (narrow ? 14 : 0), th = Math.max(4, ty1 - ty0);
       d.tanks.forEach((k, i) => {
         const cx = pad + colW * i + colW / 2, x = Math.round(cx - tw / 2), r = Math.min(7, tw / 4), lc = GAUGE(T, k.used);
@@ -2396,8 +2406,8 @@ const SampoBoard = (() => {
         mem.quiet = !mem.t.length;
         return;
       }
-      // the day's spend against its cap, then by hour, then the week's 5-hour use
-      const sx0 = pad + colW * 2 + 20, sx1 = w - pad, sw = Math.max(10, sx1 - sx0);
+      // the day's spend against its cap, then by hour, then the week's use
+      const sx0 = pad + colW * d.tanks.length + 20, sx1 = w - pad, sw = Math.max(10, sx1 - sx0);
       txt(g, money, sx0, pad + 13, T.ink, 15, "left", 500);
       g.font = `500 15px ${FONT}`;
       const mw = g.measureText(money).width + 8;
@@ -2434,7 +2444,7 @@ const SampoBoard = (() => {
         }
       }
       if (weekOn) {
-        const wy0 = hy1 + 22, wy1 = h - pad - 8, wh = Math.max(4, wy1 - wy0), wk = d.tanks[1], lc = GAUGE(T, wk.used);
+        const wy0 = hy1 + 22, wy1 = h - pad - 8, wh = Math.max(4, wy1 - wy0), wk = d.tanks[0], lc = GAUGE(T, wk.used);
         const X = (ago) => sx1 - (ago / 168) * sw, Y = (v) => wy1 - (v / 100) * wh;
         txt(g, "week used · 7 d", sx0, wy0 - 5, T.muted, 9);
         txt(g, "100%", sx1, wy0 - 5, T.muted, 9, "right");
@@ -2715,6 +2725,85 @@ const SampoBoard = (() => {
   }
   const snapHeight = (px, base) => (num(base) > 0 ? Math.max(1, Math.min(3, Math.round(num(px) / base))) : 1);
 
+  // Each row ends just before an item that would overflow it, or at the end of the list.
+  // Expand the final visible member of *each* such row without changing the saved spans.
+  function packSlots(slots, columns) {
+    const n = size3(columns), spans = [];
+    let used = 0, prev = -1;
+    for (const item of slots) {
+      if (item.hidden) { spans.push(0); continue; }
+      const width = Math.min(n, Math.max(size3(item.span), item.wide && n === 3 ? 2 : 1));
+      if (used + width > n) {
+        spans[prev] += n - used;
+        used = 0;
+      }
+      prev = spans.length;
+      spans.push(width);
+      used += width;
+    }
+    if (prev >= 0) spans[prev] += n - used;
+    return spans;
+  }
+
+  function fitSlots(nodes, columns) {
+    const slots = nodes.map(p => ({hidden: p.hidden, span: Number(p.dataset.span), wide: p.dataset.wide}));
+    packSlots(slots, columns).forEach((width, i) => {
+      const p = nodes[i];
+      // Always override the CSS fallback for the stock grid, even on a reordered or shortened row.
+      p.style.gridColumn = width ? (width === columns ? "1 / -1" : "span " + width) : "";
+      if (width > Math.max(size3(slots[i].span), slots[i].wide && columns === 3 ? 2 : 1)) p.dataset.fill = "1";
+      else delete p.dataset.fill;
+    });
+  }
+
+  // Only same-origin picture requests. Snapshot strings never enter the document as markup.
+  // body: bodyOf's "WxH", the shape to draw it in (T-5174); without one it comes in its kind's own shape.
+  function mountKit(box, entry, project, light, still, lazy, body) {
+    if (!box || !project || !entry || !/^[a-z][a-z0-9_-]{0,39}$/.test(entry.key) ||
+        !/^[0-9a-f]{64}$/.test(entry.hash)) return false;
+    const url = "/api/panel?project=" + encodeURIComponent(project) + "&key=" + entry.key +
+      "&scheme=" + (light ? "light" : "dark") + "&h=" + entry.hash + (still ? "&still=1" : "") +
+      (body ? "&body=" + body : "");
+    const prev = box.querySelector("img.bd-picture"), next = prev && NEXT.get(box);
+    if (next && next.getAttribute("src") === url) return true;
+    NEXT.delete(box);
+    delete box.dataset.loading;
+    if (prev && prev.getAttribute("src") === url) return true;
+    const img = box.ownerDocument.createElement("img");
+    img.className = "bd-picture";
+    img.alt = str(entry.title, 80);
+    // A picture in view stays until its successor has loaded off the page: a new size never blanks a card. One out of view
+    // still loads when it scrolls in.
+    const at = prev && box.getBoundingClientRect(), win = box.ownerDocument.defaultView;
+    const swap = !!(prev && prev.complete && prev.naturalWidth && (!lazy || (at.bottom > 0 && at.top < win.innerHeight)));
+    const mine = () => (swap ? NEXT.get(box) === img && box.contains(prev) : img.parentNode === box);
+    const end = () => { if (NEXT.get(box) === img) { NEXT.delete(box); delete box.dataset.loading; } };
+    img.addEventListener("load", () => {
+      if (swap && mine()) { if (lazy) img.loading = "lazy"; box.replaceChildren(img); }
+      end();
+    });
+    img.addEventListener("error", () => {  // also when the server no longer gives this viewer the picture: the old one goes too
+      if (mine()) box.textContent = "Waiting for a current picture";
+      end();
+    });
+    if (swap) {
+      NEXT.set(box, img);
+      box.dataset.loading = "1";  // shot.py's full-page capture waits for it
+    } else {
+      if (lazy) img.loading = "lazy";  // off the page a lazy image would never load
+      box.replaceChildren(img);
+    }
+    img.src = url;
+    return true;
+  }
+  const NEXT = new WeakMap();  // a card's box -> the picture loading off the page to replace the one it shows
+
+  // A card's body on the steps boardkit.shape takes: its picture is drawn in the shape it is shown in. "" before it has a size.
+  function bodyOf(w, h) {
+    const step = (px, by, max) => Math.min(max, Math.max(1, Math.floor(px / by)) * by);  // never more than the card has: its words never shrink
+    return w > 0 && h > 0 ? step(w, 24, 4080) + "x" + step(h, 32, 2048) : "";
+  }
+
   function mount(el, opts) {
     if (!el || typeof document === "undefined") return null;
     const doc = document, win = window, O = obj(opts);  // O.save(layout, scope, done(ok)), O.reset(scope, done(ok)): T-3739
@@ -2742,6 +2831,13 @@ const SampoBoard = (() => {
     const tools = mk("div", "bd-tools", el);
     tools.setAttribute("role", "toolbar");
     tools.setAttribute("aria-label", "Board layout");
+    const details = btn("bd-details", tools, "Detailed diagrams");
+    details.hidden = true;
+    details.setAttribute("aria-pressed", "false");
+    details.addEventListener("click", () => {
+      details.setAttribute("aria-pressed", String(details.getAttribute("aria-pressed") !== "true"));
+      kick();
+    });
     const editB = btn("bd-edit", tools, "Edit layout");
     editB.setAttribute("aria-pressed", "false");
     const restoreBox = mk("span", "bd-restores", tools);
@@ -2764,6 +2860,7 @@ const SampoBoard = (() => {
       chip.setAttribute("aria-hidden", "true");
       const h2 = mk("h2", "bd-t", head, P.name);
       h2.id = "bd-t-" + P.key;
+      h2.title = P.name + " · " + P.what;
       const wh = mk("span", "bd-w", h2, " · " + P.what);
       const label = mk("span", "bd-l", head, "");
       const tw = mk("span", "bd-pt bd-x", head);
@@ -2771,9 +2868,7 @@ const SampoBoard = (() => {
       const hideB = btn("bd-hide", tw, "×", `Hide ${P.name}`);
       const grip = btn("bd-grip bd-x", sec, "", `Resize ${P.name}: drag, or the arrow keys`);
       const box_ = mk("div", "bd-c", sec);
-      const cv = mk("canvas", "", box_);
-      cv.setAttribute("role", "img");
-      cv.setAttribute("aria-label", P.name);
+      const picture = mk("div", "bd-kit", box_);
       const foot = mk("footer", "bd-f", sec);
       const cap = mk("span", "bd-cap", foot, "");
       const bar = mk("span", "bd-bar", foot);
@@ -2781,7 +2876,7 @@ const SampoBoard = (() => {
       bar.setAttribute("aria-hidden", "true");
       const fill = mk("i", "", bar);
       const stat = mk("span", "bd-s", foot, "");
-      return {key: P.key, name: P.name, sec, box: box_, cv, ctx: cv.getContext("2d"), label, cap, bar, fill, stat, h2, wh, full: "",
+      return {key: P.key, name: P.name, sec, box: box_, picture, cv: null, ctx: null, say: P.name, label, cap, bar, fill, stat, h2, wh, full: "",
         w: 0, h: 0, sx: 1, sy: 1, vis: true, d: null, dk: "", base: null, off: null, mem: {}, chip, drag, ups, hideB, grip};
     });
     const byBox = new Map(panels.map((p) => [p.box, p]));
@@ -2792,8 +2887,79 @@ const SampoBoard = (() => {
     // until then, or until `until`); gest: a drag or a resize in progress
     let L = layoutOf(null), from = "builtin", editing = false, all = false, pick = "project", pend = "", until = 0, saveT = 0;
     let gest = null;
+    let extras = [], project = "", ready = false, ro = null;
+    // Keep the kit SVG in an image context. No response markup or snapshot HTML ever enters the page.
+    function pictures() {
+      const rich = details.getAttribute("aria-pressed") === "true";
+      let changed = false;
+      const display = (box, e, card) => {
+        const r = card.getBoundingClientRect();
+        return mountKit(box, e, project, light && light.matches, still || hidden || (reduced && reduced.matches), O.lazy,
+          bodyOf(r.width - 16, r.height));  // 16: the 8 px board.css keeps free at each side
+      };
+      for (const p of panels) {
+        const use = shown && !rich && !p.sec.hidden && display(p.picture, p.entry, p.box);
+        // T-5176: the initial mount and panels with a shared image need no backing buffers.
+        const draw = ready && shown && !p.sec.hidden && !use;
+        if (draw && !p.cv) {
+          p.cv = mk("canvas", "", p.box);
+          p.cv.setAttribute("role", "img");
+          p.cv.setAttribute("aria-label", p.say);
+          p.ctx = p.cv.getContext("2d");
+          changed = true;
+        } else if (!draw && p.cv) {
+          p.cv.remove();
+          p.cv = p.ctx = p.base = p.off = null;
+          p.w = p.h = 0;
+          p.mem = {};
+          changed = true;
+        }
+        p.picture.hidden = !use;
+        if (!use && p.picture.firstChild) p.picture.replaceChildren();
+      }
+      for (const p of extras) {
+        if (shown) display(p.box, p.entry, p.box);
+        else p.box.replaceChildren();
+      }
+      return changed;
+    }
+
+    function kitRows(model) {
+      const entries = arr(model.extra);
+      if (entries.map(e => e.key).join() !== extras.map(e => e.key).join()) {
+        for (const p of extras) { if (ro) ro.unobserve(p.box); p.sec.remove(); }
+        extras = entries.map(e => {
+          const sec = mk("section", "bd-p bd-extra", el);
+          sec.dataset.k = e.key;
+          sec.dataset.span = "1";
+          const head = mk("header", "bd-h", sec), chip = mk("span", "bd-chip", head);
+          const title = mk("h2", "bd-t", head), label = mk("span", "bd-l", head);
+          const box = mk("div", "bd-c", sec), foot = mk("footer", "bd-f", sec);
+          const cap = mk("span", "bd-cap", foot), stat = mk("span", "bd-s", foot);
+          if (ro) ro.observe(box);
+          return {sec, chip, title, label, box, cap, stat, key: e.key};
+        });
+        fillRow();
+      }
+      project = model.project;
+      const kit = arr(model.kit);
+      for (const p of panels) p.entry = kit.find(e => e.key === p.key);
+      details.hidden = !panels.some(p => p.entry);
+      extras.forEach((p, i) => {
+        const e = entries[i];
+        p.entry = e;
+        p.sec.dataset.accent = PCOL[int(e.accent) % PCOL.length];
+        p.title.title = p.title.textContent = str(e.title, 40);
+        p.label.title = p.label.textContent = str(e.what, 80);
+        p.cap.title = p.cap.textContent = str(e.foot, 70);
+        p.stat.textContent = str(e.stat, 24);
+      });
+      ready = true;
+      return pictures();
+    }
 
     const size = (p) => {
+      if (!p.cv) return;
       const r = p.box.getBoundingClientRect(), dpr = Math.min(2, win.devicePixelRatio || 1);
       const W = Math.max(0, Math.round(r.width * dpr)), H = Math.max(0, Math.round(r.height * dpr));
       if (W === p.cv.width && H === p.cv.height && p.w) return;
@@ -2811,6 +2977,7 @@ const SampoBoard = (() => {
       kick();
     };
     const paint = (p, t) => {
+      if (!p.cv || p.sec.hidden) return;
       if (!p.w) size(p);  // a frame can land before the first ResizeObserver call, on the canvas's default 300×150
       if (!p.cv.width || !p.cv.height || !p.d && p.key !== "loop") return;
       if (p.base && p.mem.quiet && p.cv.dataset.painted === "1") return;  // nothing moves here: the last frame stands
@@ -2841,7 +3008,7 @@ const SampoBoard = (() => {
       }
     };
     // a panel that says it is quiet (nothing in it moves) neither paints nor keeps the loop alive
-    const want = () => shown && !still && !hidden && panels.some((p) => p.vis && !p.mem.quiet);
+    const want = () => shown && !still && !hidden && panels.some((p) => p.cv && !p.sec.hidden && p.vis && !p.mem.quiet);
     function paintAll() {
       if (hidden || !shown) return;
       const t = still ? STILL_T : performance.now() / 1000;
@@ -2857,11 +3024,12 @@ const SampoBoard = (() => {
       const t = now / 1000;
       // T-3731: a panel below the fold (fifteen panels pass a desktop's height) still gets its first frame, once, so it is
       // drawn before it scrolls in and the board reads painted; after that only the visible ones move
-      for (const p of panels) if (p.vis || p.cv.dataset.painted !== "1") paint(p, t);
+      for (const p of panels) if (p.cv && (p.vis || p.cv.dataset.painted !== "1")) paint(p, t);
       el.dataset.frames = String(++frames);
       raf = win.requestAnimationFrame(frame);
     }
     function kick() {
+      pictures();
       let go = want();
       if (!go) {
         if (raf) win.cancelAnimationFrame(raf);
@@ -2875,8 +3043,8 @@ const SampoBoard = (() => {
     el.dataset.frames = "0";
     el.dataset.running = "0";
     if (win.ResizeObserver) {
-      const ro = new win.ResizeObserver((ents) => {
-        for (const e of ents) { const p = byBox.get(e.target); size(p); fitDom(p); }
+      ro = new win.ResizeObserver((ents) => {
+        for (const e of ents) { const p = byBox.get(e.target); if (p) { size(p); fitDom(p); } }  // an extra only asks for its picture anew
         kick();
       });
       for (const p of panels) ro.observe(p.box);
@@ -2892,6 +3060,8 @@ const SampoBoard = (() => {
       hidden = !!doc.hidden;
       kick();
     });
+    const reduced = win.matchMedia ? win.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    if (reduced && reduced.addEventListener) reduced.addEventListener("change", pictures);
     const light = win.matchMedia ? win.matchMedia("(prefers-color-scheme: light)") : null;
     if (light && light.addEventListener) light.addEventListener("change", invalidate);
     if (doc.fonts && doc.fonts.load) doc.fonts.load(`500 10px ${FONT}`).then(invalidate, () => {});
@@ -2908,8 +3078,8 @@ const SampoBoard = (() => {
     }
 
     function update(m) {
+      let changed = kitRows(obj(m));
       const ps = arr(obj(m).panels);
-      let changed = false;
       panels.forEach((p, i) => {
         const P = obj(ps[i]);
         if (P.key !== p.key) return;
@@ -2922,13 +3092,15 @@ const SampoBoard = (() => {
         }
         const f = obj(P.foot);
         if (p.label.textContent !== P.label) p.label.textContent = P.label || "";
+        p.label.title = P.label || "";
         p.full = f.text || "";
         fitDom(p);
         if (p.stat.textContent !== f.stat) p.stat.textContent = f.stat || "";
         p.bar.hidden = f.pct == null;
         if (f.pct != null) p.fill.style.width = Math.max(0, Math.min(100, f.pct)) + "%";
         const say = `${p.name}: ${f.text || ""}${f.stat ? ", " + f.stat : ""}`;
-        if (p.cv.getAttribute("aria-label") !== say) p.cv.setAttribute("aria-label", say);
+        if (p.cv && p.say !== say) p.cv.setAttribute("aria-label", say);
+        p.say = say;
       });
       if (changed) kick();  // same data: a running loop already paints it, a stopped one needs nothing
     }
@@ -2941,22 +3113,14 @@ const SampoBoard = (() => {
     const named = (k) => byKey.get(k).name;
     let restoreKey = "";
 
-    function fillRow() {  // the last panel takes the rest of its row rather than leave empty cells
-      const n = cols();
-      let at = 0, last = null, lastAt = 0, end = 0;
-      for (const k of L.order) {
-        const p = byKey.get(k);
-        p.sec.style.gridColumn = "";
-        delete p.sec.dataset.fill;
-        if (L.panels[k].hidden) continue;
-        const s = Math.min(n, Math.max(L.panels[k].span, p.sec.dataset.wide && n >= 3 ? 2 : 1));  // T-3731: a wide panel takes two cells
-        if (at + s > n) at = 0;
-        last = p; lastAt = at; end = at + s; at = end % n;
+    function fillRow() {
+      const nodes = L.order.map(k => byKey.get(k).sec);
+      let n = nodes.filter(node => !node.hidden).length;
+      for (const p of extras) {
+        p.chip.textContent = String(++n).padStart(2, "0");
+        nodes.push(p.sec);
       }
-      if (last && n > 1 && end < n) {
-        last.sec.style.gridColumn = lastAt === 0 ? "1 / -1" : "span " + (n - lastAt);
-        last.sec.dataset.fill = "1";
-      }
+      fitSlots(nodes, cols());
     }
     for (const q of wide) if (q.addEventListener) q.addEventListener("change", fillRow);
 
@@ -2990,6 +3154,7 @@ const SampoBoard = (() => {
       if (cur.join() !== L.order.join()) {
         const f = doc.activeElement;
         for (const k of L.order) el.appendChild(byKey.get(k).sec);
+        for (const p of extras) el.appendChild(p.sec);
         if (f && f !== doc.activeElement && f.isConnected && f.focus) f.focus({preventScroll: true});
       }
       let n = 0;
@@ -3013,15 +3178,18 @@ const SampoBoard = (() => {
       if (was.motion !== L.motion || was.style !== L.style) invalidate(); else kick();
     }
 
+    let loaded = layoutOf(null);  // snapshot accepted before this edit, never a newer frame held during a drag
     function save() {
       saveT = 0;
       if (typeof O.save !== "function") return;
       const mine = pend, where = scope();
       tell("saving…");
-      O.save(layoutOf(L), where, (ok) => {
+      const sent = layoutOf(L), before = loaded;
+      O.save(sent, where, (ok) => {
+        if (ok && loaded === before) loaded = sent;
         if (pend === mine) until = Date.now() + (ok ? 4000 : 1500);  // not echoed by then: the server's layout wins
         tell(ok ? "saved " + (where === "global" ? "for every project" : "for this project") : "not saved", !ok);
-      });
+      }, before);
     }
     function change(next) {  // the page shows it now; the save waits for the last of a burst of changes
       apply(next);
@@ -3163,7 +3331,9 @@ const SampoBoard = (() => {
       const v = obj(x), next = layoutOf(v), key = JSON.stringify(next);
       from = typeof v.from === "string" ? v.from : "builtin";
       if (pend && (key === pend || Date.now() > until)) pend = "";
-      if (pend || gest || key === JSON.stringify(L)) return renderTools();
+      if (pend || gest) return renderTools();
+      loaded = layoutOf(next);
+      if (key === JSON.stringify(L)) return renderTools();
       apply(next);
     }
 
@@ -3177,7 +3347,7 @@ const SampoBoard = (() => {
     };
   }
 
-  return {PANELS, KINDS, STAGES, TOKENS, DRAW, boardModel, projectList, mount, idle, layoutOf, layoutMove, snapSpan, snapHeight};
+  return {PANELS, KINDS, STAGES, TOKENS, DRAW, FOOT, boardModel, projectList, packSlots, fitSlots, mount, mountKit, bodyOf, idle, layoutOf, layoutMove, snapSpan, snapHeight};
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = SampoBoard;
 else window.SampoBoard = SampoBoard;  // a top-level const is no window property: live.js finds it here

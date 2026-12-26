@@ -3,9 +3,12 @@
   "kind": "py",
   "kinds": ["exam:bug"],
   "read": true,
+  "suggest": false,
   "purpose": "Run the tests in a sandboxed copy and return the first failure: the exception, its message, every project frame with its code, and the exact line where the code under test raised it, with numbered lines around it, so you fix the right line.",
   "examples": ["why does the test fail", "run the tests and show where the failing test breaks", "find the line that raises the error in the traceback",
-               "locate the bug the test suite reports", "which function crashes when the tests run", "fix the failing test"],
+               "locate the bug the test suite reports", "which function crashes when the tests run", "fix the failing test",
+               "show the traceback of the first failing test with the line that raised",
+               "the exception the test run raised and the code around its line"],
   "inputs": {"type": "object", "properties": {
     "runner": {"type": "string", "enum": ["auto", "pytest", "unittest", "script"], "default": "auto",
                "description": "auto: pytest when installed, else each test*.py file as a unittest module or a script; script runs one file as python3 FILE"},
@@ -15,5 +18,7 @@
                 "description": "more files the tests read, as glob patterns (e.g. data/**/*.bin), beyond the usual text and code files"}
   }},
   "files": ["**/*.py", "**/*.pyi", "**/*.txt", "**/*.json", "**/*.csv", "**/*.cfg", "**/*.ini", "**/*.toml", "**/*.yaml",
-            "**/*.yml", "**/*.md", "**/*.html", "**/*.sql", "**/*.xml", "$include"]
+            "**/*.yml", "**/*.md", "**/*.html", "**/*.sql", "**/*.xml", "$include"],
+  "default_files": ["**/test*.py", "**/*_test.py"],
+  "hand_patterns": ["\\b(?:pytest|unittest|run\\.py)\\b(?:(?!&&)[^|;\\n])*\\|\\s{0,16}(?:grep|awk|sed)\\b"]
 }

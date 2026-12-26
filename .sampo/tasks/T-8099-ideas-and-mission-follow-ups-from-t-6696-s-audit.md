@@ -14,7 +14,7 @@ batched_in: T-8376
 ---
 # Ideas and mission follow-ups from T-6696's audit: ideas' claude children never check the…
 ## Raw request
-> ideas and mission follow-ups from T-6696's audit: ideas' claude children never check the per-command budget per child (budget.check runs once up front, so the $6 run cap does not bind lens rounds); mission's steers cap by count (STEERS=20), so 20 long steers can push a pack past 2,000 words; PDEATHSIG's preexec runs ctypes after fork (thread-safety note)
+> ideas and mission follow-ups from T-6696's audit: ideas' claude children never check the per-command budget per child (budget.check runs once up front, so the $N run cap does not bind lens rounds); mission's steers cap by count (STEERS=20), so 20 long steers can push a pack past 2,000 words; PDEATHSIG's preexec runs ctypes after fork (thread-safety note)
 > (a follow-up captured on T-6696)
 ## Interpretation
 ## Assumptions (confidence)

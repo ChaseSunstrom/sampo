@@ -20,9 +20,9 @@ MIN_PICKS = 5  # fewer picks than this behind either rate and nothing joins
 NAME_CAP = 80
 MAX_TYPES, MAX_WRITERS = 500, 64  # a stats file past these is cut (the result says by how much), not read without end
 MAX_COUNT = 10 ** 12  # a count past this is a corrupt stat (unreadable), not a number to divide by
-MIN_RUNS = MIN_PICKS  # fewer gate runs than this behind either gate rate and nothing joins (a known soft spot with Z and MIN_PICKS)
+MIN_RUNS = 5  # fewer gate runs than this behind either gate rate and nothing joins; its own floor, since bar() has no gate-run term
 LOG = os.path.join("worksarm", "decisions.jsonl")
-KEYS = ("type", "writer", "joined", "why", "gate", "pick", "bar", "vs", "vs_gate", "vs_pick", "n", "vs_n")
+KEYS = ("type", "writer", "joined", "why", "gate", "pick", "bar", "vs", "vs_gate", "vs_pick_by", "vs_pick", "n", "vs_n")
 
 
 def decisions_path():
@@ -57,17 +57,23 @@ def _rates(s):
 
 def _strongest(writers, me):
     """(the other writer with the highest gate rate, the other writer with the highest pick rate, how many other writers
-    there are, the first other writer whose stats are unreadable or that has no gate runs or None). Each rival is
-    (name, gate, pick, picks shown, gate runs); the pick rival is None when no other writer has picks. Ties go to the
-    other rate, then the first name."""
+    there are, the first other writer whose stats are unreadable or else the first that has no gate runs, or None). Each
+    rival is (name, gate, pick, picks shown, gate runs); the pick rival is None when no other writer has picks. Ties go
+    to the other rate, then the first name."""
     others = [n for n in writers if n != me]
-    rows = []
+    rows, idle = [], None
     for n in sorted(others, key=str):
         s = _stat(writers[n])
-        if s is None or s[0] == 0:
+        if s is None:
             return None, None, len(others), n
+        if s[0] == 0:
+            if idle is None:
+                idle = n
+            continue
         g, p, shown = _rates(s)
         rows.append((n, g, p, shown, s[0]))
+    if idle is not None:
+        return None, None, len(others), idle
     if not rows:
         return None, None, 0, None
     gate = min(rows, key=lambda r: (-r[1], -(r[2] or 0), str(r[0])))
@@ -81,8 +87,9 @@ def _row(kind, writer, joined, why, mine=None, rival=None, b=None):
     row.update(type=c.fit(str(kind), NAME_CAP), writer=c.fit(str(writer), NAME_CAP), joined=joined, why=why, bar=b)
     if mine:
         row.update(gate=round(mine[0], 4), pick=round(mine[1], 4), n=mine[2])
-    if rival:
-        row.update(vs=c.fit(str(rival[0]), NAME_CAP), vs_gate=round(rival[1], 4), vs_pick=round(rival[2], 4), vs_n=rival[3])
+    if rival:  # (gate leader, its gate rate, pick leader, its pick rate, its picks shown): each name beside its own rate
+        row.update(vs=c.fit(str(rival[0]), NAME_CAP), vs_gate=round(rival[1], 4), vs_pick_by=c.fit(str(rival[2]), NAME_CAP),
+                   vs_pick=round(rival[3], 4), vs_n=rival[4])
     return row
 
 
@@ -108,22 +115,24 @@ def decide(kind, writers, name):
     mine = (g, p, shown)
     grival, prival, others, bad = _strongest(writers, name)
     if bad is not None:
-        return _row(kind, name, False, f"rival stats unreadable: {c.fit(str(bad), NAME_CAP)}", mine)
+        if _stat(writers[bad]) is None:
+            return _row(kind, name, False, f"rival stats unreadable: {c.fit(str(bad), NAME_CAP)}", mine)
+        return _row(kind, name, False, f"rival has no gate runs: {c.fit(str(bad), NAME_CAP)}", mine)
     if prival is None:
         return _row(kind, name, False, "no other writer with picks to compare with" if others else "no other writer to compare with",
                     mine)
     # each rate is held to the strongest other writer on that rate, so one rival cannot hide another's lead
-    vs = (prival[0], grival[1], prival[2], prival[3])
+    vs = (grival[0], grival[1], prival[0], prival[2], prival[3])
     picks = min(shown, grival[3], prival[3])
-    if picks < MIN_PICKS:
-        return _row(kind, name, False, f"too few picks ({picks} < {MIN_PICKS}) to tell a lead from noise", mine, vs,
-                    bar(shown, min(grival[3], prival[3])))
     runs = min(s[0], grival[4], prival[4])
-    if runs < MIN_RUNS:
-        return _row(kind, name, False, f"too few gate runs ({runs} < {MIN_RUNS}) to trust a gate rate", mine, vs,
-                    bar(shown, min(grival[3], prival[3])))
-    bg, bp = bar(shown, grival[3]), bar(shown, prival[3])
     miss = []
+    if picks < MIN_PICKS:
+        miss.append(f"too few picks ({picks} < {MIN_PICKS}) to tell a lead from noise")
+    if runs < MIN_RUNS:
+        miss.append(f"too few gate runs ({runs} < {MIN_RUNS}) to trust a gate rate")
+    if miss:
+        return _row(kind, name, False, " and ".join(miss), mine, vs, bar(shown, min(grival[3], prival[3])))
+    bg, bp = bar(shown, grival[3]), bar(shown, prival[3])
     if round(g - grival[1], 9) < bg:
         miss.append(f"gate rate {g:.2f} vs {grival[0]}'s {grival[1]:.2f} (bar {bg:.2f})")
     if round(p - prival[2], 9) < bp:

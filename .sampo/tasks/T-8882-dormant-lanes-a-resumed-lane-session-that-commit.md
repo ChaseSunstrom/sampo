@@ -38,16 +38,9 @@ pilot_done_tip: 42b4961dbfe424c6efd05eb927de6f3aecb8d18e
 pilot_outcome: exception
 builder: 2026-12-03T06:39:27Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Dormant lanes: a resumed lane session that commits a fix and stops is never re-reviewed,…
 ## Raw request
-> FIX!: Dormant lanes: a resumed lane session that commits a fix and stops is never re-reviewed, so the lane sits with no owner
-> CONTEXT: The user, 2026-11-30: "you've said probably 30x the fixes that are landing are going to solve the throughput problem, but they never do". Measured over 7 days for T-8877: returned lanes that land take a median 1.2 h from builder done to trunk; the land is busy only 39% of the time with a median of 1 lane per train, so the land is not the constraint. 69 of 108 returned lanes have not landed, and most have no owner. Earlier fixes sped up the land, which was already idle.
-> CONTEXT: serve.py _set_resume (around line 1803) takes back a parked lane (resume_park); the session fixes the findings, commits, then stops (idle_stop, hooks.py around 8733); nothing reviews or accepts the new head. 14 lanes sit at active with resume_park as their last event (e.g. T-5960, T-6187, T-6309, T-6343); no lane pilot process runs. Lanes left out of a train (T-6620, T-7833, T-8156, T-8214) sit with no re-queue, and changes-asked lanes with no fixer wait. Related, done: T-6982, T-8697, T-7592 (none covers a re-review after a resumed session stops).
-> MUST: every returned lane has an owner at all times: after a resumed session's idle_stop with new commits, the pilot re-reviews the new head and accepts it or asks for changes; a left-out lane goes back to triage and the queue; a changes-asked lane with no live fixer gets one.
-> DONE-WHEN: a resumed lane that commits and stops is reviewed on the next tick :: python3 plugin/tests/run.py test_serve -k dormant
-> DONE-WHEN: a lane left out of a train is re-queued and a changes-asked lane with no fixer gets one :: python3 plugin/tests/run.py test_serve -k ownerless
 ## Interpretation
 Reading 1 (chosen): every returned lane must have an owner at all times. The serve loop finds the lanes nobody holds and gives each its owner by cause: a lane whose resumed session committed after resume_park and then stopped (idle_stop) gets its new head re-reviewed; a lane left out of a train goes back to triage and the land queue; a changes-asked lane with no live fixer gets one. Reading 2 (ruled out): start a lane pilot process per lane. No pilot runs today and a process per lane multiplies daemons; the gap is that nothing in the existing sweep looks at these states, so a daemon would only restate it.
 ## Assumptions (confidence)

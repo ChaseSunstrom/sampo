@@ -102,13 +102,17 @@ def find_budget(clean):
 
 def run_budget(p, args):
     from sampo import triggers
-    for name in args["triggers"]:
-        triggers.set_row(p, name, budget=args["budget"])
+    triggers.set_rows(p, args["triggers"], budget=args["budget"])
     what = "an unlimited budget" if args["budget"] == triggers.UNLIMITED else f"a budget of {args['budget']} a day"
     return f"Trigger budget set from your words: {', '.join(args['triggers'])} now have {what}."
 
 
 # ---------------------------------------------------------------- verb: keep main pushed (T-5938)
+
+# T-6590: the words that make a keep-pushed sentence a prohibition or a condition ("keep pushing to main unless the build
+# is red", "never keep main pushed", "stop keeping main pushed"): none of them is a grant
+_NOT_KEPT = re.compile(r"\b(?:forbid\w*|prohibit\w*|disallow\w*|stop|stops|avoid\w*|no|unless|if|when|whenever|once|until|"
+                       r"till|provided|only\s+(?:if|when)|as\s+long\s+as|in\s+case)\b", re.I)
 
 # "keep pushing to main", "keep main pushed", "make sure to keep pushing main": a plain, whole-sentence ask to ship trunk
 # to the remote's main after each train. The sentence is the quote the standing ship stores.
@@ -144,6 +148,10 @@ def find_keep_pushed(clean):
                 polite = _REQ_LEAD.match(clean[start:m.start()].strip()) or tail_please
                 if clean.count("?") != sentence.count("?") or not polite:
                     return None
+            if _NOT_KEPT.search(sentence):  # T-6590: a prohibition or a condition on the push is no ask to keep it pushed
+                return None
+            if re.search(r"[\"“”`«»]", sentence):  # T-6590: a quoted ask is the user talking about the words, not asking
+                return None
             return {"on": True, "why": sentence[:300]}
     return None
 
@@ -155,8 +163,43 @@ def run_keep_pushed(p, args):
     return "Keep main pushed, from your words: the standing ship is on, so the land now ships trunk to the remote's main after each train that merged."
 
 
+# ---------------------------------------------------------------- verb: a project switch the user says (T-11810)
+
+# The guard keeps these switches the user's to type (fmguard.USER_ONLY_FM). Said in plain words, the sentence below is the
+# user's own ask, and the refusal names it (fmguard.USER_WORDS: a test keeps the two in step). Each is one meta key, set
+# and logged as its CLI verb does it (cli.cmd_posture, cmd_approve_reads, cmd_claude_bench).
+_SWITCHES = {  # sentence -> (meta key, its value, the event and its data the CLI logs, the line Sampo says back)
+    "sampo posture lite": ("posture", "lite", ("posture", {"posture": "lite"}),
+                           "Posture lite, from your words: only the guard's hook runs in this project."),
+    "sampo approve-reads on": ("approve_reads", True, ("approve_reads", {"on": True}),
+                               "Approve-reads on, from your words: Sampo answers the permission dialog for commands that "
+                               "only read."),
+    "sampo claude-bench on": ("claude_bench", True, ("claude_bench", {"on": True}),
+                              "Claude benchmarks on, from your words: benchmarks, evals and comparisons may call Claude "
+                              "models here."),
+}
+
+
+def find_switch(clean):
+    """{"sentence": ...} when the words are exactly one switch's sentence (a final full stop or 'please' allowed), else None."""
+    said = re.sub(r"\s+", " ", clean.strip().lower()).rstrip(".!")
+    said = said[len("please "):] if said.startswith("please ") else said
+    return {"sentence": said} if said in _SWITCHES else None
+
+
+def run_switch(p, args):
+    if getattr(p, "lane", None):  # the hook runs in the user's session; a lane's project never gets a switch from it
+        return "Not turned on: this is a builder lane."
+    key, value, (event, data), line = _SWITCHES[args["sentence"]]
+    c.update_meta(p, **{key: value})
+    with c.lock(p.dir):
+        c.log_event(p, event, data=data)
+    return line
+
+
 VERBS = (Verb("triggers-budget", find_budget, run_budget),
-         Verb("standing-ship", find_keep_pushed, run_keep_pushed, ask=True))  # a polite request is its ask (T-6359)
+         Verb("standing-ship", find_keep_pushed, run_keep_pushed, ask=True),  # a polite request is its ask (T-6359)
+         Verb("project-switch", find_switch, run_switch))
 
 
 # ---------------------------------------------------------------- the hook's entry
@@ -218,5 +261,51 @@ def apply(p, text, session=None, now=None):
         try:
             lines.append(verb.run(p, args) + " (Done by Sampo's prompt hook, not the model.)")
         except Exception as e:  # the grant is spent and logged: say it didn't run rather than let it look done
-            lines.append(f"Sampo: {verb.name} did not run ({type(e).__name__}); in a terminal: sampo triggers set NAME --budget N|unlimited.")
+            if verb.name == "triggers-budget" and isinstance(e, c.LockTimeout):
+                lines.append("Task budget unchanged. The state lock was busy and the request did not run.")
+            elif verb.name == "triggers-budget":
+                lines.append(f"Sampo: {verb.name} did not run ({type(e).__name__}); in a terminal: sampo triggers set NAME --budget N|unlimited.")
+            else:
+                # A setting may have been written before its follow-up ledger lock failed.
+                why = "the state lock was busy" if isinstance(e, c.LockTimeout) else "the operation failed"
+                lines.append(f"Could not confirm {verb.name} because {why}. Check the current setting before retrying.")
     return lines
+
+
+# ---------------------------------------------------------------- "X of X" (T-3318) and incoming units (T-4104)
+
+_OF_OF = re.compile(r"\b([A-Za-z][\w-]*)((?:\s+of\s+\1\b)+)", re.I)
+KINDS = ("request", "task", "subtask", "follow-up", "finding")
+MERGEABLE = ("subtask", "follow-up", "finding")  # a small unit of these joins the active task it touches
+SMALL_FILES = 2  # an S-tier task (1-2 files): a task this size joins an active task it touches too
+
+
+def of_of(text):
+    """T-3318: (name, depth) for "X of X" in the user's words, depth = how many X: "kalevala of kalevala" is 2, a layer on
+    top of kalevala. None for anything else."""
+    m = _OF_OF.search(str(text or ""))
+    return (m.group(1).lower(), 1 + len(re.findall(r"\bof\b", m.group(2), re.I))) if m else None
+
+
+def layers(name, depth):
+    """T-3318: the depth chain for "X of X": depth 1 is X itself, each deeper layer applies X to the one before it
+    (`to` names that layer's depth; None for the base)."""
+    return [{"depth": k, "applies": name, "to": k - 1 if k > 1 else None} for k in range(1, max(1, int(depth)) + 1)]
+
+
+def classify_incoming(kind, scope, active):
+    """T-4104: where an incoming unit goes. `kind` is the caller's (what the intake says it is). A subtask, follow-up or
+    finding, or a task of S-tier size (SMALL_FILES or fewer files), that touches an active task's files joins that task
+    (merge_into) instead of becoming a task of its own. A request keeps its own record."""
+    if kind not in KINDS:
+        raise ValueError(f"unknown kind {kind!r}; one of {', '.join(KINDS)}")
+    files = set(scope or ())
+    mergeable = kind in MERGEABLE or (kind == "task" and 0 < len(files) <= SMALL_FILES)
+    join = next((t.get("id") for t in active or () if files & set(t.get("scope") or ())), None) if mergeable else None
+    return {"kind": kind, "merge_into": join}
+
+
+def kind_of(source):
+    """T-4104: the incoming kind a capture source files as: a user's ask a request, a followup a follow-up, a discovered
+    item a finding, any other source (self, cross-project) a task."""
+    return {"user": "request", "followup": "follow-up", "discovered": "finding"}.get(source, "task")

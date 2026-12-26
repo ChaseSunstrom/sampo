@@ -17,7 +17,6 @@ harness_plan: big
 builder: 2026-12-04T00:45:08Z
 builder_model: haiku
 big_base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_6d4234eb-e87-119
 lane_branch: worktree-wf_6d4234eb-e87-119
 base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
@@ -41,7 +40,6 @@ T-10491's Design, the interfaces this child touches:
 ## Non-goals
 ## Approach (options → choice → why)
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_evidence_quality.py, plugin/tests/test_core.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/hooks.py, plugin/lib/sampo/cli.py; past FIXes T-10254, T-6677, T-6745, T-6756, T-6768.
 ## Execution prompt
 ## Steps
 1. [ ] write kinds.py with the Kind table (name, tag, done_when, verify, policy, outward, lens), then add the tags to core.WORK_TAGS and TYPES and let intake fill the brief from the kind  <- CURRENT

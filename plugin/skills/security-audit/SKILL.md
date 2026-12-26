@@ -12,6 +12,6 @@ Security work is a SECURITY task: no brief yet → `/sampo:intake` first. Findin
 3. **Trace each entry point:** `sampo graph blast PATH` for what reaches the code, `sampo sym PATH:NAME` for its callers. Mark which inputs an outsider controls.
 4. **Hunting for holes** in a whole repo: `sampo find --rank` lists leads, `sampo prove` each one red before fixing it; `../playbooks/references/security/bounty-triage.md` (remotely reachable first). A guard or policy hook that blocks or allows wrongly → `../playbooks/references/security/command-guard.md`.
 5. **Fix test-first.** The test sends the hostile input and fails; the fix turns it green: `sampo task evidence ID --step N --run "<that test>"`.
-6. **Report each finding** with severity, the path it takes, and what you proved. One you can't prove is a question, not a finding. Close with `sampo audit prep ID` for one `sampo:fm-reviewer` pass.
+6. **Report each finding** with severity, the path it takes, and what you proved. One you can't prove is a question, not a finding. Close with `sampo audit prep ID` for one `sampo:reviewer` pass.
 
 Never put a real secret into a test, a log or a brief; use a synthetic value of the same shape. Proofs are local tests only: no live systems, no running untrusted code. Never loosen or edit the Ward to make a check pass; a rule change goes through `sampo ask ID core`.

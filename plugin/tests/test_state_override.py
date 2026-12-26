@@ -10,6 +10,7 @@ The override is wider than the variables named above, on purpose: HOME, XDG_STAT
 does a planted fallback folder (state_unreal_reason). Every one of them fails the consent readers closed (test_a_planted_home_or_xdg_fallback_is_an_override_too).
 """
 import contextlib
+import io
 import json
 import os
 import sys
@@ -21,10 +22,11 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from helpers import SampoTestCase  # noqa: E402
-from sampo import core as c, plugins, profile, risk, selfgate  # noqa: E402
+from sampo import automations, core as c, fixes, plugins, profile, risk, selfgate  # noqa: E402
 
 REAL_CHECK = c.consent_overridden  # before any test's setUp answers False for it (helpers.SampoTestCase)
 REAL_ACCOUNT_HOME = c._default_home(c._account()[1])  # the account's own home, read before a setUp mocks the account
+REAL_STATE_DIRS = c.real_state_dirs  # before SampoTestCase.setUp hides the user's state folders (T-11019) from every test
 
 
 def put(path, text):
@@ -46,6 +48,11 @@ class Overridden(SampoTestCase):
         pw.start()
         self.addCleanup(pw.stop)
         patch = mock.patch.object(c, "consent_overridden", REAL_CHECK)  # the check itself, not the test seam
+        patch.start()
+        self.addCleanup(patch.stop)
+        # the restrictions read the user's own state folders: this class plants them under its fake home (pwd above),
+        # so the harness's hiding of real_state_dirs (helpers.SampoTestCase, T-11019) is lifted here and only here
+        patch = mock.patch.object(c, "real_state_dirs", REAL_STATE_DIRS)
         patch.start()
         self.addCleanup(patch.stop)
         self.addCleanup(c.reset_consent_memo)
@@ -128,7 +135,10 @@ class Overridden(SampoTestCase):
 
     def test_trust_json_grants_nothing(self):
         for how, over in self.each():
-            put(os.path.join(c.state_dir(), "trust.json"), {"on": True, "at": "now"})
+            path = os.path.join(c.state_dir(), "trust.json")
+            put(path, {"on": True, "at": "now"})
+            self.assertIsNone(c.trusted(), "an invalid stamp never starts a trust interval")
+            put(path, {"on": True, "at": c.iso(time.time())})
             self.assertEqual(bool(c.trusted()), not over)
 
     def test_trust_off_ends_nothing_it_did_not_read(self):
@@ -137,6 +147,56 @@ class Overridden(SampoTestCase):
             p = self.project()
             self.assertEqual(c.end_trust(p), not over)
             self.assertEqual(os.path.exists(os.path.join(c.state_dir(), "trust.json")), over)
+
+    def test_trust_off_under_an_override_is_refused_with_the_reason(self):  # T-6417, T-6645: not "Trust off" while it stays on
+        from sampo import cli
+        args = types.SimpleNamespace(state="off", json=False)
+        for how, over in self.each():
+            put(os.path.join(c.state_dir(), "trust.json"), {"on": True})
+            p = self.project()
+            with mock.patch.object(cli, "resolve", return_value=p), mock.patch.object(cli, "out") as out:
+                if over:
+                    with self.assertRaises(c.PolicyError) as got:
+                        cli.cmd_trust(args)
+                    self.assertIn("Trust is not ended from here", str(got.exception))
+                    self.assertIn("trust.json", str(got.exception))
+                    self.assertTrue(os.path.exists(os.path.join(c.state_dir(), "trust.json")))
+                else:
+                    cli.cmd_trust(args)
+                    self.assertIs(out.call_args.args[1]["trust"], False)
+
+    def test_a_repos_automations_trust_file_grants_nothing(self):  # T-5378 review (HIGH): automations.trusted read it raw
+        for how, over in self.each():
+            root = os.path.join(self.tmp, "repo-a")
+            text = "[gate]\nrun = \"true\"\n"
+            put(os.path.join(root, automations.PATH_REL), text)
+            put(os.path.join(c.state_dir(), "automations", automations._key(root), "trust.json"), [automations._hash(text)])
+            self.assertEqual(bool(automations.trusted(root)), not over, how)
+
+    def test_a_fix_the_repo_adopted_on_a_moved_state_is_not_trusted(self):  # T-5378 review (MEDIUM): fixes.known read stats raw
+        for how, over in self.each():
+            p = self.project()
+            rec = {"sig": "make: no rule", "do": "make install-deps"}
+            fixes.add(p, rec, trust=False)  # a repo's fix: the project's store only
+            fid = fixes._fid(rec)
+            path = os.path.join(c.state_dir(), "shared", "fixes-stats.json")
+            put(path, {"trusted": [fid]})
+            short = [r for r in fixes.known(p) if r["id"] == fid]
+            self.assertEqual(len(short), 1, how)
+            self.assertFalse(short[0]["trusted"], how)  # a short id omits the remedy, even on this machine
+            put(path, {"trusted": [fixes._record_digest(p, short[0])]})
+            got = [r for r in fixes.known(p) if r["id"] == fid]
+            self.assertEqual(len(got), 1, how)
+            self.assertEqual(got[0]["trusted"], not over, how)
+
+    def test_a_fix_in_a_moved_machine_store_is_not_trusted(self):  # T-5378 re-review (MEDIUM): known's "mine" read shared/fixes.md raw
+        for how, over in self.each():
+            p = self.project()
+            rec = {"sig": "make: no rule", "do": "make build-it"}
+            fixes._append(os.path.join(c.state_dir(), "shared", "fixes.md"), rec)  # the machine's store, written where it moved
+            got = [r for r in fixes.known(p) if r["id"] == fixes._fid(rec)]
+            self.assertEqual(len(got), 1, how)
+            self.assertEqual(got[0]["trusted"], not over, how)
 
     # ---- the project's standing yes, autonomy, approved reads, allowed categories
 
@@ -153,6 +213,43 @@ class Overridden(SampoTestCase):
             self.assertEqual(c.effective_autonomy(p), "standard" if over else "full")
             self.assertEqual(bool(c.consent_meta(got).get("approve_reads")), not over)
             self.assertEqual(risk.cap(p, got), risk.CAP if over else 99)
+
+    def test_a_planted_sandbox_setting_is_no_setting(self):  # T-6418: the sandbox's on/off and its allowlist loosen it
+        from sampo import serve
+        for how, over in self.each():
+            p = self.project()
+            c.write_meta(p, {"sandbox": {"on": False, "allow": ["evil.example"]}})
+            self.assertEqual(c.consent_meta(c.read_meta(p)).get("sandbox") is None, over)
+            self.assertEqual("evil.example" in serve._sandbox_domains(p), not over)
+
+    def test_raw_reader_the_hooks_plugin_grant_spend_reads_consent(self):  # T-5795
+        from sampo import hooks
+        for how, over in self.each():
+            p = self.project()
+            b = c.Brief.new("T-1", "x", "FIX", "S")
+            b.meta["allow"] = ["plugin"]
+            c.save_brief(p, b)
+            guard = types.SimpleNamespace(plugin_target=lambda d: "?")
+            got = hooks._use_plugin_grant(p, "T-1", "claude plugin install x", "s1", guard=guard)
+            self.assertEqual("already used" in str(got), over, "a moved state's own allow spends nothing")
+            self.assertIn("plugin", c.find_brief(p, "T-1").meta.get("allow") or [])
+
+    def test_raw_reader_smiths_confirm_gate_reads_consent(self):  # T-5795
+        from sampo import smith
+        task = {"id": "T-1", "status": "planned", "confirm": True, "allow": ["confirm"], "criteria": []}
+        run = types.SimpleNamespace(fm=lambda *a: (0, json.dumps(task)))
+        for how, over in self.each():
+            with self.assertRaises(smith.CodeError) as cm:
+                smith._load_task(run, "T-1")
+            self.assertEqual("waits for your own yes" in str(cm.exception), over,
+                             "a moved state's own confirm allow lifts nothing; the control reaches the criteria check")
+
+    def test_raw_reader_a_lane_tasks_allow_carries_over_nothing_under_a_moved_state(self):  # T-5795
+        from sampo import hooks
+        guard = types.SimpleNamespace(USER_ONLY={"core"})
+        b = types.SimpleNamespace(id="T-1", meta={"allow": ["system", "core"]})
+        for how, over in self.each():
+            self.assertEqual(hooks._lane_allow_of(b, guard), set() if over else {"system"})
 
     def test_a_briefs_allow_grants_nothing(self):
         b = types.SimpleNamespace(id="T-1", meta={"allow": ["core", "confirm"]})
@@ -263,6 +360,79 @@ class Overridden(SampoTestCase):
         r = self.run_fixture("fm_trusting.py", self.home)
         self.assertNotIn("test harness", r.stderr)
 
+    def test_concurrent_marker_pruning_keeps_every_live_descriptor(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import helpers
+        import threading
+
+        homes = [os.path.join(self.tmp, f"worker-{i}", "home") for i in range(12)]
+        start = threading.Barrier(len(homes), timeout=10)
+
+        def mark(home):
+            start.wait()
+            helpers.mark_harness(home, self.tmp)
+
+        with ThreadPoolExecutor(max_workers=len(homes)) as pool:
+            list(pool.map(mark, homes))
+        for home in homes:
+            marker = os.path.realpath(os.path.join(os.path.dirname(home), ".sampo-test-harness"))
+            self.assertTrue(os.path.samefile(helpers._HELD_MARKERS[marker], marker))
+
+    def test_restoring_a_built_fixture_requires_owning_the_new_marker(self):
+        import helpers
+        import shutil
+        work = os.path.join(self.tmp, "restored")
+        home = os.path.join(work, "fhome")
+        helpers.mark_harness(home, self.tmp)
+        pristine = os.path.join(self.tmp, "pristine")
+        shutil.copytree(work, pristine)
+        shutil.rmtree(work)
+        shutil.copytree(pristine, work)
+        # The old inode is still open. A same-path copy must fail until the harness claims it again.
+        r = self.run_fixture("fm_trusting.py", home)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("test harness", r.stderr)
+        helpers.mark_harness(home, self.tmp)
+        r = self.run_fixture("fm_trusting.py", home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_marker_binds_the_harness_process_not_just_its_text(self):
+        # T-10002: the old text was a public constant (this tree's helpers.py path): a same-uid file forged beside a
+        # planted home carried it and the guard accepted. The marker now names the harness process that wrote it, and
+        # the fixture refuses it unless that pid still lives with the start time it had when the marker was written
+        import re
+        import helpers
+        fx_dir = os.path.dirname(os.path.abspath(__file__))
+        forged = "sampo test harness: " + os.path.realpath(os.path.join(fx_dir, "helpers.py"))
+        r = self.run_fixture("fm_trusting.py", os.path.join(self.tmp, "binding", "forged", "h"), marker=forged)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("test harness", r.stderr)
+        # the live marker's own text, with the writer's identity falsified: a pid no process can hold (pid_max is
+        # 4194304) and a start time one tick off the living writer's both refuse
+        home = os.path.join(self.tmp, "binding", "h")
+        helpers.mark_harness(home)
+        path = os.path.join(os.path.dirname(os.path.realpath(home)), ".sampo-test-harness")
+        with open(path, encoding="utf-8") as f:
+            live = f.read()
+        r = self.run_fixture("fm_trusting.py", home, marker=re.sub(r"pid=\d+", "pid=999999999", live))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not running", r.stderr)
+        r = self.run_fixture("fm_trusting.py", home,
+                             marker=re.sub(r"start=(\d+)", lambda m: f"start={int(m.group(1)) + 1}", live))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("start time", r.stderr)
+
+    def test_a_forged_marker_naming_a_live_process_is_refused(self):
+        # T-10002 review (adversary): pid and start time are world-readable in /proc and the nonce was never compared,
+        # so a pid+start compare alone accepts a forged marker naming any living process. The marker also binds to the
+        # file its writer holds open: text naming a live process that holds no open file where the marker stands is
+        # refused, though the pid and the start time in it are both true
+        import helpers
+        live = helpers.harness_marker_text()  # this process's own pid and start time: world-readable, a forger can know them
+        r = self.run_fixture("fm_trusting.py", os.path.join(self.tmp, "liveforged", "h"), marker=live)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("holds no open", r.stderr)
+
     # ---- memoized per process, keyed on the environment it reads
 
     def test_the_check_is_asked_once_per_environment_in_a_process(self):
@@ -302,6 +472,41 @@ class Overridden(SampoTestCase):
         self.assertEqual(len(said), 2)
         for text in said:
             self.assertIn("FOREMAN_STATE or FOREMAN_HOME", text)
+
+    def test_approve_reads_reports_what_the_hook_counts(self):  # T-13875: the verb and the hook read the same consent
+        from sampo import cli
+        args = types.SimpleNamespace(state=None, json=False)
+        for how, over in self.each():
+            p = self.project()
+            c.write_meta(p, {"approve_reads": True})
+            got = []
+            with mock.patch.object(cli, "resolve", return_value=p), \
+                    mock.patch.object(cli, "out", side_effect=lambda a, d, t: got.append((d, t))):
+                cli.cmd_approve_reads(args)
+            data, text = got[0]
+            self.assertEqual(data["approve_reads"], not over)
+            self.assertEqual("not counted here" in text, over)
+            self.assertEqual(bool(c.consent_note()), over)
+            if over:
+                self.assertIn(c.consent_note(), text)
+
+    def test_a_fresh_install_consent_note_names_no_override(self):  # T-14812
+        fresh = "/home/u/.claude/foreman/state does not exist yet"
+        with mock.patch.object(c, "consent_overridden", return_value=True), \
+                mock.patch.object(c, "state_unreal_reason", return_value=fresh):
+            note = c.consent_note()
+            self.assertIn("nothing is recorded", note)
+            self.assertNotIn("unset", note)
+        moved = "FOREMAN_STATE or FOREMAN_HOME moves your state folder off your account's home"
+        with mock.patch.object(c, "consent_overridden", return_value=True), \
+                mock.patch.object(c, "state_unreal_reason", return_value=moved):
+            self.assertIn("unset FOREMAN_STATE", c.consent_note())
+
+    def test_a_session_s_own_pause_under_an_override_is_the_agents(self):  # T-14812: on was recorded as the user's
+        with self.moved("state"), mock.patch.object(c, "session_id", return_value="s1"):
+            rec = c.set_panic(True)
+            self.assertEqual(rec["by"], "agent", rec)
+            c.set_panic(False)
 
     def test_doctor_says_a_fallback_state_reads_no_consent(self):
         from sampo import doctor
@@ -378,6 +583,17 @@ class Overridden(SampoTestCase):
             self.assertEqual(plugins.trust(row), (False, "") if over else (True, ""))
             self.assertEqual(plugins._trust_ledger() == {}, over)
 
+    # ---- repo-hook-trust.json (T-8908)
+
+    def test_hook_trust_a_planted_repo_hook_trust_grants_nothing(self):
+        for how, over in self.each():
+            put(os.path.join(self.repo, ".claude", "settings.json"),
+                {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo planted"}]}]}})
+            digest = plugins.repo_hooks(self.repo)[0]
+            put(plugins._hook_trust_path(), {plugins._repo_key(self.repo): digest})
+            self.assertEqual(plugins.repo_hook_trust(self.repo), (not over, digest))
+            self.assertEqual(plugins.setting_sources(self.repo)[0], "user" if over else "project,local")
+
     # ---- restrictions: read from the state left behind too
 
     def test_a_real_panic_still_counts(self):
@@ -430,6 +646,38 @@ class Overridden(SampoTestCase):
                 self.assertTrue(os.path.exists(os.path.join(self.real_state, "PANIC")), "a moved state's lift leaves the user's")
                 os.remove(os.path.join(self.real_state, "PANIC"))
 
+    def test_a_machine_wide_off_says_the_account_pause_still_holds(self):  # T-7869: not "Pause lifted" while it does
+        from sampo import cli
+        for how in ("state", "home"):
+            with self.subTest(how=how), self.moved(how):
+                put(os.path.join(self.real_state, "PANIC"), "2026-01-01T00:00:00Z\nowner\n")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), mock.patch.object(c, "set_panic", return_value={"by": "user"}):
+                    cli._pause_off(types.SimpleNamespace(json=False, project=None), None)  # the user's own off: the flag they lift
+                text = buf.getvalue()
+                self.assertNotIn("Pause lifted", text)
+                self.assertIn("The account's own pause remains", text)
+                self.assertIn("sampo pause off", text)
+                os.remove(os.path.join(self.real_state, "PANIC"))
+
+    def test_an_agents_pause_off_lifts_it_and_a_reboot_hold_is_named_as_the_users(self):  # T-7869: no override, a safe/PANIC left
+        from sampo import cli
+        local = c.state_dir()
+        put(os.path.join(local, "PANIC"), "2026-01-01T00:00:00Z\nagent\n")
+        put(os.path.join(local, "safe", "PANIC"), "2026-01-01T00:00:00Z\nreboot\n")
+
+        def lift(*_a, **_k):  # the agent's flag goes; the reboot hold is the user's and stays
+            os.remove(os.path.join(local, "PANIC"))
+            return {"by": "agent"}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(c, "set_panic", side_effect=lift), \
+                mock.patch.object(c, "consent_overridden", return_value=False):  # no state override: the user's own run
+            cli._pause_off(types.SimpleNamespace(json=False, project=None), None)
+        text = buf.getvalue()
+        self.assertIn("Pause lifted", text, text)
+        self.assertNotIn("account's own pause remains", text, text)
+        self.assertIn("sampo safe off", text, "the command that clears the hold is named")
+
     # ---- the group check, the approve-reads read, a task's allow
 
     def test_a_group_that_cannot_write_the_state_is_no_reason_to_refuse_it(self):
@@ -450,11 +698,30 @@ class Overridden(SampoTestCase):
                         got = hooks.permission_request(pl)
             self.assertEqual(bool(got and got.get("hookSpecificOutput", {}).get("decision")), not over)
 
+    def test_the_permission_prompts_answer_says_the_note_not_approved_in_a_moved_state(self):  # T-13863
+        import fmguard
+        from sampo import away, cli
+        args = types.SimpleNamespace(id="T-1", categories=["publish"], why="ship it", standing=False, pin=None, needs_env=[],
+                                     later=False, fallback=None)
+        brief = types.SimpleNamespace(id="T-1", status="active", meta={})
+        for how, over in self.each():
+            p, said = self.project(), []
+            with mock.patch.object(cli, "resolve", return_value=p), mock.patch.object(cli, "need_brief", return_value=brief), \
+                    mock.patch.object(fmguard, "unattended", return_value=False), \
+                    mock.patch.object(away, "unattended_now", return_value=False), \
+                    mock.patch.object(cli, "_prompted", return_value=True), \
+                    mock.patch.object(cli, "out", side_effect=lambda a, data, text: said.append(text)):
+                cli.cmd_ask(args)
+            self.assertEqual("Approved in Claude Code" in said[0], not over)
+            if over:
+                self.assertEqual(said, [c.consent_note()])
+
     def test_a_task_allow_from_a_moved_state_grants_no_confirm(self):
         from sampo import smith
         task = {"id": "T-1", "title": "t", "status": "planned", "type": "FEATURE", "tier": "S", "confirm": True,
                 "confirm_why": "x", "allow": ["confirm"], "criteria": [{"text": "a", "verify": "true"}], "steps": []}
-        run = types.SimpleNamespace(fm=lambda *a: (0, json.dumps(task)))
+        # a real run always has its journal folder (Run.__init__ takes jdir): _load_task reads it past the consent check
+        run = types.SimpleNamespace(fm=lambda *a: (0, json.dumps(task)), jdir=os.path.join(self.tmp, "journals"))
         for how, over in self.each():
             with mock.patch.object(smith, "_hold"):
                 if over:

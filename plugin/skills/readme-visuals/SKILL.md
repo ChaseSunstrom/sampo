@@ -5,14 +5,32 @@ description: "Use whenever a README or docs page is drafted or reworked: screens
 
 # Sampo: README visuals
 
-A reader decides in seconds whether a project is for them, and words alone rarely carry it. So a README (or a docs or landing page) you write or rework gets figures without anyone asking, and every figure is real: a screenshot of the running app, a diagram drawn from the code's own parts, a chart of a measured number. The prose follows `../write-docs/SKILL.md`; this skill is its pictures.
+Start with `sampo visuals ROOT --no-shots` to draw and check figures. Use
+`sampo visuals ROOT --into README.md` to place them between markers or
+`sampo visuals check ROOT` for a read-only check. Without `--no-shots` a found start command
+runs, only in the trusted project you are in; elsewhere it is named.
+Use `--cmd` or `--url` only with permission. Existing specs and screenshots
+stay without `--force`. Review every image before publishing.
 
-The full procedure, with every flag and the diagram spec, is in `references/procedure.md`. Read it before any step, and after a compaction, re-read only your step's `##` section (`grep -n '^## '` lists them): this stub keeps only the step headings.
+For individual changes use `sampo readme draft`, `sampo panels plan ROOT` or
+`sampo panels render docs/assets/panels/panels.json`.
 
-1. **Plan the figures from the repo**: `sampo readme plan` proposes each figure (kind, what it shows, where it goes); `--brief` writes the list into the active task. The product first, then how it works, then what it costs.
-2. **Shoot the real app**: `sampo readme shots --cmd "<start command>" --routes /,/settings`, desktop and phone, light and dark. Seed realistic demo data first. A page showing a private string is refused and named; look at each shot before it ships.
-3. **Draw how it works**: a spec, then `sampo readme diagram docs/assets/diagrams/architecture.json` for a dark and a light SVG, laid out by rank. Groups are the layers, nodes the real files and services. A chart of measured numbers follows `../playbooks/references/ui/data-viz.md`; mechanism panels follow `../board-panels/SKILL.md`.
-4. **Ship each figure dark and light** in a `<picture>`, with alt text that says what the figure shows, never "screenshot".
-5. **Check it all**: `sampo readme check` holds every image to its file, alt text, dark/light pair and size budget, and the prose to no wall of text. For the page's look: `../playbooks/references/ui/visual-qa.md`.
-6. **Look at every figure** before the close: load: Skill sampo:show-it (open each shot, both themes, put the proof in the evidence).
-7. **Say it in the close**: `sampo task finish ID --docs "README: <the figures added>"`.
+Include real figures whenever you write or rework a README, docs or landing page.
+Use `../write-docs/SKILL.md` for the prose. Read `references/procedure.md` before starting
+for all flags and the diagram spec. When resuming after a compaction, read your step's
+`##` section again (`grep -n '^## '` lists headings).
+
+1. **Plan from the repo.** `sampo readme plan` suggests figure types, subjects and placement.
+   Add `--brief` to record them in the active task. Show the product first, then how it works and what it costs.
+2. **Capture the running app.** Seed realistic demo data. Use
+   `sampo readme shots --cmd "<start command>" --routes /,/settings` for desktop and phone in light and dark.
+   Fix any private text the capture refuses and inspect the pixels yourself.
+3. **Draw how it works.** Follow the procedure's Editorial diagram rules (one message, about nine nodes, no shadows or Mermaid).
+   Group real files and services by layer. Render the spec with
+   `sampo readme diagram docs/assets/diagrams/architecture.json` for two SVGs laid out by rank.
+   Use `../playbooks/references/ui/data-viz.md` for measured charts and `../board-panels/SKILL.md` for mechanisms.
+4. **Publish both themes** in a `<picture>` with alt text describing the figure's content. Avoid generic labels like "screenshot".
+5. **Check** with `sampo readme check` for missing files, alt text, theme pairs, oversized images and walls of text.
+   Review the page against `../playbooks/references/ui/visual-qa.md`.
+6. **Inspect every figure** in both themes before closing. Load the skill `sampo:show-it` and record the evidence.
+7. **Report** with `sampo task finish ID --docs "README: <figures added>"`.

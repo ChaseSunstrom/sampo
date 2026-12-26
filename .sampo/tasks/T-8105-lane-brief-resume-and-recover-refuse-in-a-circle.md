@@ -14,7 +14,6 @@ batched_in: T-8371
 ---
 # Lane brief, resume and recover refuse in a circle for a blocked lane with no recorded…
 ## Raw request
-> FIX: lane brief, resume and recover refuse in a circle for a blocked lane with no recorded builder process (T-6357: brief says resume first, resume says builder not known stopped (no process recorded), recover says no lane to recover, brief starts a builder); a lane whose worktree no process uses and whose builder has no recorded process should resume without --force
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

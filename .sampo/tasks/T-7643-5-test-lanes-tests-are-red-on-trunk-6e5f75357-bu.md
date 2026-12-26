@@ -39,7 +39,6 @@ verified: strong
 ## Raw request
 > FIX: 5 test_lanes tests are red on trunk 6e5f75357: BuilderChores multiedit conflict, DerivedChangelog subject (x2), Lanes unbound-task, RecoverAfterStop stamp (T-6321 full run: 868 ran, these 5 fail on both)
 ## Interpretation
-Reading 1 (chosen): four test_lanes tests are red on trunk a14ffe48a5 because later commits drifted the code (RecoverAfterStop.test_a_lane_touched_after_the_return_or_whose_stamp_a_resume_cleared_is_left_alone: T-0001 gets no_report; BuilderChores.test_a_multiedit_whose_later_old_text_is_not_in_the_file_is_a_conflict: bus._unseen is True; DerivedChangelog.test_a_refused_builder_report_gives_no_subject_line and test_derived_changelog_refuses_a_subject_that_starts_with_none: lane_trailers gives a subject changelog), and every lane that changes test_lanes.py parks on them (T-6745 on 2026-11-28). Reading 2 (ruled out as the default): the tests are stale after a deliberate contract change; it applies only to a test whose breaking commit says so in its message or brief.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] the trunk-red test_lanes tests pass: BuilderChores multiedit, DerivedChangelog x2, RecoverAfterStop stamp, Lanes — verify with `python3 plugin/tests/run.py test_lanes -k BuilderChores -k DerivedChangelog -k RecoverAfterStop -k Lanes`

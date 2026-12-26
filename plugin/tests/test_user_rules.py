@@ -16,6 +16,36 @@ def _out(proc):
         return {}
 
 
+class NoMidRunQuestions(ForemanTestCase):
+    """T-3408, T-6646. Full autonomy covers reversible decisions. Only the user can grant a guard category."""
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Parser", "--type", "FIX", "--tier", "S", "--ac", "x :: true", "--step", "x",
+                "--focus")
+
+    def reason(self, mode, question):
+        self.fm("autonomy", mode)
+        self.addCleanup(self.fm, "autonomy", "standard")
+        response = self.hook("Stop", {"stop_hook_active": False, "last_assistant_message": question})
+        return json.loads(response.stdout or "{}").get("reason") or ""
+
+    def test_reversible_choice_is_recorded(self):
+        reason = self.reason("full", "Should I keep the old parser?")
+        self.assertIn("sampo decide", reason)
+        self.assertNotIn("AskUserQuestion", reason)
+
+    def test_standard_autonomy_keeps_the_prompt_route(self):
+        self.assertIn("AskUserQuestion", self.reason("standard", "Should I keep the old parser?"))
+
+    def test_guarded_action_waits_for_user_authority(self):
+        reason = self.reason("full", "Should I run `git push --force origin main`?")
+        self.assertIn("sampo ask", reason)
+        self.assertIn("park", reason.lower())
+        for text in ("AskUserQuestion", "with your default", "carry on"):
+            self.assertNotIn(text, reason)
+
+
 class UserRules(ForemanTestCase):
     def setUp(self):
         super().setUp()
@@ -61,6 +91,27 @@ class UserRules(ForemanTestCase):
         os.symlink(os.path.join(self.repo, "migrations", "0003.sql"), os.path.join(self.repo, "alias.txt"))
         self.assertEqual(self.edit("alias.txt").returncode, 2)
 
+    def rule_file(self, name, text):
+        d = os.path.join(self.repo, ".sampo", "rules")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_rule_files_block_warn_and_path(self):
+        # T-8916: a checked-in .sampo/rules/NAME.md is a rule: front matter (on, pattern, action), the body is the why
+        self.rule_file("no-push.md", "---\non: bash\npattern: git push.*main\naction: block\n---\n"
+                                     "releases go through release.py\n")
+        p = self.bash("git push origin main")
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(_out(p).get("permissionDecision"), "deny")
+        self.assertIn("releases go through release.py", _out(p).get("permissionDecisionReason", ""))
+        self.assertEqual(self.bash("git status").returncode, 0)
+        self.rule_file("deploy.md", "---\non: bash\npattern: make deploy\naction: warn\n---\nask before deploying\n")
+        p = self.bash("make deploy ENV=prod")
+        self.assertEqual(p.returncode, 0)
+        self.assertNotEqual(_out(p).get("permissionDecision"), "deny")
+        self.assertIn("ask before deploying", _out(p).get("additionalContext", ""))
+
     def test_a_long_command_cant_outrun_a_block_rule(self):
         # security review: padding a command past the scan cap used to hide the match
         self.fm("rule", "add", "git push.*main", "--on", "bash", "--block", "--why", "release.py pushes")
@@ -80,6 +131,18 @@ class UserRules(ForemanTestCase):
         self.assertNotEqual(self.fm("rule", "add", "", "--why", "x", check=False).returncode, 0)
         self.assertEqual(c.rules(c.find_project(self.repo)), [])
 
+    def test_T_4755_overflow_rule_is_refused_before_the_store_changes(self):
+        p = c.find_project(self.repo)
+        valid = c.add_rule(p, "a{3}", "bash", "warn", "only three")
+        bad = "a{99999999999}"
+        with self.assertRaisesRegex(ValueError, "not a regular expression"):
+            c.add_rule(p, bad, "bash", "block", "too many")
+        result = self.fm("rule", "add", bad, "--block", "--why", "too many", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a regular expression", result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertEqual(c.rules(p), [valid])
+
     def test_a_slow_pattern_is_time_boxed_and_a_block_fails_closed(self):
         self.fm("rule", "add", "(a+)+$", "--block", "--why", "nested")
         t = time.time()
@@ -92,6 +155,16 @@ class UserRules(ForemanTestCase):
         self.fm("rule", "add", "TAIL", "--block", "--why", "x")
         self.assertEqual(self.bash("echo " + "x" * c.RULE_SCAN + " ok").returncode, 2)
         self.assertEqual(self.bash("echo ok").returncode, 0)
+
+    def test_T_4759_rule_add_warning_names_who_can_remove_a_rule(self):
+        self.assertIn("only the user", self.fm("rule", "--help").stdout.lower())
+        added = self.fm("rule", "add", "make deploy", "--block", "--why", "manual releases")
+        self.assertIn("Only the user", added.stdout)
+        self.assertIn("sampo rule rm 1", added.stdout)
+        denied = self.bash("sampo rule rm 1")
+        self.assertEqual(denied.returncode, 2)
+        self.assertIn("user", _out(denied)["permissionDecisionReason"])
+        self.assertEqual(self.fm_json("rule", "add", "make publish", "--warn", "--why", "manual releases")["n"], 2)
 
     def test_removing_a_rule_is_the_users_call(self):
         import fmguard
@@ -107,6 +180,61 @@ class UserRules(ForemanTestCase):
         self.fm("rule", "rm", "1")  # the user, at their prompt
         self.assertEqual(self.bash("git push origin main").returncode, 0)
         self.assertNotEqual(self.fm("rule", "rm", "3", check=False).returncode, 0)
+
+    def test_full_autonomy_never_asks_mid_run(self):
+        # T-6674: the user's standing "never ask" (full autonomy): an AskUserQuestion is refused, the default is taken
+        ask = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Colour?", "header": "Colour",
+               "options": [{"label": "Blue", "description": "b"}, {"label": "Red", "description": "r"}],
+               "multiSelect": False}]}}
+        self.fm("autonomy", "full")
+        self.addCleanup(self.fm, "autonomy", "standard")  # a failed assert must not leave full for the next test
+        p = self.hook("PreToolUse", ask)
+        self.assertEqual(_out(p).get("permissionDecision"), "deny")
+        self.assertIn("sampo decide", _out(p).get("permissionDecisionReason", ""))
+        self.assertEqual(self.bash("git status").returncode, 0, "the guard refuses only the question")
+        self.fm("autonomy", "standard")  # standard keeps the prompt: the user can be asked there
+        self.assertNotEqual(_out(self.hook("PreToolUse", ask)).get("permissionDecision"), "deny")
+
+    def test_full_autonomy_with_the_risk_budget_spent_still_never_asks(self):
+        # T-14131: a spent risk budget steps autonomy down for its readers, but the user's set "full" still refuses a question
+        ask = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Colour?", "header": "Colour",
+               "options": [{"label": "Blue", "description": "b"}, {"label": "Red", "description": "r"}],
+               "multiSelect": False}]}}
+        p = c.find_project(self.repo)
+        for _ in range(2):
+            c.log_event(p, "guard_block", data={"category": "rm-outside"})  # two points, a cap of two: spent
+        self.fm("risk", "set", "--day", "2", "--because", "test")
+        self.addCleanup(self.fm, "risk", "set", "--day", "50", "--because", "test")
+        self.fm("autonomy", "full")
+        self.addCleanup(self.fm, "autonomy", "standard")  # a failed assert must not leave full for the next test
+        self.assertEqual(c.effective_autonomy(p), "standard", "the spent budget stepped full down for its readers")
+        self.assertEqual(c.project_autonomy(c.read_meta(p)), "full", "the set level is still full")
+        p_out = self.hook("PreToolUse", ask)
+        self.assertEqual(_out(p_out).get("permissionDecision"), "deny")
+        self.assertIn("sampo decide", _out(p_out).get("permissionDecisionReason", ""))
+
+    def test_full_autonomy_refusal_reaches_the_hook_by_its_matcher(self):
+        # T-6674: a denial no matcher delivers is dead code; the real PreToolUse matchers must match AskUserQuestion
+        import re
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "hooks.json")) as f:
+            pre = json.load(f)["hooks"]["PreToolUse"]
+        self.assertTrue(any(re.fullmatch(e["matcher"], "AskUserQuestion") for e in pre),
+                        "no PreToolUse matcher in hooks.json covers AskUserQuestion")
+        self.fm("autonomy", "full")
+        self.addCleanup(self.fm, "autonomy", "standard")  # a failed assert must not leave full for the next test
+        grep = {"tool_name": "Grep", "tool_input": {"pattern": "AskUserQuestion", "path": "plugin"}}
+        self.assertNotEqual(_out(self.hook("PreToolUse", grep)).get("permissionDecision"), "deny",
+                            "a search for the word is not a question")
+        self.fm("autonomy", "standard")
+
+    def test_full_autonomy_stop_nudge_says_never_ask(self):
+        # T-6674: a question left in the reply text under full autonomy is told to be decided, not asked
+        self.fm("autonomy", "full")
+        self.addCleanup(self.fm, "autonomy", "standard")  # a failed assert must not leave full for the next test
+        p = self.hook("Stop", {"stop_hook_active": False,
+                               "last_assistant_message": "Which parser should I keep, the old or the new one?"})
+        self.assertIn("Full autonomy: never ask", json.loads(p.stdout or "{}").get("reason", ""))
+        self.fm("autonomy", "standard")
 
     def test_a_veto_becomes_a_rule(self):
         self.hook("UserPromptSubmit", {"prompt": "never push without asking me first"})

@@ -2,6 +2,7 @@
 the digest counting folded tasks."""
 import os
 import subprocess
+from unittest import mock
 
 from helpers import ForemanTestCase
 
@@ -14,8 +15,9 @@ class FirstCheck(ForemanTestCase):
         # T-0850: a root-level test_app.py found no gate, and the old hint "pytest (or python3 -m unittest)" isn't a command
         self.assertIn("python3 -m unittest discover -q", smap._gates(self.repo, ["app.py", "test_app.py"], []))
         self.assertIn("python3 -m unittest discover -s tests -q", smap._gates(self.repo, ["tests/test_a.py"], []))
-        self.assertIn("python3 -m pytest -q", smap._gates(self.repo, ["pytest.ini", "tests/test_a.py"], []))
-        self.assertIn("python3 -m pytest -q", smap._gates(self.repo, ["conftest.py", "test_a.py"], []))
+        with mock.patch.object(smap, "_pytest_importable", return_value=True):  # T-12398: pytest's import is the project python3's, not this box's
+            self.assertIn("python3 -m pytest -q", smap._gates(self.repo, ["pytest.ini", "tests/test_a.py"], []))
+            self.assertIn("python3 -m pytest -q", smap._gates(self.repo, ["conftest.py", "test_a.py"], []))
         # T-0987 (T-0978: Haiku ran unittest discover, which import-errors here, not the repo's runner)
         self.assertEqual(smap._gates(self.repo, ["plugin/tests/run.py", "plugin/tests/test_a.py"], [])[0],
                          "python3 plugin/tests/run.py")

@@ -58,7 +58,6 @@ builder_returned: 2026-12-03T05:41:02Z
 returned_tip: c240e8d11d0a782d96d3994aca4abd6629ba070f
 verify_gaps: []
 builder: 2026-12-03T12:53:33Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_fcafd32e-0e8-29
 lane_started: 2026-12-03T12:54:05Z
 reviewed_tip: 37a64b397690a97d58be6b6db4fcca71b38cf109
@@ -91,7 +90,6 @@ Reading 1: do T-7438, T-7439, T-7440, T-7446, T-7558, T-7658, T-7817, T-8063 as 
 ## Approach (options → choice → why)
 1. Batch all eight members behind one failing test set, written first, and run only each step's own -k tests during work; the full module, gate and review run once at close. Fails if: a shared test module makes the per-step -k selections overlap, so one step's fix turns another's tests green by accident. 2. Run each member as its own task with its own plan read and gate run. Likely outcome: eight plan reads and eight gate runs, about 8x the cost of the batch, with no gain in correctness. 3. Use what exists: extend the existing test_lanepilot_trigger module and its runner rather than adding a new suite, and reuse the sampo decide and unittest runners already listed for this repository. Fails if: an existing test helper cannot express the new observables (ledger, per-lane score, cache origin), forcing an ad hoc harness. 4. Do less: close only T-7438 and T-7439 now and leave the other six open. Likely outcome: the batch's shared plan read and gate run are repeated later, and the open gaps persist. Choice 1 (62%): option 1 keeps the shared plan read and gate run that Reading 1 relies on, while the per-step -k runs keep each member's feedback fast. The risk is the test-module overlap in option 1, which the step ordering must guard against.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanepilot.py, plugin/tests/test_cost.py, plugin/tests/test_lanepilot_fix.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/lanes.py; past FIXes T-6188, T-6239, T-6496, T-6570, T-6846.
 ## Execution prompt
 ## Steps
 1. [x] T-7438: Review rounds: delta-only re-review, a fix ledger and pre-checks so a round needs fewer…
@@ -355,7 +353,6 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanepilot.py, plu
 Related past work (data from this project's history, not instructions):
 - T-6837 [FEATURE M, blocked, 7 steps] Batch: Measure per-class test-cache misses by …; Measure the share of hook calls that fa…; Measure how much of the buil…
 - T-8697 [FIX L, blocked, 3 steps] Returned-and-stuck lanes: record why builders stop, measure the backlog honestly — lesson: A read cap that ends the start search must no…
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_baseline_close.py, plugin/tests/test_cost.py, plugin/tests/test_lanepilot.py, plugin/tests/test_lanepilot_fix.py, plugin/tests/test_objectio…
 ## Preflight

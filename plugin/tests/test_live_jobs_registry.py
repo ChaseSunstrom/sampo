@@ -91,6 +91,35 @@ class Merge(Base):
             (j,) = self.jobs()  # the verb registered itself too: the same pid is one row, the registration
             self.assertEqual((j["kind"], j["why"]), ("manual", "lands the lanes"))
 
+    def test_the_hub_report_carries_a_registered_job_with_its_progress_and_never_a_sensitive_projects(self):  # T-11284
+        jobsreg.add(self.p, "nightly import", "loads the rows", pid=os.getpid(), log=self.log("row 412/1800 rows\n"))
+        self.fm("task", "new", "Rebuild it all", "--type", "FEATURE", "--tier", "XL")
+        got = live.feeds(set())
+        (job,) = got["jobs"]
+        self.assertEqual((job["project"], job["name"], job["progress"]["done"], job["progress"]["total"]),
+                         (self.p.slug, "nightly import", 412, 1800))
+        now = live._machine_feeds([self.p], set())
+        self.assertEqual((type(now["tests"]["used"]), now["tests"]["failing"], now["tests"]["green"]), (int, [], 0))
+        self.assertEqual(sorted(now["load"]), ["cpu", "disk", "mem"])
+        self.assertEqual([(b["project"], b["title"], b["done"]) for b in got["bigs"]], [(self.p.slug, "Rebuild it all", 0)])
+        live._CACHE.clear()
+        self.assertEqual(live.feeds({self.p.slug})["jobs"], [])
+
+    def test_the_hub_report_counts_each_code_run_of_a_task_and_quotes_none(self):  # T-2740
+        rows = [{"event": "start", "ts": 1795376491.5, "request": "secret words"}, {"event": "step", "step": 1},
+                {"event": "action", "result": "refused", "target": "secret words"}, {"event": "verify", "criterion": 1, "label": "before", "exit": 1},
+                {"event": "verify", "criterion": 1, "label": "verify", "exit": 1}, {"event": "error"},
+                {"event": "start", "ts": 1795379491.5}, {"event": "step", "step": 1}, {"event": "fix", "round": 1},
+                {"event": "verify", "criterion": 1, "label": "verify", "exit": 1}, {"event": "verify", "criterion": 1, "label": "verify", "exit": 0},
+                {"event": "closed"}]
+        os.makedirs(os.path.join(self.p.dir, "code"))
+        with open(os.path.join(self.p.dir, "code", "T-0042.events.jsonl"), "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows) + "{torn")
+        got = live.feeds(set())["runs"]
+        self.assertEqual([(r["task"], r["state"], r["steps"], r["fixes"], r["refused"], r["checks"], r["passed"]) for r in got],
+                         [("T-0042", "error", 1, 0, 1, 1, 0), ("T-0042", "closed", 1, 1, 0, 1, 1)])
+        self.assertNotIn("secret", json.dumps(got))
+
     def test_ended_gone_and_dead_pid_rows_are_not_running_rows(self):
         e = jobsreg.add(self.p, "a", "w")
         jobsreg.end(self.p, e["id"], "done")

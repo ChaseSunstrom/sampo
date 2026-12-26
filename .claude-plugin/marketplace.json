@@ -5,26 +5,26 @@
   },
   "metadata": {
     "description": "Sampo: a discipline layer for coding agents, here as a Claude Code plugin (intake, planning, focus, evidence, guard, memory hygiene).",
-    "version": "1.2.51"
+    "version": "1.2.52"
   },
   "plugins": [
     {
       "name": "sampo",
       "source": "./plugin",
       "description": "Plans, sequences, tracks and verifies work from terse prompts: evidence-gated briefs, focus lock, exact resume, a bypass-mode guard, drive mode and memory hygiene.",
-      "version": "1.2.51"
+      "version": "1.2.52"
     },
     {
       "name": "sampo-ui",
       "source": "./mods/sampo-ui",
       "description": "Sampo inside Claude Code (mods): one docked panel that fits the screen and never jumps (what needs you, the task with its stage rail and progress, what runs now, live charts of the session, the queue), a band above the prompt when it's closed, toasts and one-press approve/next/drive/inbox actions. Needs a Claude Code build with function-hook plugins.",
-      "version": "0.20.0"
+      "version": "0.21.0"
     },
     {
       "name": "sampo-design",
-      "source": "./plugins/foreman-design",
+      "source": "./plugins/sampo-design",
       "description": "Sampo's design skills on their own (ui-design, directions, design-extract), for an install without the sampo plugin, which already has them: don't enable both. Their commands run fm (Sampo's install script sets it up).",
-      "version": "1.2.51"
+      "version": "1.2.52"
     }
   ],
   "renames": {

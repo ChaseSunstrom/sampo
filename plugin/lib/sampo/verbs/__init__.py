@@ -43,25 +43,27 @@ def _files(folder, strict=True):
     file past _MAX_BYTES or a folder past _MAX_FILES entries is a VerbError, never a verb that goes missing quietly
     (the scanners, _literals, read none of those, so the parser and doctor would disagree). strict=False (names(), the
     scanners of a tree) lists only the files that can be verbs: the runtime parser is where a bad one is an error."""
-    try:
-        names = sorted(os.listdir(folder))
+    try:  # scandir: the link test is the entry's own (no stat of a verb file the task path never needs to open)
+        with os.scandir(folder) as it:
+            entries = sorted(it, key=lambda e: e.name)
     except OSError:
         return []
     if not strict:
-        return [os.path.join(folder, n) for n in names[:_MAX_FILES] if _STEM.match(n)]
-    if len(names) > _MAX_FILES:
-        raise VerbError(f"{folder}: {len(names)} entries, more than {_MAX_FILES}: not a verbs folder")
+        return [e.path for e in entries if _STEM.match(e.name) and not e.is_symlink()][:_MAX_FILES]  # T-11138: filter, then cap
+    if len(entries) > _MAX_FILES:
+        raise VerbError(f"{folder}: {len(entries)} entries, more than {_MAX_FILES}: not a verbs folder")
     out = []
-    for n in names:
+    for e in entries:
+        n = e.name
         if not n.endswith(".py") or n.startswith("_"):
             continue
-        path = os.path.join(folder, n)
+        path = e.path
         if not _STEM.match(n):
             raise VerbError(f"{n}: a verb file's name is a module name (lower case, digits and _; NAME may hold -)")
-        if os.path.islink(path):
+        if e.is_symlink():
             raise VerbError(f"{n}: a verb file is a plain file, not a link")
         try:
-            big = os.path.getsize(path) > _MAX_BYTES
+            big = e.stat(follow_symlinks=False).st_size > _MAX_BYTES
         except OSError:
             big = False
         if big:
@@ -142,13 +144,20 @@ def register(add, lazy, tiered):
 def _literals(path):
     """{NAME, TIER, HELP, FN, ALIASES: the literal each is set to} of a verb file, read with ast; {} when it cannot be read."""
     try:
+        if os.path.islink(path):  # T-11138: a link is never opened, whatever it points at
+            return {}
         with open(path, "rb") as f:
             raw = f.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES or os.path.islink(path):
+        if len(raw) > _MAX_BYTES:
             return {}
         tree = ast.parse(raw)
     except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
         return {}
+    return _fields(tree)
+
+
+def _fields(tree):
+    """The same static declaration for the current file and for historical blobs in a task diff."""
     got = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \

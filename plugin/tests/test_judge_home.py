@@ -6,12 +6,17 @@ import os
 import re
 import unittest
 
-from helpers import read_text
+from helpers import read_text, worker_temp
 from test_code import CodeCase, journal_text
 
 VERIFY = "python3 test_calc.py"
 FIX = ("python3 -c 'import pathlib; p = pathlib.Path(\"calc.py\"); "
        "p.write_text(p.read_text().replace(\"a - b\", \"a + b\"))'\n")
+USES_WORKER_TEMP = True
+
+
+def setUpModule():
+    worker_temp()
 
 
 class JudgeHome(CodeCase):

@@ -105,7 +105,6 @@ none: not stated by the builder
 - 2026-12-02T00:01:24Z done
 - 2026-12-02T00:01:30Z committed 47e3f15f8c (3 files)
 - 2026-12-02T00:01:44Z fm run: its session returned; the lane pilot reviews it
-- 2026-12-02T00:05:09Z land: parked: its change lands in plugin/tests/test_serve.py::test_a_kept_lane_whose_task_is_blocked_is_listed_after_the_quiet_window (task T-9685 (session 7fb31ee3)), plugin/tests/test_serve.py::test_a_kept_lane_whose_worker_exited_is_not_finished_by_the_quiet_window (task T-9685 (session 7fb31ee3)), plugin/tes…
 - 2026-12-02T12:04:12Z land: parked: its change lands in plugin/lib/sampo/serve.py::_plan_backlog (task T-10017 (session a49d0ede)), plugin/lib/sampo/serve.py::_plan_group (task T-10017 (session a49d0ede)), plugin/tests/test_serve.py::test_PlanBacklog_a_scoped_task_held (task T-10017 (session a49d0ede)), plugin/tests/test_serve.py::te…
 - 2026-12-02T16:19:43Z merged foreman/T-9691 in merge train
 - 2026-12-02T16:20:42Z affected tests waived: live landing: the behind suite verifies the merged head and reverts a red merge

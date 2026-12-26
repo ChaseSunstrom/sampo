@@ -2,13 +2,16 @@
 import json
 import os
 import re
+import tempfile
 import time
 import subprocess
 import sys
+import unittest
 
 from helpers import FM, ForemanTestCase
 
 from sampo import core as c
+from sampo import mcp
 
 
 class _Mcp(ForemanTestCase):
@@ -42,7 +45,7 @@ class RoundTrip(_Mcp):
         self.assertEqual(names, {"state", "next", "recall", "research_list", "research_read", "task_show", "checks",
                                  "lib_suggest", "lib_search", "lib_show", "outline", "sym", "impact", "why", "fail",
                                  "logs", "data", "trace", "find", "exam_scorecard", "genesis_status", "goal", "triggers", "calibration", "which", "grants", "proof", "decide",
-                                 "profile", "do", "card_find", "card_call"})  # T-3923: the one-call routines; T-5603: cards
+                                 "profile", "do", "card_find", "card_show", "card_call", "batch", "out", "connector_call"})  # T-3923: the one-call routines; T-5603: cards; T-5132: card_show; K-395506: batch
         for t in by[2]["result"]["tools"]:
             self.assertEqual(t["inputSchema"]["type"], "object")
         self.assertIn("Parse dates in the importer", by[3]["result"]["content"][0]["text"])
@@ -748,3 +751,96 @@ class McpCards(_Mcp):  # T-5603: a session finds a read card and runs it in one 
         self.assertIn("--read-only", run.call_args[0][0])
         self.assertTrue(err)
         self.assertEqual(text, done.stdout)
+
+
+class McpBatch(_Mcp):  # K-395506 (T-13168): several read calls in one turn, one labelled answer each
+    def test_batch_runs_several_reads_in_one_call(self):
+        self.fm("init")
+        tid = json.loads(self.fm("capture", "Parse dates in the importer", "--json").stdout)["id"]
+        calls = [{"name": "state"}, {"name": "task_show", "arguments": {"id": tid}},
+                 {"name": "task_show", "arguments": {"id": "T-1; rm -rf /"}}]
+        out, _ = self.talk(self.call(1, "batch", calls=calls),
+                           self.call(2, "batch", calls=[{"name": "task_show", "arguments": {"id": "nope"}}]))
+        by = {m["id"]: m for m in out}
+        text = _text(by[1])
+        self.assertFalse(by[1]["result"]["isError"], text)
+        i_state, i_task, i_bad = text.index("[1] state"), text.index("[2] task_show"), text.index("[3] task_show")
+        self.assertLess(i_state, i_task)  # the order the client asked in
+        self.assertLess(i_task, i_bad)
+        self.assertIn("Parse dates in the importer", text[i_task:i_bad])
+        self.assertIn("(error)", text[i_bad:])  # the bad entry is labelled, and the ones before it still answered
+        self.assertTrue(by[2]["result"]["isError"])  # every entry failed
+
+    def test_batch_cuts_an_oversized_section_and_says_so(self):
+        from sampo import mcp
+        self.fm("init")
+        p = c.find_project(self.repo, create=False)
+        os.makedirs(os.path.join(p.dir, "research"), exist_ok=True)
+        with open(os.path.join(p.dir, "research", "big.md"), "w") as f:
+            f.write("x" * (mcp.BATCH_SECTION + 5000))
+        big = {"name": "research_read", "arguments": {"name": "big"}}
+        out, _ = self.talk(self.call(1, "batch", calls=[big]), self.call(2, "batch", calls=[big] * 3))
+        by = {m["id"]: m for m in out}
+        one = _text(by[1])
+        self.assertFalse(by[1]["result"]["isError"])
+        self.assertIn("call research_read alone", one)
+        self.assertLess(len(one), mcp.BATCH_SECTION + 500)  # one entry: its own cap
+        many = _text(by[2])
+        self.assertIn("call research_read alone", many)
+        self.assertLess(len(many), mcp.BATCH_TOTAL + 600)  # three entries share the total, so the call stays bounded
+
+    def test_batch_refuses_writes_nesting_and_bad_shapes_before_anything_runs(self):
+        self.fm("init")
+        ok = {"name": "state"}
+        bad = [
+            [ok, {"name": "do", "arguments": {"name": "sweep-lanes"}}],  # do changes state
+            [ok, {"name": "decide", "arguments": {}}],  # decide books a ledger event
+            [ok, {"name": "batch", "arguments": {"calls": [ok]}}],  # no nesting
+            [],  # 1 to 8 entries
+            [ok] * 9,
+            [{"name": "state", "extra": 1}],  # an entry's keys are name and arguments
+            ["state"],  # an entry is an object
+            [{"arguments": {}}],  # a name
+            [{"name": "no-such-tool"}],
+            [{"name": "state", "arguments": "not-an-object"}],
+        ]
+        out, _ = self.talk(*[self.call(i, "batch", calls=calls) for i, calls in enumerate(bad, 1)],
+                           self.call(99, "batch", calls="state"))  # not even a list
+        by = {m["id"]: m for m in out}
+        for i in by:
+            self.assertTrue(by[i]["result"]["isError"], (i, _text(by[i])))
+            self.assertNotIn("[1] state", _text(by[i]), i)  # the valid first entry never ran
+        self.assertIn("do", _text(by[1]))
+        self.assertIn("1 to 8", _text(by[5]))
+
+    def test_batch_refuses_everything_in_a_sensitive_project(self):
+        self.fm("init")
+        self.fm("sensitive", "on")
+        out, _ = self.talk(self.call(1, "batch", calls=[{"name": "state"}]))
+        self.assertTrue(out[0]["result"]["isError"])
+        self.assertIn("sensitive", _text(out[0]))
+
+
+class OutPart(unittest.TestCase):  # T-6128: sampo out's part through MCP, and sampo code's retrieve with the same part
+    def test_out_tool_builds_the_verb_and_refuses_bad_parts(self):
+        tool = next(t for t in mcp.TOOLS if t[0] == "out")
+        self.assertEqual(tool[3]({"id": "0123456789ab", "grep": "needle", "around": 1}, None),
+                         ["out", "0123456789ab", "--grep", "needle", "--around", "1"])
+        self.assertEqual(tool[3]({"id": "0123456789ab", "lines": "4-5"}, None), ["out", "0123456789ab", "--lines", "4-5"])
+        for bad in ({"id": "../etc"}, {"id": "0123456789ab", "grep": "-x"}, {"id": "0123456789ab", "around": 21}):
+            with self.assertRaises(mcp._Bad):
+                tool[3](bad, None)
+
+    def test_retrieve_returns_only_the_asked_part(self):
+        from sampo import toolcompress
+        sid = "0123456789abcdef"
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, sid), "wb") as fh:
+                fh.write(("\n".join(f"row {n}" for n in range(1, 61)) + "\nneedle\n").encode())
+            self.assertIn("row 60", toolcompress.fetch(root, sid))
+            part = toolcompress.fetch(root, sid, grep="needle", around=1)
+            self.assertIn("61: needle", part)
+            self.assertNotIn("row 30", part)
+            self.assertEqual(toolcompress.fetch(root, sid, lines="2-3").splitlines()[1:], ["2: row 2", "3: row 3"])
+            self.assertIn("error", toolcompress.fetch(root, sid, grep="["))
+            self.assertIsNone(toolcompress.fetch(root, "fedcba9876543210"))

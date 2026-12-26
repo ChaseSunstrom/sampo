@@ -55,6 +55,98 @@ def at(text, secs):
     return out
 
 
+class RefusalStamp(ForemanTestCase):
+    """T-6960: recovery failures survive the process without turning into a permanent refusal."""
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Repair", "--tier", "S", "--type", "FIX", "--ac", "works :: true", "--step", "repair")
+        self.tid = "T-0001"
+        self.fm("lane", "new", self.tid)
+        self.p = c.find_project(self.repo)
+        b = c.find_brief(self.p, self.tid)
+        b.meta.update(builder=c.now(), changes_asked="lane-pilot", changes_asked_at=c.now())
+        b.meta.pop("builder_proc", None)
+        c.save_brief(self.p, b)
+        self.updated = b.meta["updated"]
+
+    def test_bulk_recovery_keeps_each_refusal_with_its_lane(self):
+        from sampo import cli
+        # One review refuses without a message. The next lane disappeared since the scan.
+        # Its lookup must neither inherit the last review nor abort the rest of the report.
+        stops = {tid: ("stopped", None) for tid in (self.tid, "T-0002")}
+        with mock.patch.object(lanes, "stop_causes", return_value=stops), \
+                mock.patch.object(lanes, "recover", side_effect=c.PolicyError("")) as recover_one, \
+                mock.patch.object(cli, "out") as emit:
+            lanes.recover_all(self.p, self.repo, argparse.Namespace(json=True))
+        recover_one.assert_called_once()
+        result = emit.call_args.args[1]
+        self.assertEqual(result["launch"], [])
+        first, missing = result["left"]
+        self.assertEqual(first["id"], self.tid)
+        self.assertEqual(first["refusal_kind"], "review_feedback")
+        self.assertEqual(first["why"], "review feedback recovery refused: no reason supplied")
+        self.assertEqual(missing["id"], "T-0002")
+        self.assertNotIn("refusal_kind", missing)
+        self.assertNotIn("review feedback", missing["why"])
+        # A fresh reader gets the same refusal even when the guard supplied no reason.
+        listing = json.loads(self.fm("lane", "list", self.tid, "--no-preview", "--json").stdout)
+        task, = [t for lane in listing["lanes"] for t in lane["tasks"] if t["id"] == self.tid]
+        self.assertEqual(task["refusal_kind"], "review_feedback")
+        self.assertEqual(task["changes_refused"], "no reason supplied")
+        self.assertEqual(c.find_brief(self.p, self.tid).meta["updated"], self.updated)
+
+    def test_only_the_first_refusal_line_reaches_the_bulk_report_and_fresh_list(self):
+        from sampo import cli
+        why = "budget refused\ninternal diagnostic detail"
+        with mock.patch.object(lanes, "stop_causes", return_value={self.tid: ("stopped", None)}), \
+                mock.patch.object(lanes, "recover", side_effect=c.PolicyError(why)), \
+                mock.patch.object(cli, "out") as emit:
+            lanes.recover_all(self.p, self.repo, argparse.Namespace(json=True))
+        left, = emit.call_args.args[1]["left"]
+        self.assertEqual(left["why"], "review feedback recovery refused: budget refused")
+        self.assertNotIn("internal diagnostic", emit.call_args.args[2])
+        b = c.find_brief(self.p, self.tid)
+        self.assertEqual(lanes._last_changes_refusal(b), "budget refused")
+        self.assertNotIn("internal diagnostic", b.render())
+        listing = self.fm("lane", "list", self.tid, "--no-preview").stdout
+        self.assertIn("budget refused", listing)
+        self.assertNotIn("internal diagnostic", listing)
+        with mock.patch.object(c, "save_brief", side_effect=AssertionError("repeat stamp")):
+            lanes._stamp_refusal(self.p, b, "budget refused\r\ndifferent diagnostic")
+
+    def test_refusal_prints_in_a_fresh_list_and_bulk_recovery_until_inputs_change(self):
+        report = self.fm("lane", "recover", self.tid, check=False)
+        self.assertNotEqual(report.returncode, 0)
+        self.assertIn("not recorded", report.stderr + report.stdout)
+        b = c.find_brief(self.p, self.tid)
+        self.assertEqual(b.meta["updated"], self.updated, "a refusal never resets the dormancy clock")
+        listing = self.fm("lane", "list", self.tid, "--no-preview").stdout
+        self.assertIn("not recorded", listing)
+        self.assertIn("review feedback recovery refused", listing)
+        data = json.loads(self.fm("lane", "recover", "--all", "--json").stdout)
+        self.assertEqual(data["launch"], [])
+        self.assertIn("not recorded", data["left"][0]["why"])
+        self.assertEqual(data["left"][0]["refusal_kind"], "review_feedback")
+        b.meta["builder_returned"] = c.now()
+        c.save_brief(self.p, b)
+        self.assertNotIn("not recorded", self.fm("lane", "list", self.tid, "--no-preview").stdout)
+
+    def test_no_stamp_on_a_concurrent_new_review_and_no_secrets_or_repeated_writes(self):
+        b = c.find_brief(self.p, self.tid)
+        why = "budget refused\nsk-ant-api03-AAAAAAAAAAAAAAAAAAAA"
+        lanes._stamp_refusal(self.p, b, why)
+        x = c.find_brief(self.p, self.tid)
+        self.assertIn("budget refused", lanes._last_changes_refusal(x))
+        self.assertNotIn("AAAAAAAA", x.render())
+        with mock.patch.object(c, "save_brief", side_effect=AssertionError("repeat stamp")):
+            lanes._stamp_refusal(self.p, b, why)
+        x.meta["changes_asked_at"] = "2099-01-01T00:00:00Z"
+        c.save_brief(self.p, x)
+        lanes._stamp_refusal(self.p, b, "stale")
+        self.assertFalse(lanes._last_changes_refusal(c.find_brief(self.p, self.tid)))
+
+
 class Classify(unittest.TestCase):
     def setUp(self):
         p = mock.patch.object(recover, "_own_units", lambda: OWN)
@@ -533,7 +625,7 @@ class Stamp(ForemanTestCase):
         self.assertEqual(len(dmesg.splitlines()), recover.DMESG_LINES, "dmesg keeps its newest lines")
         self.assertTrue(dmesg.endswith(f"line {recover.DMESG_LINES + 49}"))
 
-    def test_a_stamp_keeps_a_kilobyte_and_leaves_redaction_and_the_cut_to_the_report(self):
+    def test_a_stamp_keeps_a_kilobyte(self):  # T-6364: the stamp's text is cmd_for_log's; the token case is in test_hooks
         hooks._stamp_lastcmd(self.p, "T-0001", "echo hi " + "x" * 3000)
         with open(os.path.join(self.p.dir, "lastcmd", "T-0001.json")) as f:
             e = json.load(f)

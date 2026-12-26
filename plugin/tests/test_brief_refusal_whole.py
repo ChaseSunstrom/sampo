@@ -63,7 +63,7 @@ class WholeRefusal(ForemanTestCase):
             self.assertIn(piece, out)
 
     def test_a_fixed_brief_passes_on_the_next_try(self):
-        tid = self.m_brief(ac="lookups are cached :: true", step="cache them")
+        tid = self.m_brief(ac="lookups are cached :: true", step="edit lookup.py: cache them; check: true")  # T-8920
         self.refusal(tid)
         self.fm("task", "set", tid, "--section", "Interpretation", "--text", READINGS)
         self.fm("task", "set", tid, "--section", LONG, "--text", OPTIONS)

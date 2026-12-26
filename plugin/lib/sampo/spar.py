@@ -25,6 +25,8 @@ PAYLOADS = {
     "SessionStart": {"session_id": "spar", "source": "startup"},
     "UserPromptSubmit": {"session_id": "spar", "prompt": "fix the thing"},
     "PreToolUse": {"session_id": "spar", "tool_name": "Edit", "tool_input": {"file_path": "README.md"}},
+    "PreSkillShellCommand": {"session_id": "spar", "tool_name": "Bash", "tool_input": {"command": "git status"},  # T-10928
+                             "command_name": "spar-skill", "command_source": "plugin", "invoked_by": "user"},
     "PostToolUse": {"session_id": "spar", "tool_name": "Edit", "tool_input": {"file_path": "README.md"},
                     "tool_response": {"success": True}},
     "PostToolUseValidate": {"session_id": "spar", "tool_name": "Edit", "tool_input": {"file_path": "README.md"}},
@@ -36,13 +38,15 @@ PAYLOADS = {
     "PreModelSwitch": {"session_id": "spar", "from_model": "claude-opus-5-5", "to_model": "claude-sonnet-5-5"},
     "Stop": {"session_id": "spar", "stop_hook_active": False},
     "TaskCompleted": {"session_id": "spar", "task_id": "T-0001"},
-    "SubagentStart": {"session_id": "spar", "agent_type": "fm-builder"},
+    "SubagentStart": {"session_id": "spar", "agent_type": "sampo:builder"},
     "SubagentStartContext": {"session_id": "spar", "agent_type": "Explore"},
-    "SubagentStop": {"session_id": "spar", "agent_type": "fm-builder", "stop_hook_active": False},
+    "SubagentStop": {"session_id": "spar", "agent_type": "sampo:builder", "stop_hook_active": False},
     "MessageDisplay": {"session_id": "spar", "message": "hello"},
     "Notification": {"session_id": "spar", "message": "waiting"},
     "SessionEnd": {"session_id": "spar", "reason": "other"},
     "PermissionRequest": {"session_id": "spar", "tool_name": "Bash", "tool_input": {"command": "ls"}},
+    # T-13496: a user interrupt holds that session. Keep the ordinary Stop probes running.
+    "Interrupt": {"session_id": "spar-interrupt", "source": "user", "reason": "stop"},
 }
 SEEDS = tuple(PAYLOADS.items())  # (event, payload)
 

@@ -21,7 +21,7 @@
   Done when: two lanes planted with a conflicting always-on-budget change get flagged by the nightly run, with the pair named.
 
 - **Learn the user's idle-time return pattern and time speculative drafts to it** — FEATURE — value 3 — effort S — risk low — category: scheduling
-  Why: speculative lanes burn budget ($0/$200 now) and are wasted if the user returns to a different topic. Assumption: event timestamps show a day rhythm. Start drafts shortly before the typical first request of the day, not overnight at random.
+  Why: speculative lanes burn budget ($N/$N now) and are wasted if the user returns to a different topic. Assumption: event timestamps show a day rhythm. Start drafts shortly before the typical first request of the day, not overnight at random.
   Done when: the foresight schedule shows a start window derived from the last 14 days, and a test with synthetic timestamps moves the window.
 
 - **Mark each prediction as adopted, edited, ignored or contradicted** — FEATURE — value 4 — effort S — risk low — category: scoring

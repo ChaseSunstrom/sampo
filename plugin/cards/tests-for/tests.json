@@ -1,0 +1,525 @@
+[
+ {
+  "name": "a symbol hit in two test files: the uses name their lines, a test without a use is left out",
+  "files": {
+   "app.py": "def total(items):\n    return sum(items)\n",
+   "tests/test_app.py": "import unittest\nfrom app import total\n\n\nclass Totals(unittest.TestCase):\n    def test_sums(self):\n        self.assertEqual(total([1, 2]), 3)\n\n    def test_empty(self):\n        self.assertEqual(total([]), 0)\n\n    def test_other(self):\n        self.assertTrue(True)\n",
+   "tests/test_report.py": "from app import total\n\n\ndef test_report_total():\n    assert total([4]) == 4\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"file\": \"tests/test_app.py\", \"style\": \"unittest\"",
+   "\"class\": \"Totals\", \"line\": 6",
+   "\"uses\": [\"total@7\"]",
+   "\"uses\": [\"total@10\"]",
+   "\"run\": \"python3 -m unittest tests.test_app.Totals.test_sums\"",
+   "\"file\": \"tests/test_report.py\", \"style\": \"pytest\"",
+   "\"uses\": [\"total@5\"]",
+   "\"run\": \"python3 -m pytest tests/test_report.py::test_report_total\"",
+   "\"summary\": \"tests for total: tests/test_app.py (2 tests), tests/test_report.py (1 test)\""
+  ],
+  "facts_lacks": [
+   "\"test_other\""
+  ]
+ },
+ {
+  "name": "a source file maps to its test module, and an importing test file is named without its tests",
+  "files": {
+   "pkg/shop.py": "def cart():\n    return []\n",
+   "tests/test_shop.py": "from pkg.shop import cart\n\n\ndef test_cart():\n    assert cart() == []\n",
+   "tests/test_checkout.py": "from pkg import shop\n\n\ndef test_checkout():\n    assert shop.cart() == []\n"
+  },
+  "inputs": {
+   "files": [
+    "pkg/shop.py"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"file\": \"tests/test_shop.py\"",
+   "\"why\": [\"test module of pkg/shop.py\"]",
+   "\"name\": \"test_cart\"",
+   "\"file\": \"tests/test_checkout.py\"",
+   "\"why\": [\"imports shop (pkg/shop.py)\"]",
+   "\"cases\": []",
+   "\"nearest\": {}"
+  ],
+  "facts_lacks": [
+   "\"name\": \"test_checkout\""
+  ]
+ },
+ {
+  "name": "no test found: the nearest test module is named",
+  "files": {
+   "pkg/billing.py": "def invoice():\n    return 1\n",
+   "tests/test_orders.py": "def test_x():\n    assert True\n"
+  },
+  "inputs": {
+   "files": [
+    "pkg/billing.py"
+   ],
+   "symbols": [
+    "invoice"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"tests\": []",
+   "\"nearest\": {\"pkg/billing.py\": \"tests/test_orders.py\", \"invoice\": \"tests/test_orders.py\"}",
+   "\"summary\": \"tests for pkg/billing.py, invoice: none found; no test for pkg/billing.py (nearest module tests/test_orders.py), invoice (nearest module tests/test_orders.py)\""
+  ]
+ },
+ {
+  "name": "unittest and pytest layouts: the repo's run.py names a module and -k a test, pytest names a node id",
+  "files": {
+   "tool.py": "def run():\n    return True\n",
+   "plugin/tests/run.py": "print('runner')\n",
+   "plugin/tests/test_tool.py": "import unittest\n\nfrom tool import run\n\n\nclass Tool(unittest.TestCase):\n    def test_run(self):\n        self.assertTrue(run())\n\n\ndef test_plain():\n    assert run()\n",
+   "other/test_pl.py": "from tool import run\n\n\ndef test_plain():\n    assert run()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "run"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"run\": \"python3 plugin/tests/run.py test_tool\"",
+   "\"run\": \"python3 plugin/tests/run.py test_tool -k Tool.test_run\"",
+   "\"run\": \"python3 plugin/tests/run.py test_tool -k test_plain\"",
+   "\"style\": \"pytest\"",
+   "\"run\": \"python3 -m pytest other/test_pl.py::test_plain\""
+  ]
+ },
+ {
+  "name": "known-bad input: no files and no symbols is named as the missing part",
+  "files": {
+   "app.py": "def total():\n    pass\n"
+  },
+  "inputs": {},
+  "expect": "generator_failed",
+  "error_has": [
+   "give files or symbols"
+  ]
+ },
+ {
+  "name": "known-bad input: a keyword is named as one",
+  "files": {
+   "app.py": "def total():\n    pass\n"
+  },
+  "inputs": {
+   "symbols": [
+    "class"
+   ]
+  },
+  "expect": "generator_failed",
+  "error_has": [
+   "is a Python keyword"
+  ]
+ },
+ {
+  "name": "known-bad input: a file outside the worktree is refused",
+  "files": {
+   "app.py": "def total():\n    pass\n"
+  },
+  "inputs": {
+   "files": [
+    "nope.py"
+   ]
+  },
+  "expect": "bad_input",
+  "error_has": [
+   "'files'[0] 'nope.py' doesn't exist"
+  ]
+ },
+ {
+  "name": "known-bad input: a dotted symbol is refused before anything runs",
+  "files": {
+   "app.py": "def total():\n    pass\n"
+  },
+  "inputs": {
+   "symbols": [
+    "Cart.total"
+   ]
+  },
+  "expect": "bad_input",
+  "error_has": [
+   "doesn't match"
+  ]
+ },
+ {
+  "name": "plausible but wrong: a test file that uses the symbol in a test is missing",
+  "files": {
+   "app.py": "def total(xs):\n    return sum(xs)\n",
+   "tests/test_app.py": "from app import total\n\n\ndef test_t():\n    assert total([1]) == 1\n",
+   "tests/test_other.py": "from app import total\n\n\ndef test_o():\n    assert total([2]) == 2\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "tests/test_other.py uses 'total' in a test (line 5), and the result misses that file"
+  ],
+  "inject_facts": {
+   "tests": [
+    {
+     "file": "tests/test_app.py",
+     "style": "pytest",
+     "why": [
+      "uses total"
+     ],
+     "run": "python3 -m pytest tests/test_app.py",
+     "cases": [
+      {
+       "name": "test_t",
+       "class": null,
+       "line": 4,
+       "in": "test_t",
+       "uses": [
+        "total@5"
+       ],
+       "run": "python3 -m pytest tests/test_app.py::test_t"
+      }
+     ]
+    }
+   ],
+   "nearest": {},
+   "truncated": false,
+   "skipped": [],
+   "summary": "x"
+  }
+ },
+ {
+  "name": "plausible but wrong: a test's line is off by one",
+  "files": {
+   "app.py": "def total(xs):\n    return sum(xs)\n",
+   "tests/test_app.py": "from app import total\n\n\ndef test_t():\n    assert total([1]) == 1\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "tests/test_app.py has no def test_t at line 3"
+  ],
+  "inject_facts": {
+   "tests": [
+    {
+     "file": "tests/test_app.py",
+     "style": "pytest",
+     "why": [
+      "uses total"
+     ],
+     "run": "python3 -m pytest tests/test_app.py",
+     "cases": [
+      {
+       "name": "test_t",
+       "class": null,
+       "line": 3,
+       "in": "test_t",
+       "uses": [
+        "total@5"
+       ],
+       "run": "python3 -m pytest tests/test_app.py::test_t"
+      }
+     ]
+    }
+   ],
+   "nearest": {},
+   "truncated": false,
+   "skipped": [],
+   "summary": "x"
+  }
+ },
+ {
+  "name": "a test file name with shell syntax is quoted in its run command",
+  "files": {
+   "app.py": "def total(xs):\n    return sum(xs)\n",
+   "tests/test_a$(touch pwned);b.py": "from app import total\n\n\ndef test_t():\n    assert total([1]) == 1\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"run\": \"python3 -m pytest 'tests/test_a$(touch pwned);b.py::test_t'\""
+  ]
+ },
+ {
+  "name": "more test files than the limit: the cut is named, and the checker accepts the files past it",
+  "files": {
+   "app.py": "def total(xs):\n    return sum(xs)\n",
+   "tests/test_f00.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f01.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f02.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f03.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f04.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f05.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f06.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f07.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f08.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f09.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f10.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f11.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f12.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f13.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f14.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f15.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f16.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f17.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f18.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f19.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f20.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f21.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f22.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f23.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f24.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f25.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f26.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f27.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f28.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f29.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n",
+   "tests/test_f30.py": "from app import total\n\n\ndef test_x():\n    assert total([1]) == 1\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"truncated\": true",
+   "cut at the limits"
+  ]
+ },
+ {
+  "name": "A one-line test, its decorator and nested helpers stay inside their own test",
+  "files": {
+   "test_x.py": "def test_a(): total()\n@total\nasync def test_b():\n    def nested():\n        total()\n    nested()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"uses\": [\"total@1\"]",
+   "\"uses\": [\"total@2\", \"total@5\"]"
+  ]
+ },
+ {
+  "name": "A keyword, import alias and dedented statement are not test references. A broken file is reported separately",
+  "files": {
+   "shop.py": "",
+   "test_x.py": "import pkg as shop\ndef test_x():\n    assert amount(total=1)\nif enabled:\n    total()\n",
+   "test_bad.py": "def test_y(:\n    total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ],
+   "files": [
+    "shop.py"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"tests\": []",
+   "\"skipped\": [\"test_bad.py line 1"
+  ]
+ },
+ {
+  "name": "A use in another test must fail the checker even if the same module has both tests",
+  "files": {
+   "test_x.py": "def test_first():\n    pass\ndef test_second():\n    total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "outside test_first"
+  ],
+  "inject_facts": {
+   "tests": [
+    {
+     "file": "test_x.py",
+     "run": "python3 -m pytest test_x.py",
+     "cases": [
+      {
+       "line": 1,
+       "name": "test_first",
+       "uses": [
+        "total@4"
+       ],
+       "run": "python3 -m pytest test_x.py::test_first"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "A missing one-line test fails the independent check",
+  "files": {
+   "test_x.py": "def test_first(): total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "the result misses that file"
+  ],
+  "inject_facts": {
+   "tests": []
+  }
+ },
+ {
+  "name": "Wrapped attributes identify the member token line for every requested symbol",
+  "files": {
+   "test_total.py": "def test_thing():\n    assert (cart\n            .total()) == count()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "cart",
+    "total",
+    "count"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"uses\": [\"cart@2\", \"count@3\", \"total@3\"]"
+  ]
+ },
+ {
+  "name": "Standalone tests.py follows the declared path filter",
+  "files": {
+   "pkg/tests.py": "def test_x():\n    total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"file\": \"pkg/tests.py\"",
+   "\"uses\": [\"total@2\"]"
+  ]
+ },
+ {
+  "name": "An omitted standalone tests.py fails the checker",
+  "files": {
+   "pkg/tests.py": "def test_x():\n    total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "the result misses that file"
+  ],
+  "inject_facts": {
+   "tests": []
+  }
+ },
+ {
+  "name": "A test nested in a local fixture class belongs to the outer runnable test",
+  "files": {
+   "test_app.py": "import unittest\nclass Suite(unittest.TestCase):\n    def test_outer(self):\n        class Inner(unittest.TestCase):\n            def test_nested(self):\n                total()\n        run_inner(Inner)\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"uses\": [\"total@6\"]",
+   "\"run\": \"python3 -m unittest test_app.Suite.test_outer\""
+  ],
+  "facts_lacks": [
+   "\"test_nested\"",
+   "\"Inner\""
+  ]
+ },
+ {
+  "name": "A nested local function cannot be selected as an independent test",
+  "files": {
+   "test_app.py": "def test_outer():\n    def test_local():\n        total()\n    test_local()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"uses\": [\"total@3\"]",
+   "\"run\": \"python3 -m pytest test_app.py::test_outer\""
+  ],
+  "facts_lacks": [
+   "\"test_local\""
+  ]
+ },
+ {
+  "name": "One leading UTF-8 BOM preserves Python test and reference lines",
+  "files": {
+   "test_crlf.py": "\ufeffdef test_total():\r\n    total()\r\n",
+   "test_bad.py": "\ufeff\ufeffdef test_bad(): total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "facts",
+  "facts_has": [
+   "\"name\": \"test_total\"",
+   "\"line\": 1",
+   "\"uses\": [\"total@2\"]",
+   "\"skipped\": [\"test_bad.py line 1"
+  ]
+ },
+ {
+  "name": "A false skip cannot hide a matching test with a UTF-8 BOM",
+  "files": {
+   "test_x.py": "\ufeffdef test_x(): total()\n"
+  },
+  "inputs": {
+   "symbols": [
+    "total"
+   ]
+  },
+  "expect": "checker_failed",
+  "error_has": [
+   "the result misses that file"
+  ],
+  "inject_facts": {
+   "tests": [],
+   "skipped": [
+    "test_x.py line 1: invalid syntax"
+   ]
+  }
+ }
+]

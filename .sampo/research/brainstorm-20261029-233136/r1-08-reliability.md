@@ -10,7 +10,7 @@
 
 - **Hard budget and wall-clock fuse per generation and per tower** — SECURITY — value 5 — effort M — risk low — category: limits
   Why: "runs forever" and "burns a week of usage on one project" are the inversion failures, and auto-start from an empty queue makes them unattended. The current $35 budget line shows budgets exist but are not tied to the tower.
-  Done when: with a $1 cap and a stub child that always spends, the tower stops at the cap, writes `halted: budget` in status and resumes only with an explicit raise.
+  Done when: with a $N cap and a stub child that always spends, the tower stops at the cap, writes `halted: budget` in status and resumes only with an explicit raise.
 
 - **Auto-start with cooldown, ceiling and opt-in** — SECURITY — value 4 — effort M — risk med — category: auto-start
   Why: gap map #13 wants Genesis to start when the queue runs dry, but the routing line is protected core. A queue that is dry because of a failure, not completion, would trigger a loop of runs. Assumption: the trigger is a dry-queue check in loop/scout.

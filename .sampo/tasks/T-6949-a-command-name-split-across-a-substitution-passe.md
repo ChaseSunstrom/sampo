@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-26T20:25:04Z
 updated: 2026-11-30T05:18:31Z
 asked: derived
-done_in: T-8359
 ---
 # A command name split across a substitution passes the guard: $(echo r)m -rf ~, $(echo…
 ## Raw request
@@ -28,6 +27,4 @@ done_in: T-8359
 ## Verification evidence
 ## Log
 - 2026-11-26T20:25:04Z created
-- 2026-11-29T23:26:39Z batched into T-8359
-- 2026-11-30T05:18:31Z done in T-8359 (batch)
 ## Follow-ups captured

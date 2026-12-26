@@ -14,6 +14,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zlib
 
+KIT_VERSION = 3  # advance deliberately when refreshing tests/fixtures/panel_pins.json
 FONT = "ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace"
 GLYPH = 0.62  # a monospace glyph's advance, of its size; wide errs safe, a label is cut with an ellipsis instead
 MIN_W, MIN_H, MAX_W, MAX_H, DEF_W, DEF_H = 420, 260, 2400, 1600, 640, 400
@@ -84,6 +85,11 @@ class Th:
     def txt(self, i):
         """Accent i as text: moved toward the ink until it reads at 4.6:1 on the bg and the panel."""
         return readable(self.a(i), (self.bg, self.panel), self.ink, 4.6)
+
+    def label_on(self, fill):
+        """A solid coloured field can sit between the lightnesses the two brand inks cover."""
+        ink = self.on(fill)
+        return ink if contrast(ink, fill) >= 4.5 else max(("#000000", "#FFFFFF"), key=lambda x: contrast(x, fill))
 
     def on(self, fill):
         """The colour for text over a fill: bg or ink, whichever reads better."""
@@ -159,10 +165,27 @@ def curve(a, b, k=.5):
 
 
 def packet(pts, t, T, i, s=7):
-    """A packet at t on the curve pts; data-p and data-t let an animated page (sampo panels --html, T-3734) run it on."""
-    x, y = bez(*pts, t)
-    on = " ".join(N(v) for q in pts for v in q)
-    return rect(x - s / 2, y - s / 2, s, s, T.a(i), rx=1.5).replace("<rect ", f'<rect data-p="{on}" data-t="{t:g}" ', 1)
+    """A packet at fraction t of the curve pts, riding it by the kit's SMIL (T-5153: the page plays it, no script moves it)."""
+    poly = [bez(*pts, k / 16) for k in range(17)]
+    return _rider(poly, t, 4.0, lambda x, y: rect(x - s / 2, y - s / 2, s, s, T.a(i), rx=1.5))
+
+
+def _titled(el, full):
+    """el, with the whole name its drawn label had no room for as its title."""
+    return f"<g><title>{esc(full)}</title>{el}</g>" if full else el
+
+
+def _apart(xs, widths, W, gap=6):
+    """The centres xs of words this wide, moved as little as keeps them in order, apart and inside 0..W."""
+    out, end = [], -gap
+    for x, w in zip(xs, widths):
+        out.append(max(x, end + gap + w / 2))
+        end = out[-1] + w / 2
+    end = W + gap
+    for i in range(len(out) - 1, -1, -1):
+        out[i] = min(out[i], end - gap - widths[i] / 2)
+        end = out[i] - widths[i] / 2
+    return out
 
 
 def pill(x, y, s, T, i, W=None, size=SZ, fill=None):
@@ -201,6 +224,9 @@ def OBJ(props, req=()):
 _T = {"string": str, "number": (int, float), "integer": int, "array": list, "object": dict, "boolean": bool}
 
 
+PROJECT_KEY = "project"  # T-5152: the field an object of any kind's data may carry: the slug of the project it belongs to
+
+
 def validate(v, sc, where, errs):
     """Append what is wrong with v against schema sc, each naming its field path and what would be valid."""
     t = sc.get("type")
@@ -230,7 +256,10 @@ def validate(v, sc, where, errs):
             if k not in v:
                 errs.append(f"{where}.{k} is required")
         for k, x in v.items():
-            if k not in props:
+            if k == PROJECT_KEY and k not in props:  # T-5152: any object may name the project it belongs to; it draws nothing
+                if not isinstance(x, str) or not 1 <= len(x) <= 60:
+                    errs.append(f"{where}.{k} must be a project slug: text of 1 to 60 characters")
+            elif k not in props:
                 near = difflib.get_close_matches(k, props, 1)
                 errs.append(f"{where}.{k} isn't a field here" + (f": did you mean {near[0]!r}?" if near else
                                                                   f"; the fields are {sorted(props)}"))
@@ -243,10 +272,11 @@ def validate(v, sc, where, errs):
 KINDS = {}  # name -> {draw, schema, sample, brief, size: (w, h), refs}
 
 
-def kind(name, brief, schema, sample, size=(DEF_W, DEF_H), refs=None):
-    """refs(data, where) -> [errors]: what the schema can't say, that a name used names a part the data declares."""
+def kind(name, brief, schema, sample, size=(DEF_W, DEF_H), refs=None, *, moves):
+    """refs(data, where) -> [errors]: what the schema can't say, that a name used names a part the data declares.
+    moves (T-5153): what moves in the picture, in words, or "still": every kind says, and one that moves does it by the SMIL helpers."""
     def reg(fn):
-        KINDS[name] = {"draw": fn, "brief": brief, "schema": schema, "sample": sample, "size": size, "refs": refs}
+        KINDS[name] = {"draw": fn, "brief": brief, "schema": schema, "sample": sample, "size": size, "refs": refs, "moves": moves}
         return fn
     return reg
 
@@ -266,13 +296,38 @@ def _spread(i, k):
 
 
 @kind("cluster", "a graph of clusters: dot clouds with a label pill each, faint links between them",
-      OBJ({"clusters": ARR(OBJ({"label": STR(16), "n": NUM(1, 60)}, ["label"]), 2, 8),
+      OBJ({"clusters": ARR(OBJ({"label": STR(16), "n": NUM(1, 60), "detail": STR(60, 0)}, ["label"]), 1, 40),
            "links": ARR(ARR(NUM(0, 7), 2, 2), 0, 12)}, ["clusters"]),
       {"clusters": [{"label": "orders", "n": 26}, {"label": "billing", "n": 18}, {"label": "search", "n": 22},
                     {"label": "auth", "n": 14}, {"label": "notify", "n": 16}],
-       "links": [[0, 1], [0, 2], [3, 0], [2, 4]]})
+       "links": [[0, 1], [0, 2], [3, 0], [2, 4]]},
+      moves="each cluster's dot cloud drifts a few pixels and back")
 def _cluster(d, W, H, T):
     cl, k, out = d["clusters"], len(d["clusters"]), []
+    if k > 8 or any("detail" in row for row in cl):
+        # Dense clusters keep a label and queue detail together, with the full text in the tooltip.
+        cols = min(k, max(1, math.ceil(math.sqrt(k * W / H * .45))))
+        cw, rh = W / cols, H / math.ceil(k / cols)
+        wide = max(tw(t) for row in cl for t in (row["label"], row.get("detail", "")))
+        big = max(1, min(2, rh / 60, (cw - 20) / (31 + wide)))  # few rows take the room: larger words, as far as all stay whole
+        size = round(SZ * big, 1) if big > 1 else SZ
+        for i, row in enumerate(cl):
+            x, y = cw * (i % cols), rh * (i // cols)
+            detail = row.get("detail", "")
+            r = min(12, rh / 3, cw / 6) * big
+            room = cw - 2 * r - 12
+            x += max(0, (W - 2 * r - 7 - wide * big) / 2) if k == 1 else 0
+            out += [f'<g><title>{esc(row["label"] + " " + detail)}</title>',
+                    "<g>" + _drift(1.5, 1, 4 + i % 4, -.3 * i)]
+            dots = min(12, int(row.get("n", 1)))
+            for j in range(dots):
+                a = 2 * math.pi * j / dots
+                out.append(circ(x + r + 3 + .7*r*math.cos(a), y + rh/2 + .7*r*math.sin(a), 1.7 * big, T.a(i)))
+            out += ["</g>", txt(x + 2*r + 7, y + rh/2 + (-3 if detail else 4) * big, row["label"], T.ink, size, maxw=room)]
+            if detail:
+                out.append(txt(x + 2*r + 7, y + rh/2 + 10 * big, detail, T.muted, size, maxw=room))
+            out.append("</g>")
+        return out
     sp = min(W, H) * (.17 if k < 4 else .11)
     cen = []
     for i in range(k):
@@ -285,7 +340,8 @@ def _cluster(d, W, H, T):
             out.append(line(*cen[a], *cen[b], T.line, 1.2, op=.9))
     for i, c in enumerate(cl):
         r, (cx, cy) = rng(f"{i}{c['label']}"), cen[i]
-        out += [f'<g data-drift="{i}">', circ(cx, cy, sp * 1.05, T.a(i), op=.07)]  # a group an animated page drifts
+        out += ["<g>" + _drift(3 * math.cos(i * 2.1), 3 * math.sin(i * 2.1), 5 + i * 1.5, -i * .7),  # T-5153: it drifts by the kit SMIL
+                circ(cx, cy, sp * 1.05, T.a(i), op=.07)]
         for _ in range(int(c.get("n", 20))):
             ang, rad = next(r) * 2 * math.pi, sp * math.sqrt(next(r))
             x, y = min(max(cx + rad * math.cos(ang), 6), W - 6), min(max(cy + rad * math.sin(ang), 6), H - 6)
@@ -297,44 +353,56 @@ def _cluster(d, W, H, T):
 
 
 @kind("funnel", "sources flow in ribbons through a gate into one output",
-      OBJ({"sources": ARR(OBJ({"label": STR(18), "value": NUM(1, 1e9)}, ["label", "value"]), 2, 8),
+      OBJ({"sources": ARR(OBJ({"label": STR(18), "value": NUM(0, 1e9), "sub": STR(32)}, ["label", "value"]), 1, 8),
            "gate": STR(14), "result": OBJ({"label": STR(14), "sub": STR(22, 0)}, ["label"])}, ["sources", "result"]),
       {"sources": [{"label": "Orders db", "value": 4200}, {"label": "Webhooks", "value": 2600},
                    {"label": "CSV import", "value": 1500}, {"label": "Mobile app", "value": 3100}],
-       "gate": "validate", "result": {"label": "events", "sub": "one schema"}})
+       "gate": "validate", "result": {"label": "events", "sub": "one schema"}},
+      moves="packets ride each ribbon into the gate")
 def _funnel(d, W, H, T):
     src, k, out = d["sources"], len(d["sources"]), []
-    bw, rh = min(W * .27, 150), H / k
-    bh, hi = min(rh - 8, 38), max(s["value"] for s in src)
-    fx, mouth = W * .60, (W * .60, H / 2)
+    bw, rh, r = min(W * .27, 150), H / k, d["result"]
+    ow = max(W * .24, min(W * .34, max(tw(r["label"], 13), tw(r.get("sub", ""))) + 10))
+    gx = W - ow - W * .06  # the gate's narrow end; the words get their room and the ribbons are as long as what is left
+    fx, mouth = gx - W * .10, (gx - W * .10, H / 2)
+    count, name = (max((tw(s.get(key, "")) for s in src), default=0) for key in ("sub", "label"))
+    two = bool(count) and count + 14 + name > fx - 28 and rh >= 27  # no room side by side: the count goes under its label
+    need = (max(count, name) if two else count + 14 + name) + 1 if count else name + 16
+    bw = max(bw, min(fx - 28, need))
+    bh, hi = min(rh - 8, 38), max(s["value"] for s in src) or 1
     for i, s in enumerate(src):
         y = rh * i + rh / 2
-        d_, pts = curve((bw, y), mouth)
+        d_, pts = curve((bw + (8 if s.get("sub") else 0), y), mouth)
         out.append(path(d_, T.a(i), 1.5 + 7 * s["value"] / hi, op=.45))
-        out += [packet(pts, t, T, i) for t in (.3, .62)]
+        if s["value"]:
+            out += [packet(pts, t, T, i) for t in (.3, .62)]
     for i, s in enumerate(src):
         y = rh * i + rh / 2
+        if s.get("sub"):
+            out += [txt(0, y + (-2 if two else 4), s["label"], T.ink, SZ, maxw=bw if two else max(bw - tw(s["sub"]) - 12, 20)),
+                    txt(0 if two else bw, y + (11 if two else 4), s["sub"], T.txt(i), SZ, "start" if two else "end", maxw=bw)]
+            continue
         out += [rect(0, y - bh / 2, bw, bh, T.panel, T.a(i), 4),
                 txt(8, y - 1, s["label"], T.ink, SZ, maxw=bw - 14),
                 rect(8, y + bh / 2 - 9, (bw - 16) * s["value"] / hi, 3, T.a(i), rx=1)]
     fh = min(H * .8, H - 12)
-    out += [path(f"M{N(fx)} {N(H / 2 - fh / 2)}L{N(W * .70)} {N(H / 2 - 7)}V{N(H / 2 + 7)}L{N(fx)} {N(H / 2 + fh / 2)}Z",
+    out += [path(f"M{N(fx)} {N(H / 2 - fh / 2)}L{N(gx)} {N(H / 2 - 7)}V{N(H / 2 + 7)}L{N(fx)} {N(H / 2 + fh / 2)}Z",
                  T.a(1), 1.5, mix(T.panel, T.a(1), .2)),
-            *pill((fx + W * .70) / 2, H / 2 + (fh / 4 + 3.5) * .75, d.get("gate", "gate"), T, 1, W,
+            *pill((fx + gx) / 2, H / 2 + (fh / 4 + 3.5) * .75, d.get("gate", "gate"), T, 1, W,
                   fill=mix(T.panel, T.a(1), .2))]
-    ow, oh = W - W * .76, min(H * .42, 90)
-    r = d["result"]
-    out += [line(W * .70, H / 2, W * .76, H / 2, T.a(0), 2), rect(W * .76, H / 2 - oh / 2, ow, oh, T.panel, T.a(0), 6, 1.5),
-            txt(W * .76 + ow / 2, H / 2 - 2, r["label"], T.ink, 13, "middle", 700, maxw=ow - 8)]
+    ox, oh = W - ow, min(H * .42, 90)
+    out += [line(gx, H / 2, ox, H / 2, T.a(0), 2), rect(ox, H / 2 - oh / 2, ow, oh, T.panel, T.a(0), 6, 1.5),
+            txt(ox + ow / 2, H / 2 - 2, r["label"], T.ink, 13, "middle", 700, maxw=ow - 8)]
     if r.get("sub"):
-        out.append(txt(W * .76 + ow / 2, H / 2 + 14, r["sub"], T.muted, SZ, "middle", maxw=ow - 8))
+        out.append(txt(ox + ow / 2, H / 2 + 14, r["sub"], T.muted, SZ, "middle", maxw=ow - 8))
     return out
 
 
 @kind("transform", "a page becomes a clean output: a wireframe, chevrons, a document card",
       OBJ({"from": STR(24), "to": STR(24), "lines": ARR(STR(30), 1, 9)}, ["from", "to", "lines"]),
       {"from": "checkout.html", "to": "order.json",
-       "lines": ["{", '  "id": 8841,', '  "items": 3,', '  "total": 59.2,', '  "paid": true', "}"]})
+       "lines": ["{", '  "id": 8841,', '  "items": 3,', '  "total": 59.2,', '  "paid": true', "}"]},
+      moves="the chevrons pulse in turn from the page toward the output")
 def _transform(d, W, H, T):
     pw, out = W * .40, []
     ph = H - 22
@@ -351,8 +419,8 @@ def _transform(d, W, H, T):
     out += [rect(6, ph - 26, pw - 12, 18, T.line, rx=2, op=.8), txt(pw / 2, H - 6, d["from"], T.muted, SZ, "middle", maxw=pw)]
     mx = W * .465
     for j in range(3):
-        out.append(path(f"M{N(mx + j * 11)} {N(H / 2 - 10)}L{N(mx + j * 11 + 8)} {N(H / 2)}L{N(mx + j * 11)} {N(H / 2 + 10)}",
-                        T.a(0), 2, op=.4 + .3 * j))
+        out.append(_blink(path(f"M{N(mx + j * 11)} {N(H / 2 - 10)}L{N(mx + j * 11 + 8)} {N(H / 2)}L{N(mx + j * 11)} {N(H / 2 + 10)}",
+                               T.a(0), 2, op=.4 + .3 * j), 4, j / 3, .2))  # T-5153: pulsing in turn, the page toward the output
     cx, cw = W * .55, W * .45
     out += [rect(cx, 0, cw, ph, T.panel, T.a(0), 4, 1.5), txt(cx + 12, 22, d["to"], T.txt(0), SZ, weight=700, maxw=cw - 24),
             line(cx + 12, 30, cx + cw - 12, 30, T.line)]
@@ -366,7 +434,8 @@ def _transform(d, W, H, T):
 @kind("globe", "a dotted globe over a histogram skyline",
       OBJ({"bars": ARR(NUM(0, 1e9), 4, 48), "dots": NUM(20, 400)}, ["bars"]),
       {"bars": [3, 5, 4, 8, 6, 9, 7, 12, 10, 8, 14, 11, 9, 13, 16, 12, 10, 15, 18, 14, 11, 9, 12, 8, 6, 7, 5, 4],
-       "dots": 180}, (520, 420))
+       "dots": 180}, (520, 420),
+      moves="the meridians turn and the dots turn with them")
 def _globe(d, W, H, T):
     bars, out = d["bars"], []
     hh = H * .2
@@ -377,12 +446,13 @@ def _globe(d, W, H, T):
         s, y = math.cos(math.radians(lat)), math.sin(math.radians(lat))
         out.append(f'<ellipse cx="{N(cx)}" cy="{N(cy - R * y * .85)}" rx="{N(R * s)}" ry="{N(R * s * .22)}" fill="none" '
                    f'stroke="{T.a(0)}" opacity=".35"/>')
-    for k in range(1, 6):  # data-mer, data-globe: what an animated page turns (T-3734)
-        out.append(f'<ellipse data-mer="{k}" cx="{N(cx)}" cy="{N(cy)}" rx="{N(R * abs(math.cos(k * math.pi / 6)))}" ry="{N(R)}" '
-                   f'fill="none" stroke="{T.a(0)}" opacity=".35"/>')
+    for k in range(1, 6):  # T-5153: the meridians turn by the kit SMIL: each one's width follows the cosine of its longitude
+        turn = ";".join(N(R * abs(math.cos((k + j) * math.pi / 6))) for j in range(13))  # 12 steps of 30 degrees: a full turn
+        out.append(_with(f'<ellipse cx="{N(cx)}" cy="{N(cy)}" rx="{N(R * abs(math.cos(k * math.pi / 6)))}" ry="{N(R)}" '
+                         f'fill="none" stroke="{T.a(0)}" opacity=".35"/>', _anim("rx", turn, LOOP_S)))
     n = int(d.get("dots", 160))
     r = rng("globe")
-    out.append(f'<g data-globe="{N(cx)} {N(cy)} {N(R)} {n}" data-c="{" ".join(T.a(k) for k in range(1, 5))}">')
+    out.append("<g>")
     for i in range(n):
         y = 1 - 2 * (i + .5) / n
         s, th = math.sqrt(1 - y * y), i * 2.39996
@@ -398,25 +468,51 @@ def _globe(d, W, H, T):
 
 
 @kind("lanes", "pipeline lanes: rails with stations, a cart on each lane at its stage",
-      OBJ({"stages": ARR(STR(10), 2, 7), "lanes": ARR(OBJ({"label": STR(16), "at": NUM(0, 6)}, ["label", "at"]), 1, 6)},
+      OBJ({"stages": ARR(STR(10), 2, 7), "lanes": ARR(OBJ({"label": STR(16), "at": NUM(0, 6),
+           "caption": STR(46), "marks": STR(40, 0), "percent": NUM()}, ["label", "at"]), 1, 12)},
           ["stages", "lanes"]),
       {"stages": ["queue", "build", "test", "deploy", "verify"],
        "lanes": [{"label": "shop-api", "at": 3}, {"label": "notes-app", "at": 1}, {"label": "billing", "at": 4},
-                 {"label": "search", "at": 2}]})
+                 {"label": "search", "at": 2}]},
+      moves="a cart on each lane rolls toward the next station and back")
 def _lanes(d, W, H, T):
     st, ln, out = d["stages"], d["lanes"], []
+    if all("marks" in lane for lane in ln):
+        # One station per child, independent of the aggregate fraction.
+        states = {"d": ("done", 2), "x": ("dropped", 4), "a": ("active", 0), "b": ("blocked", 3)}
+        step = H / len(ln)
+        for i, lane in enumerate(ln):
+            y, marks = (i + .5) * step, lane["marks"]
+            left = min(W * .48, 266)
+            out.append(txt(0, y + 4, lane.get("caption", lane["label"]), T.ink, SZ, maxw=left - 8))
+            x = left + (W - left) * lane.get("percent", 0) / 100
+            out += [line(left, y, W, y, T.line, 3), line(left, y, x, y, T.a(2), 3),
+                    _with(line(left, y, x, y, T.bg, 1, dash="3 9"), _anim("stroke-dashoffset", "12;0", 2))]
+            for j, code in enumerate(marks):
+                state, accent = states.get(code, ("open", None))
+                width = (W - left) / len(marks)
+                cx, r = left + width * (j + .5), min(4, width * .4)
+                fill = T.a(accent) if accent is not None else T.panel
+                out += [f'<g data-child="{state}">', circ(cx, y, r, fill, T.ink if accent is None else T.bg), "</g>"]
+        return out
     L, n = min(110, W * .22), len(st)
     xs = [L + (W - L - 24) * k / (n - 1) for k in range(n)]
-    for k, s in enumerate(st):
-        out.append(txt(xs[k], 12, s, T.muted, SZ, "middle", maxw=(W - L) / n))
-    rh = (H - 30) / len(ln)
+    turns = 2 if n > 2 and max(map(tw, st)) > (W - L) / n else 1  # stage names wider than their column go on two levels in turn
+    top = 30 + 14 * (turns - 1)
+    for turn in range(turns):
+        ours = st[turn::turns]
+        for x, s in zip(_apart(xs[turn::turns], [tw(s) for s in ours], W) if turns > 1 else xs, ours):
+            out.append(txt(x, 12 + 14 * turn, s, T.muted, SZ, "middle", maxw=(W - L) / n * turns))
+    rh = (H - top) / len(ln)
     for j, lane in enumerate(ln):
-        y, at = 30 + rh * j + rh / 2, min(int(lane["at"]), n - 1)
+        y, at = top + rh * j + rh / 2, min(int(lane["at"]), n - 1)
         out += [txt(0, y + 4, lane["label"], T.ink, SZ, maxw=L - 8), line(L, y - 5, xs[-1], y - 5, T.line),
                 line(L, y + 5, xs[-1], y + 5, T.line), line(L, y, xs[at], y, T.a(j), 2.5, op=.7)]
         for k in range(n):
             out.append(circ(xs[k], y, 5, T.a(j) if k <= at else T.bg, T.a(j) if k > at else None, 1.5))
-        out += [rect(xs[at] - 14, y - 9, 28, 18, T.a(j), rx=4), txt(xs[at], y + 4, ">>", T.on(T.a(j)), SZ, "middle", 700)]
+        step = (xs[1] - xs[0]) * .3  # T-5153: the cart rolls a third of the way toward the next station and back
+        out += ["<g>" + _drift(step if at < n - 1 else -step, 0, 4 + j, -j * .8), rect(xs[at] - 14, y - 9, 28, 18, T.a(j), rx=4),
+                txt(xs[at], y + 4, ">>", T.on(T.a(j)), SZ, "middle", 700), "</g>"]
     return out
 
 
@@ -427,7 +523,8 @@ def _lanes(d, W, H, T):
                  "README.md", "pyproject.toml"], "focus": "src/routes/orders.py",
        "doc": {"title": "orders.py", "lines": ["@router.get('/orders')", "def list_orders():", "    return db.all()",
                                                "", "@router.post('/orders')", "def add_order(body):",
-                                               "    return db.add(body)"]}}, (640, 340))
+                                               "    return db.add(body)"]}}, (640, 340),
+      moves="a packet runs from the focused file to the document card")
 def _filetree(d, W, H, T):
     rows, seen, out = [], set(), []
     for p in sorted(d["files"], key=lambda p: (p.count("/") == 0, p)):
@@ -471,22 +568,27 @@ _GOOD, _WARN, _BAD = ("ok", "pass", "up", "done", "green"), ("warn", "wait", "sl
       OBJ({"command": STR(40), "columns": ARR(STR(12), 2, 4), "rows": ARR(ARR(STR(18), 2, 4), 1, 8)},
           ["command", "columns", "rows"]),
       {"command": "shop check --all", "columns": ["service", "version", "status"],
-       "rows": [["api", "2.4.1", "ok"], ["worker", "2.4.0", "ok"], ["search", "1.9.2", "warn"], ["mailer", "0.8.0", "fail"]]}, (640, 270))
+       "rows": [["api", "2.4.1", "ok"], ["worker", "2.4.0", "ok"], ["search", "1.9.2", "warn"], ["mailer", "0.8.0", "fail"]]}, (640, 270),
+      moves="still")
 def _terminal(d, W, H, T):
     cols, rows = d["columns"], d["rows"]
-    H = min(H, 54 + 24 * (len(rows) + 1) + 6)  # the window hugs its table instead of leaving a void below
+    ty, k = 54, len(cols)
+    cw, own = (W - 20) / k, ty + 24 * (len(rows) + 1) + 6
+    wide = max(tw(cell) for r in (cols, *rows) for cell in r[:k])
+    big = max(1, min(1.5, H / own, (cw - 14) / wide))  # few rows take the room: larger words, as far as all stay whole
+    size = round(SZ * big, 1) if big > 1 else SZ
+    tall = min(36, max(24, (H - ty - 6) / (len(rows) + 1))) if H > own else 24
+    H = min(H, ty + tall * (len(rows) + 1) + 6)  # the window hugs its table instead of leaving a void below
     out = [rect(0, 0, W, H, T.bg, T.line, 6), line(0, 22, W, 22, T.line)]
     out += [circ(12 + 14 * i, 11, 3.5, T.a(c)) for i, c in enumerate((2, 1, 3))]
     cmd = fit(d["command"], W - 40)
     out += [txt(10, 40, "$", T.txt(3), SZ, weight=700), txt(24, 40, cmd, T.ink, SZ),
             rect(24 + tw(cmd) + 3, 31, 7, 12, T.ink, rx=0, op=.8)]
-    ty, k = 54, len(cols)
-    rh = max(12, min(24, (H - ty - 6) / (len(rows) + 1)))
-    rows = rows[:max(1, int((H - ty - 6) // rh) - 1)]
-    cw = (W - 20) / k
+    rh = max(12, min(tall, (H - ty - 6) / (len(rows) + 1)))
+    rows = rows[:max(1, int((H - ty - 6) / rh + 1e-6) - 1)]
     out.append(rect(10, ty, W - 20, rh, T.panel, T.line, 2))
     for j, c in enumerate(cols):
-        out.append(txt(16 + j * cw, ty + rh / 2 + 4, c.upper(), T.muted, SZ, weight=700, maxw=cw - 8))
+        out.append(txt(16 + j * cw, ty + rh / 2 + 4, c.upper(), T.muted, size, weight=700, maxw=cw - 8))
     for i, r in enumerate(rows):
         y = ty + rh * (i + 1)
         out.append(line(10, y, W - 10, y, T.line, 1, .6))
@@ -494,41 +596,55 @@ def _terminal(d, W, H, T):
             word = cell.lower()
             c = 3 if word in _GOOD else 1 if word in _WARN else 2 if word in _BAD else None
             if c is not None and j == k - 1:
-                out += [rect(16 + j * cw - 2, y + rh / 2 - 8 + 0.5, tw(fit(cell, cw - 8)) + 12, 16, T.a(c), T.a(c), 8, 1, .25),
-                        txt(16 + j * cw + 4, y + rh / 2 + 4.5, cell, T.ink, SZ, maxw=cw - 14)]
+                out += [rect(16 + j * cw - 2, y + rh / 2 - 8 * big + 0.5, tw(fit(cell, cw - 8, size), size) + 12, 16 * big, T.a(c), T.a(c), 8 * big, 1, .25),
+                        txt(16 + j * cw + 4, y + rh / 2 + 4.5, cell, T.ink, size, maxw=cw - 14)]
             else:
-                out.append(txt(16 + j * cw, y + rh / 2 + 4.5, cell, T.ink, SZ, maxw=cw - 8))
+                out.append(txt(16 + j * cw, y + rh / 2 + 4.5, cell, T.ink, size, maxw=cw - 8))
     return out
 
 
 @kind("tanks", "tanks filled to a level, joined by a manifold of pipes and valves",
-      OBJ({"tanks": ARR(OBJ({"label": STR(12), "value": NUM(0, 100)}, ["label", "value"]), 2, 6)}, ["tanks"]),
+      OBJ({"tanks": ARR(OBJ({"label": STR(12), "value": NUM(0, 100), "sub": STR(14), "full": STR(80)}, ["label", "value"]), 1, 6)}, ["tanks"]),
       {"tanks": [{"label": "queue", "value": 72}, {"label": "cache", "value": 41}, {"label": "disk", "value": 88},
-                 {"label": "memory", "value": 57}]})
+                 {"label": "memory", "value": 57}]},
+      moves="each tank's surface rises and falls a little")
 def _tanks(d, W, H, T):
     tk, out = d["tanks"], []
     n = len(tk)
     slot = W / n
     w = min(84, slot * .62)
-    y0, y1 = 22, H - 34
+    subs = any(t.get("sub") for t in tk)
+    deep = 28 if subs else 14  # words wider than their tank go on two levels in turn, so each stays whole
+    turns = 2 if n > 1 and max(tw(t.get(key, "")) for t in tk for key in ("label", "sub")) > slot - 4 else 1
+    y0, y1 = 22, H - (50 if subs else 34) - deep * (turns - 1)
     cxs = [slot * (i + .5) for i in range(n)]
+    lxs = [0.] * n
+    for turn in range(turns):
+        ours = range(turn, n, turns)
+        lxs[turn::turns] = _apart([cxs[i] for i in ours], [max(tw(tk[i]["label"]), tw(tk[i].get("sub", ""))) for i in ours], W)
     out.append(line(cxs[0], y1 + 10, cxs[-1], y1 + 10, T.line, 3))
     for i, t in enumerate(tk):
         x, lvl = cxs[i] - w / 2, y1 - (y1 - y0) * t["value"] / 100
         out += [rect(x, y0, w, y1 - y0, T.panel, T.line, 8)]
         if t["value"] > 0:
-            out += [rect(x + 1, lvl, w - 2, y1 - lvl - 1, T.a(i), rx=6, op=.4),
-                    line(x + 1, lvl, x + w - 1, lvl, T.a(i), 2)]
+            hh, rise = y1 - lvl - 1, 2 + i % 2  # T-5153: the surface rises and falls a little, each tank on its own beat
+            out += [_with(rect(x + 1, lvl, w - 2, hh, T.a(i), rx=6, op=.4), _anim("y", f"{N(lvl)};{N(lvl - rise)};{N(lvl)}", 4 + i % 2 * 2, -i),
+                          _anim("height", f"{N(hh)};{N(hh + rise)};{N(hh)}", 4 + i % 2 * 2, -i)),
+                    "<g>" + _drift(0, -rise, 4 + i % 2 * 2, -i), line(x + 1, lvl, x + w - 1, lvl, T.a(i), 2), "</g>"]
         out += [line(x - 5, y0 + (y1 - y0) * k / 4, x, y0 + (y1 - y0) * k / 4, T.muted) for k in range(5)]
         out += [line(cxs[i], y1, cxs[i], y1 + 10, T.line, 3), circ(cxs[i], y1 + 10, 4, T.bg, T.a(i), 1.5),
                 txt(cxs[i], y0 - 7, f"{t['value']:g}%", T.txt(i), SZ, "middle", 700),
-                txt(cxs[i], H - 3, t["label"], T.ink, SZ, "middle", maxw=slot - 4)]
+                _titled(txt(lxs[i], y1 + 31 + deep * (i % turns), t["label"], T.ink, SZ, "middle", maxw=slot * turns - 4), t.get("full"))]
+        if t.get("sub"):
+            out.append(_titled(txt(lxs[i], y1 + 47 - 2 * (turns - 1) + deep * (i % turns), t["sub"], T.muted, SZ, "middle", maxw=slot * turns - 4),
+                              t.get("full")))
     return out
 
 
 @kind("orbit", "a hub with its nodes on two orbits, joined by spokes",
       OBJ({"center": STR(16), "nodes": ARR(OBJ({"label": STR(12)}, ["label"]), 2, 12)}, ["center", "nodes"]),
-      {"center": "shop-api", "nodes": [{"label": n} for n in ("Postgres", "Redis", "Stripe", "S3", "Sentry", "Mailgun", "CDN")]})
+      {"center": "shop-api", "nodes": [{"label": n} for n in ("Postgres", "Redis", "Stripe", "S3", "Sentry", "Mailgun", "CDN")]},
+      moves="a satellite circles each of the two orbits")
 def _orbit(d, W, H, T):
     nodes, out = d["nodes"], []
     cx, cy = W / 2, H / 2
@@ -538,6 +654,9 @@ def _orbit(d, W, H, T):
     for rx, ry in rings:
         out.append(f'<ellipse cx="{N(cx)}" cy="{N(cy)}" rx="{N(rx)}" ry="{N(ry)}" fill="none" stroke="{T.line}" '
                    f'stroke-dasharray="3 5"/>')
+    for r_i, (rx, ry) in enumerate(rings):  # T-5153: a satellite circles each orbit, the inner one faster
+        ring = [(cx + rx * math.cos(2 * math.pi * k / 48), cy + ry * math.sin(2 * math.pi * k / 48)) for k in range(49)]
+        out.append(_rider(ring, .25 + r_i * .5, 6 + r_i * 6, lambda x, y, r_i=r_i: circ(x, y, 3, T.a(r_i), op=.9)))
     groups = [nodes[:k_in], nodes[k_in:]]
     for g, (rx, ry) in zip(groups, rings):
         for i, nd in enumerate(g):
@@ -557,7 +676,8 @@ def _orbit(d, W, H, T):
 
 @kind("coremap", "a chip die: a core, module blocks and the traces that wire them, pins along the edge",
       OBJ({"core": STR(14), "modules": ARR(OBJ({"label": STR(12)}, ["label"]), 2, 8)}, ["core", "modules"]),
-      {"core": "scheduler", "modules": [{"label": n} for n in ("parser", "planner", "cache", "runner", "store", "logger")]})
+      {"core": "scheduler", "modules": [{"label": n} for n in ("parser", "planner", "cache", "runner", "store", "logger")]},
+      moves="still")
 def _coremap(d, W, H, T):
     mods, out = d["modules"], []
     out.append(rect(4, 8, W - 8, H - 16, T.panel, T.line, 8, 1.5))
@@ -589,9 +709,10 @@ def _coremap(d, W, H, T):
 
 
 @kind("river", "a timeline river: three streams carrying buoys, labelled by events in order",
-      OBJ({"events": ARR(OBJ({"label": STR(14), "lane": NUM(0, 2)}, ["label"]), 2, 8)}, ["events"]),
+      OBJ({"events": ARR(OBJ({"label": STR(14), "lane": NUM(0, 2)}, ["label"]), 1, 8)}, ["events"]),
       {"events": [{"label": "v1.0", "lane": 1}, {"label": "auth rewrite", "lane": 0}, {"label": "v1.2", "lane": 1},
-                  {"label": "search", "lane": 2}, {"label": "outage", "lane": 0}, {"label": "v2.0", "lane": 1}]})
+                  {"label": "search", "lane": 2}, {"label": "outage", "lane": 0}, {"label": "v2.0", "lane": 1}]},
+      moves="a buoy floats down each stream")
 def _river(d, W, H, T):
     ev, out = d["events"], []
     base = (H * .3, H * .5, H * .7)
@@ -603,16 +724,40 @@ def _river(d, W, H, T):
         pts = [(x, yat(lane, x)) for x in range(0, int(W) + 1, 10)]
         dd = "M" + "L".join(f"{N(x)} {N(y)}" for x, y in pts)
         out += [path(dd, T.a(lane), 14, op=.12), path(dd, T.a(lane), 2, op=.8), path(dd, T.a(lane), 1, op=.9, dash="2 12")]
+        out.append(_rider(pts, (lane * .31 + .1) % 1, 12 - lane * 4, lambda x, y, lane=lane: circ(x, y, 3.5, T.a(lane), op=.85)))  # T-5153: a buoy floats down the stream
     n = len(ev)
-    for i, e in enumerate(ev):
-        lane = int(e.get("lane", 1))
-        x = W * (i + .5) / n
-        y = yat(lane, x)
-        up = lane == 0 or (lane == 1 and i % 2 == 0)
-        ly = y - 28 if up else y + 28
-        out += [line(x, y, x, ly + (7 if up else -11), T.a(lane), 1, .6), circ(x, y, 5, T.bg, T.a(lane), 2),
-                circ(x, y, 2, T.a(lane))]
-        out += pill(x, ly, fit(e["label"], max(W * 2 / n - 20, 30)), T, lane, W)
+    spots = [(W * (i + .5) / n, int(e.get("lane", 1))) for i, e in enumerate(ev)]
+    spots = [(x, yat(lane, x), lane) for x, lane in spots]
+
+    def place(low, order):
+        """{event: (label y, above)}: each whole label where it touches no other label, stem or buoy: at its own side, then
+        the other, then the same further out. An event without such a place keeps its buoy only."""
+        used, got = [(x - 7, y - 7, x + 7, y + 7) for x, y, _ in spots], {}
+        for i in order:
+            x, y, lane = spots[i]
+            half, own = tw(ev[i]["label"]) / 2 + 7, lane == 0 or (lane == 1 and i % 2 == 0)
+            cx = min(max(x, half + 1), W - half - 1)
+            for far, up in ((f, u) for f in (28, 51, 74) for u in (own, not own)):
+                ly = y - far if up else y + far
+                boxes = [(cx - half - 2, ly - 11, cx + half + 2, ly + 11), (x - 2, min(ly, y + 8), x + 2, max(ly, y - 8))]
+                if ly - 10 >= 0 and ly + 10 <= low and not any(
+                        a < r and c > l and b < s and e > t for a, b, c, e in boxes for l, t, r, s in used):
+                    used += boxes
+                    got[i] = ly, up
+                    break
+        return got
+    turns = range(n - 1, -1, -1), range(n)  # the newest first, so a label left off is an old one's
+    got = max((place(H, order) for order in turns), key=len)
+    if len(got) < n:
+        got = max((place(H - 16, order) for order in turns), key=len)  # a line for how many have no label
+        out.append(txt(W, H - 3, f"+{n - len(got)} more", T.muted, SZ, "end"))
+    for i, (x, y, lane) in enumerate(spots):
+        ly, up = got.get(i, (y, True))
+        if i in got:
+            out.append(line(x, y, x, ly + (7 if up else -11), T.a(lane), 1, .6))
+        out += [circ(x, y, 5, T.bg, T.a(lane), 2), circ(x, y, 2, T.a(lane))]
+    for i, (ly, _) in got.items():
+        out += pill(spots[i][0], ly, ev[i]["label"], T, spots[i][2], W)
     return out
 
 
@@ -620,10 +765,11 @@ def _river(d, W, H, T):
       OBJ({"source": STR(14), "gate": STR(14), "allowed": ARR(STR(16), 1, 5), "refused": ARR(STR(16), 1, 5)},
           ["gate", "allowed", "refused"]),
       {"source": "requests", "gate": "policy", "allowed": ["GET /orders", "POST /cart", "GET /items"],
-       "refused": ["DELETE /users", "GET /admin"]})
+       "refused": ["DELETE /users", "GET /admin"]},
+      moves="packets ride the stream into the gate and out along the allowed paths")
 def _gate(d, W, H, T):
     out, gx = [], W * .40
-    sw = W * .2
+    sw = max(W * .2, min(gx - 30, tw(d.get("source", "in")) + 9))
     out += [rect(0, H / 2 - 14, sw, 28, T.panel, T.a(0), 4), txt(sw / 2, H / 2 + 4, d.get("source", "in"), T.ink, SZ, "middle",
                                                                   maxw=sw - 8)]
     d_, pts = curve((sw, H / 2), (gx, H / 2), .5)
@@ -649,16 +795,24 @@ def _gate(d, W, H, T):
     return out
 
 
+def _arch_refs(d, where):
+    if sum(e.get("calls", 0) for e in d["edges"]) > 120:
+        return [where + ": at most 120 call packets"]
+    return []
+
+
 @kind("arch", "architecture boxes in ranks with packets flowing along the edges between them",
-      OBJ({"nodes": ARR(OBJ({"id": STR(16), "label": STR(16), "sub": STR(22, 0)}, ["id"]), 2, 10),
-           "edges": ARR(OBJ({"from": STR(16), "to": STR(16), "label": STR(12, 0)}, ["from", "to"]), 1, 16)},
+      OBJ({"nodes": ARR(OBJ({"id": STR(16), "label": STR(16), "sub": STR(22, 0), "full": STR(80),
+                             "column": dict(NUM(0, 2), type="integer")}, ["id"]), 2, 10),
+           "edges": ARR(OBJ({"from": STR(16), "to": STR(16), "label": STR(12, 0), "calls": dict(NUM(0, 120), type="integer")}, ["from", "to"]), 1, 16)},
           ["nodes", "edges"]),
       {"nodes": [{"id": "browser", "label": "Browser", "sub": "React app"}, {"id": "api", "label": "API", "sub": "FastAPI"},
                  {"id": "worker", "label": "Worker", "sub": "Celery"}, {"id": "db", "label": "Postgres"},
                  {"id": "cache", "label": "Redis"}],
        "edges": [{"from": "browser", "to": "api", "label": "HTTPS"}, {"from": "api", "to": "db", "label": "SQL"},
                  {"from": "api", "to": "cache"}, {"from": "api", "to": "worker", "label": "jobs"},
-                 {"from": "worker", "to": "db"}]})
+                 {"from": "worker", "to": "db"}]},
+      refs=_arch_refs, moves="packets ride every edge between the boxes")
 def _arch(d, W, H, T):
     nodes, edges, out = d["nodes"], d.get("edges", []), []
     ids = [n["id"] for n in nodes]
@@ -670,15 +824,17 @@ def _arch(d, W, H, T):
                 if e["from"] != e["to"] and rank[e["to"]] <= rank[e["from"]] and rank[e["from"]] < len(ids) - 1 \
                         and not _reaches(edges, e["to"], e["from"]):
                     rank[e["to"]] = rank[e["from"]] + 1
+    if all("column" in n for n in nodes):
+        rank = {n["id"]: n["column"] for n in nodes}
     cols = max(rank.values()) + 1
-    gap = 64 if W >= 560 else 30  # room between ranks for an edge label, only when wide enough to keep boxes readable
+    gap = 64 if W >= 560 else 30 if W >= 400 else 12  # room between ranks for an edge label, only when wide enough to keep boxes readable
     bw = min(130, (W - gap * (cols - 1)) / cols)
     labels = W >= 560
     box = {}
     for c in range(cols):
         col = [n for n in nodes if rank[n["id"]] == c]
-        rh = H / len(col)
-        bh = min(48, rh - 10)
+        rh = H / max(1, len(col))
+        bh = min(48, max(rh - 10, min(rh - 4, 20)))  # many boxes: closer together, never too flat for a name
         for j, n in enumerate(col):
             x = 0 if cols == 1 else (W - bw) * c / (cols - 1)
             box[n["id"]] = (x, rh * j + rh / 2 - bh / 2, bw, bh, ids.index(n["id"]))
@@ -693,20 +849,30 @@ def _arch(d, W, H, T):
             low = max(ay + ah, by + bh_) + 12
             pts = ((ax + aw / 2, ay + ah), (ax + aw / 2, low), (bx + bw_ / 2, low), (bx + bw_ / 2, by + bh_))
             dd = f"M{N(pts[0][0])} {N(pts[0][1])}C" + " ".join(f"{N(p[0])} {N(p[1])}" for p in pts[1:])
-        out += [path(dd, T.a(ai), 1.5, op=.6), packet(pts, .35, T, ai), packet(pts, .72, T, ai)]
+        out.append(path(dd, T.a(ai), 1.5, op=.6))
+        count = e.get("calls")
+        phases = (.35, .72) if count is None else ((j + .5) / count for j in range(count))
+        out.extend(packet(pts, phase, T, ai) for phase in phases)
         if e.get("label") and labels:
             mx, my = bez(*pts, .5)
             out += pill(mx, my, e["label"], T, ai, W, size=SZ)
     for n in nodes:
         x, y, w, h, i = box[n["id"]]
         nm, tight = n.get("label") or n["id"], w < tw(n.get("label") or n["id"], SZ) + 34
-        out.append(rect(x, y, w, h, T.panel, T.a(i), 4, 1.25))
-        if tight:  # no room for the dot and the sub line: the name alone, whole as far as the box allows
-            out.append(txt(x + w / 2, y + h / 2 + 4, nm, T.ink, SZ, "middle", 700, maxw=w - 8))
+        out.append(_titled(rect(x, y, w, h, T.panel, T.a(i), 4, 1.25), n.get("full")))
+        if tight or h < 36:  # no room for the dot and the sub line: the name alone, whole as far as the box allows
+            cut = max((j + 1 for j, ch in enumerate(nm[:-1]) if ch in " -/:_." and tw(nm[:j + 1].strip()) <= w - 4), default=0)
+            halves = [nm[:cut], nm[cut:]] if tw(nm) > w - 4 and h >= 26 and cut and tw(nm[cut:]) <= w - 4 else [nm]
+            for j, half in enumerate(halves):  # a name too long for its box goes on in a second line where that keeps it whole
+                out.append(txt(x + w / 2, y + h / 2 + 4 + 13 * j - 6.5 * (len(halves) - 1), half, T.ink, SZ, "middle", 700, maxw=w - 4))
             continue
         out += [circ(x + 12, y + 14, 3.5, T.a(i)), txt(x + 22, y + 18, nm, T.ink, SZ, weight=700, maxw=w - 28)]
         if n.get("sub"):
-            out.append(txt(x + 22, y + 33, n["sub"], T.muted, SZ, maxw=w - 28))
+            in_ = 22 if tw(n["sub"]) <= w - 28 else 8
+            sub, room = n["sub"], w - in_ - 6
+            if W < 400 and tw(sub) > room and " " in sub[:int(room // tw("x")) + 1]:  # a narrow box ends its second line at a word
+                sub = sub[:int(room // tw("x")) + 1].rsplit(" ", 1)[0]
+            out.append(txt(x + in_, y + 33, sub, T.muted, SZ, maxw=room))
     return out
 
 
@@ -737,20 +903,45 @@ def _s(v):
     return format(round(v, 2), "g") + "s"
 
 
+LOOP_S = 12  # T-5153: the kit's one loop, in seconds: every dur is a whole division of it, so every kind's loop closes
+_DIVS = sorted(LOOP_S / n for n in range(1, 121) if (LOOP_S * 10) % n == 0)  # 12, 6, 4, 3, 2.4, 2, 1.5 ... .1: one decimal each
+
+
+def _d(dur):
+    """The dur the kit draws for a wanted one: the nearest whole division of LOOP_S (by ratio), so the loop closes."""
+    return min(_DIVS, key=lambda v: abs(math.log(max(dur, .01) / v)))
+
+
+def _begin(begin, dur):
+    """The begin attribute for a phase shift of begin seconds on a wanted dur: kept as the same fraction of the dur drawn,
+    and as a negative begin (T-13892): the cycle is already running at 0, so no element holds its base value before it,
+    and the loop still closes (a positive begin would hold the base value, and the mirror in panelmotion plays it so)."""
+    if not begin:
+        return ""
+    d = _d(dur)
+    return f' begin="{_s((begin * d / dur) % d - d)}"'
+
+
+def _drift(dx, dy, dur, begin=0.0):
+    """An animateTransform that moves its group by (dx, dy) and back, once a dur."""
+    return (f'<animateTransform attributeName="transform" type="translate" values="0 0;{N(dx)} {N(dy)};0 0" '
+            f'dur="{_s(_d(dur))}"' + _begin(begin, dur) + ' repeatCount="indefinite"/>')
+
+
 def _anim(attr, values, dur, begin=0.0, times=None, calc=None):
-    return (f'<animate attributeName="{attr}" values="{values}" dur="{_s(dur)}"' + (f' begin="{_s(begin)}"' if begin else "")
+    return (f'<animate attributeName="{attr}" values="{values}" dur="{_s(_d(dur))}"' + _begin(begin, dur)
             + (f' keyTimes="{times}"' if times else "") + (f' calcMode="{calc}"' if calc else "") + ' repeatCount="indefinite"/>')
 
 
 def _ride(d, dur, begin=0.0, points=None, times=None):
     """An animateMotion along d, offsets from where its element is drawn."""
-    return (f'<animateMotion path="{d}" dur="{_s(dur)}"' + (f' begin="{_s(begin)}"' if begin else "")
+    return (f'<animateMotion path="{d}" dur="{_s(_d(dur))}"' + _begin(begin, dur)
             + (f' keyPoints="{points}" keyTimes="{times}" calcMode="linear"' if points else "") + ' repeatCount="indefinite"/>')
 
 
 def _spin(cx, cy, dur, rev=False):
     return (f'<animateTransform attributeName="transform" type="rotate" from="0 {N(cx)} {N(cy)}" '
-            f'to="{-360 if rev else 360} {N(cx)} {N(cy)}" dur="{_s(dur)}" repeatCount="indefinite"/>')
+            f'to="{-360 if rev else 360} {N(cx)} {N(cy)}" dur="{_s(_d(dur))}" repeatCount="indefinite"/>')
 
 
 def _with(el, *kids):
@@ -878,7 +1069,8 @@ def _constellation_refs(d, where):
                    ["tasks", "store"], ["lanes", "git"], ["lanes", "tasks"], ["hooks", "core"], ["check", "core"],
                    ["board", "store"], ["board", "tasks"], ["core", "store"], ["core", "util"], ["store", "util"],
                    ["git", "util"]]},
-      refs=_constellation_refs)
+      refs=_constellation_refs,
+      moves="stars twinkle and traffic rides the import lines")
 def _constellation(d, W, H, T):
     mods, out = d["modules"], []
     idx = {m["name"]: i for i, m in enumerate(mods)}
@@ -933,7 +1125,8 @@ def _sequence_refs(d, where):
                     {"from": "db", "to": "api", "label": "order 8841", "at": 150, "took": 3, "reply": True},
                     {"from": "api", "to": "queue", "label": "enqueue email", "at": 158, "took": 20},
                     {"from": "api", "to": "browser", "label": "201 Created", "at": 182, "took": 9, "reply": True}]},
-      size=(640, 420), refs=_sequence_refs)
+      size=(640, 420), refs=_sequence_refs,
+      moves="each message arrow is replayed in order along the timeline")
 def _sequence(d, W, H, T):
     acts, out = d["actors"], []
     msgs = [m for m in d["messages"] if m["from"] in acts and m["to"] in acts]
@@ -1017,7 +1210,8 @@ _SM_HUES = (0, 5, 4, 1, 2)  # a state's hue; green is kept for the one that is l
                        {"from": "review", "to": "doing", "on": "rework", "count": 45},
                        {"from": "doing", "to": "blocked", "on": "block", "count": 38},
                        {"from": "blocked", "to": "doing", "on": "unblock", "count": 31}]},
-      refs=_statemachine_refs)
+      refs=_statemachine_refs,
+      moves="tokens ride the transitions and the current state pulses")
 def _statemachine(d, W, H, T):
     st, out = d["states"], []
     n = len(st)
@@ -1094,14 +1288,29 @@ def _statemachine(d, W, H, T):
 @kind("conveyor", "an assembly line: queued jobs ride a moving belt into machines that work them, a progress bar on "
       "each, finished crates dropping into a done bin",
       OBJ({"source": STR(14, 0), "queue": ARR(STR(12), 0, 12),
-           "workers": ARR(OBJ({"label": STR(12), "job": STR(12, 0), "progress": NUM(0, 100)}, ["label"]), 1, 5),
+           "workers": ARR(OBJ({"label": STR(12), "job": STR(12, 0), "progress": NUM(0, 100),
+                                "reading": STR(45, 0), "detail": STR(80, 0)}, ["label"]), 1, 5),
            "done": NUM(0, 1e9)}, ["queue", "workers"]),
       {"source": "inbox", "queue": [f"T-{n}" for n in range(101, 108)],
        "workers": [{"label": "lane 1", "job": "T-098", "progress": 72}, {"label": "lane 2", "job": "T-099", "progress": 35},
                    {"label": "lane 3", "job": "T-100", "progress": 8}], "done": 41},
-      size=(640, 320))
+      size=(640, 320),
+      moves="jobs ride the belt into the machines, progress bars fill and crates drop")
 def _conveyor(d, W, H, T):
     q, wk, out = d.get("queue", []), d["workers"], []
+    if all("reading" in w for w in wk):
+        step = H / len(wk)
+        for i, w in enumerate(wk):
+            y = (i + .5) * step
+            label = " · ".join(filter(None, (w["label"], w.get("job"))))
+            x = 6 + (W - 12) * w.get("progress", 0) / 100
+            out += [txt(0, y - 9, label, T.txt(i), SZ, weight=700, maxw=W * .39),
+                    txt(W, y - 9, w["reading"], T.ink, SZ, "end", maxw=W * .59),
+                    line(6, y, W - 6, y, T.line, 6), line(6, y, x, y, T.a(i), 6),
+                    _with(line(6, y, W - 6, y, T.bg, 2, dash="3 9"), _anim("stroke-dashoffset", "12;0", 1)),
+                    circ(6, y, 4, T.panel, T.a(i)), circ(W - 6, y, 4, T.panel, T.line),
+                    circ(x, y, 4, T.a(i), T.ink), txt(0, y + 17, w.get("detail", ""), T.muted, SZ, maxw=W)]
+        return out
     by = H * .64  # the belt's top surface
     bin_w = 66 if W >= 520 else 54
     qw = max(84, W * .26)
@@ -1235,7 +1444,8 @@ def _device(kd, x, y, c, T, i):
                  {"from": "core-sw", "to": "web-1", "ms": 1}, {"from": "core-sw", "to": "web-2", "ms": 1},
                  {"from": "web-1", "to": "pg-main", "ms": 3}, {"from": "web-2", "to": "pg-main", "ms": 4, "loss": 2},
                  {"from": "office", "to": "edge-rtr", "ms": 120, "loss": 3}]},
-      refs=_network_refs)
+      refs=_network_refs,
+      moves="packets cross the links and a lossy link drops some")
 def _network(d, W, H, T):
     hosts, out = d["hosts"], []
     ids = [h["id"] for h in hosts]
@@ -1278,10 +1488,10 @@ def _network(d, W, H, T):
 
     def spot(a, b, wid):
         """The chip's centre: the link's middle, or the nearest point along it clear of every device and chip."""
-        for f, lift in ((f, lift) for lift in (0, 12, -12, 22, -22) for f in (.5, .42, .58, .34, .66, .26, .74)):
+        for f, lift in ((f, lift) for lift in (0, 12, -12, 22, -22, 40, -40, 58, -58) for f in (.5, .42, .58, .34, .66, .26, .74)):
             x, y = a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f + lift
             x = min(max(x, wid / 2 + 1), W - wid / 2 - 1)
-            if not any(x - wid / 2 < bx + bw and bx < x + wid / 2 and y - 9 < by + bh and by < y + 9 for bx, by, bw, bh in taken):
+            if 9 <= y <= H - 9 and not any(x - wid / 2 < bx + bw and bx < x + wid / 2 and y - 9 < by + bh and by < y + 9 for bx, by, bw, bh in taken):
                 break
         else:
             x, y = min(max((a[0] + b[0]) / 2, wid / 2 + 1), W - wid / 2 - 1), (a[1] + b[1]) / 2
@@ -1334,7 +1544,8 @@ def _chord_refs(d, where):
                  {"from": "queue", "to": "worker", "value": 240}, {"from": "worker", "to": "search", "value": 150},
                  {"from": "api", "to": "search", "value": 190}, {"from": "cache", "to": "db", "value": 60},
                  {"from": "worker", "to": "cache", "value": 90}]},
-      size=(560, 460), refs=_chord_refs)
+      size=(560, 460), refs=_chord_refs,
+      moves="particles ride the ribbons between the groups")
 def _chord(d, W, H, T):
     gs, out = d["groups"], []
     fl = [f for f in d["flows"] if f["from"] in gs and f["to"] in gs]
@@ -1408,7 +1619,8 @@ def _chord(d, W, H, T):
                   {"label": "TCP", "sub": "port 443", "ms": 1}, {"label": "IP", "sub": "route + TTL", "ms": 0.4},
                   {"label": "Ethernet", "sub": "MTU 1500", "ms": 0.1}],
        "down": "request", "up": "response"},
-      size=(560, 420))
+      size=(560, 420),
+      moves="a packet is carried down through each layer and back up")
 def _layers(d, W, H, T):
     ls, out = d["layers"], []
     n = len(ls)
@@ -1441,19 +1653,19 @@ def _layers(d, W, H, T):
                 path(f"M{N(x0)} {N(y + dy)}L{N(x0 + dx)} {N(y)}H{N(x1)}L{N(fx1)} {N(y + dy)}Z", c, 1, c, .3),  # T-5374: one top face
                 path(f"M{N(fx1)} {N(y + dy)}L{N(x1)} {N(y)}V{N(y + th)}L{N(fx1)} {N(y + dy + th)}Z", c, 1, c, .5),
                 rect(x0, y + dy, fx1 - x0, th, T.panel, c, 2, 1.25)]
-        kt, kv = _keys([(0, 0), (fd[i] - .02, 0), (fd[i], .5), (fd[i] + .08, 0), (fu[i] - .02, 0), (fu[i], .5), (fu[i] + .08, 0), (1, 0)])
+        kt, kv = _keys([(0, 0), (fd[i] - .02, 0), (fd[i], .20), (fd[i] + .08, 0), (fu[i] - .02, 0), (fu[i], .20), (fu[i] + .08, 0), (1, 0)])
         out.append(_with(rect(x0, y + dy, fx1 - x0, th, c, rx=2, op=0), _anim("opacity", kv, C, times=kt)))
         ty = y + dy + th / 2 + 4
         out.append(txt(x0 + 10, ty, ly["label"], T.ink, SZ, weight=700, maxw=(fx1 - x0) * .4))
         right = fx1 - 8
         if "ms" in ly:
             ms = f"{_num(ly['ms'])}ms"
-            out.append(txt(right, ty, ms, T.txt(i), SZ, "end", 700))
+            out.append(txt(right, ty, ms, T.ink, SZ, "end", 700))
             right -= tw(ms) + 10
         if ly.get("sub"):
             sx = x0 + 18 + min(tw(ly["label"]), (fx1 - x0) * .4)
             if right - sx > 30:
-                out.append(txt(sx, ty, ly["sub"], T.muted, SZ, maxw=right - sx))
+                out.append(txt(sx, ty, ly["sub"], T.ink, SZ, maxw=right - sx))
     widths = [(0, 8)] + [(fd[i], 8 + 5 * (i + 1)) for i in range(n)] + [(fu[i], 8 + 5 * i) for i in reversed(range(n))]
     kt, kv = _keys(widths)
     pk = rect(rl - 4, top - 5, 8, 10, T.a(1), T.bg, 2, 1)
@@ -1477,7 +1689,8 @@ _CHIP = {"ok": 3, "busy": 0, "warn": 1, "fail": 2}
        "stages": [{"label": "lint", "sub": "ruff", "state": "ok"}, {"label": "test", "sub": "812 cases", "state": "ok"},
                   {"label": "build", "sub": "wheel", "state": "ok"}, {"label": "scan", "sub": "2 advisories", "state": "warn"},
                   {"label": "sign", "sub": "sigstore", "state": "busy"}, {"label": "ship", "sub": "pypi", "state": "idle"}]},
-      size=(680, 360))
+      size=(680, 360),
+      moves="current runs along the traces and a busy chip blinks")
 def _circuit(d, W, H, T):
     st, out = d["stages"], []
     n = len(st)
@@ -1804,7 +2017,8 @@ def _metro_names(br, geo, lane, tags, X, trunk_y, W, ay, T):
                     {"name": "feat/search", "start": 6, "end": 12.5, "commits": 6},
                     {"name": "chore/deps", "start": 9, "end": 11, "into": "main", "commits": 1}],
        "tags": [{"label": "v2.3.0", "at": 8}, {"label": "v2.4.0", "at": 11.5}]},
-      size=(680, 380), refs=_metro_refs)
+      size=(680, 380), refs=_metro_refs,
+      moves="trains run every line and the open heads pulse")
 def _metro(d, W, H, T):
     br, tags, out = d["branches"], d.get("tags", []), []
     names = [b["name"] for b in br]
@@ -1934,7 +2148,8 @@ def _flame_refs(d, where):
                  {"name": "stripe charge retry", "parent": "payment.charge", "svc": "stripe", "at": 98, "took": 54},
                  {"name": "INSERT orders", "parent": "POST /checkout", "svc": "db", "at": 158, "took": 12},
                  {"name": "enqueue email", "parent": "POST /checkout", "svc": "queue", "at": 172, "took": 6}]},
-      size=(680, 400), refs=_flame_refs)
+      size=(680, 400), refs=_flame_refs,
+      moves="a playhead replays the whole call across the spans")
 def _flame(d, W, H, T):
     sp, out = d["spans"], []
     names = {s["name"] for s in sp}
@@ -2007,7 +2222,7 @@ def _flame(d, W, H, T):
             out.append(txt(x + w - 4, mid + 4, lab, T.on(c), SZ, "end"))
     head = path(f"M{N(tx0 - 4)} 13L{N(tx0 + 4)} 13L{N(tx0)} 18Z", None, fill=T.ink)
     out.append(f'<g>{line(tx0, 15, tx0, yb, T.ink, 1.25, .8)}{head}<animateTransform attributeName="transform" type="translate" '
-               f'values="0 0;{N(tx1 - tx0)} 0;{N(tx1 - tx0)} 0" keyTimes="0;.8;1" dur="{_s(D)}" repeatCount="indefinite"/></g>')
+               f'values="0 0;{N(tx1 - tx0)} 0;{N(tx1 - tx0)} 0" keyTimes="0;.8;1" dur="{_s(_d(D))}" repeatCount="indefinite"/></g>')
     if legend:
         x = 0
         for k, sv in enumerate(svcs):
@@ -2037,7 +2252,8 @@ def _flame(d, W, H, T):
                                      {"name": "theme.css", "size": 300, "churn": 5}]},
           {"name": "jobs/", "files": [{"name": "sync.py", "size": 690, "churn": 47}, {"name": "email.py", "size": 420, "churn": 18},
                                       {"name": "reports.py", "size": 310, "churn": 6}]}]},
-      size=(680, 420))
+      size=(680, 420),
+      moves="the changing tiles flash and the hottest breathe")
 def _treemap(d, W, H, T):
     gs, out = d["groups"], []
     legend = 20 if H >= 150 else 0
@@ -2056,17 +2272,17 @@ def _treemap(d, W, H, T):
         for f, (fx, fy, fw, fh) in zip(g["files"], tiles):
             ch = f.get("churn", 0)
             c = T.a(hues[_heat(ch)])
-            out.append(_tag(_fo(rect(fx, fy, fw, fh, c, T.panel, 0, 1.5), round(.1 + ch / 100 * .3, 2)), "tile", file=f["name"]))
+            out.append(_tag(_fo(rect(fx, fy, fw, fh, c, T.panel, 0, 1.5), round(.08 + ch / 100 * .16, 2)), "tile", file=f["name"]))
             if fw > 8 and fh > 6:  # the heat edge
                 out.append(rect(fx + 1, fy + 1, 2.5, fh - 2, c, rx=1))
             if ch >= 30 and fw > 6 and fh > 6:  # it changes: its outline flashes, faster the more it churns
                 out.append(_blink(rect(fx + 1.5, fy + 1.5, fw - 3, fh - 3, "none", c, 1, 1.25), round(4.6 - ch / 30, 2), k * .37, 0))
             if ch >= 60:  # the hottest breathe
-                out.append(_tag(_with(_fo(rect(fx, fy, fw, fh, c, rx=0), 0), _anim("fill-opacity", "0;.32;0", 1.8, -(k * .29 % 1) * 1.8)), "hot"))
+                out.append(_tag(_with(_fo(rect(fx, fy, fw, fh, c, rx=0), 0), _anim("fill-opacity", "0;.09;0", 1.8, -(k * .29 % 1) * 1.8)), "hot"))
             if fw >= 36 and fh >= 18:
                 out.append(txt(fx + 7, fy + 13, f["name"], T.ink, SZ, maxw=fw - 10))
                 if fh >= 32:
-                    out.append(txt(fx + 7, fy + 27, _num(f["size"]), T.muted, SZ, maxw=fw - 10))
+                    out.append(txt(fx + 7, fy + 27, _num(f["size"]), T.ink, SZ, maxw=fw - 10))
             k += 1
     if legend:
         y, x = H - 5, 0
@@ -2121,7 +2337,8 @@ def _rain_refs(d, where):
                   {"level": "error", "source": "auth", "msg": "token refresh failed: clock skew"},
                   {"level": "info", "source": "worker", "msg": "email batch 412 sent"},
                   {"level": "warn", "source": "api", "msg": "rate limit 80% for key ci-bot"}]},
-      size=(680, 420), refs=_rain_refs)
+      size=(680, 420), refs=_rain_refs,
+      moves="events fall down each column as streaks and errors splash where they land")
 def _rain(d, W, H, T):
     src, rec, out = d["sources"], d.get("recent", []), []
     n, head, foot = len(src), 18, 36
@@ -2206,7 +2423,8 @@ _ST = {"ok": 3, "warn": 1, "fail": 2}
                   {"name": "stripe", "group": "ext", "ms": 380, "state": "ok"},
                   {"name": "s3", "group": "ext", "ms": 95, "state": "ok"},
                   {"name": "mailer", "group": "ext", "ms": 12000, "state": "fail"}]},
-      size=(680, 400))
+      size=(680, 400),
+      moves="the beam sweeps round, lighting each blip as it passes, and a failure pings")
 def _radar(d, W, H, T):
     ch, out = d["checks"], []
     n = len(ch)
@@ -2336,7 +2554,8 @@ def _bulb(u):
                               {"label": "chat", "value": 41000}, {"label": "tools", "value": 19000}]},
                    {"label": "weekly quota", "used": 31, "total": 40, "unit": "hours"},
                    {"label": "API budget", "used": 412, "total": 500, "unit": "USD"}]},
-      size=(640, 400))
+      size=(640, 400),
+      moves="sand falls between the halves")
 def _hourglass(d, W, H, T):
     gl, out = d["glasses"], []
     n = len(gl)
@@ -2484,7 +2703,8 @@ def _dtree_refs(d, where):
                  {"id": "flaky", "parent": "size", "edge": "no", "label": "flaky history?", "n": 332},
                  {"id": "rerun", "parent": "flaky", "edge": "yes", "label": "rerun twice", "conf": 81, "n": 22},
                  {"id": "merge", "parent": "flaky", "edge": "no", "label": "auto-merge", "conf": 96, "n": 310}]},
-      size=(680, 400), refs=_dtree_refs)
+      size=(680, 400), refs=_dtree_refs,
+      moves="cases flow down the paths in proportion")
 def _dtree(d, W, H, T):
     nodes, out = d["nodes"], []
     ids = {x["id"]: x for x in nodes}
@@ -2596,7 +2816,8 @@ def _dtree(d, W, H, T):
           {"name": "vendor", "items": [{"name": "react-dom", "size": 131}, {"name": "lodash", "size": 71},
                                        {"name": "zod", "size": 57}, {"name": "date-fns", "size": 39}]},
           {"name": "data", "items": [{"name": "graphql", "size": 64}, {"name": "sync", "size": 26}, {"name": "cache", "size": 18}]}]},
-      size=(640, 420))
+      size=(640, 420),
+      moves="the circles breathe in a slow wave out from each group's middle")
 def _bloom(d, W, H, T):
     gs, out = d["groups"], []
     legend, top = (16 if H >= 170 else 0), 12
@@ -2662,7 +2883,8 @@ TILE_ACCENT = {"ok": 3, "busy": 5, "warn": 1, "fail": 2}  # idle is the quiet ti
                  {"label": "search", "state": "warn"}, {"label": "cache", "state": "ok"}, {"label": "db", "state": "ok"},
                  {"label": "queue", "state": "busy"}, {"label": "mailer", "state": "fail"}, {"label": "cron", "state": "idle"},
                  {"label": "backup", "state": "idle"}, {"label": "auth", "state": "warn"}, {"label": "search-idx", "state": "idle"}]},
-      size=(640, 360))
+      size=(640, 360),
+      moves="a busy tile pulses")
 def _tiles(d, W, H, T):
     items, out = d["tiles"], []
     n, hdr, gap = len(items), 22, 6
@@ -2670,10 +2892,12 @@ def _tiles(d, W, H, T):
     for s in TILE_STATES:
         k = sum(1 for t in items if t["state"] == s)
         idle = s == "idle"
-        out += [circ(x + 4, 11, 4, T.panel if idle else T.a(TILE_ACCENT[s]), T.line if idle else None),
-                txt(x + 12, 15, s, T.muted)]
+        if x and x + 18 + tw(s) + tw(str(k)) > W:  # a narrow card: the counts go on in a second row
+            x, hdr = 0, hdr + 16
+        out += [circ(x + 4, hdr - 11, 4, T.panel if idle else T.a(TILE_ACCENT[s]), T.line if idle else None),
+                txt(x + 12, hdr - 7, s, T.muted)]
         x += 12 + tw(s) + 6
-        out.append(txt(x, 15, str(k), T.ink, SZ, weight=700))
+        out.append(txt(x, hdr - 7, str(k), T.ink, SZ, weight=700))
         x += tw(str(k)) + 18
     top, avail = hdr + gap, H - (hdr + gap)
     cands = []  # every grid of cols x rows that holds the items: square-ish tiles, few empty cells
@@ -2691,9 +2915,12 @@ def _tiles(d, W, H, T):
         x0, y0 = c * (cw + gap), top + r * (rh + gap)
         s, idle = t["state"], t["state"] == "idle"
         fill = T.panel if idle else T.a(TILE_ACCENT[s])
-        ink = T.muted if idle else T.on(fill)
-        out.append(f"<g><title>{esc(t['label'])}</title>"
-                   + rect(x0, y0, cw, rh, fill, T.line if idle else None, 6).replace("<rect ", f'<rect data-state="{s}" ', 1)
+        ink = T.muted if idle else T.label_on(fill)
+        if s == "busy":  # pulse above an opaque ground, so the label always has the same contrast
+            out.append(rect(x0, y0, cw, rh, fill, rx=6))
+        out.append(f"<g><title>{esc(t['label'] + ': ' + s)}</title>"  # T-13892: the tile's name and its state word
+                   + (_blink if s == "busy" else lambda el, *a: el)(  # T-5153: a busy tile pulses, each on its own beat
+                       rect(x0, y0, cw, rh, fill, T.line if idle else ink if s == "busy" else None, 6).replace("<rect ", f'<rect data-state="{s}" ', 1), 4, i * .37, .45)
                    + "</g>")
         cx, cy, two = x0 + cw / 2, y0 + rh / 2, rh >= 50  # the state's word under the label where the tile is tall enough
         # T-7199 decided: a label is dropped when its room holds fewer characters than the label, up to six (a smaller size would shrink
@@ -2702,6 +2929,90 @@ def _tiles(d, W, H, T):
             out.append(txt(cx, cy + (-2 if two else 4), t["label"], ink, SZ, "middle", 700, maxw=cw - 10))
             if two:
                 out.append(txt(cx, cy + 14, s, ink, SZ, "middle", maxw=cw - 10))
+    return out
+
+
+BRIEF_STEP_STATES = ("done", "current", "todo")
+
+
+@kind("brief", "the words asked flowing into a brief card: the criteria met or not, the steps with the current one lit, "
+      "the choice's confidence as a ring and the stage track",
+      OBJ({"asked": STR(90),
+           "criteria": ARR(OBJ({"text": STR(44), "met": {"type": "boolean"}}, ["text", "met"]), 1, 8),
+           "steps": ARR(OBJ({"text": STR(44), "state": {"type": "string", "enum": list(BRIEF_STEP_STATES)}}, ["text", "state"]), 1, 8),
+           "confidence": NUM(0, 100),
+           "stages": ARR(STR(14), 2, 8), "stage": NUM(0, 7)}, ["asked", "criteria", "steps", "confidence", "stages", "stage"]),
+      {"asked": "keep the train report in step with the gate",
+       "criteria": [{"text": "land line names its time", "met": True}, {"text": "park line carries the hour", "met": True},
+                    {"text": "tests pass in the gate", "met": False}],
+       "steps": [{"text": "failing test over two trains", "state": "done"}, {"text": "format each train line", "state": "current"},
+                 {"text": "format each park line", "state": "todo"}, {"text": "close with evidence", "state": "todo"}],
+       "confidence": 85, "stages": ["asked", "planned", "built", "audited", "done"], "stage": 2},
+      size=(640, 400),
+      refs=lambda d, where: ([f"{where}.stage is {d['stage']:g} but there are {len(d['stages'])} stages (0 to {len(d['stages']) - 1})"]
+                             if d["stage"] != int(d["stage"]) or d["stage"] >= len(d["stages"]) else []),
+      moves="a dashed stem runs from the words asked into the card")
+def _brief(d, W, H, T):
+    out = []
+    asked = fit(d["asked"], W - 70)
+    out += [txt(0, 12, "ASKED", T.muted, SZ, weight=700), txt(46, 12, asked, T.ink, SZ)]
+    ay = 22  # the words flow down into the card: a dashed stem that runs
+    out.append(_with(line(W / 2, ay, W / 2, ay + 12, T.a(0), 1.5, dash="3 3"), _anim("stroke-dashoffset", "6;0", 2.4)))
+    top, bot = ay + 14, H - 30
+    ch = max(40, bot - top)
+    out.append(rect(.5, top + .5, W - 1, ch - 1, T.panel, T.line, 6))
+    ring_w = min(110, W * .22)
+    col = (W - ring_w - 3 * PAD) / 2
+    crit, steps = d["criteria"], d["steps"]
+    met = sum(1 for k in crit if k["met"])
+    rowh = min(18, (ch - 30) / max(len(crit), len(steps)))
+    x1, x2 = PAD, PAD + col + PAD
+    said = f"CRITERIA {met} OF {len(crit)}"
+    of = " OF " if tw(said) < x2 - x1 - 6 else "/"
+    out += [txt(x1, top + 17, said.replace(" OF ", of), T.muted, SZ, weight=700),
+            txt(x2, top + 17, f"STEPS {sum(1 for s in steps if s['state'] == 'done')}{of}{len(steps)}", T.muted, SZ, weight=700)]
+    for i, k in enumerate(crit):  # a ring with a tick for a met criterion, an empty one for one not met yet
+        y = top + 30 + rowh * i + rowh / 2
+        out.append(circ(x1 + 5, y, 4.5, T.a(3) if k["met"] else "none", T.a(3) if k["met"] else T.muted, 1.2))
+        if k["met"]:
+            out.append(path(f"M{N(x1 + 2.5)} {N(y)}l2 2l3-4", T.on(T.a(3)), 1.2))
+        out.append(txt(x1 + 16, y + 4, k["text"], T.ink if k["met"] else T.muted, SZ, maxw=col - 18))
+    for i, s in enumerate(steps):  # the current step lit: a filled bar behind it in the panel's accent, its text on the accent
+        y = top + 30 + rowh * i + rowh / 2
+        cur, done = s["state"] == "current", s["state"] == "done"
+        if cur:
+            out.append(rect(x2 - 4, y - rowh / 2 + 1, col + 4, rowh - 2, T.a(5), rx=3))
+        out.append(txt(x2, y + 4, f"{i + 1}", T.on(T.a(5)) if cur else T.muted, SZ, weight=700))
+        out.append(txt(x2 + 16, y + 4, s["text"], T.on(T.a(5)) if cur else (T.muted if done else T.ink), SZ, maxw=col - 18))
+        if done:
+            out.append(line(x2 + 16, y, x2 + 16 + min(tw(fit(s["text"], col - 18)), col - 18), y, T.muted, 1, op=.7))
+    cx, cy, r = W - ring_w / 2 - PAD / 2, top + ch / 2 - 4, min(ring_w / 2 - 12, ch / 2 - 24)  # the confidence ring
+    conf = d["confidence"] / 100
+    out.append(circ(cx, cy, r, "none", T.line, 7))
+    if conf >= .999:
+        out.append(circ(cx, cy, r, "none", T.a(0), 7))
+    elif conf > 0:
+        a = -math.pi / 2 + 2 * math.pi * conf
+        out.append(path(f"M{N(cx)} {N(cy - r)}A{N(r)} {N(r)} 0 {1 if conf > .5 else 0} 1 {N(cx + r * math.cos(a))} {N(cy + r * math.sin(a))}",
+                        T.a(0), 7))
+    out += [txt(cx, cy + 4, f"{_num(d['confidence'])}%", T.ink, SZ + 3, "middle", 700), txt(cx, cy + r + 20, "CONFIDENCE", T.muted, SZ, "middle")]
+    st, n = d["stages"], len(d["stages"])  # the stage track: a dot per stage along a line, the stages reached filled
+    cur_i = min(int(d["stage"]), n - 1)
+    ty = H - 12
+    px0, px1, named = 6, W - 6, []
+    out.append(line(px0, ty - 5, px1, ty - 5, T.line, 1.5))
+    for i, name in enumerate(st):
+        x = px0 + (px1 - px0) * i / (n - 1)
+        out.append(circ(x, ty - 5, 4.5 if i == cur_i else 3.5, T.a(0) if i <= cur_i else T.panel, T.a(0) if i <= cur_i else T.line, 1.2))
+        anchor = "start" if i == 0 else "end" if i == n - 1 else "middle"
+        named.append((x if anchor == "middle" else (x - 4 if anchor == "start" else x + 4), name, anchor, i == cur_i))
+    used = []  # the current stage's name first, then the ends, then the rest: each whole, or only its dot
+    for x, name, anchor, cur in sorted(named, key=lambda s: (not s[3], s[2] == "middle")):
+        left = x - tw(name) * {"start": 0, "middle": .5, "end": 1}[anchor]
+        left = min(max(left, 0), W - tw(name))
+        if all(left > b + 5 or left + tw(name) < a - 5 for a, b in used):
+            used.append((left, left + tw(name)))
+            out.append(txt(left, ty + 8, name, T.ink if cur else T.muted, SZ, weight=700 if cur else 400))
     return out
 
 
@@ -2715,7 +3026,8 @@ def _tiles(d, W, H, T):
       {"steps": [{"label": "start", "value": 120, "total": True}, {"label": "fixed", "value": 18},
                  {"label": "added", "value": 34}, {"label": "dropped", "value": -27},
                  {"label": "retried", "value": -12}, {"label": "end", "value": 133, "total": True}]},
-      size=(640, 360))
+      size=(640, 360),
+      moves="still")
 def _waterfall(d, W, H, T):
     steps, out = d["steps"], []
     n = len(steps)  # a total's value is the level it stands at; a step's value is its change
@@ -2754,7 +3066,8 @@ def _waterfall(d, W, H, T):
                    + rect(cx - bw / 2, top, bw, max(bot - top, 2), fill, rx=3).replace("<rect ", '<rect data-bar="" ', 1)
                    + "</g>")
         label = f"{b:g}" if s.get("total") else f"{v:+g}"
-        out.append(txt(cx, top - 6 if top > y0 + 12 else top + 13, label, T.ink, SZ, "middle", 700))
+        inside = top <= y0 + 12 and bot - top >= 16 and tw(label) <= bw
+        out.append(txt(cx, top + 13 if inside else top - 6, label, T.label_on(fill) if inside else T.ink, SZ, "middle", 700))
         out.append(txt(cx, H - 3, s["label"], T.ink, SZ, "middle", maxw=slot - 4))
         prev_end = y(b)
     return out
@@ -2768,7 +3081,8 @@ def _waterfall(d, W, H, T):
       {"columns": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
        "rows": [{"label": "api", "values": [12, 40, 66, 81, 95, 20, 8]}, {"label": "web", "values": [30, 35, 52, 60, 44, 10, 4]},
                 {"label": "worker", "values": [70, 72, 64, 58, 77, 90, 85]}, {"label": "cron", "values": [5, 5, 40, 5, 5, 5, 5]}]},
-      size=(640, 360))
+      size=(640, 360),
+      moves="still")
 def _heatmap(d, W, H, T):
     cols, rows, out = d["columns"], d["rows"], []
     lw = min(96, W * .28)  # the row labels' column
@@ -2789,15 +3103,98 @@ def _heatmap(d, W, H, T):
                        + rect(x0, y0, cw, rh, fill, T.line, 3, sw=.5).replace("<rect ", f'<rect data-value="{v:g}" ', 1)
                        + "</g>")
             if cw >= 26 and rh >= 16:
-                out.append(txt(x0 + cw / 2, y0 + rh / 2 + 4, f"{v:g}", T.on(fill), SZ, "middle", 700))
+                out.append(txt(x0 + cw / 2, y0 + rh / 2 + 4, f"{v:g}", T.label_on(fill), SZ, "middle", 700))
+    return out
+
+
+@kind("load", "work by kind over 30 minutes as stacked bars against a dashed goal line, the cores busy now",
+      OBJ({"cores": NUM(1, 1024), "goal": NUM(0, 1024),
+           "bars": ARR(OBJ({"label": STR(8, 0), "parts": ARR(OBJ({"label": STR(12), "value": NUM(0, 1024)}, ["label", "value"]), 0, 8)},
+                           ["parts"]), 2, 60)}, ["cores", "goal", "bars"]),
+      {"cores": 16, "goal": 12, "bars": [{"label": l, "parts": [{"label": k, "value": v} for k, v in ps]} for l, ps in (
+          ("-30m", (("build", 3.3), ("test", 1.8), ("agents", 3.9), ("index", .7))),
+          ("", (("build", 2.8), ("test", .3), ("agents", 4.2), ("index", .6))),
+          ("", (("build", 2.8), ("test", 2.5), ("agents", 3.8), ("index", .3))),
+          ("-24m", (("build", 3.5), ("test", .6), ("agents", 4.3), ("index", .2))),
+          ("", (("build", 3.5), ("test", 3.7), ("agents", 4.2), ("index", .3))),
+          ("", (("build", 3.4), ("test", 2.4), ("agents", 3.9), ("index", 0))),
+          ("-18m", (("build", 3.7), ("test", 3.4), ("agents", 4.3), ("index", 0))),
+          ("", (("build", 3.4), ("test", .7), ("agents", 4.4), ("index", 0))),
+          ("", (("build", 4.0), ("test", 1.1), ("agents", 4.3), ("index", .9))),
+          ("-12m", (("build", 4.2), ("test", .4), ("agents", 3.9), ("index", 0))),
+          ("", (("build", 3.8), ("test", .4), ("agents", 3.9), ("index", 0))),
+          ("", (("build", 4.0), ("test", 2.2), ("agents", 3.8), ("index", 0))),
+          ("-6m", (("build", 4.4), ("test", 1.3), ("agents", 4.1), ("index", .4))),
+          ("", (("build", 4.6), ("test", .4), ("agents", 4.4), ("index", .6))),
+          ("now", (("build", 5.3), ("test", 1.5), ("agents", 3.7), ("index", 0))))]},
+      size=(640, 400),
+      moves="the goal line and the cores busy now pulse")
+def _load(d, W, H, T):
+    bars, out = d["bars"], []
+    kinds = []  # each kind of work, in the order it first shows: its colour, and its place bottom-up in every stack
+    for b in bars:
+        kinds += [p["label"] for p in b["parts"] if p["label"] not in kinds]
+    now = sum(p["value"] for p in bars[-1]["parts"])
+    top = max([d["cores"], d["goal"]] + [sum(p["value"] for p in b["parts"]) for b in bars])
+    AX, px0, px1, py0, py1 = 34, 34, W - 4, 30, H - 18  # the y axis, the plot's left, right, top and base
+    ph, slot = py1 - py0, (W - 4 - AX) / len(bars)
+    bw = max(2.0, slot * .68)
+
+    def y(v):
+        return py1 - v / top * ph
+
+    # the legend row: each kind's colour and name, and the latest reading at the right
+    now_s = _num(now)
+    room, x, shown = W - tw(f"NOW {now_s} CORES") - 16, 0, 0
+    for k, label in enumerate(kinds):
+        lab, rest = fit(label, 110), len(kinds) - k - 1
+        keep = tw(f"AND {rest} MORE") + 14 if rest else 0  # room for the count of what is cut
+        if x + 12 + tw(lab) + 14 + keep > room:
+            break
+        out += [rect(x, 3, 8, 8, T.a(k), rx=2), txt(x + 12, 11, lab, T.ink, SZ)]
+        x += 12 + tw(lab) + 14
+        shown += 1
+    if shown < len(kinds):
+        out.append(txt(x, 11, f"AND {len(kinds) - shown} MORE", T.muted, SZ))
+    rx = W  # the reading, right-aligned as three plain words so each is a label of its own
+    for word in ("CORES", now_s, "NOW"):
+        out.append(txt(rx, 11, word, T.ink, SZ, "end", 700))
+        rx -= tw(word) + tw(" ")
+    for v in _ticks(0, top, 4):  # the scale: round values, gridlines behind the bars
+        out += [line(px0, y(v), px1, y(v), T.line, 1, op=.5), txt(AX - 6, y(v) + 3, _tick(v), T.muted, SZ, "end")]
+    out.append(line(px0, py0, px0, py1, T.line, 1))
+    for i, b in enumerate(bars):  # each bar's parts stacked from the base in kind order, on the one scale
+        x = px0 + slot * (i + .5) - bw / 2
+        cur = py1
+        for p in sorted((p for p in b["parts"] if p["value"] > 0), key=lambda p: kinds.index(p["label"])):
+            h = p["value"] / top * ph
+            cur -= h
+            out.append(_tag(rect(x, cur, bw, h, T.a(kinds.index(p["label"])), rx=1.5, op=.85), "part", bar=i,
+                            label=p["label"], value=f"{p['value']:g}"))
+    yc = y(d["cores"])  # the capacity, dotted, and the goal, dashed and flowing
+    out += [line(px0, yc, px1, yc, T.muted, 1, op=.7, dash="1 3"), txt(px1, yc - 5, f"CAPACITY {_num(d['cores'])}", T.muted, SZ, "end")]
+    yg = y(d["goal"])
+    out.append(_with(_tag(line(px0, yg, px1, yg, T.ink, 1.5, op=.85, dash="6 4"), "goal", value=f"{d['goal']:g}"),
+                     _anim("stroke-dashoffset", "10;0", 1.2)))
+    out.append(_halo(txt(px1, yg + 12, f"GOAL {_num(d['goal'])}", T.ink, SZ, "end", 700), T.panel))
+    k = max(1, math.ceil(len(bars) / 6))  # bar labels, sparse, the first at the left edge and the last at the right
+    for i, b in enumerate(bars):
+        if b.get("label") and (i % k == 0 or i == len(bars) - 1):
+            cx = px0 + slot * (i + .5)
+            anchor, x = ("start", px0) if i == 0 else ("end", px1) if i == len(bars) - 1 else ("middle", cx)
+            out.append(txt(x, H - 3, b["label"], T.muted, SZ, anchor, maxw=slot * k - 4))
+    if now > 0:  # the latest bar's top breathes
+        out.append(_with(circ(px0 + slot * (len(bars) - .5), y(now), 2.5, T.ink), _anim("r", "2;5;2", 1.6),
+                         _anim("opacity", "1;.2;1", 1.6)))
     return out
 
 
 # ---------------------------------------------------------------- panel chrome, spec, render
 
 PANEL = OBJ({"kind": {"type": "string", "enum": list(KINDS)}, "title": STR(40), "stat": STR(24, 0), "foot": STR(70, 0),
-             "n": NUM(1, 99), "accent": NUM(0, 5), "w": NUM(MIN_W, MAX_W), "h": NUM(MIN_H, MAX_H), "data": {"type": "object"}},
-            ["kind", "title", "data"])
+             "n": NUM(1, 99), "accent": NUM(0, 5), "w": NUM(MIN_W, MAX_W), "h": NUM(MIN_H, MAX_H), "data": {"type": "object"},
+             "empty": STR(120)},  # T-5152: the words a panel with no data shows in its box (data or empty: check_spec holds one)
+            ["kind", "title"])
 SPEC = OBJ({"name": STR(40), "title": STR(80), "style": {"type": "string", "enum": list(STYLES_NAMES)},
             "panels": ARR(PANEL, 1, 40)}, ["panels"])
 
@@ -2809,6 +3206,10 @@ def check_spec(spec):
     if errs:
         return errs
     for i, p in enumerate(spec["panels"]):
+        if not p.get("data") and ("empty" in p or "data" not in p):  # T-5152: no data (absent or {}) says so in words
+            if "empty" not in p:
+                errs.append(f"panels[{i}] needs data (what to draw) or empty (the words to show when there is none)")
+            continue
         errs += _check(p["kind"], p["data"], f"panels[{i}].data")
     return errs
 
@@ -2833,7 +3234,7 @@ def _words(v, out):
     if isinstance(v, str):
         out.append(v)
     elif isinstance(v, dict):
-        [_words(x, out) for x in v.values()]
+        [_words(x, out) for k, x in v.items() if k != PROJECT_KEY]  # T-5152: a project slug is not drawn, nor described
     elif isinstance(v, list):
         [_words(x, out) for x in v]
     return out
@@ -2852,13 +3253,41 @@ def size_of(p):
     return min(max(p.get("w", dw), MIN_W), MAX_W), max(h, MIN_H)
 
 
-def panel_svg(p, T, n, ident="", nested=False):
-    """One panel as an svg text: p = {kind, title, data, stat, foot, n, accent, w, h}."""
+def empty_body(words, W, H, T):
+    """T-5152: a panel with nothing to draw: a dashed frame the size of its content box and the words wrapped inside it,
+    centred, in the muted ink (the same body for every kind, so an idle panel reads as idle and never as broken)."""
+    per = max(8, int((W - 24) // (SZ * GLYPH)))  # characters a line holds inside the frame's padding
+    lines, cur = [], ""
+    for w in str(words).split():
+        if cur and len(cur) + 1 + len(w) > per:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    lines = (lines + [cur])[:max(1, int((H - 16) // 16))]
+    y0 = H / 2 - 16 * (len(lines) - 1) / 2 + 4
+    out = [path(f"M.5 .5H{N(W - .5)}V{N(H - .5)}H.5Z", T.line, 1, dash="3 4")]
+    for i, ln in enumerate(lines):
+        out.append(txt(W / 2, y0 + 16 * i, fit(ln, W - 16), T.muted, SZ, "middle").replace("<text ", '<text data-empty="" ', 1))
+    return out
+
+
+def panel_svg(p, T, n, ident="", nested=False, *, body_only=False, body=None):
+    """One panel as an svg text: p = {kind, title, data, stat, foot, n, accent, w, h}. body: the (w, h) of a body_only
+    drawing whose card is already there to fill (T-5174); a terminal then doesn't shrink to its rows."""
     W, H = size_of(p)
     foot = p.get("foot", "")
-    body = KINDS[p["kind"]]["draw"](p["data"], W - 2 * PAD, H - HEAD - (FOOT if foot else 12), T)
-    desc = f"{p['kind']}: " + "; ".join(_words(p["data"], [])[:10])
+    bw, bh = body if body and body_only else (W - 2 * PAD, H - HEAD - (FOOT if foot else 12))
+    if not p.get("data") and p.get("empty"):  # T-5152: nothing to draw: the chrome and the words, in every kind alike
+        body, said = empty_body(p["empty"], bw, bh, T), [p["empty"]]
+    else:
+        body, said = KINDS[p["kind"]]["draw"](p["data"], bw, bh, T), _words(p["data"], [])
+    desc = f"{p['kind']}: " + "; ".join(said[:10])
     label = f'role="img" aria-labelledby="{ident}t {ident}d" font-family="{FONT}"'
+    if body_only:  # the Board supplies the surrounding title, stat, chip and foot
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {N(bw)} {N(bh)}" {label}>'
+                f'<title id="{ident}t">{esc(p["title"])}</title><desc id="{ident}d">{esc(desc)}</desc>'
+                + "".join(body) + "</svg>")
     head = (f'<g {label}>' if nested else f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {N(W)} {N(H)}" '
                                            f'width="{N(W)}" height="{N(H)}" {label}>')
     parts = [head, f'<title id="{ident}t">{esc(p["title"])}</title><desc id="{ident}d">{esc(desc)}</desc>',

@@ -106,7 +106,6 @@ none: not stated by the builder
 - 2026-12-02T00:23:28Z done
 - 2026-12-02T00:23:34Z committed d1863f80b2 (4 files)
 - 2026-12-02T00:24:17Z fm run: its session returned; the lane pilot reviews it
-- 2026-12-02T00:28:45Z land: parked: its change lands in plugin/tests/test_serve.py::assert_returned (task T-9685 (session 7fb31ee3)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-12-02T03:22:44Z set scope=['plugin/lib/sampo/serve.py', 'plugin/tests/test_serve.py', 'plugin/lib/sampo/cli.py', 'CHANGELOG.md']
 - 2026-12-02T03:22:45Z scope: CHANGELOG.md widened: its one Unreleased line for the --max raise (the close needs it)
 - 2026-12-02T03:53:08Z done

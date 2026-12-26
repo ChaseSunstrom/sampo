@@ -32,6 +32,43 @@ class Schema(unittest.TestCase):
                              f"plugin.json {name} options")
             self.assertIn(cfg[name]["default"], shared["choices"])
 
+    def test_theme_choices_match_presets(self):
+        from sampo import smithtui
+        app = [e for e in settings.schema() if e["surface"] == "app" and e["key"] == "theme"]
+        self.assertEqual(len(app), 1, "one app theme setting")
+        self.assertEqual(set(app[0]["choices"]), set(smithtui.PRESETS),
+                         "every preset is a listed choice, and every listed choice is a preset")
+        self.assertEqual(len(app[0]["choices"]), len(smithtui.PRESETS), "no choice listed twice")
+        self.assertIn(app[0]["default"], app[0]["choices"], "the default theme is a listed choice")
+        # the help text the user reads must name every preset: a preset missing from it is undiscoverable
+        for name in smithtui.PRESETS:
+            self.assertIn(name, app[0]["help"], f"theme help names preset {name}")
+        for name in smithtui.PRESETS:  # each preset name is accepted as the setting's value
+            self.assertEqual(settings._check(app[0], name), name, name)
+        with self.assertRaises(settings.SettingError):  # failure case: a name that is no preset is refused
+            settings._check(app[0], "no_such_theme")
+
+    def test_a_preset_can_be_customised_and_a_bad_colour_is_refused(self):
+        import tempfile
+        from sampo import smithtui
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "tui.toml")
+
+        def load(text):
+            with open(path, "w") as f:
+                f.write(text)
+            return smithtui.load_config(path)
+        cfg, errors = load('theme = "night"\n[colors]\naccent = "#ffcc00"\n')
+        self.assertEqual(errors, [])
+        self.assertEqual(cfg["preset"], "night")
+        self.assertEqual(cfg["theme"]["accent"]["fg"], "#ffcc00", "the [colors] entry changes the preset's style")
+        base = smithtui.PRESETS["night"]()
+        self.assertEqual(cfg["theme"]["ok"], base["ok"], "a style the file does not name stays the preset's own")
+        # failure cases: said through errors and skipped, the preset's own style kept
+        for bad in ('accent = "#111111"', 'accent = "not a colour"', 'no_such_style = "#ffcc00"'):
+            cfg, errors = load(f'theme = "night"\n[colors]\n{bad}\n')
+            self.assertEqual(len(errors), 1, bad)
+            self.assertEqual(cfg["theme"]["accent"], base["accent"], bad)
+
     def test_old_values_are_still_accepted(self):
         import tempfile
         from sampo import smithtui
@@ -557,7 +594,7 @@ class PluginSurface(unittest.TestCase):
         self.assertIn("$.config.list()", poll, "the engine's current option values")
         self.assertIn("applyOptions(", poll)
         self.assertIn("pollOptions($)", tick, "read on every 2 s poll")
-        tests = read_text(os.path.join(mod, "tests", "foreman-ui.test.tsx"))
+        tests = read_text(os.path.join(mod, "tests", "sampo-ui.test.tsx"))
         self.assertIn("applies on the next poll, no restart (T-1574)", tests, "claude plugin test runs the behaviour")
 
 

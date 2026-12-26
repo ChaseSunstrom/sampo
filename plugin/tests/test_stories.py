@@ -71,6 +71,21 @@ class StubCase(ForemanTestCase):
 
 
 class Stories(StubCase):
+    def test_in_a_proof_the_states_load_from_the_projects_own_origin_and_its_files_only(self):  # T-11582
+        asked = {"#go": [["http://localhost:9000/a.js", "Script"], ["http://10.0.0.7/", "Image"], ["http://localhost:8000/b.css", "Stylesheet"]]}
+        failed = []
+        for proof in ({"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"}, {}):
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            r = self.stories(CHART, env={"STUB_REQUESTS": json.dumps(asked), **proof})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            failed.append(len(self.calls("Fetch.failRequest")))
+        # the private address is failed in both; localhost:9000 only in the proof (a story may open any local port otherwise)
+        self.assertEqual(failed[0] - failed[1], 1, failed)
+        r = self.stories({"title": "x", "states": [{"name": "s", "steps": ["goto http://localhost:9000/"]}]}, "--out", self.out,
+                         env={"FOREMAN_PROOF_ORIGIN": "http://localhost:8000"})
+        self.assertNotEqual(r.returncode, 0, "a step of the chart can't leave it either")
+
     def test_a_chart_of_3_states_builds_a_page_with_3_cells(self):
         r = self.stories(CHART, "--out", self.out, "--json")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -163,9 +178,9 @@ class Stories(StubCase):
     def test_profile_and_reduced_motion_reach_every_state(self):
         r = self.stories(CHART, "--out", self.out, "--profile", "tv", "--reduced-motion")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        [m] = self.calls("Emulation.setDeviceMetricsOverride")
+        m = self.calls("Emulation.setDeviceMetricsOverride")[-1]  # the launch's and then the lease's: the last one is this run's
         self.assertEqual((m["width"], m["height"], m["deviceScaleFactor"]), (1920, 1080, 1.0))
-        [e] = self.calls("Emulation.setEmulatedMedia")
+        e = self.calls("Emulation.setEmulatedMedia")[-1]
         self.assertEqual(e["features"], [{"name": "prefers-reduced-motion", "value": "reduce"}])
         self.assertIn("1920x1080", self.page())
 

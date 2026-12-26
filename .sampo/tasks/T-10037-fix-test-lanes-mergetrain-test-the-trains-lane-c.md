@@ -36,14 +36,12 @@ hand_close: 2026-12-03T07:06:50Z
 ## Raw request
 > FIX: test_lanes MergeTrain.test_the_trains_lane_check_is_a_child_process is red on clean HEAD: the criterion's parent (ps -o args= -p $PPID) is the fixture train_trusting.py, not sampo.train
 ## Interpretation
-Reading 1 (chosen): the test is stale, not the train. Under the test harness, plugin/tests/fixtures/trusting_children.py rewrites every `python -m sampo.train` start into fixtures/train_trusting.py, which runs sampo.train via runpy under the consent patch (its docstring: it is `python -m sampo.train` as a test runs it). So the lane's check process is a child as the test claims, but `ps -o args=` of the criterion's parent shows train_trusting.py, and the assertIn('sampo.train', ...) fails. It is red on trunk (run 2026-12-02 on 484e4284) and parks every train lane that runs test_lanes.MergeTrain (T-9624, T-8420, T-6600, T-6702 at 16:06). Reading 2 (ruled out): the train stopped running each lane's check in its own process. Ruled out: the fixture's argv in the output is a separate python process whose parent chain is the train, and test_each_lanes_check_runs_in_its_own_process passes.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [ ] test_the_trains_lane_check_is_a_child_process passes on trunk and still fails if the criterion's parent is the fm process itself — verify with `python3 plugin/tests/run.py test_lanes -k test_the_trains_lane_check_is_a_child_process`
 - [ ] the rest of MergeTrain stays green — verify with `python3 plugin/tests/run.py test_lanes -k MergeTrain`
 ## Non-goals
 ## Approach (options → choice → why)
-Option 1: accept either spelling of the train's check process in the assertion: 'sampo.train' (a real run) or 'train_trusting.py' (the harness's rewrite of the same module), with a comment naming trusting_children.rewrite. likely outcome: green, and the claim (the criterion's parent is the train's own child process, not fm) still holds. Option 2: use-what-exists: compare the parent's argv with trusting_children.argv_for(['-m','sampo.train']) so the expectation follows the rewrite rule itself. fails if: the helper's name or shape changes, it ties the test to the fixture's internals. Option 3: do-less: drop the assertion. fails if: the child-process claim loses its only test. Option 4: stop rewriting the lane check's train start. fails if: the consent patch is what lets the train run under the harness at all (T-5378). Choice 1 (85%): the smallest change that keeps the claim and matches what the harness really starts.
 ## Risks and rollback
 ## Execution prompt
 ## Steps

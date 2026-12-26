@@ -1,0 +1,44 @@
+{
+  "name": "file-outline",
+  "kind": "py",
+  "kinds": [
+    "exam:bug"
+  ],
+  "read": true,
+  "deterministic": true,
+  "purpose": "Show a file's line and byte counts and line spans for Markdown headings, Rust items, shell or JavaScript functions, JS classes or top-level JSON keys. Python points to py-outline. A glob lists files and counts. Code outlines use line-based syntax. Up to 300 rows. Long outlines report truncation. Parsed files can be up to 2 MiB and 100,000 lines.",
+  "examples": [
+    "outline the Markdown headings of README.md with their line spans",
+    "list the Rust items and shell functions in build.sh with line spans",
+    "outline the JS classes and functions in app.js",
+    "how long is this json document and what are its top-level keys",
+    "glob the docs folder and count the lines of each file",
+    "how many lines is this markdown and what is in it before opening it",
+    "which headings does CHANGELOG.md have and where each section ends"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": [
+      "path"
+    ],
+    "properties": {
+      "path": {
+        "type": "string",
+        "format": "glob",
+        "minLength": 1,
+        "maxLength": 300,
+        "description": "a file relative to the worktree (README.md), or a pattern over files (docs/*) to list each one's line count and size"
+      }
+    }
+  },
+  "hand_patterns": [
+    "\\bwc\\s+-l\\b",
+    "\\b(?:grep|rg)\\b[^|;&]*(\\^\\s{0,16}#|#\\{1,6\\}|\\^\\\\?#)",
+    "\\b(?:grep|rg)\\b[^|;&]*\\b(fn|struct|enum|impl|trait|mod|function|class|export)\\b",
+    "\\b(?:grep|rg)\\b[^|;&]*(\\^\\s{0,16}\\w+\\s{0,16}\\(\\)|\\^\\s{0,16}(pub|async|const|let|var)\\b)",
+    "\\bjq\\b[^|;&]*\\bkeys\\b"
+  ],
+  "files": [
+    "$path"
+  ]
+}

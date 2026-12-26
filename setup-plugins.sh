@@ -5,6 +5,7 @@
 #   --build-tools        also install plugin-dev (useful while building Foreman; disable afterward)
 #   --security           also install the Trail of Bits security pack
 #   --docs               also install Anthropic's document-skills (docx/xlsx/pptx/pdf)
+#   --picks              also install the awesome-claude-plugins picks (community marketplaces; T-12153)
 #   --apply-conflicts    DISABLE plugins that compete with Foreman (default: only report them)
 #   --dry-run            print what would happen, change nothing
 #   -h, --help           show this help
@@ -12,12 +13,13 @@
 # Rationale for every choice: BUILD_PROMPT.md, Appendix A.
 set -uo pipefail
 
-BUILD_TOOLS=0 SECURITY=0 DOCS=0 APPLY=0 DRY=0
+BUILD_TOOLS=0 SECURITY=0 DOCS=0 PICKS=0 APPLY=0 DRY=0
 for arg in "$@"; do
   case "$arg" in
     --build-tools) BUILD_TOOLS=1 ;;
     --security) SECURITY=1 ;;
     --docs) DOCS=1 ;;
+    --picks) PICKS=1 ;;
     --apply-conflicts) APPLY=1 ;;
     --dry-run) DRY=1 ;;
     -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -118,6 +120,24 @@ fi
 if [ "$DOCS" = 1 ]; then
   say "Document skills"
   install "document-skills@anthropic-agent-skills"
+fi
+# awesome-claude-plugins picks (T-12153; verdicts in the cc-plugins card). Community marketplaces, so opt-in like the
+# packs above. Hook-free skill plugins; a plugin whose binary is missing is skipped. promptfoo ships 11 agents that
+# load into every session, so it is never user-wide: opt in per repo with `claude plugin install promptfoo@promptfoo --scope project`.
+if [ "$PICKS" = 1 ]; then
+  say "Picks (awesome-claude-plugins)"
+  add_marketplace nextlevelbuilder/ui-ux-pro-max-skill
+  add_marketplace storybookjs/storybook
+  add_marketplace ChromeDevTools/chrome-devtools-mcp
+  add_marketplace zarazhangrui/frontend-slides
+  add_marketplace GoogleChrome/modern-web-guidance
+  add_marketplace tobi/qmd
+  install "ui-ux-pro-max@ui-ux-pro-max-skill"              # searchable design style, palette and font data
+  install "storybook@storybook"                            # build, preview and test UI components in isolation
+  install "chrome-devtools-mcp@chrome-devtools-plugins"    # real-browser debugging and perf traces (MCP; CC-only)
+  install "frontend-slides@frontend-slides"                # zero-dependency HTML slide decks
+  install "modern-web-guidance@googlechrome"               # current web best-practice guidance
+  install "qmd@qmd" qmd                                    # local markdown search over docs; needs the qmd CLI on PATH
 fi
 
 # ---------- conflicts with Foreman ----------

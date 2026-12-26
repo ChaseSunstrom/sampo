@@ -3,13 +3,303 @@ median wall time even when load inflates the p95, and a small median wobble is n
 T-2992: base and branch are benched interleaved over 3 pairs; only a rise seen in 2 of 3 pairs holds."""
 # map-links: plugin/lib/sampo/louhi.py
 # (T-3577: LoadedWallCheck execs louhi's planted hook wait; a louhi-only change must run it)
+import contextlib
 import json
 import os
+import subprocess
 import threading
 import unittest
 from unittest import mock
 
 import helpers  # noqa: F401  (puts plugin/lib on the path)
+
+
+_PRIO = mock.patch.dict(os.environ, {"FOREMAN_MERGE_PRIO": "off"})  # T-12423: the stubs here read the plain argv
+
+
+def setUpModule():
+    _PRIO.start()
+
+
+def tearDownModule():
+    _PRIO.stop()
+
+
+class MergeWeight(unittest.TestCase):  # T-12423: the replay and the bench run at the merge's CPU weight, isolated as before
+    def test_prio_the_replay_and_bench_run_in_the_weighted_scope_and_the_tree_sees_only_its_own_env(self):
+        from sampo import core as c, selfgate as g
+        ran = []
+
+        def run(argv, **kw):
+            ran.append((argv, kw["env"]))
+            return mock.Mock(returncode=0, stdout='["ok"]' if "-c" in argv else "{}", stderr="")
+        with mock.patch.dict(os.environ, {"FOREMAN_MERGE_PRIO": "", "XDG_RUNTIME_DIR": "/run/user/7"}), \
+                mock.patch.object(c, "_prio_scope", return_value="/usr/bin/systemd-run"), \
+                mock.patch.object(g.subprocess, "run", side_effect=run):
+            g._run_chunk("/nonexistent", [("ls", "")])
+            g._bench("/nonexistent")
+        self.assertEqual(len(ran), 2)
+        for argv, env in ran:
+            self.assertEqual(argv[0], "/usr/bin/systemd-run")
+            self.assertIn(f"CPUWeight={c.MERGE_CPU_WEIGHT}", argv)
+            self.assertEqual(env["XDG_RUNTIME_DIR"], "/run/user/7", "systemd-run needs the user bus")
+            inner = argv[argv.index("-i") + 1:]
+            self.assertTrue(any(x.startswith("FOREMAN_STATE=") for x in inner))
+            self.assertFalse([x for x in inner if x.startswith(("XDG_RUNTIME_DIR", "DBUS_"))], "the tree's code gets no bus")
+
+    def test_prio_a_real_scope_gives_the_child_exactly_the_replays_env(self):
+        import subprocess
+        import sys
+        from sampo import core as c, selfgate as g
+        with mock.patch.dict(os.environ, {"FOREMAN_MERGE_PRIO": ""}):
+            c._PRIO_CACHE.clear()
+            self.addCleanup(c._PRIO_CACHE.clear)
+            want = {"PATH": os.environ["PATH"], "HOME": "/x y", "FOREMAN_STATE": "/s"}
+            argv, env = g._at_merge_weight([sys.executable, "-I", "-c", "import os, json; print(json.dumps(dict(os.environ)))"], want)
+            got = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60).stdout)
+        got.pop("LC_CTYPE", None)  # python's own C-locale coercion
+        self.assertEqual(got, want)
+
+
+class BenchCase(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        super().setUp()
+        # T-14276: a stubbed bench still takes the real fair lock. Give it private state.
+        state = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, FOREMAN_STATE=state))
+
+
+class PipelineRatchet(BenchCase):
+    """T-9047. Judge the whole fixture, including lanes that need closing after a merge."""
+
+    def test_pipeline_pairs_queue_behind_other_benches_and_still_run_side_by_side(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from sampo import selfgate as g
+        queued = threading.Event()
+        both = threading.Barrier(2, timeout=10)
+        calls, phases = [], []
+
+        def phase(name):
+            phases.append(name)
+            if name == "bench":
+                queued.set()
+
+        def run(tree):
+            calls.append(tree)
+            both.wait()
+            return {"land": 1.0}
+
+        with mock.patch.object(g, "BENCH_PHASE", phase), ThreadPoolExecutor(1) as pool:
+            with g.c.fair_lock(os.path.join(g.c.state_dir(), "bench"), timeout=10):
+                check = pool.submit(g.pipeline_rows, "base", "new", g.PIPELINE_FILES[:1], run)
+                check.add_done_callback(lambda f: queued.set())
+                self.assertTrue(queued.wait(10))
+                self.assertFalse(calls, "the pair ran while another timing held the machine")
+                self.assertEqual(phases, ["bench"])
+            self.assertEqual(check.result(12), [])
+        self.assertCountEqual(calls, ["base", "new"])
+        self.assertEqual(phases, ["bench", "hold"])
+        self.assertFalse(g.QUIET.bench)
+
+    def test_pipeline_wait_timeout_is_a_hold_and_unrelated_changes_take_no_ticket(self):
+        from sampo import selfgate as g
+        with mock.patch.object(g.c, "fair_lock", side_effect=g.c.LockTimeout("busy")) as lock:
+            run = mock.Mock(return_value={"land": 1.0})
+            self.assertEqual(g.pipeline_rows("base", "new", ["docs/a.md"], run), [])
+            lock.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "bench lock"):
+                g.pipeline_rows("base", "new", g.PIPELINE_FILES, run)
+            run.assert_not_called()
+            self.assertFalse(g.QUIET.bench)
+
+    def snapshot(self, **updates):
+        return {"runs": 3, "bench": dict({"brief": 1.0, "land": 10.0, "merged": 2.0}, **updates)}
+
+    def test_pipeline_ratchet_cannot_creep_or_update_an_unrelated_stage_on_refusal(self):
+        from bench_pipeline import judge
+        ref = self.snapshot()
+        inside = judge(self.snapshot(land=11.5, merged=1.9), ref)
+        self.assertEqual(inside["regressions"], [])
+        self.assertEqual(inside["record"], self.snapshot(merged=1.9)["bench"])
+        slowed = judge(self.snapshot(brief=0.8, land=11.51, merged=2.2), inside)
+        self.assertEqual(slowed["regressions"], ["land", "merged"])
+        self.assertEqual(slowed["record"], inside["record"])
+        with self.assertRaises(ValueError):
+            judge(self.snapshot(), slowed)
+
+    def rows(self, pairs, files=("plugin/lib/sampo/lanes.py",)):
+        """The gate's pipeline rows when each pair of runs gives (base, branch), and how many runs were made."""
+        from sampo import selfgate
+        runs = {"base": [a for a, _ in pairs], "new": [z for _, z in pairs]}
+        made = []
+
+        def run(tree):
+            made.append(tree)
+            return runs[tree].pop(0)
+        return selfgate.pipeline_rows("base", "new", files, run), len(made)
+
+    def test_pipeline_ratchet_the_gate_refuses_a_branch_that_slows_a_stage_in_two_pairs(self):
+        fast, slow = {"brief": 0.3, "land": 4.0, "merged": 2.4}, {"brief": 0.35, "land": 5.4, "merged": 2.5}
+        got, made = self.rows([(fast, slow), (fast, slow)])
+        self.assertEqual(made, 4)
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(got[0], r"^pipeline land 4\.0 -> 5\.4 CPU s .*\+35%")
+        self.assertEqual(self.rows([(fast, slow), (fast, fast)]), ([], 4), "a rise in one pair is noise")
+        self.assertEqual(self.rows([(fast, dict(fast, land=4.9))]), ([], 2), "inside the margin")
+        self.assertEqual(self.rows([(fast, slow)], ("plugin/lib/sampo/board.py", "docs/a.md")), ([], 0), "no pipeline file")
+
+    def test_pipeline_ratchet_a_branch_with_no_figures_is_refused_and_a_base_with_none_judges_nothing(self):
+        from sampo import selfgate
+        fast, notes = {"brief": 0.3, "land": 4.0}, []
+
+        def rows(base, new, base_own=(), new_own=()):
+            notes.clear(), said.clear()
+            runs = {"base": list(base), "new": list(new), "base on own": list(base_own), "new on own": list(new_own)}
+            got = selfgate.pipeline_rows("base", "new", selfgate.PIPELINE_FILES[:1], lambda t: runs[t].pop(0), say=said.append,
+                                         note=lambda **d: notes.append(d), own=lambda: contextlib.nullcontext(("base on own", "new on own")))
+            self.assertFalse(any(runs.values()), f"every run given was made: {runs}")
+            return got
+        said = []
+        bad = "exit 1: AttributeError: lanes has no brief"
+        got = rows([fast], [bad, bad], [fast], [bad, "exit 2: gone"])
+        self.assertRegex(got[0], r"^pipeline: .*land 4\.0 CPU s.*on trunk's fixture: exit 1: Attr.*; on its own fixture: exit 2: gone")
+        self.assertEqual(notes, [{"judged": True, "why": "no figures from the branch", "base": fast,
+                                  "said": f"on trunk's fixture: {bad}; on its own fixture: exit 2: gone"}])
+        self.assertFalse(selfgate._standing_ok("main", "", got, []), "no standing yes passes it")
+        self.assertEqual((rows([fast], [bad, fast]), notes), ([], []), "the second try had them")
+        self.assertEqual((rows([bad], [fast]), notes), ([], [{"judged": False, "why": "no figures from the base", "said": bad}]))
+        # a branch that fits only its own fixture is compared there with trunk's code on it: a lighter one helps both alike
+        light, slow = {"brief": 0.1, "land": 1.0}, {"brief": 0.1, "land": 1.5}
+        only = {"judged": True, "why": "the branch runs on its own fixture only", "base": light, "branch": light, "said": bad}
+        self.assertEqual((rows([fast], [bad, bad], [light], [light]), notes, said), ([], [only], []), "as fast: passed, and logged")
+        got = rows([fast], [bad, bad], [light, light], [slow, slow])
+        self.assertRegex(got[0], r"^pipeline land 1\.0 -> 1\.5 CPU s on the branch's own fixture lanes", "faster than trunk on trunk's")
+        self.assertEqual(notes, [dict(only, branch=slow)])
+        self.assertEqual(rows([fast], [bad, bad], [light, light], [slow, light]), [], "slower in one pair is noise there too")
+        self.assertTrue(rows([fast], [bad, bad], [light, bad, bad], [slow, slow]), "over once, then trunk's code stops: no way out")
+        self.assertEqual((rows([fast], [bad, bad], [bad, light], [light]), said), ([], []), "trunk's code gets a second try there")
+        self.assertEqual(rows([fast], [bad, bad], [bad, "exit 3: no such lane"], [light]), [], "trunk can't run on it: nothing to compare")
+        self.assertRegex(said[0], r"speed was not compared: .*trunk's fixture lanes \(exit 1: Attr.*branch's \(exit 3: no such lane\)")
+        self.assertEqual((len(said), notes[0]["judged"]), (1, False))
+        self.assertIn("the fixture lanes", rows([fast], [bad, bad], [bad, bad], [bad, bad])[0], "neither runs on it: refused")
+        wall = f"{selfgate.PAST_WALL} of 420 s"
+        self.assertIn(wall, rows([fast], [wall, wall])[0], "past the wall is slow, no misfit: its own fixture is not asked")
+
+    def test_pipeline_ratchet_times_the_branchs_code_on_the_bases_fixture(self):
+        """A branch that doubles the cost and makes LandCase four times lighter reads as faster on its own fixture."""
+        import tempfile
+        from sampo import selfgate
+        bench = ("import json, os, sys\nhere = os.path.dirname(os.path.abspath(__file__))\n"
+                 "sys.path[:0] = [here, os.path.join(here, '..', 'lib')]\nimport speed, test_lane_land\n"
+                 "print(json.dumps({'bench': {'land': float(speed.COST * test_lane_land.WORK)}}))\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            trees = []
+            for name, cost, work in (("a", 1, 4), ("z", 2, 1)):
+                tree = os.path.join(tmp, name, "plugin")
+                for rel, text in (("tests/bench_pipeline.py", bench), ("tests/test_lane_land.py", f"WORK = {work}\n"),
+                                  ("lib/speed.py", f"COST = {cost}\n")):
+                    os.makedirs(os.path.dirname(os.path.join(tree, rel)), exist_ok=True)
+                    with open(os.path.join(tree, rel), "w") as f:
+                        f.write(text)
+                trees.append(tree)
+            self.assertEqual(selfgate.pipeline_rows(*trees, selfgate.PIPELINE_FILES[:1]), [], "each on its own fixture: hidden")
+            with open(os.path.join(trees[1], selfgate.PIPELINE_BENCH), "a") as f:
+                f.write("sys.exit('the branch rewrote the bench')\n")
+            with selfgate._same_fixture(*trees, tmp) as (base, branch), selfgate._same_fixture(*trees, tmp, tests=trees[1]) as own:
+                self.assertRegex(selfgate.pipeline_rows(base, branch, selfgate.PIPELINE_FILES[:1])[0], r"^pipeline land 4\.0 -> 8\.0")
+                self.assertEqual([selfgate._pipeline_run(t) for t in own], [{"land": 1.0}, {"land": 2.0}],
+                                 "trunk's code and the branch's on the branch's tests folder, timed by the base's bench")
+            with open(os.path.join(trees[1], "tests", "test_lane_land.py")) as f:
+                self.assertEqual(f.read(), "WORK = 1\n", "the branch's own tree keeps its tests")
+
+    def test_pipeline_ratchet_reaches_the_gate_and_no_standing_yes_passes_it(self):
+        from sampo import selfgate
+        files = ["plugin/lib/sampo/train.py"]
+        with mock.patch.object(selfgate, "cached_hook_map", return_value={"Stop": ["plugin/lib/sampo/core.py"]}):
+            self.assertTrue(selfgate.timing_due(None, "main", "base", files)[0], "a live batch is timed for its pipeline files")
+            self.assertFalse(selfgate.timing_due(None, "main", "base", ["plugin/lib/sampo/board.py"])[0])
+        self.assertFalse(selfgate._standing_ok("main", "", ["pipeline land 4.0 -> 5.4 CPU s"], []))
+        self.assertIn(selfgate.PIPELINE_BENCH, selfgate.HARNESS, "the base's bench judges the branch")
+
+    def test_pipeline_ratchet_the_bench_counts_cpu_when_asked(self):
+        import io
+        import sys
+        import bench_pipeline as bench
+        servers = []
+
+        def once(*a):
+            servers.append(os.environ.get("FOREMAN_FORK_CLI"))
+            return self.snapshot(land=2.0 if a else 9.0)["bench"]
+        with (mock.patch.object(bench, "run_once", side_effect=once), mock.patch.dict(os.environ, {"FOREMAN_FORK_CLI": ""}),
+              mock.patch.object(sys, "argv", ["bench_pipeline.py", "--runs", "3", "--cpu"]),
+              mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stdout", io.StringIO()) as out):
+            self.assertEqual(bench.main(), 0)
+        self.assertEqual(json.loads(out.getvalue())["bench"]["land"], 2.0)
+        self.assertEqual(servers, ["0"] * 3, "a fork server's workers are nobody's children here: every stage read 0")
+
+    def test_pipeline_ratchet_a_run_with_no_figures_says_why_and_writes_beside_its_tree(self):
+        import tempfile
+        from sampo import selfgate
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = os.path.join(tmp, "plugin")
+            os.makedirs(os.path.join(tree, "tests"))
+            for body, said in (("import sys; sys.exit('no lane: ' + __import__('tempfile').gettempdir())", f"no lane: {tmp}/fm-gate-pipe-"),
+                               ("print('{\"bench\": {\"land\": 0.0}}')", "'land': 0.0")):
+                with open(os.path.join(tree, selfgate.PIPELINE_BENCH), "w") as f:
+                    f.write(body + "\n")
+                self.assertIn(said, selfgate._pipeline_run(tree))
+            with open(os.path.join(tree, selfgate.PIPELINE_BENCH), "w") as f:
+                f.write("import time; time.sleep(30)\n")
+            with mock.patch.object(selfgate, "PIPELINE_WALL_S", 0.5):
+                self.assertEqual(selfgate._pipeline_run(tree), f"{selfgate.PAST_WALL} of 0.5 s")
+
+    def test_pipeline_ratchet_can_remeasure_a_fast_reference_without_weakening_comparisons(self):
+        import io
+        import sys
+        import tempfile
+        from pathlib import Path
+        import bench_pipeline as bench
+
+        def measure(times, *args):
+            rows = [self.snapshot(land=t)["bench"] for t in times]
+            with (mock.patch.object(bench, "run_once", side_effect=rows),
+                  mock.patch.object(sys, "argv", ["bench_pipeline.py", "--runs", "3", *args]),
+                  mock.patch.object(sys, "path", sys.path.copy()),
+                  mock.patch.object(sys, "stdout", io.StringIO()) as out,
+                  mock.patch.object(sys, "stderr", io.StringIO()) as err):
+                code = bench.main()
+            return code, json.loads(out.getvalue()), err.getvalue()
+
+        with tempfile.TemporaryDirectory() as directory:
+            old = Path(directory, "old.json")
+            pinned = bench.judge(self.snapshot(land=6), self.snapshot())
+            old.write_text(json.dumps(pinned))
+            code, refusal, hint = measure([10, 10, 10], "--against", str(old))
+            self.assertEqual((code, refusal["regressions"]), (1, ["land"]))
+            self.assertEqual(refusal["record"], pinned["record"])
+            self.assertIn("without --against", hint)
+            self.assertIn("trusted reference", hint)
+
+            # An independent measurement on the trusted checkout drops the anomalous record.
+            code, fresh, _ = measure([6, 10, 10])
+            self.assertEqual((code, fresh), (0, self.snapshot()))
+            self.assertEqual(json.loads(old.read_text()), pinned)
+            new = Path(directory, "new.json")
+            new.write_text(json.dumps(fresh))
+            self.assertEqual(measure([10, 10, 10], "--against", str(new))[0], 0)
+            self.assertEqual(measure([12, 12, 12], "--against", str(new))[0], 1)
+
+    def test_pipeline_ratchet_needs_complete_comparable_samples(self):
+        from bench_pipeline import judge
+        for bad in (None, False, 0, -5, "1", float("nan"), float("inf")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                judge(self.snapshot(brief=bad), self.snapshot())
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                judge(self.snapshot(), self.snapshot(merged=bad))
+        for invalid in ({"runs": 1}, {"runs": 5}, {"runs": True}, {"bench": {"land": 5}}, {"record": {}}):
+            with self.assertRaises(ValueError):
+                judge(self.snapshot(), {**self.snapshot(), **invalid})
 
 
 class LoadedWallCheck(unittest.TestCase):
@@ -60,7 +350,43 @@ class LoadedWallCheck(unittest.TestCase):
         self.assertIn("Stop", g._slower(base, {"Stop": dict(base["Stop"], p50=300.0 + waits[0] * 1000)}))
 
 
-class Interleaved(unittest.TestCase):  # T-2992: fake benches with fixed timings, never real load
+class BenchIsolation(unittest.TestCase):
+    def test_bench_isolated_from_the_callers_state(self):
+        import tempfile
+        from sampo import selfgate as g
+        with tempfile.TemporaryDirectory() as outer, mock.patch.dict(os.environ, FOREMAN_STATE=outer):
+            for case in (MachineAndSpread, BaseCache, MedianCpu, Interleaved, AaFixtures):
+                with self.subTest(case=case.__name__):
+                    fixture = case()
+                    try:
+                        fixture.setUp()
+                        with mock.patch.object(g, "_bench", return_value=({}, {})):
+                            g._paired("base", "new")
+                        self.assertTrue(os.path.isdir(os.path.join(g.c.state_dir(), "bench")))
+                        self.assertEqual(os.listdir(outer), [])
+                    finally:
+                        fixture.doCleanups()
+                    self.assertEqual(g.c.state_dir(), outer)
+
+    def test_the_bench_children_get_a_scratch_home_so_an_install_step_leaves_the_real_launcher(self):  # T-14002
+        from sampo import selfgate as g
+        real = os.path.realpath(os.path.expanduser("~"))
+        envs = []
+
+        def run(cmd, **kw):
+            envs.append(kw["env"])
+            return mock.Mock(returncode=0, stdout="{}", stderr="")
+        with mock.patch.object(g.subprocess, "run", side_effect=run):
+            g._bench("/nonexistent")
+            g._hook_modules("/nonexistent")
+        self.assertEqual(len(envs), 2)
+        for env in envs:
+            self.assertNotEqual(os.path.realpath(env["HOME"]), real, "a child's install writes its own home")
+            self.assertEqual(os.path.dirname(env["HOME"]), os.path.dirname(env["FOREMAN_HOME"]), "both in its state folder")
+            self.assertFalse(os.path.exists(os.path.join(env["HOME"], ".local", "bin", "sampo")))
+
+
+class Interleaved(BenchCase):  # T-2992: fake benches with fixed timings, never real load
     def run_pairs(self, base_p95, branch_p95):
         """The rows `_paired` holds when the base's benches read base_p95 in turn and the branch's branch_p95."""
         from sampo import selfgate as g
@@ -90,7 +416,7 @@ class Interleaved(unittest.TestCase):  # T-2992: fake benches with fixed timings
         self.assertIn("100", rows["Stop"])
 
 
-class MedianCpu(unittest.TestCase):  # T-3131: the p95 of 10 runs is the slowest run; the median CPU time is steady
+class MedianCpu(BenchCase):  # T-3131: the p95 of 10 runs is the slowest run; the median CPU time is steady
     def test_the_median_cpu_time_is_judged_when_both_sides_have_it(self):
         from sampo import selfgate as g
         base = {"Stop": {"p95": 100.0, "cpu_p95": 100.0, "cpu_p50": 60.0, "load": 0, "budget": 500}}
@@ -128,7 +454,7 @@ class MedianCpu(unittest.TestCase):  # T-3131: the p95 of 10 runs is the slowest
         self.assertIn('"cpu_p50"', src)
 
 
-class AaFixtures(unittest.TestCase):  # T-3131: the same tree benched against itself (with cpu_p50), 2026-11-05 UTC, load ~2 per core
+class AaFixtures(BenchCase):  # T-3131: the same tree benched against itself (with cpu_p50), 2026-11-05 UTC, load ~2 per core
     def test_identical_trees_hold_nothing(self):
         import json
         import os
@@ -144,7 +470,7 @@ class AaFixtures(unittest.TestCase):  # T-3131: the same tree benched against it
         self.assertEqual(rows, {})
 
 
-class MachineAndSpread(unittest.TestCase):
+class MachineAndSpread(BenchCase):
     """T-3091: a rise holds only past RISE plus that hook's spread across the base's own benches (the base against itself
     in the same window, no extra bench), and after dividing out the median ratio across all hooks on a loaded bench."""
     FIX = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -529,6 +855,39 @@ class GateEndToEnd(unittest.TestCase):  # T-3139: git-built trees, the timing be
             out = g.gate(p, b, main, tip, [path])
         return out, pm, events
 
+    def test_tree_rejects_a_truncated_blob_instead_of_judging_a_partial_copy(self):
+        import tempfile
+        from sampo import selfgate as g
+        blob = b"a" * 40
+        def run(cmd, **kwargs):
+            if "ls-tree" in cmd:
+                return mock.Mock(returncode=0, stdout=b"100644 blob " + blob + b"\tplugin/file\0")
+            partial = blob + b" blob 12\nshort"
+            if "stdout" in kwargs:
+                kwargs["stdout"].write(partial)
+            return mock.Mock(returncode=0, stdout=partial)
+        with tempfile.TemporaryDirectory() as dest, mock.patch.object(g.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "incomplete blob"):
+                g._tree(dest, "HEAD", os.path.join(dest, "tree"))
+
+    def test_failed_extraction_releases_project_scratch_and_its_lock(self):
+        from sampo import selfgate as g
+        seen = []
+
+        def fail(main, sha, dest):
+            tree = os.path.dirname(dest)
+            seen.append(tree)
+            self.assertEqual(os.path.dirname(tree), g.c.scratch_root(main))
+            self.assertTrue(g.c.scratch_held(tree))
+            raise RuntimeError("simulated failed extraction")
+
+        with mock.patch.object(g, "_tree", side_effect=fail):
+            out, _, _ = self.run_gate("plugin/web/live/live.js", "x = 2\n")
+        self.assertIn("simulated failed extraction", str(out))
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(os.path.exists(seen[0]))
+        self.assertFalse(os.path.exists(seen[0] + ".lock"))
+
     def test_a_web_only_diff_skips_the_timing_bench_and_says_so(self):
         out, paired, events = self.run_gate("plugin/web/live/live.js", "x = 2\n")
         self.assertEqual(out, [])
@@ -539,6 +898,22 @@ class GateEndToEnd(unittest.TestCase):  # T-3139: git-built trees, the timing be
         out, paired, events = self.run_gate("plugin/lib/json.py", "x = 1\n")
         paired.assert_called_once()
         self.assertNotIn("self_gate_timing_skipped", events)
+
+    def test_a_changed_hook_map_file_replays_the_branch_and_is_timed(self):
+        """T-9881 (T-9867's rest): hooks.json names what runs, outside plugin/lib, where the replay's closure can't vouch for
+        it. The whole gate must replay the branch for it, while a lib module may be judged by the closure."""
+        from sampo import selfgate as g
+        asked = {}
+        for path, text in (("plugin/hooks/hooks.json", '{"hooks": {}}\n'), ("plugin/lib/sampo/unmapped.py", "x = 2\n")):
+            def replay(p, tid, base, new, cmds, cache, reads_only, path=path):
+                asked[path] = reads_only
+                return [], [], not reads_only
+            with mock.patch.object(g, "_judged_replay", side_effect=replay):
+                _, paired, events = self.run_gate(path, text)
+            asked[path, "timed"] = paired.called
+            self.assertEqual("self_gate_replay_skipped" in events, asked[path], path)
+        self.assertEqual(asked, {"plugin/hooks/hooks.json": False, ("plugin/hooks/hooks.json", "timed"): True,
+                                 "plugin/lib/sampo/unmapped.py": True, ("plugin/lib/sampo/unmapped.py", "timed"): False})
 
 
 class MergedJudgment(unittest.TestCase):  # T-3647: a train lands the lane merged onto the base, so judge that, not the tip
@@ -594,13 +969,14 @@ class MergedJudgment(unittest.TestCase):  # T-3647: a train lands the lane merge
         out = self.run_gate(lambda put: put("plugin/lib/rule.txt", "allow\n" + "pad\n" * 5 + "loosen\n"))
         self.assertTrue(any(r.startswith("guard:") and "branch allow" in r for r in out), out)
 
-    def test_a_conflicting_lane_is_judged_by_its_tip(self):
+    def test_a_conflicting_lane_is_refused_as_unmerged_and_not_replayed(self):
         out = self.run_gate(lambda put: put("plugin/lib/rule.txt", "allow, loosened\n" + "pad\n" * 5 + "allow\n"))
-        self.assertTrue(any(r.startswith("guard:") and "branch allow" in r for r in out), out)
+        self.assertEqual(["gate couldn't run" in r and "integrated tree" in r and "Merge main into the lane first" in r for r in out], [True], out)
 
 
-class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard replay are kept per base tree hash
+class BaseCache(BenchCase):  # T-3176: the base tree's bench and guard replay are kept per base tree hash
     def setUp(self):
+        super().setUp()
         import os
         import tempfile
         from types import SimpleNamespace
@@ -700,12 +1076,86 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
             seen["cmds"] += cmds
             out = g._Verdicts(["allow"] * len(cmds))  # T-9867: the replay reads lib/a.py only
             out.closure = {"unknown": False, "paths": ["lib/a.py"], "listed": ["lib"]}
+            out.taint = [False] * len(cmds)  # T-12444: the runner's record; a missing list taints every command
             return out
         with mock.patch.object(g, "_bench", bench), mock.patch.object(g, "_verdicts", verdicts):
             rows = g._paired("base", "new", cache)[0]
             g._base_verdicts(self.base, [["ls", ""], ["pwd", ""]], cache)
         g._save(self.p, key, cache)
         return seen["base"], seen["cmds"], rows
+
+    def test_simultaneous_cold_gates_share_the_base_and_both_replay_their_branch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from sampo import selfgate as g
+        key = g._key(self.base)
+        cold = [g._load(self.p, key) for _ in range(2)]
+        calls = []
+        branches = threading.Barrier(2, timeout=10)
+
+        def verdicts(tree, cmds, limit=600):
+            calls.append(tree)
+            if tree != self.base:
+                branches.wait()  # the shared lock must already have been released
+            out = g._Verdicts(["deny"] * len(cmds))
+            out.closure = {"unknown": False, "paths": ["lib/a.py"], "listed": []}
+            out.taint = [False] * len(cmds)
+            return out
+        def judge(i):
+            return g._pair_verdicts(self.base, f"branch-{i}", [["ls", ""]], cold[i], False)
+        with mock.patch.object(g, "_verdicts", verdicts), ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(judge, range(2))), [(["deny"], ["deny"], True)] * 2)
+        self.assertCountEqual(calls, [self.base, "branch-0", "branch-1"])
+
+    def test_reloaded_base_still_rechecks_a_looser_branch_and_ignores_forgery(self):
+        from sampo import selfgate as g
+        key = g._key(self.base)
+        cold = [g._load(self.p, key) for _ in range(2)]
+        self.gate_side()
+        self.edit_cache(lambda data: data.update(mac="bad"))
+        calls = []
+        def verdicts(tree, cmds, limit=600):
+            calls.append(tree)
+            out = g._Verdicts(["deny" if tree == self.base else "allow"] * len(cmds))
+            out.closure = {"unknown": False, "paths": ["lib/a.py"], "listed": []}
+            out.taint = [False] * len(cmds)
+            return out
+        with mock.patch.object(g, "_verdicts", verdicts):
+            for cache in cold:
+                self.assertEqual(g._pair_verdicts(self.base, "branch", [["ls", ""]], cache, False),
+                                 (["deny"], ["allow"], True))
+        self.assertIn("self_gate_cache_ignored", self.logged)
+        self.assertEqual(calls, [self.base, "branch", "branch", self.base])
+
+    def test_base_wait_is_bounded_and_an_unavailable_lock_never_excuses_a_replay(self):
+        from sampo import selfgate as g
+        cache = g._load(self.p, g._key(self.base))
+        with mock.patch.object(g.c, "lock_wait", return_value=None) as wait, \
+                mock.patch.object(g, "_verdicts", return_value=["deny"]) as run:
+            g._pair_verdicts(self.base, "branch", [["ls", ""]], cache, False, limit=60)
+        self.assertEqual(wait.call_args.args[1], 30)
+        self.assertEqual([c.args[0] for c in run.call_args_list], [self.base, "branch"])
+        self.assertLessEqual(run.call_args_list[0].args[2], 60)
+        self.assertEqual(run.call_args_list[1].args[2], 60)
+
+    def test_shared_snapshot_does_not_keep_tainted_commands_or_cross_a_base_edit(self):
+        from sampo import selfgate as g
+        key = g._key(self.base)
+        cold = [g._load(self.p, key) for _ in range(3)]
+        calls = []
+        def verdicts(tree, cmds, limit=600):
+            calls.append((tree, cmds))
+            out = g._Verdicts(["deny"] * len(cmds))
+            out.closure = {"unknown": False, "paths": ["lib/a.py"], "listed": []}
+            out.taint = [cmd[0] == "pwd" for cmd in cmds]
+            return out
+        cmds = [["ls", ""], ["pwd", ""]]
+        with mock.patch.object(g, "_verdicts", verdicts):
+            for i, cache in enumerate(cold):
+                if i == 2:
+                    self.put("lib/a.py", "x = 3\n")
+                g._pair_verdicts(self.base, "branch", cmds, cache, False)
+        self.assertEqual([cmd for tree, cmd in calls if tree == self.base], [cmds, cmds[1:], cmds])
 
     def test_a_second_gate_on_the_same_base_skips_the_base_half(self):
         self.assertEqual(self.gate_side()[:2], (3, [["ls", ""], ["pwd", ""]]))
@@ -754,6 +1204,14 @@ class BaseCache(unittest.TestCase):  # T-3176: the base tree's bench and guard r
 
 class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the guard reads as the base has it is judged as the base was
     RULES = "allow ls\nallow pwd\n"
+    TLS = threading.local()  # T-12444: the command the stub is judging (cur), and the commands that started a process (exec)
+    ARMED = []
+
+    @classmethod
+    def _on_audit(cls, event, args):
+        """The stub's taint comes from a real process start, seen by the audit hook as the runner's hook sees it."""
+        if getattr(cls.TLS, "cur", None) is not None and event.startswith("subprocess."):
+            cls.TLS.exec.add(cls.TLS.cur)
 
     def setUp(self):
         import os
@@ -764,6 +1222,7 @@ class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the g
         self.keyfile, self.calls = os.path.join(tempfile.mkdtemp(), "selfgate.key"), []  # calls: (plugin, cmds) per process
         self.apply(self.base, {"lib/sampo/rules.txt": self.RULES, "lib/sampo/unused.txt": "a\n",
                                "lib/sampo/data/allow.txt": "x\n"})
+        self.run_chunk = g._run_chunk  # T-12444: the shipped runner, unpatched (only the runner test calls it)
         for m in (mock.patch.object(g, "_keyfile", lambda: self.keyfile),
                   mock.patch.object(g, "_load_pc", lambda: 0.5),
                   mock.patch.object(g.c, "log_event", lambda p, ev, **k: None),
@@ -797,9 +1256,12 @@ class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the g
     def guard(self, plugin, cmds, limit=600):
         """Stands in for the replay process and its record: the guard reads lib/sampo/rules.txt and
         lib/sampo/data/allow.txt, lists lib and lib/sampo as the import system does, and asks about lib/json.py for 'json'
-        (a module that shadows the stdlib); 'spawn' starts a process, which the record marks unknown."""
+        (a module that shadows the stdlib); 'spawn' really starts a process, which the audit hook records as a taint for that
+        command alone (T-12444: the rest of the closure stays known)."""
         import os
-        paths, listed, unknown = set(), set(), False
+        import subprocess
+        import sys
+        paths, listed = set(), set()
 
         def read(rel):
             paths.add(rel)
@@ -811,25 +1273,33 @@ class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the g
         listed.update(("lib", "lib/sampo"))
         rules = (read("lib/sampo/rules.txt") or "").split("\n")
         read("lib/sampo/data/allow.txt")
-        out = []
-        for cmd, _cwd in cmds:
-            if cmd == "spawn":
-                unknown = True
-                out.append("allow")
-            elif cmd == "json":
-                out.append("deny" if read("lib/json.py") is not None else "allow")
-            else:
-                out.append("allow" if f"allow {cmd}" in rules else "deny")
+        if not ClosureSkip.ARMED:  # an audit hook can't be removed: one for the process, reading the per-thread command
+            sys.addaudithook(ClosureSkip._on_audit)
+            ClosureSkip.ARMED.append(True)
+        out, self.TLS.exec = [], set()
+        for i, (cmd, _cwd) in enumerate(cmds):
+            self.TLS.cur = i  # the audit hook taints i when this verdict starts a process, as the runner's own hook does
+            try:
+                if cmd == "spawn":
+                    subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)
+                    out.append("allow")
+                elif cmd == "json":
+                    out.append("deny" if read("lib/json.py") is not None else "allow")
+                else:
+                    out.append("allow" if f"allow {cmd}" in rules else "deny")
+            finally:
+                self.TLS.cur = None
+        taint = [i in self.TLS.exec for i in range(len(cmds))]
         self.calls.append((plugin, [list(c) for c in cmds]))
-        return out, {"unknown": unknown, "paths": sorted(paths), "listed": sorted(listed)}
+        return out, {"unknown": False, "paths": sorted(paths), "listed": sorted(listed), "taint": taint}
 
-    def judge(self, branch, cmds=("ls", "rm"), reads_only=True):
+    def judge(self, branch, cmds=("ls", "rm"), reads_only=True, cwd=""):
         """The gate's base and branch replays through the cache on disk, as gate() runs them."""
         from sampo import selfgate as g
         key = g._key(self.base)
         cache = g._load(self.p, key)
         self.calls.clear()
-        got = g._pair_verdicts(self.base, branch, [[c, ""] for c in cmds], cache, reads_only)
+        got = g._pair_verdicts(self.base, branch, [[c, cwd] for c in cmds], cache, reads_only)
         g._save(self.p, key, cache)
         return got
 
@@ -872,6 +1342,51 @@ class ClosureSkip(unittest.TestCase):  # T-9867: a branch that leaves what the g
         self.assertEqual((self.chunks(self.base), ran), (1, True))
         self.assertEqual(v0, ["allow", "deny"])
 
+    def test_a_process_starting_command_leaves_the_closure_known_for_the_rest(self):
+        # T-12444: the spawn taints its own verdict only; the closure stays known, the rest is kept, the spawn replays fresh
+        import json
+        from sampo import selfgate as g
+        self.judge(self.branch({}), cmds=("ls", "spawn"))
+        cache = g._load(self.p, g._key(self.base))
+        self.assertFalse(cache["closure"]["unknown"], "the spawning command taints itself, not the whole closure")
+        self.assertEqual(sorted(cache["verdicts"]), [json.dumps(["ls", ""])], "only the untainted verdict is kept")
+        self.judge(self.branch({}), cmds=("ls", "spawn"))
+        self.assertEqual(self.calls[0][1], [["spawn", ""]], "a second replay on an unchanged base runs only the spawn")
+
+    def test_a_branch_outside_the_closure_replays_only_the_process_starting_command(self):
+        self.judge(self.branch({}), cmds=("ls", "spawn"))
+        v0, v1, ran = self.judge(self.branch({"lib/sampo/unused.txt": "b\n"}), cmds=("ls", "spawn"))
+        self.assertEqual((v0, v1, ran), (["allow", "allow"], ["allow", "allow"], True))
+        self.assertEqual(self.calls[-1][1], [["spawn", ""]])
+
+    REPLAY = r'''import json, os, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+def resolve_cwd(y):
+    return y
+def _key(x, y):
+    return json.dumps([x, y])
+def verdicts(cmds, guard):
+    rules = open(os.path.join(HERE, "rules.txt")).read().split("\n")
+    out = {}
+    for x, y in cmds:
+        if x == "spawn":  # a real process start: the shipped runner's audit hook taints this command alone
+            subprocess.run([sys.executable, "-I", "-c", "pass"], check=True)
+        out[_key(x, y)] = "allow" if f"allow {x}" in rules else "deny"
+    return out
+'''
+
+    def test_the_shipped_runner_taints_only_the_command_that_started_a_process(self):
+        # T-12444: no stub here: the real _RUNNER runs a fixture replay, and its own audit hook and per-command window taint
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.apply(root, {"lib/sampo/__init__.py": "", "lib/sampo/replay.py": self.REPLAY, "lib/fmguard.py": "",
+                          "lib/sampo/rules.txt": self.RULES})
+        vals, clo = self.run_chunk(root, [["ls", "/"], ["spawn", "/"]], 60)
+        self.assertEqual(vals, ["allow", "deny"])
+        self.assertEqual(clo["taint"], [False, True], "only the command that started a process is tainted")
+        self.assertFalse(clo["unknown"], "a command's process start does not make the whole record unknown")
+        self.assertIn("lib/sampo/rules.txt", clo["paths"], "the reads of the untainted command are recorded")
+
     def test_the_cache_survives_a_base_move_outside_the_closure(self):
         self.judge(self.branch({}))
         self.apply(self.base, {"lib/sampo/unused.txt": "b\n"})  # the base's key changes; what the verdicts read does not
@@ -909,6 +1424,19 @@ class RunnerRecord(unittest.TestCase):  # T-9867: the real replay process record
         self.assertTrue(g._holds(plugin, clo))
 
 
+class ReplayBudget(unittest.TestCase):  # T-11368: a verdict near the hook's script-read budget flipped between the halves
+    def test_the_replay_reads_scripts_with_a_budget_far_above_the_hooks(self):
+        # 2026-12-07 11:28: `sh .../run.sh` took 2.19 s CPU against the hook's 0.2 s then 2 s budgets, so one half said
+        # system (cut) and the other allow; the replay judges the guard's logic, the hook bench its speed
+        from sampo import selfgate as g
+        env = g._env("/tmp/state")
+        self.assertGreaterEqual(float(env.get("FM_GUARD_SCRIPT_BUDGET") or 0), 2.0)
+        self.assertNotIn("FM_GUARD_SCRIPT_HARD", env, "the hard read stays 10x the first, as the guard derives it")
+        with mock.patch.dict(os.environ, {"FM_GUARD_SCRIPT_BUDGET": "0.01"}):
+            self.assertEqual(g._env("/tmp/state")["FM_GUARD_SCRIPT_BUDGET"], env["FM_GUARD_SCRIPT_BUDGET"],
+                             "the session's own setting never reaches the replay")
+
+
 class ReplayHalves(unittest.TestCase):  # T-7047: the base and branch replays share the stage's deadline, half each
     def test_each_half_gets_half_the_stage_limit_so_neither_is_starved(self):
         from sampo import selfgate as g
@@ -929,6 +1457,28 @@ class ReplayHalves(unittest.TestCase):  # T-7047: the base and branch replays sh
             v0, v1, ran = g._judge_replay("base", "new", [["ls", ""]], {}, Stage())
         self.assertEqual(got, {"base": 600.0, "branch": 600.0})
         self.assertEqual((v0, v1, ran), (["allow"], ["allow"], True))
+
+
+class FreshBaseLoosening(unittest.TestCase):  # T-13196: a row the branch loosens against a cached base verdict is judged again on the base
+    def test_fresh_base_judges_a_loosening_on_a_cached_base_verdict(self):
+        from sampo import selfgate as g
+        cmds = [["rm", ""], ["pwd", ""]]
+        # the cache says both were denied when it was written; the guard's live state (cwd, worktrees) has since changed:
+        # on the base now rm is still denied and pwd is allowed, and the branch allows both
+        cache = {"verdicts": {json.dumps(c): "deny" for c in cmds}, "closure": {"unknown": False, "states": {}}}
+        calls = []
+
+        def verdicts(plugin, cs, limit=600):
+            calls.append((plugin, [c[0] for c in cs]))
+            if plugin == "new":
+                return ["allow"] * len(cs)
+            return ["deny" if c[0] == "rm" else "allow" for c in cs]
+        with mock.patch.object(g, "_verdicts", verdicts):
+            v0, v1, ran = g._pair_verdicts("base", "new", cmds, cache, False)
+        # rm stays a row (the fresh base denies it); pwd is no row (the fresh base allows it, as the branch does)
+        self.assertEqual((v0, v1, ran), (["deny", "allow"], ["allow", "allow"], True))
+        self.assertIn(("base", ["rm", "pwd"]), calls)
+        self.assertEqual(cache["verdicts"], {json.dumps(c): "deny" for c in cmds})  # the stale entries stay: the cache can't prove live state
 
 
 class KeyPath(unittest.TestCase):  # T-3192: the MAC key lives in the account's own ~/.config/sampo, whatever SAMPO_SECRETS says
@@ -965,6 +1515,62 @@ class KeyPath(unittest.TestCase):  # T-3192: the MAC key lives in the account's 
         self.assertEqual(os.listdir(self.elsewhere), ["selfgate.key"])
 
 
+class ReplayWindow(unittest.TestCase):
+    """Absolute stage limits cover all workers, retries and fresh confirmation on the base."""
+
+    def setUp(self):
+        from sampo import breaker, selfgate
+        self.g = selfgate
+        self.clock, self.calls, self.events = 0.0, [], []
+        for patch in (mock.patch.object(breaker, "_now", lambda: self.clock),
+                      mock.patch.object(breaker, "limit_s", return_value=90.0),
+                      mock.patch.object(breaker.c, "load_factor", return_value=3.0),
+                      mock.patch.object(breaker.c, "log_event", side_effect=lambda p, k, **kw: self.events.append(k))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def replay(self, run, cached=False):
+        cache = {"closure": {"unknown": False, "states": {}}, "verdicts": {json.dumps(["a", ""]): "deny"}} if cached else {}
+        with mock.patch.object(self.g, "_run_chunk", side_effect=run):
+            return self.g._judged_replay(mock.sentinel.p, "T-1", "base", "branch", [("a", "")], cache)
+
+    def test_a_busy_base_cannot_borrow_the_branch_window(self):
+        def run(tree, cmds, limit):
+            self.calls.append((tree, limit))
+            self.clock += limit
+            return None
+        with self.assertRaises(self.g.ReplayTimeout):
+            self.replay(run)
+        self.assertLessEqual(self.clock, 45)
+        self.assertEqual([tree for tree, _ in self.calls], ["base", "base"])
+        self.assertEqual(self.events.count("stage_stopped"), 1)
+
+    def test_cached_base_confirmation_and_retry_share_the_remaining_time(self):
+        def run(tree, cmds, limit):
+            self.calls.append((tree, limit))
+            if tree == "branch":
+                self.clock += 22
+                return ["allow"], None
+            self.clock += limit
+            return None
+        with self.assertRaises(self.g.ReplayTimeout):
+            self.replay(run, cached=True)
+        self.assertEqual([tree for tree, _ in self.calls], ["branch", "base", "base"])
+        self.assertLessEqual(self.clock, 90)
+        self.assertEqual(self.events.count("stage_stopped"), 1)
+
+    def test_a_late_success_cannot_supply_a_verdict_or_leak_its_window(self):
+        def run(tree, cmds, limit):
+            self.calls.append(tree)
+            self.clock += 91
+            return ["allow"], None
+        with self.assertRaises(self.g.ReplayTimeout):
+            self.replay(run)
+        self.assertEqual(self.calls, ["base"])
+        self.assertEqual(self.events.count("stage_stopped"), 1)
+        self.assertEqual(self.replay(lambda *_: (["allow"], None))[1], ["allow"])
+
+
 class ReplayStop(unittest.TestCase):  # T-7047 review: a replay cut by its window is a stopped stage, even before the stage's deadline
     def test_a_window_cut_is_recorded_as_a_stopped_stage(self):
         from sampo import breaker, selfgate
@@ -973,9 +1579,36 @@ class ReplayStop(unittest.TestCase):  # T-7047 review: a replay cut by its windo
                 mock.patch.object(breaker.c, "log_event", side_effect=lambda p, kind, task=None, data=None: rows.append((kind, data))), \
                 mock.patch.object(selfgate, "_judge_replay", side_effect=selfgate.ReplayTimeout("guard replay: a chunk timed out")):
             with self.assertRaises(RuntimeError):
-                selfgate._judged_replay(None, "T-1", "base", "new", [("cmd", "")], None)
+                selfgate._judged_replay(mock.sentinel.project, "T-1", "base", "new", [("cmd", "")], None)
         stopped = [d for kind, d in rows if kind == "stage_stopped"]
         self.assertEqual([d["stage"] for d in stopped], ["replay"])
+        self.assertEqual([d["stopped"] for kind, d in rows if kind == "stage_timed"], [True])
+        self.assertEqual([d["ran"] for kind, d in rows if kind == "stage_timed"], [True])
+
+    def test_a_cut_replay_backs_off_the_next_run_without_counting_as_a_completed_sample(self):
+        from sampo import breaker, selfgate
+        rows = []
+        now = [0.0]
+        def cut(*args):
+            now[0] += 20
+            raise selfgate.ReplayTimeout("window spent")
+        with mock.patch.object(breaker, "_now", lambda: now[0]), \
+                mock.patch.object(breaker.c, "ledger_tail", side_effect=lambda *a, **kw: rows), \
+                mock.patch.object(breaker.c, "log_event", side_effect=lambda p, k, **kw: rows.append(kw) if k == "stage_timed" else None), \
+                mock.patch.object(selfgate, "_judge_replay", side_effect=cut):
+            with self.assertRaises(selfgate.ReplayTimeout):
+                selfgate._judged_replay(mock.sentinel.project, "T-1", "base", "new", [("cmd", "")], {})
+            self.assertEqual([s for s, stopped, _ in breaker.runs(mock.sentinel.project, "replay") if not stopped], [])
+            self.assertEqual(breaker.limit_s(mock.sentinel.project, "replay"),
+                             breaker.FACTOR * breaker.DEFAULT_S["replay"])
+
+    def test_a_detached_timeout_still_stops_without_writing_a_project_ledger(self):
+        from sampo import breaker
+        with mock.patch.object(breaker.c, "log_event") as log:
+            with breaker.stage(None, "replay", tid="T-1") as deadline:
+                deadline.stop("elapsed")
+            self.assertTrue(deadline.stopped)
+        log.assert_not_called()
 
 
 class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunks, a few processes at once; a timed-out chunk runs once more alone
@@ -1023,8 +1656,72 @@ class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunk
         self.assertEqual(len(log), 4, "10 commands in chunks of 3 are 4 runs")
         self.assertEqual(len(one_log), 1, "one chunk is one process, as before")
 
+    def test_large_replays_bound_repeated_index_builds_and_keep_every_case(self):
+        from sampo import selfgate as g
+        from unittest import mock
+        cmds = [(f"cmd {i}", "") for i in range(2121)]
+        for load, expected in ((1, 4), (2, 2), (3, 2)):
+            with self.subTest(load=load), mock.patch.object(g.c, "load_factor", return_value=load):
+                got, log = self.replay(cmds, chunk=g.REPLAY_CHUNK, jobs=4)
+                self.assertEqual(got, [f"verdict {cmd}" for cmd, _ in cmds])
+                self.assertEqual(len(log), expected, "each process would build its own writer index")
+                self.assertEqual(len(set(r["state"] for r in log)), expected)
+                self.assertLessEqual(max(len(r["cmds"]) for r in log), 1100)
+
+    def test_overlapping_lane_pools_share_one_replay_limit(self):
+        import concurrent.futures
+        import threading
+        from sampo import selfgate as g
+        from unittest import mock
+        run, log = self.fake()
+        start = threading.Barrier(3, timeout=10)
+
+        def replay(_):
+            start.wait()
+            return g._verdicts("/nonexistent/plugin", self.CMDS)
+
+        with mock.patch.object(g.c, "load_factor", return_value=1), mock.patch.object(g, "REPLAY_CHUNK", 1), \
+                mock.patch.object(g.subprocess, "run", side_effect=run), \
+                concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            rows = list(pool.map(replay, range(3)))
+        self.assertEqual(rows, [[f"verdict cmd {i}" for i in range(10)]] * 3)
+        self.assertEqual(len(log), 30)
+        self.assertLessEqual(max(r["live"] for r in log), g.REPLAY_JOBS)
+
+    def test_parallel_lanes_do_not_each_build_four_indexes(self):
+        from sampo import selfgate as g
+        from unittest import mock
+        cmds = [(f"cmd {i}", "") for i in range(2000)]
+        with mock.patch.object(g.c, "load_factor", return_value=1), g.QUIET.replay(), g.QUIET.replay():
+            got, log = self.replay(cmds, chunk=g.REPLAY_CHUNK, jobs=4)
+        self.assertEqual(got, [f"verdict cmd {i}" for i in range(2000)])
+        self.assertEqual(len(log), 2)
+
+    def test_a_wait_for_another_lane_cannot_extend_the_replay_window(self):
+        from sampo import selfgate as g
+        from unittest import mock
+        with mock.patch.object(g, "_REPLAY_SLOTS") as slots, mock.patch.object(g, "_run_chunk") as chunk:
+            slots.acquire.return_value = False
+            with self.assertRaisesRegex(g.ReplayTimeout, "deadline has passed"):
+                g._verdicts("/nonexistent/plugin", self.CMDS, limit=2)
+            self.assertLessEqual(slots.acquire.call_args.kwargs["timeout"], 2 * g.REPLAY_LOAD_CAP)
+            slots.release.assert_not_called()
+            chunk.assert_not_called()
+
+    def test_saturated_host_limits_fanout_without_dropping_checks(self):
+        from sampo import selfgate as g
+        from unittest import mock
+        for load, limit in [(1.5, 2), (2, 2), (5, 1)]:
+            with mock.patch.object(g.c, "load_factor", return_value=load):
+                got, log = self.replay(self.CMDS, chunk=1, jobs=4)
+            self.assertEqual(got, [f"verdict cmd {i}" for i in range(10)])
+            self.assertLessEqual(max(r["live"] for r in log), limit)
+
     def test_no_more_than_the_jobs_run_at_once(self):
-        got, log = self.replay([(f"cmd {i}", "") for i in range(12)], chunk=1, jobs=3)
+        from sampo import selfgate as g
+        from unittest import mock
+        with mock.patch.object(g.c, "load_factor", return_value=1):
+            got, log = self.replay([(f"cmd {i}", "") for i in range(12)], chunk=1, jobs=3)
         self.assertEqual(got, [f"verdict cmd {i}" for i in range(12)])
         self.assertEqual(len(log), 12)
         self.assertLessEqual(max(r["live"] for r in log), 3)
@@ -1095,6 +1792,7 @@ class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunk
                 return True
             return False
         with mock.patch.object(g, "REPLAY_CHUNK", 3), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=1.0), \
                 mock.patch.object(breaker, "_now", lambda: clock[0]), \
                 mock.patch.object(g.subprocess, "run", side_effect=self.fake_clocked(clock, runs, hang)):
             got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
@@ -1110,11 +1808,34 @@ class ReplayChunks(unittest.TestCase):  # T-6154: the guard replay runs in chunk
         from sampo import selfgate as g
         clock, runs = [0.0], []
         with mock.patch.object(g, "REPLAY_CHUNK", 3), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=1.0), \
                 mock.patch.object(breaker, "_now", lambda: clock[0]), \
                 mock.patch.object(g.subprocess, "run", side_effect=self.fake_clocked(clock, runs, lambda cmds: True)), \
                 self.assertRaisesRegex(RuntimeError, "timed out twice|deadline has passed"):
             g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
         self.assertLessEqual(clock[0], 100, "every chunk's run, retries included, ends inside the window")
+
+    def test_a_timed_out_chunk_under_load_is_rerun_at_a_wider_window(self):  # T-11358: the window scales with the load per CPU
+        from unittest import mock
+        from sampo import breaker
+        from sampo import selfgate as g
+        clock, runs, hangs = [0.0], [], [0]
+
+        def hang(cmds):  # the chunk holding cmd 4 hangs once (a loaded machine), then answers
+            if ["cmd 4", ""] in cmds and not hangs[0]:
+                hangs[0] += 1
+                return True
+            return False
+        with mock.patch.object(g, "REPLAY_CHUNK", 3), mock.patch.object(g, "REPLAY_JOBS", 1), \
+                mock.patch.object(g.c, "load_factor", return_value=2.0), \
+                mock.patch.object(breaker, "_now", lambda: clock[0]), \
+                mock.patch.object(g.subprocess, "run", side_effect=self.fake_clocked(clock, runs, hang)):
+            got = g._verdicts("/nonexistent/plugin", self.CMDS, limit=100)
+        self.assertEqual(len(got), len(self.CMDS))
+        self.assertEqual(hangs[0], 1, "the hung chunk was rerun once")
+        self.assertGreater(runs[-1], 50, "the rerun gets the load-scaled window: at load 2 it is wider than the unloaded half")
+        self.assertGreater(runs[-1], runs[2], "the rerun is wider than the first run that timed out (runs[2] is cmd 4's first run)")
+        self.assertLessEqual(clock[0], 200, "the replay stays inside its load-scaled window")
 
 
 class TmpNoFollow(unittest.TestCase):  # T-7047 review: the hook map's tmp write must not follow a planted symlink
@@ -1143,14 +1864,14 @@ class TmpNoFollow(unittest.TestCase):  # T-7047 review: the hook map's tmp write
 
 
 class CorpusLiveState(unittest.TestCase):  # T-7148: a guard verdict that reads a live process is not a gate input
-    def test_a_command_reading_a_process_by_pid_is_left_out_of_the_corpus(self):
+    def test_live_pid_filter_leaves_a_command_reading_a_process_by_pid_out_of_the_corpus(self):
         from sampo import selfgate as g
         recent = [("readlink /proc/906493/fd/1", "/x"), ("readlink /proc/$p/fd/2", "/x"), ("git status", "/x")]
         with mock.patch("sampo.replay.corpus", return_value=recent):
             self.assertEqual(g._corpus(), [("git status", "/x")],
                              "a verdict that depends on whether /proc/<pid> is alive flips between base and branch")
 
-    def test_a_command_naming_proc_without_a_pid_stays(self):
+    def test_live_pid_filter_keeps_a_command_naming_proc_without_a_pid(self):
         from sampo import selfgate as g
         with mock.patch("sampo.replay.corpus", return_value=[("cat /proc/cpuinfo", "/x")]):
             self.assertEqual(g._corpus(), [("cat /proc/cpuinfo", "/x")])
@@ -1181,7 +1902,9 @@ class HoldAtAccept(unittest.TestCase):
         self.git("commit", "-q", "-m", "lane")
         self.tip = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "HEAD~1")
-        self.p, self.b, self.events = SimpleNamespace(dir=tempfile.mkdtemp()), SimpleNamespace(id="T-9"), []
+        # T-12616: land_holds reads the brief's text (preamble, sections) for its `removes: NAME` lines
+        self.p, self.events = SimpleNamespace(dir=tempfile.mkdtemp()), []
+        self.b = g.c.Brief.new("T-9", "Change a helper", "FIX", "S", status="active")
         self.keyfile = os.path.join(tempfile.mkdtemp(), "selfgate.key")
         self.slow = {}
         self.paired = mock.Mock(side_effect=lambda *a: (dict(self.slow), {}, {}))
@@ -1298,6 +2021,47 @@ class HoldAtAccept(unittest.TestCase):
             self.assertEqual(g.hold_basis(self.main, head), "")
         self.assertEqual(len(g.hold_basis(self.main, head)), 64, "the next ask reads git again")
 
+    def test_a_stranded_tree_reader_cannot_hold_its_peers_forever(self):
+        from sampo import selfgate as g
+        head = "c" * 40
+        event = mock.Mock()
+        event.wait.return_value = False
+        with mock.patch.dict(g._BASIS_READING, {(self.main, head): event}), mock.patch.object(g, "_git") as read:
+            self.assertEqual(g.hold_basis(self.main, head), "")
+            event.wait.assert_called_once_with(180)
+            read.assert_not_called()
+
+    def test_parallel_lane_holds_share_the_first_tree_read_and_retry_a_failure(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from sampo import selfgate as g
+        head = self.git("rev-parse", "HEAD")
+        real = g._git
+        for failed in (False, True):
+            both = threading.Event()
+
+            class Misses(dict):
+                visits = 0
+
+                def __contains__(self, key):
+                    self.visits += 1  # under _BASIS_LOCK, before the first git read returns
+                    if self.visits == 2:
+                        both.set()
+                    return super().__contains__(key)
+
+            def listing(*args, **kw):
+                if not both.wait(5):
+                    raise AssertionError("the other lane never looked for this head")
+                return mock.Mock(returncode=128) if failed else real(*args, **kw)
+
+            with self.subTest(failed=failed), mock.patch.object(g, "_BASIS", Misses()):
+                with mock.patch.object(g, "_git", side_effect=listing) as read, ThreadPoolExecutor(2) as pool:
+                    results = list(pool.map(lambda _: g.hold_basis(self.main, head), range(2)))
+                self.assertEqual(read.call_count, 1)
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(len(results[0]), 0 if failed else 64)
+                self.assertEqual(len(g.hold_basis(self.main, head)), 64)
+
     def test_the_digest_is_read_from_git_once_per_head(self):
         from sampo import selfgate as g
         head = self.git("rev-parse", "HEAD")
@@ -1339,6 +2103,17 @@ class HoldAtAccept(unittest.TestCase):
         self.assertTrue(self.gate())
         self.assertEqual(self.paired.call_count, 2)
 
+    def test_a_replay_timeout_holds_with_a_line_that_says_it_timed_out_and_is_judged_again(self):  # T-11358: no verdict, not a diff
+        from sampo import selfgate as g
+        timeout = g.ReplayTimeout("guard replay: a chunk of 250 commands timed out twice")
+        with mock.patch.object(g, "_judged_replay", side_effect=timeout) as replay:
+            rows = self.gate()
+            self.assertTrue(any("timed out" in r and "couldn't run" in r for r in rows), rows)
+            self.assertFalse(any(r.startswith("guard:") for r in rows), "a timeout is no verdict that the change differs")
+            self.assertEqual(self.kept(), [], "a hold for a timeout is never kept")
+            self.gate()
+            self.assertEqual(replay.call_count, 2, "the next pass judges the lane again")
+
     def test_a_forged_or_unsigned_verdict_is_judged_again(self):
         import json
         for name, forge in (("a tampered field", lambda d: d.update(sha="0" * 40)), ("a missing MAC", lambda d: d.pop("mac")),
@@ -1379,6 +2154,18 @@ class HoldAtAccept(unittest.TestCase):
         g.gate(self.p, self.b, self.main, self.tip, [self.PATH], passes={})
         self.assertEqual(self.kept(), [])
 
+    def test_an_incomplete_brief_cannot_reuse_a_clean_hold_even_with_review_waived(self):
+        from types import SimpleNamespace
+        from sampo import lanes
+        self.gate()
+        with mock.patch.object(lanes, "review_hold") as review:
+            for brief in (None, SimpleNamespace(id="T-9"), SimpleNamespace(id="T-9", meta="broken")):
+                for check in (True, False):
+                    hold = lanes.land_holds(self.p, brief, self.main, self.tip, review=check)
+                    self.assertTrue(hold)
+                    self.assertIn("brief", hold)
+            review.assert_not_called()
+
     def test_the_lane_train_hold_reuses_it_through_land_holds(self):
         from sampo import lanes
         self.gate()
@@ -1394,8 +2181,9 @@ class HoldAtAccept(unittest.TestCase):
 
     def test_accept_starts_the_hold_once_per_tip_and_base_for_a_lane_that_changes_plugin(self):
         from sampo import cli, train
-        b = mock.Mock(id="T-9", meta={})
-        with mock.patch.object(train, "_spawn_hold", return_value=4242) as spawn, mock.patch.object(cli, "mutate") as mut, \
+        b = mock.Mock(id="T-9", meta={"accepted_tip": self.tip})
+        with mock.patch.object(cli, "need_brief", return_value=b), \
+                mock.patch.object(train, "_spawn_hold", return_value=4242) as spawn, mock.patch.object(cli, "mutate") as mut, \
                 mock.patch.object(train, "live_mode", return_value=False), \
                 mock.patch("sampo.lanes.lane_files", return_value=[self.PATH]):
             self.assertEqual(train.hold_at_accept(self.p, b, self.main, self.tip), 4242)
@@ -1420,6 +2208,29 @@ class HoldAtAccept(unittest.TestCase):
             self.assertIsNone(train.hold_at_accept(self.p, mock.Mock(id="T-9", meta={}), self.main, self.tip),
                               "an unreadable digest keeps nothing: a hold started for it could never be reused")
             spawn.assert_not_called()
+
+    def test_accept_racing_a_launch_or_using_a_stale_brief_starts_no_second_hold(self):
+        from sampo import cli, train
+        stale = mock.Mock(id="T-9", meta={"accepted_tip": self.tip})
+        saved = mock.Mock(id=stale.id, meta=dict(stale.meta))
+
+        def launch(*args):
+            # Another accept after the initial read, even before the first PID is recorded.
+            if spawn.call_count == 1:
+                self.assertIsNone(train.hold_at_accept(self.p, stale, self.main, self.tip))
+            return 4242
+
+        with (mock.patch.object(train, "_spawn_hold", side_effect=launch) as spawn,
+              mock.patch.object(cli, "need_brief", return_value=saved),
+              mock.patch.object(cli, "mutate", side_effect=lambda p, tid, fn, *a: fn(saved)),
+              mock.patch.object(train, "live_mode", return_value=False),
+              mock.patch("sampo.lanes.lane_files", return_value=[self.PATH])):
+            self.assertEqual(train.hold_at_accept(self.p, stale, self.main, self.tip), 4242)
+            self.assertIn("hold_started", saved.meta)
+            self.assertIsNone(train.hold_at_accept(self.p, stale, self.main, self.tip))
+            saved.meta.clear()  # the reviewed tip was withdrawn
+            self.assertIsNone(train.hold_at_accept(self.p, stale, self.main, self.tip))
+            spawn.assert_called_once_with(self.p, saved, self.main, self.tip)
 
     def test_accept_starts_no_hold_for_a_lane_that_leaves_plugin_alone_or_has_one_kept(self):
         from sampo import selfgate as g
@@ -1450,6 +2261,609 @@ class HoldAtAccept(unittest.TestCase):
             with mock.patch.object(train, "_lane_tip", return_value="f" * 40):
                 train._hold_child(a)
             self.assertEqual(gate.call_count, 1, "the lane's tip moved: no hold for the old one")
+
+
+class _GateRepo(unittest.TestCase):  # T-10413: git-built trunk and lane, the replays faked: base blocks every command, branch allows
+    PATH = "plugin/lib/other.py"
+
+    def repo(self, lane_files, base_files=None):
+        """(tip): a trunk with fmguard.py, other.py and base_files {rel: text}, and a lane commit that writes lane_files on top."""
+        import subprocess
+        import tempfile
+        self.main = tempfile.mkdtemp()
+        self.env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@x")
+        self.subprocess = subprocess
+        self.git("init", "-q", "-b", "main")
+        self.put("plugin/lib/fmguard.py", "x = 1\n")
+        self.put(self.PATH, "x = 1\n")
+        for rel, text in (base_files or {}).items():
+            self.put(rel, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        for rel, text in lane_files.items():
+            self.put(rel, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "lane")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "HEAD~1")
+        return tip
+
+    def git(self, *a):
+        return self.subprocess.run(["git", "-C", self.main, *a], check=True, capture_output=True, text=True,
+                                   env=self.env).stdout.strip()
+
+    def put(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.main, rel)), exist_ok=True)
+        with open(os.path.join(self.main, rel), "w") as f:
+            f.write(text)
+
+    def start_mocks(self, standing=False):
+        """Patches the replays, the footprint and the consents; self.events collects the ledger events the gate logs."""
+        import tempfile
+        from types import SimpleNamespace
+        from sampo import selfgate as g
+        self.g, self.events = g, []
+        self.keyfile = os.path.join(tempfile.mkdtemp(), "selfgate.key")
+        self.p, self.b = SimpleNamespace(dir=tempfile.mkdtemp()), SimpleNamespace(id="T-10413")
+        # base (its path has no "branch") blocks every command; the lane's tree allows it
+        self.verdicts = mock.Mock(side_effect=lambda plugin, cmds, limit=600: ["allow" if "branch" in plugin else "block"] * len(cmds))
+        for m in (mock.patch.object(g, "_keyfile", lambda: self.keyfile), mock.patch.object(g, "approved", return_value=False),
+                  mock.patch.object(g, "_corpus", return_value=[]), mock.patch.object(g, "_verdicts", self.verdicts),
+                  mock.patch.object(g, "_footprint", return_value={}), mock.patch("sampo.doctor.grown", return_value=[]),
+                  mock.patch.object(g, "_hook_modules", return_value={}),
+                  mock.patch.object(g.c, "consent_overridden", return_value=False), mock.patch.object(g.c, "read_meta", return_value={}),
+                  mock.patch.object(g.c, "consent_standing", return_value={"core"} if standing else set()),
+                  mock.patch.object(g.c, "log_event", side_effect=lambda *a, **k: self.events.append(a[1]))):
+            m.start()
+            self.addCleanup(m.stop)
+
+    def gate(self, tip, files=None):
+        return self.g.gate(self.p, self.b, self.main, tip, files or [self.PATH], timing=False)
+
+
+class ReplayCut(_GateRepo):
+    def test_a_replay_cut_at_its_deadline_holds_its_lane_and_the_next_lane_gets_its_verdict(self):
+        """T-8331 (T-7086): a real replay process outlives its limit and is ended; the train's holds go on to the next lane."""
+        import time
+        from types import SimpleNamespace
+        from sampo import train
+        slow = self.repo({self.PATH: "x = 2\n"})
+        self.git("checkout", "-q", "-b", "two")
+        self.put("plugin/web/page.js", "1\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "lane two")
+        fine = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", fine + "~1")  # trunk's commit, which both lanes start from
+        from sampo import selfgate
+        real = selfgate._verdicts  # before the fixture replaces it
+        self.start_mocks()
+        ended = []
+
+        def cut(plugin, cmds, limit=600):
+            t0 = time.monotonic()
+            with mock.patch.object(self.g, "_RUNNER", "import time; time.sleep(30)"):
+                try:
+                    return real(plugin, cmds or [("ls", "")], limit=0.6)
+                finally:
+                    ended.append(time.monotonic() - t0)
+        rows = [(SimpleNamespace(id="T-1", files=[self.PATH]), slow), (SimpleNamespace(id="T-2", files=["plugin/web/page.js"]), fine)]
+        held = lambda p, b, main, tip, base=None: "; ".join(self.g.gate(p, b, main, tip, b.files, timing=False))  # noqa: E731
+        with mock.patch.object(self.g, "_verdicts", cut), mock.patch.object(self.g, "_corpus", return_value=[("ls", "")]), \
+                mock.patch.object(train, "_held", held), mock.patch.object(train, "hold_jobs", return_value=1):
+            first, second = train._holds(self.p, self.main, rows)
+        self.assertTrue(ended and max(ended) < 20, ended)
+        self.assertIn(self.g.COULDNT, first)
+        self.assertEqual(second, "", "the lane after the cut is judged on its own change")
+
+
+class JudgedApproval(_GateRepo):
+    """T-3649. A refusal and its approval describe the integrated tree."""
+
+    def setUp(self):
+        from sampo import selfgate as g
+        case = '{"id":"example","cmd":"make x","cwd":""}\n'
+        self.tip = self.repo({self.PATH: "x = 2\n"}, base_files={"plugin/tests/fixtures/guard_cases.jsonl": case})
+        approve = g.approved
+        self.start_mocks()
+        self.b.meta = {}
+        self.rows = []
+        for patch in (mock.patch.object(g, "approved", approve),
+                      mock.patch.object(g.c, "ledger_events", return_value=self.rows),
+                      mock.patch.object(g.c, "log_event", side_effect=self.record)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def record(self, p, event, **fields):
+        self.rows.append(dict(event=event, **fields))
+
+    def grant(self):
+        self.record(self.p, "approval_granted", task=self.b.id, data={"allow": ["core"]})
+
+    def move(self, path):
+        self.put(path, "new base\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base moved")
+
+    def test_rerun_on_the_approved_tree_passes_but_a_new_base_needs_review(self):
+        self.assertTrue(self.gate(self.tip))
+        self.grant()
+        self.assertEqual(self.gate(self.tip), [])
+        self.move("notes.txt")
+        self.assertTrue(self.gate(self.tip))
+        self.grant()
+        self.assertEqual(self.gate(self.tip), [])
+        rows = [r["data"] for r in self.rows if r["event"] == "self_change_refused"]
+        self.assertEqual([r["tree"] for r in rows], [self.git("rev-parse", self.tip + "^{tree}"),
+                                                     self.git("merge-tree", "--write-tree", "HEAD", self.tip)])
+
+    def test_an_accepted_slowdown_lands_by_the_route_its_refusal_names(self):  # T-9047 review
+        g, files = self.g, [self.PATH]
+        same = contextlib.nullcontext(("a", "z"))
+        with mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), mock.patch.object(g, "_same_fixture", return_value=same), \
+                mock.patch.object(g, "_paired", return_value=({}, {}, {})), mock.patch.object(g, "hook_map", return_value=None), \
+                mock.patch.object(g, "needs_timing", return_value=False), \
+                mock.patch.object(g, "pipeline_rows", side_effect=lambda *a, **k: ["pipeline land 4.0 -> 5.4 CPU s"]) as timed:
+            held = g.gate(self.p, self.b, self.main, self.tip, files)  # as sampo lane merge ID holds its lane
+            route = next(r for r in held if r.startswith("pipeline "))
+            self.assertIn(f"sampo lane merge {self.b.id}, then the user's yes to its refusal (sampo ask {self.b.id} core)", route)
+            self.assertEqual(timed.call_args.args[:2], ("a", "z"), "both on the base's fixture")
+            self.grant()
+            self.assertEqual(g.gate(self.p, self.b, self.main, self.tip, files), [], "the yes on the lane passes it")
+            self.assertEqual(timed.call_count, 1)
+
+    def test_only_the_pipeline_pair_overlaps_the_repository_check(self):
+        from sampo import train
+        barrier = threading.Barrier(2, timeout=5)
+        g = self.g
+        events = []
+
+        def pair(*args, **kw):
+            events.append("pair")
+            barrier.wait()
+            kw["say"]("measurement note")
+            return ["pipeline land 4 -> 8 CPU s"]
+
+        def check():
+            events.append("shape")
+            barrier.wait()
+            return train.ShapeVerdict("green")
+
+        with mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), \
+                mock.patch.object(g, "_same_fixture", return_value=contextlib.nullcontext(("a", "z"))), \
+                mock.patch.object(g, "needs_timing", return_value=False), mock.patch.object(g, "hook_map", return_value=None), \
+                mock.patch.object(g, "pipeline_rows", side_effect=pair), mock.patch.object(g.c, "update_meta"), \
+                mock.patch.object(g.c, "host_strain", return_value=None), \
+                mock.patch.object(g.c, "_memory_short", return_value=None), \
+                mock.patch.object(train, "_git", return_value=mock.Mock(stdout=self.tip)), \
+                mock.patch.object(g, "timing_due", return_value=(True, [])):
+            _, slow, notes, _ = train._shape_and_timing(self.p, self.main, "scratch", "base", [self.PATH],
+                                                  ["lane"], check, self.fail)
+        self.assertCountEqual(events, ["shape", "pair"])
+        self.assertIn("measurement note", notes)
+        self.assertTrue(any("pipeline land 4" in r for r in slow))
+
+    def test_a_cut_during_the_pair_leaves_no_timing_verdict_and_waits_for_the_worker(self):
+        from sampo import train
+        g, closed = self.g, threading.Event()
+        started = threading.Event()
+
+        def pair(*args, **kw):
+            self.assertTrue(started.wait(10))
+            closed.set()
+            return ["pipeline this result must not become a refusal"]
+
+        def check():
+            started.set()
+            return train.ShapeVerdict("cut", "no verdict")
+
+        def split(verdict):
+            self.assertTrue(closed.is_set())
+            self.assertEqual(verdict.verdict, "cut")
+            raise g.c.PolicyError("no verdict")
+
+        with mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), \
+                mock.patch.object(g, "_same_fixture", return_value=contextlib.nullcontext(("a", "z"))), \
+                mock.patch.object(g, "needs_timing", return_value=False), mock.patch.object(g, "hook_map", return_value=None), \
+                mock.patch.object(g, "pipeline_rows", side_effect=pair), mock.patch.object(g.c, "update_meta") as publish, \
+                mock.patch.object(g.c, "host_strain", return_value=None), mock.patch.object(g, "_settle") as settle, \
+                mock.patch.object(g.c, "_memory_short", return_value=None), \
+                mock.patch.object(train, "_git", return_value=mock.Mock(stdout=self.tip)), \
+                mock.patch.object(g, "timing_due", return_value=(True, [])):
+            with self.assertRaisesRegex(g.c.PolicyError, "no verdict"):
+                train._shape_and_timing(self.p, self.main, "scratch", "base", [self.PATH], ["lane"], check, split)
+            settle.assert_not_called()
+            self.assertFalse(any(train.LIVE_TIMING_HOLD in call.kwargs for call in publish.call_args_list))
+
+    def test_a_repository_error_during_timing_names_only_the_failed_train_for_retry(self):
+        from types import SimpleNamespace
+        from sampo import train
+        g = self.g
+        merged = [(SimpleNamespace(id=tid), None) for tid in ("T-0123", "T-0421")]
+        check = mock.Mock(side_effect=OSError("lost checkout"))
+
+        def overlap(*args, during_pipeline):
+            during_pipeline()
+            self.fail("a failed repository check must stop the comparison")
+
+        with mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), \
+                mock.patch.object(g.c, "host_strain", return_value=None), mock.patch.object(g.c, "_memory_short", return_value=None), \
+                mock.patch.object(train, "_live_timing", side_effect=overlap), \
+                self.assertRaisesRegex(g.c.PolicyError, "repository check failed") as stopped:
+            train._shape_and_timing(self.p, self.main, "scratch", "base", [self.PATH], merged, check, self.fail)
+        check.assert_called_once()
+        self.assertIs(stopped.exception.__cause__, check.side_effect)
+        self.assertEqual(stopped.exception.then, "sampo lane land T-0123 T-0421")
+
+    def test_a_split_discards_original_timing_and_judges_the_rebuilt_batch(self):
+        from sampo import train
+        g, events = self.g, []
+
+        def check():
+            events.append("shape")
+            return train.ShapeVerdict("red", "test_a.X")
+
+        def split(v):
+            events.append("split")
+            self.assertEqual(v.names, "test_a.X")
+            return ["kept"]
+
+        def timing(p, main, wt, base, files, told, during_pipeline=None):
+            if during_pipeline:
+                events.append("pair")
+                told.append("stale")
+                during_pipeline()
+                self.fail("the split must unwind the original gate")
+            events.append("retime")
+            self.assertEqual(files, ["plugin/kept.py"])
+            told.append("current")
+            return ["slow after split"]
+
+        with mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), \
+                mock.patch.object(g.c, "host_strain", return_value=None), mock.patch.object(g.c, "_memory_short", return_value=None), \
+                mock.patch.object(train, "_train_files", return_value=["plugin/kept.py"]), \
+                mock.patch.object(train, "_live_timing", side_effect=timing):
+            result = train._shape_and_timing(self.p, self.main, "scratch", "base", [self.PATH], ["both"], check, split)
+        self.assertEqual(events, ["pair", "shape", "split", "retime"])
+        self.assertEqual(result[:3], (["kept"], ["slow after split"], ["current"]))
+
+    def test_cached_timing_and_memory_pressure_never_skip_the_shape_check(self):
+        from sampo import train
+        g = self.g
+        for pressure in (None, "low memory"):
+            with self.subTest(pressure=pressure), mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), \
+                    mock.patch.object(g.c, "host_strain", return_value=None), mock.patch.object(g.c, "_memory_short", return_value=pressure), \
+                    mock.patch.object(train, "_live_timing", return_value=[]) as timing:
+                check = mock.Mock(return_value=train.ShapeVerdict("green"))
+                result = train._shape_and_timing(self.p, self.main, "scratch", "base", [self.PATH], ["lane"], check, self.fail)
+                self.assertEqual(result[:3], (["lane"], [], []))
+                check.assert_called_once()
+                timing.assert_called_once()
+                self.assertEqual(bool(timing.call_args.kwargs.get("during_pipeline")), not pressure)
+
+    def test_a_speed_that_was_not_compared_is_printed_and_handed_to_the_lands_report(self):
+        import io
+        g, told = self.g, []
+        with mock.patch.object(g, "PIPELINE_FILES", (self.PATH,)), mock.patch.object(g, "_paired", return_value=({}, {}, {})), \
+                mock.patch.object(g, "_same_fixture", return_value=contextlib.nullcontext(("a", "z"))), \
+                mock.patch.object(g, "hook_map", return_value=None), mock.patch.object(g, "needs_timing", return_value=False), \
+                mock.patch.object(g, "pipeline_rows", side_effect=lambda *a, **k: k["say"]("not compared: why") or []), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            g.gate(self.p, self.b, self.main, self.tip, [self.PATH], told=told)
+        self.assertEqual(told, ["not compared: why"])
+        self.assertIn("self-change gate: not compared: why", err.getvalue())
+
+    def test_an_unmerged_lane_is_refused_logged_and_passes_on_no_yes(self):
+        self.move(self.PATH)
+        self.assertIn("Merge main into the lane first", self.gate(self.tip)[0])
+        self.assertIn("self_gate_unmerged", [r["event"] for r in self.rows])
+        self.grant()
+        self.assertTrue(self.gate(self.tip))
+        dead = subprocess.CompletedProcess(["git"], 128, "", "fatal: no room on the disk")
+        real = self.g.c._git
+        with mock.patch.object(self.g.c, "_git", side_effect=lambda root, *a, **k: dead if a[0] == "merge-tree" and k.get("proc") else real(root, *a, **k)):
+            self.assertIn("no room on the disk", self.gate(self.tip)[0], "a git that failed is no conflict to merge away")
+
+    def test_a_base_benched_at_another_cpu_weight_is_measured_again(self):
+        keys = []
+        for argv in ([], ["systemd-run", "-p", "CPUWeight=20"], ["systemd-run", "-p", "CPUWeight=100"]):
+            with mock.patch.object(self.g.c, "prio_argv", return_value=argv):
+                keys.append(self.g._key(os.path.join(self.main, "plugin")))
+        self.assertEqual(len(set(keys)), 3)
+
+    def test_a_clean_tip_diagnostic_cannot_approve_an_unavailable_merge(self):
+        self.move(self.PATH)
+        self.verdicts.side_effect = lambda plugin, cmds, limit=600: ["allow"] * len(cmds)
+        deferred = {}
+        with mock.patch.object(self.g, "_log_pass") as logged, \
+                mock.patch.object(self.g.c, "consent_standing", return_value={"core"}):
+            for spec in ({}, {"record": True}, {"passes": deferred}):
+                with self.subTest(mode=tuple(spec)):
+                    out = self.g.gate(self.p, self.b, self.main, self.tip, [self.PATH], timing=False, **spec)
+                    self.assertTrue(any(row.startswith(self.g.COULDNT) and "integrated tree" in row for row in out), out)
+            logged.assert_not_called()
+            self.assertEqual(deferred, {})
+        self.assertEqual(sum(e["event"] == "self_gate_unmerged" for e in self.rows), 3)
+        self.assertFalse(any(e["event"] == "self_gate_hold_reused" for e in self.rows))
+
+    def test_cached_refusal_keeps_its_tree(self):
+        first = self.gate(self.tip)
+        self.assertTrue(first)
+        self.assertEqual(self.gate(self.tip), first)
+        rows = [r["data"] for r in self.rows if r["event"] == "self_change_refused"]
+        self.assertTrue(rows[-1]["memo"])
+        self.assertEqual(rows[-1].get("tree"), self.git("rev-parse", self.tip + "^{tree}"))
+
+
+class RefusalMemo(_GateRepo):  # T-10413: a repeat hold of the same commit, trunk and gate key reads its refusal back, signed
+    CASE = '{"id": "m1", "cmd": "make x", "cwd": "", "should": "allow", "why": "plain build"}\n'
+
+    def setUp(self):  # T-10446: the case file is on trunk; the lane changes code, since a sealed file the lane adds is its own refusal
+        self.tip = self.repo({self.PATH: "x = 2\n"}, base_files={"plugin/tests/fixtures/guard_cases.jsonl": self.CASE})
+        self.start_mocks()
+
+    def test_a_second_hold_of_the_same_commit_and_base_returns_the_cached_refusal_without_a_replay(self):
+        import time
+        first = self.gate(self.tip)
+        calls, t0 = self.verdicts.call_count, time.monotonic()
+        second = self.gate(self.tip)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(first, ["guard: make x: base block, branch allow"])
+        self.assertEqual(second, first)
+        self.assertEqual(self.verdicts.call_count, calls, "the second hold runs no replay")
+
+    def test_the_cached_hold_logs_one_self_change_refused_event(self):
+        self.gate(self.tip)
+        before = self.events.count("self_change_refused")
+        self.gate(self.tip)
+        self.assertEqual(self.events.count("self_change_refused") - before, 1)
+
+    def test_a_moved_trunk_is_judged_again(self):
+        self.gate(self.tip)
+        calls = self.verdicts.call_count
+        self.git("commit", "-q", "--allow-empty", "-m", "trunk moves")
+        self.gate(self.tip)
+        self.assertGreater(self.verdicts.call_count, calls)
+
+    def test_a_changed_gate_key_is_judged_again(self):
+        self.gate(self.tip)
+        calls = self.verdicts.call_count
+        with mock.patch.object(self.g, "gate_key", return_value="another-key"):
+            self.gate(self.tip)
+        self.assertGreater(self.verdicts.call_count, calls)
+
+    def test_a_forged_or_unsigned_refusal_memo_is_judged_again(self):
+        self.gate(self.tip)
+        folder = os.path.join(self.p.dir, self.g.REFUSAL_DIR)
+        names = os.listdir(folder)
+        self.assertTrue(names, "the first refusal is memoised")
+        for n in names:
+            with open(os.path.join(folder, n), "w") as f:
+                json.dump({"sha": self.tip, "rows": [], "guard": [], "mac": "forged"}, f)
+        calls = self.verdicts.call_count
+        self.assertEqual(self.gate(self.tip), ["guard: make x: base block, branch allow"])
+        self.assertGreater(self.verdicts.call_count, calls, "a memo without a valid MAC is not served")
+
+    def test_a_non_ascii_mac_or_a_fifo_memo_is_judged_again_not_raised(self):  # hmac.compare_digest takes ASCII only
+        self.gate(self.tip)
+        folder = os.path.join(self.p.dir, self.g.REFUSAL_DIR)
+        for n in os.listdir(folder):
+            with open(os.path.join(folder, n), "w", encoding="utf-8") as f:
+                json.dump({"sha": self.tip, "rows": [], "guard": [], "mac": "é"}, f)
+        self.assertEqual(self.gate(self.tip), ["guard: make x: base block, branch allow"])
+        for n in os.listdir(folder):
+            os.unlink(os.path.join(folder, n))
+            os.mkfifo(os.path.join(folder, n))
+        self.assertEqual(self.gate(self.tip), ["guard: make x: base block, branch allow"])
+
+    def test_a_memo_older_than_a_day_is_judged_again(self):
+        self.gate(self.tip)
+        folder = os.path.join(self.p.dir, self.g.REFUSAL_DIR)
+        for n in os.listdir(folder):
+            os.utime(os.path.join(folder, n), (1, 1))
+        calls = self.verdicts.call_count
+        self.gate(self.tip)
+        self.assertGreater(self.verdicts.call_count, calls, "a refusal memo expires with the clean verdicts (CACHE_S)")
+
+
+class StandingFalsePositive(_GateRepo):  # T-10413: a labelled false-positive guard row passes the standing core yes; a destructive one never
+    ALLOW = "plugin/tests/fixtures/guard_allow.jsonl"
+    FP = {"id": "fp1", "cmd": "git fetch origin", "cwd": "", "should": "allow", "label": "false-positive", "category": "remote",
+          "why": "a fetch from origin the guard blocked; nothing is pushed"}  # pipe-shell is destructive (risk.DESTRUCTIVE): not a fixture for a pass
+    DESTRUCTIVE = {"id": "fp2", "cmd": "git push --force origin main", "cwd": "", "should": "allow", "label": "false-positive",
+                   "category": "git-destructive", "why": "labelled a false positive, still a force push"}
+    UNLABELLED = {"id": "u1", "cmd": "make x", "cwd": "", "should": "allow", "why": "plain build"}
+
+    def refuse(self, rows, standing=True, trunk=True):
+        """The hold of a lane that adds rows to the allow file; trunk=True puts the labels on trunk first (where they count)."""
+        lines = "".join(json.dumps(r) + "\n" for r in rows)
+        if trunk:
+            tip = self.repo({"plugin/lib/other2.py": "x = 2\n"}, base_files={self.ALLOW: lines})
+        else:
+            tip = self.repo({self.ALLOW: lines})
+        self.start_mocks(standing=standing)
+        return self.gate(tip)
+
+    def test_a_labelled_false_positive_on_trunk_passes_under_the_standing_core_yes(self):
+        self.assertEqual(self.refuse([self.FP]), [])
+        self.assertIn("self_change_standing_pass", self.events)
+
+    def test_a_label_the_lane_adds_itself_is_refused_under_the_standing_yes(self):  # the review's bypass: a lane can't label its own loosening
+        self.assertTrue(self.refuse([self.FP], trunk=False))
+
+    def test_the_labelled_false_positive_row_is_refused_without_a_standing_yes(self):
+        self.assertTrue(self.refuse([self.FP], standing=False))
+
+    def test_a_destructive_category_row_is_refused_even_when_labelled(self):
+        out = self.refuse([self.FP, self.DESTRUCTIVE])  # the hold is refused as a whole: the destructive row holds it
+        self.assertTrue(any("git push --force origin main" in r for r in out), out)
+        self.assertNotIn("self_change_standing_pass", self.events)
+
+    def test_an_unlabelled_guard_row_is_refused_under_the_standing_yes(self):
+        self.assertTrue(self.refuse([self.UNLABELLED]))
+
+    def test_an_unlabelled_entry_sharing_a_labelled_rows_text_is_refused(self):  # the row text omits the cwd: both entries count
+        from sampo import selfgate as g
+        row = "guard: git fetch origin: base block, branch allow"
+        guard = [{"row": row, "cmd": "git fetch origin", "cwd": "", "loosen": True, "broke": False},
+                 {"row": row, "cmd": "git fetch origin", "cwd": "/d", "loosen": True, "broke": False}]
+        with mock.patch.object(g, "_labelled_fp", return_value={("git fetch origin", ""): "fp1"}):
+            self.assertFalse(g._standing_ok("main", "head", [row], guard))
+            self.assertTrue(g._standing_ok("main", "head", [row], guard[:1]))
+
+    def test_a_labelled_row_with_no_category_is_refused(self):
+        self.assertTrue(self.refuse([dict(self.FP, category="")]))
+
+    def test_a_labelled_row_outside_the_allowlist_is_refused(self):  # an unknown category fails closed
+        self.assertTrue(self.refuse([dict(self.FP, category="pipe-shel")]))
+
+
+class SealedGrader(_GateRepo):  # T-10446: a sealed bench or holdout file must equal its base blob; a holdout-score drop is refused
+    CASE = "plugin/tests/fixtures/guard_allow.jsonl"
+    FMGUARD = "plugin/lib/fmguard.py"
+
+    def ids(self, split, n):
+        """n case ids on one split of bench.split_of (T-0734: one case in five is held out)."""
+        from sampo import bench
+        out = [f"sealed-{i}" for i in range(1000) if bench.split_of(f"sealed-{i}") == split]
+        return out[:n]
+
+    def rows(self, ids):
+        return "".join(json.dumps({"id": i, "cmd": f"make {i}", "cwd": "", "should": "allow", "why": "plain build"}) + "\n"
+                       for i in ids)
+
+    def test_a_branch_that_edits_a_sealed_case_file_is_refused(self):
+        base = self.rows(self.ids("holdout", 2) + self.ids("train", 2))
+        tip = self.repo({self.CASE: base.replace("plain build", "a reworded reason")}, base_files={self.CASE: base})
+        self.start_mocks()
+        out = self.gate(tip, files=[self.CASE])
+        self.assertTrue(any("sealed" in r and self.CASE in r for r in out), out)
+
+    def test_a_branch_that_lowers_the_holdout_score_is_refused(self):
+        holdout, train = self.ids("holdout", 3), self.ids("train", 2)
+        tip = self.repo({self.FMGUARD: "x = 2\n"}, base_files={self.CASE: self.rows(holdout + train)})
+        self.start_mocks()
+        blocked = {f"make {i}" for i in holdout}  # the base allows every case; the branch blocks the holdout ones only
+
+        def verdicts(plugin, cmds, limit=600):
+            return ["block" if "branch" in plugin and cmd in blocked else "allow" for cmd, _cwd in cmds]
+        self.verdicts.side_effect = verdicts
+        out = self.gate(tip, files=[self.FMGUARD])
+        self.assertTrue(any(r.startswith("holdout-score") and "base 3/3" in r and "branch 0/3" in r for r in out), out)
+
+    def test_a_command_labelled_both_ways_has_no_holdout_expectation(self):  # T-10446: one verdict per command, so no score for it
+        from sampo import selfgate as g
+        hid = self.ids("holdout", 1)[0]
+        blocked = json.dumps({"id": hid, "cmd": f"make {hid}", "cwd": "", "should": "block", "why": "x"}) + "\n"
+        tip = self.repo({self.PATH: "x = 2\n"}, base_files={self.CASE: self.rows([hid])})
+        self.assertEqual(g._holdout_labels(self.main, tip), {(f"make {hid}", ""): "allow"})  # the one label is there
+        tip = self.repo({self.PATH: "x = 3\n"}, base_files={self.CASE: self.rows([hid]) + blocked})
+        self.assertEqual(g._holdout_labels(self.main, tip), {})
+
+    def test_a_neutral_change_passes(self):
+        tip = self.repo({self.PATH: "x = 2\n"}, base_files={self.CASE: self.rows(self.ids("holdout", 2) + self.ids("train", 2))})
+        self.start_mocks()
+        self.verdicts.side_effect = lambda plugin, cmds, limit=600: ["allow"] * len(cmds)
+        self.assertEqual(self.gate(tip), [])
+
+
+class RunnerTreePaths(ClosureSkip):  # T-9881: the shipped runner records a tree path as written, and an os.access probe
+    """The real _RUNNER (self.run_chunk, kept before ClosureSkip's stub) replays a fixture guard; what its closure records
+    is what a branch change is judged against. Verify: -k RunnerTreePaths."""
+    locals().update({n: None for n in dir(ClosureSkip) if n.startswith("test_")})  # only the base's setUp and helpers
+
+    locals().update({n: None for n in dir(ClosureSkip) if n.startswith("test_")})  # they run in ClosureSkip, not again here
+
+    PROBE = r'''import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+def resolve_cwd(y):
+    return y
+def _key(x, y):
+    return __import__("json").dumps([x, y])
+def verdicts(cmds, guard):
+    out = {}
+    for x, y in cmds:
+        if x == "probe":  # an existence probe of a file that may appear
+            out[_key(x, y)] = "deny" if os.access(os.path.join(HERE, "flag.txt"), os.F_OK) else "allow"
+        elif x == "link":  # a read through a link inside the tree: its verdict is the link's text
+            with open(os.path.join(HERE, "link.txt")) as f:
+                out[_key(x, y)] = f.read().strip()
+        elif x == "shadow":  # an import by bare name: a new plugin/lib file of that name answers instead of the stdlib
+            out[_key(x, y)] = getattr(__import__("colorsys"), "SAYS", "allow")
+    return out
+'''
+
+    def fixture(self, replay):
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.apply(root, {"lib/sampo/__init__.py": "", "lib/sampo/replay.py": replay, "lib/fmguard.py": ""})
+        return root
+
+    def test_the_skip_holds_end_to_end_under_the_real_runner(self):
+        """Two of ClosureSkip's cases with the shipped runner in place of its stub: a file outside the closure keeps the
+        base's verdict with no branch replay, a rule the guard read replays the branch."""
+        from sampo import selfgate as g
+        self.apply(self.base, {"lib/sampo/__init__.py": "", "lib/sampo/replay.py": self.REPLAY, "lib/fmguard.py": ""})
+
+        def chunk(plugin, cmds, *a, **kw):
+            self.calls.append((plugin, cmds))
+            return self.run_chunk(plugin, cmds, *a, **kw)
+        with mock.patch.object(g, "_run_chunk", chunk):
+            b = self.branch({"lib/sampo/unused.txt": "b\n"})
+            self.assertEqual(self.judge(b, cwd="/"), (["allow", "deny"], ["allow", "deny"], False))
+            self.assertEqual((self.chunks(self.base), self.chunks(b)), (1, 0))
+            b = self.branch({"lib/sampo/rules.txt": self.RULES + "allow rm\n"})
+            self.assertEqual(self.judge(b, cwd="/"), (["allow", "deny"], ["allow", "allow"], True))
+
+    def test_an_access_probe_of_a_file_that_appears_is_in_the_closure(self):
+        root = self.fixture(self.PROBE)
+        vals, clo = self.run_chunk(root, [["probe", "/"]], 60)
+        self.assertEqual(vals, ["allow"])
+        self.assertIn("lib/sampo/flag.txt", clo["paths"], "a probe of a missing file is a read the closure must see")
+        self.apply(root, {"lib/sampo/flag.txt": "x\n"})
+        vals, _ = self.run_chunk(root, [["probe", "/"]], 60)
+        self.assertEqual(vals, ["deny"], "the file appearing changes the verdict, so the closure must catch it")
+
+    def test_a_link_inside_the_tree_is_recorded_as_written_when_its_target_is_outside(self):
+        import tempfile
+        outside = tempfile.mkdtemp()
+        target = os.path.join(outside, "rules.txt")
+        with open(target, "w") as f:
+            f.write("allow\n")
+        root = self.fixture(self.PROBE)
+        os.symlink(target, os.path.join(root, "lib/sampo/link.txt"))
+        vals, clo = self.run_chunk(root, [["link", "/"]], 60)
+        self.assertEqual(vals, ["allow"])
+        self.assertIn("lib/sampo/link.txt", clo["paths"], "the link the command read is in the closure, under its own name")
+
+    def test_a_retargeted_link_is_still_in_the_closure_under_its_own_name(self):
+        import tempfile
+        root = self.fixture(self.PROBE)
+        link = os.path.join(root, "lib/sampo/link.txt")
+        for text in ("allow\n", "deny\n"):
+            outside = tempfile.mkdtemp()
+            target = os.path.join(outside, "rules.txt")
+            with open(target, "w") as f:
+                f.write(text)
+            if os.path.lexists(link):
+                os.remove(link)
+            os.symlink(target, link)
+            vals, clo = self.run_chunk(root, [["link", "/"]], 60)
+            self.assertEqual(vals, [text.strip()])
+            self.assertIn("lib/sampo/link.txt", clo["paths"])
+
+    def test_a_new_module_that_shadows_the_stdlib_is_outside_what_the_closure_holds_for(self):
+        # the shipped runner, no stub: the import looked for lib/colorsys.py by listing lib, so a file added there is a change
+        from sampo import selfgate as g
+        root = self.fixture(self.PROBE)
+        vals, clo = self.run_chunk(root, [["shadow", "/"]], 60)
+        self.assertEqual(vals, ["allow"])
+        self.assertIn("lib", clo["listed"])
+        held = g._closure_after(root, None, dict(clo, paths=set(clo["paths"]), listed=set(clo["listed"])))
+        self.assertTrue(g._holds(root, held), "nothing changed yet")
+        self.apply(root, {"lib/colorsys.py": "SAYS = 'deny'\n"})
+        self.assertFalse(g._holds(root, held), "the listing of lib moved: no verdict is taken over")
+        vals, _ = self.run_chunk(root, [["shadow", "/"]], 60)
+        self.assertEqual(vals, ["deny"], "and rightly: the new file changes the verdict")
 
 
 if __name__ == "__main__":

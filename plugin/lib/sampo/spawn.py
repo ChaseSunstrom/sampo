@@ -1,6 +1,6 @@
 """T-5835 (part 1 of T-5768): the spawn table, one place for every path that starts an agent. TABLE says which model each
 agent type runs on; `fill` gives a spawn that named no model its type's, and an untyped or general-purpose one haiku (opus
-with a purpose: ui or design stamp, T-6308); `lookup_refusal` says no to a lookup sent to a general agent (a typed Haiku
+only when the ledger grants it, T-6308, T-6147); `lookup_refusal` says no to a lookup sent to a general agent (a typed Haiku
 scout does it cheaper). Small and with no hook payload, so the Claude Code Agent hook, the headless `claude -p` builders
 and the cost view import this one module, not the hook's. Its only I/O is one read of plugin/agents/*.md frontmatter per
 process (the single source for Sampo's own agents); the table holds the built-ins. SAMPO_SPAWN_TABLE=off turns both rules
@@ -18,9 +18,9 @@ AGENTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(os.pa
 _agents = None  # {agent type: model} read from AGENTS_DIR once per process (reset() drops it)
 NAMESPACES = c.NAMESPACES  # the plugin's names, the current first: a reader takes every one (never spelled here)
 GENERAL = "general-purpose"  # the type of a spawn that names none
-SCOUT = "fm-scout"
+SCOUT = "scout"
 PROMPT_MAX = 300  # chars: a longer prompt carries context, so it is a task, not a lookup
-OFF = ("off", "0", "false", "no")
+OFF = c.OFF_WORDS
 
 _OPENER = re.compile(r"^\s*(where|which|find|locate|search for|grep|what (file|files|function|functions|module|modules|line"
                      r"|class|classes)|who (calls|uses|defines|reads|writes))\b", re.I)
@@ -42,8 +42,8 @@ def enabled():
 # str.strip()'s characters (Python's str.isspace set, spelt out as escapes so no invisible character sits in the source: no
 # regex, since a backtracking pattern is quadratic on a long run of blanks) plus U+FEFF, the byte-order mark that JS's trim
 # drops and Python's strip keeps. test_spawn checks this set against str.isspace.
-_BLANK = ("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0            "
-          "    　﻿")
+_BLANK = ("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+          "\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
 
 
 def _strip(s):
@@ -57,7 +57,7 @@ def base_type(subagent_type):
         return None
     t = _strip(subagent_type)
     head, sep, rest = t.partition(":")
-    return rest if sep and head in NAMESPACES else t
+    return c.agent_kind(t) or (rest if sep and head in NAMESPACES else t)
 
 
 def _frontmatter(text):
@@ -122,30 +122,43 @@ def model_for(subagent_type):
     return agent_models().get(t) or TABLE.get(t)
 
 
-def fill(tool_input):
+def brief_task(prompt):
+    """T-6147: the task id a launch prompt names as its brief's, or None. Never raises."""
+    m = BRIEF_TASK.search(prompt) if isinstance(prompt, str) else None
+    return m.group(1) if m else None
+
+
+def fill(tool_input, grants=()):
     """tool_input of an Agent call with its model filled from the table when it names none. Returns a new dict, or the
     very input (the same object) when nothing changes: an explicit model stands, a type the table lacks, a malformed input,
-    or the table off. An untyped or general-purpose spawn gets untyped_model (T-6308). Never raises and never changes its
-    input."""
+    or the table off. An untyped or general-purpose spawn gets untyped_model (T-6308, T-6147: grants). Never raises and
+    never changes its input."""
     if not isinstance(tool_input, dict) or not enabled():
         return tool_input
-    if names_model(tool_input.get("model")):
-        return tool_input
-    model = untyped_model(tool_input) or model_for(tool_input.get("subagent_type"))
+    model = untyped_model(tool_input, grants)
+    if not model and not names_model(tool_input.get("model")):
+        model = model_for(tool_input.get("subagent_type"))
     return {**tool_input, "model": model} if model else tool_input
 
 
 HAIKU = "haiku"  # T-6101: the default model; a sonnet or opus launch is rewritten to it in the haiku mode
-ESCALATED = re.compile(r"escalated:\s*sonnet\b", re.I)  # the stamp a brief writes for a sonnet builder after two failed rounds
-PURPOSE = re.compile(r"purpose:\s*\"?(ui|design|panels)\b", re.I)  # the stamp for an opus builder on an art or UI brief
-LARGE_PURPOSE = re.compile(r"purpose:\s*\"?(security|cross-cutting)\b", re.I)  # T-10304: the stamp for an opus L builder
+# T-6147: the task whose brief a builder's launch prompt names ("the brief of task T-N", lanes.agent_prompt). The model a
+# lane's launch may keep is the ledger's model_grant rows for that task, never a word in the prompt or in the task's text.
+BRIEF_TASK = re.compile(r"the brief of task (T-\d+)\b")
 
 
 def names_model(model):
     """T-6308: whether an Agent call's model field names one: a non-empty string. A missing, empty or non-string model names
     none (a non-string one would otherwise pass unchanged, untyped or not), so the table fills it. `inherit` and a blank-looking
-    string name one, as they always did."""
+    string name one for a typed launch; an untyped one that says so names none (session_model)."""
     return isinstance(model, str) and model != ""
+
+
+def session_model(model):
+    """T-7129: whether a model field says no more than "the session's own": `inherit` or a blank-looking string. An untyped
+    launch that carries one runs on the session's Opus like one that names none, so untyped_model fills or denies both; a
+    launch that means Opus says opus."""
+    return isinstance(model, str) and _strip(model).lower() in ("", "inherit")
 
 
 def untyped_type(subagent_type):
@@ -160,24 +173,24 @@ def untyped_type(subagent_type):
     return _strip(base_type(subagent_type.lower()) or "") in ("", GENERAL)
 
 
-def untyped_model(tool_input):
+def untyped_model(tool_input, grants=()):
     """T-6308: the model an untyped or general-purpose Agent launch that names none gets (it would otherwise inherit the
-    session's Opus): opus with a purpose: ui or design stamp in its prompt, else haiku. None for any other launch: a typed
-    one, one that names a model, a malformed input or the table off. Never raises."""
-    if not isinstance(tool_input, dict) or not enabled() or names_model(tool_input.get("model")):
+    session's Opus): opus when the ledger grants opus for the task its brief names (T-6147: grants, the model families of
+    its model_grant rows), else haiku. None for any other launch: a typed one, one that names a model, a malformed input or
+    the table off. Never raises."""
+    if not isinstance(tool_input, dict) or not enabled() or not untyped_type(tool_input.get("subagent_type")):
         return None
-    if not untyped_type(tool_input.get("subagent_type")):
+    if names_model(tool_input.get("model")) and not session_model(tool_input.get("model")):
         return None
-    prompt = tool_input.get("prompt") if isinstance(tool_input.get("prompt"), str) else ""
-    return "opus" if PURPOSE.search(prompt) else HAIKU
+    return "opus" if "opus" in grants else HAIKU
 
 
 def untyped_fix(model):
     """T-6308: the one-line refusal for an untyped launch outside bypassPermissions (the hook denies it, so the call does
     not run on Opus), naming the model to add to the call. The session's model is Opus in most sessions, not all."""
-    why = " (its prompt has a purpose: ui or design stamp)" if model == "opus" else ""
+    why = " (opus needs a ledger grant for the task its brief names, T-6147)" if model == "opus" else ""
     return (f"Sampo: this Agent launch names no type or model, so it would run on the session's model (Opus in most "
-            f"sessions). Add model: \"{model}\" to the call{why}, or name a sampo:fm-* agent type.")
+            f"sessions). Add model: \"{model}\" to the call{why}, or name a sampo:* agent type.")
 
 
 def family(model):
@@ -186,19 +199,16 @@ def family(model):
     return "sonnet" if "sonnet" in name else "opus" if "opus" in name else ""
 
 
-def haiku(tool_input, mode):
+def haiku(tool_input, mode, grants=()):
     """T-6101: tool_input with its model rewritten to haiku when it asks for sonnet or opus in the haiku mode (the project's
-    `sampo models default`, haiku unless it says route). A sonnet launch whose prompt carries the escalated stamp and an
-    opus launch whose prompt carries an art or UI purpose stay as asked. Any other model, the route mode, the table off or a
-    malformed input returns the very input. Never raises. A model advises: a dearer one is never refused here."""
+    `sampo models default`, haiku unless it says route). T-6147: a sonnet or opus launch stays as asked only when grants
+    (the model families the ledger's model_grant rows give its task) names its family; the prompt's stamps grant nothing.
+    Any other model, the route mode, the table off or a malformed input returns the very input. Never raises. A model
+    advises: a dearer one is never refused here."""
     if not isinstance(tool_input, dict) or mode != "haiku" or not enabled():
         return tool_input
     fam = family(tool_input.get("model"))
-    if not fam:
-        return tool_input
-    prompt = tool_input.get("prompt") if isinstance(tool_input.get("prompt"), str) else ""
-    opus_stamp = PURPOSE.search(prompt) or LARGE_PURPOSE.search(prompt)  # T-10304: an L's security or cross-cutting stamp too
-    if (fam == "sonnet" and ESCALATED.search(prompt)) or (fam == "opus" and opus_stamp):
+    if not fam or fam in grants:
         return tool_input
     return {**tool_input, "model": HAIKU}
 
@@ -218,3 +228,40 @@ def lookup_refusal(tool_input):
     return (f"That is a lookup, and a general agent runs it on the session's model. Call the scout instead: "
             f"Agent(subagent_type=\"sampo:{SCOUT}\"), or search directly with Grep and Glob. "
             f"If it is more than a lookup, say {NOT_LOOKUP_WORDS} in the prompt.")
+
+
+def stale_note(name, pid=None):
+    """T-6016: what to do when role NAME's file changed after the Claude Code process `pid` (default: the one this runs
+    under) began, else None. That process gives an agent the text, the tools and the model it read when it began. Said
+    once per change to a process, since nothing tells Sampo of a reload. A hint: it never raises."""
+    import json
+    try:
+        from sampo import bus, live
+        changed = int(os.path.getmtime(os.path.join(AGENTS_DIR, f"{name}.md")))
+        pid = pid or bus.claude_pid()
+        began = live._started(pid) if pid else None
+        if not began or changed <= began:
+            return None
+        path = os.path.join(c.state_dir(), "agents-told.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                told = json.load(f)
+        except (OSError, ValueError):
+            told = {}
+        # one row per process that still runs; two writers at once can only say it twice
+        told = {k: v for k, v in (told if isinstance(told, dict) else {}).items() if isinstance(v, dict) and k.isdigit() and live._started(int(k))}
+        mine = told.setdefault(str(pid), {})
+        if mine.get(name) == [int(began), changed]:
+            return None
+        mine[name] = [int(began), changed]
+        c.write_atomic(path, json.dumps(told))
+        return (f"{name}'s role file changed after this Claude Code session began, so an agent launched here gets the old "
+                "text, tools and model until /reload-plugins runs")
+    except Exception:
+        return None
+
+
+def stale_line(name):
+    """stale_note as a line of its own under a printed launch, else ""."""
+    note = stale_note(name)
+    return f"\nnote: {note}" if note else ""

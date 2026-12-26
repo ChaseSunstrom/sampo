@@ -18,7 +18,20 @@ SHOW = ("show it", "Show it to me before you close", "screenshot the change", "t
         "check the page like a designer", "Check the settings page like a designer", "show me the result",
         "do a visual check of the pane")
 NOT_SHOW = ("fix the login", "show its owner in the table header", "add a retry to the uploader", "the show must go on later",
-            "why does the cache miss on every second call?", "rename the helper and run the tests")
+            "why does the cache miss on every second call?", "rename the helper and run the tests",
+            "take a screenshot of the crash, then fix the login")  # T-13963: a shot that asks for a fix routes elsewhere
+
+
+class ShotLocalhostGate(unittest.TestCase):  # T-13963: sampo shot takes this machine's own pages unless --remote says otherwise
+    def test_a_remote_http_url_is_refused_without_remote_and_a_localhost_one_is_taken(self):
+        from sampo import cli, shot
+        self.assertEqual(shot._url("http://localhost:3000/login"), "http://localhost:3000/login")
+        self.assertEqual(shot._url("http://127.0.0.1:8080/"), "http://127.0.0.1:8080/")
+        with self.assertRaises(cli.UsageError):
+            shot._url("https://example.com/")
+        with self.assertRaises(cli.UsageError):
+            shot._url("http://localhost.example.com/")
+        self.assertEqual(shot._url("https://example.com/", remote=True), "https://example.com/")
 
 
 class Routing(unittest.TestCase):
@@ -49,6 +62,15 @@ class Routing(unittest.TestCase):
         self.assertEqual(c.ui_request("Restyle the pricing page, show it"), "ui")
         self.assertEqual(c.ui_request("show it"), "show")
 
+    def test_a_look_a_designer_would_make_is_a_design_and_plurals_route_like_one_page(self):  # T-13955
+        for text in ("Make the settings page look like a designer made it", "style the cards like a designer would",
+                     "It should look like a designer built it", "redesign the pages", "redesign our menus and show it",
+                     "write three landing pages"):
+            self.assertEqual(c.ui_request(text), "design", text)
+        self.assertEqual(c.ui_request("clean up the user interfaces"), "ui")
+        for text in ("look at the page like a designer", "check the pages like a designer"):
+            self.assertEqual(c.ui_request(text), "show", text)
+
     def test_a_panels_request_that_also_says_show_it_keeps_its_class(self):
         # review round 2: "show" ran before "panels", so a diagram or dashboard to draw lost the board-panels skill
         self.assertEqual(c.ui_request("draw a dashboard of the queue and show it"), "panels")
@@ -63,6 +85,17 @@ class Routing(unittest.TestCase):
         self.assertNotIn("show-it", hint("Restyle the pricing page", "executing"), "only at the close, not while building")
         self.assertNotIn("show-it", hint("Add a retry to the uploader", "closing"))
         self.assertIn("sampo:show-it", hint("Draw a dashboard of the queue"), "every ui_request class gets it, panels too")
+
+    def test_a_feature_that_changes_a_pane_or_a_commands_output_is_told_at_its_close(self):  # T-13963 (T-9597)
+        def hint(title, kind="FEATURE"):
+            return c.skill_for(c.Brief.new("T-0001", title, kind, "S", now="2026-01-01T00:00:00Z"), "verifying")
+        for title in ("The SPEND pane names the all-in figure", "sampo next prints the stuck merge", "Shorter CLI output for doctor",
+                      "The status line shows the cache ratio"):
+            self.assertFalse(c.ui_request(title), title)
+            self.assertIn("sampo:show-it", hint(title), title)
+        self.assertNotIn("show-it", hint("Add a retry to the uploader"))
+        self.assertNotIn("show-it", hint("Fingerprint each upload"), "a word that only holds print is none")
+        self.assertNotIn("show-it", hint("sampo next prints the stuck merge", "CLEAN"), "a FEATURE only")
 
 
 class Skill(unittest.TestCase):
@@ -81,6 +114,16 @@ class Skill(unittest.TestCase):
         self.assertGreater(after, 0)
         self.assertLessEqual(after, 3000, "the core ends inside the first 3,000 characters")
 
+    def test_the_skill_names_the_steers_it_rests_on(self):  # T-13963 (T-10779)
+        grounds = next(line for line in self.body.splitlines() if line.startswith("Grounds: "))
+        self.assertRegex(grounds, r"T-3755.*T-4188")
+
+    def test_shot_evidence_uses_a_local_example_and_explains_remote_opt_in(self):
+        self.assertIn("localhost", self.body)
+        self.assertIn("--remote", self.body)
+        self.assertIn('--run "sampo shot index.html ', self.body)
+        self.assertNotRegex(self.body, r'--run "[^"]*(?:URL|https?://|--remote)')
+
     def test_it_names_the_verbs_and_the_playbook_and_only_verbs_that_exist(self):
         self.assertIn("sampo shot", self.body)
         self.assertIn("sampo readme shots", self.body)
@@ -90,6 +133,17 @@ class Skill(unittest.TestCase):
         self.assertEqual(fm_mention_problems(self.body.replace("`sampo ", "`fm ")), [], "names only verbs that exist")
         for ref in re.findall(r"`((?:\.\./[\w-]+/)?references/[\w./-]+\.md)`", self.body):
             self.assertTrue(os.path.exists(os.path.join(PLUGIN, "skills", "show-it", ref)), ref)
+
+    def test_a_destructive_demo_is_dry_run_first_in_the_skill(self):  # T-13162
+        core = self.body.split("## The core", 1)[1].split("\n## ", 1)[0]
+        self.assertRegex(core, r"destructive command[^\n]*`sampo guard try [^`\n]+`[^\n]*never run")
+
+    def test_a_destructive_demo_is_dry_run_first_in_visual_qa(self):  # T-13162: the note lives in visual-qa.md, which show-it step 4 names
+        qa = read_text(os.path.join(PLUGIN, "skills", "playbooks", "references", "ui", "visual-qa.md"), encoding="utf-8")
+        self.assertIn("## Destructive demos", qa)
+        note = qa[qa.index("## Destructive demos"):].split("\n## ", 1)[0]
+        self.assertIn("dry-run first", note)
+        self.assertIn("sampo guard try 'COMMAND'", note)
 
     def test_it_points_at_visual_qa_and_does_not_copy_its_checks(self):
         qa = read_text(os.path.join(PLUGIN, "skills", "playbooks", "references", "ui", "visual-qa.md"), encoding="utf-8")

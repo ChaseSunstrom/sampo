@@ -1,6 +1,8 @@
 """Behavioural tests for the fm CLI (run as a subprocess against an isolated FOREMAN_HOME)."""
 import argparse
+import contextlib
 import json
+import signal
 import subprocess
 import os
 import re
@@ -10,15 +12,99 @@ import threading
 import time
 import unittest
 
-from helpers import CALM_HOST, ForemanTestCase, read_text, read_json
+from helpers import CALM_HOST, FM, ForemanTestCase, busy_factor, read_text, read_json
 
 from sampo import core as c
 from sampo import cli
 
 
+class MultiLine(ForemanTestCase):  # T-6737: an evidence argument holding a second sampo line is refused, nothing recorded
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Lines", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")  # T-0001
+
+    def test_a_second_sampo_line_in_the_run_is_refused_and_recorded_nowhere(self):
+        p = self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "true\nsampo task finish T-0001 --audit x",
+                    check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("sampo task finish T-0001", p.stdout + p.stderr)
+        self.assertNotIn("sampo task finish", self.fm("task", "show", "T-0001").stdout.split("## Verification evidence")[-1])
+
+    def test_a_fm_line_in_the_typed_result_is_refused(self):
+        p = self.fm("task", "evidence", "T-0001", "--step", "1", "echo ok", "passed\nfm task done T-0001", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("second command", p.stdout + p.stderr)
+
+
+class MultiIdShow(ForemanTestCase):  # T-5790: the multi-id verbs are show and ls (T-5599); no peek, and no other task verb takes several ids
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "A thing", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")  # T-0001
+        self.fm("capture", "Idea bravo in its own words", "--anyway")  # T-0002
+
+    def test_show_takes_several_ids_and_json_is_one_array(self):
+        rows = json.loads(self.fm("task", "show", "T-0001", "T-0002", "--json").stdout)
+        self.assertEqual([x["id"] for x in rows], ["T-0001", "T-0002"])
+
+    def test_no_peek_verb_is_registered(self):
+        r = self.fm("peek", "T-0001", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_the_other_task_verbs_still_take_one_id(self):
+        # T-5790: only show and ls take several ids. A second positional on these verbs is their text (ac's criterion),
+        # never a second task, so T-0002 is never the one acted on and no traceback is printed.
+        for verb in ("ac", "step", "evidence"):
+            r = self.fm("task", verb, "T-0001", "T-0002", check=False)
+            self.assertNotIn("Traceback", r.stderr, verb)
+            self.assertFalse(any(line.startswith("T-0002") for line in r.stdout.splitlines()),
+                             f"task {verb} acted on T-0002: {r.stdout}")
+
+
+class VerifyFromFile(ForemanTestCase):  # T-14318: the verify command of a criterion can come from a file, not the shell line
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.fm("task", "new", "Verify file", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")  # T-0001
+
+    def test_T14318_the_verify_command_is_read_from_the_file(self):
+        path = os.path.join(self.tmp, "verify.txt")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("test -d .\n")
+        p = self.fm("task", "ac", "T-0001", "add", "Repo is a folder", "--verify-file", path, check=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("test -d .", self.fm("task", "show", "T-0001").stdout, "the criterion carries the file's command")
+
+    def test_T14318_a_file_and_an_inline_verify_are_refused_together(self):
+        path = os.path.join(self.tmp, "verify2.txt")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("true\n")
+        p = self.fm("task", "ac", "T-0001", "add", "Both", "--verify", "true", "--verify-file", path, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("not both", p.stdout + p.stderr)
+
+
 class HelpRegistrations(unittest.TestCase):
     """fmcli.py's command registrations: here, not in test_help, so every fmcli.py change runs them (T-1776: fm map links
     tests by name and drops fmcli.py's co-change pairs, so T-1608 never ran test_help and shipped a shared position)."""
+    def test_lane_max_help_explains_auto_and_inspection(self):
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        help_text = " ".join(sub.choices["lane"].format_help().split())
+        for phrase in ("auto for 16", "down to 1", "weekly", "Bare max shows the mode"):
+            self.assertIn(phrase, help_text)
+
+    def test_pr_and_plugins_help_name_each_action_they_dispatch_on(self):  # T-14849
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        pr = sub.choices["pr"]
+        pr_id = next(a for a in pr._actions if a.dest == "id")
+        for word in ("threads", "train", "checks", "comments"):
+            self.assertIn(word, pr_id.help, f"pr's id help names {word}")
+            self.assertIn(word, pr.description, f"pr's help names {word}")
+        words = next(a for a in sub.choices["plugins"]._actions if a.dest == "words")
+        self.assertIn("commands", words.help, "plugins' words help names the commands action")
+
     def test_tiers_come_from_registrations(self):
         # T-1144: each command declares its tier where it is registered; no shared table to conflict on
         sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
@@ -44,6 +130,95 @@ class HelpRegistrations(unittest.TestCase):
         before = list(cli.HELP_TIERS)
         cli.build_parser()
         self.assertEqual(cli.HELP_TIERS, before, "the same order on every build")
+
+
+class ParentHelpNamesExpress(unittest.TestCase):
+    """T-8311: capture --parent help names every type foldable refuses (SECURITY, PERFORMANCE, --urgent), and never FIX."""
+    def test_parent_help_names_every_type_foldable_refuses(self):
+        from sampo import triggers
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        parent = next(a for a in sub.choices["capture"]._actions if "--parent" in a.option_strings)
+        help_text = " ".join(parent.help.split())
+        for type_ in ("SECURITY", "PERFORMANCE"):
+            self.assertFalse(triggers.foldable(type_, "discovered", parent="T-1"))
+            self.assertIn(type_, help_text)
+        self.assertIn("--urgent", help_text)
+        self.assertIsNone(re.search(r"\bFIX\b", help_text), "a FIX item does fold onto a parent's lane")
+
+
+class FailOnBaseProof(ForemanTestCase):
+    """T-10456. Use real commits and the same confined interpreter as a lane check."""
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
+
+    def write(self, name, text):
+        with open(os.path.join(self.repo, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def setUp(self):
+        super().setUp()
+        self.write("calc.py", "value = 1\n")
+        self.write("test_old.py", "# original test file\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        trunk = self.git("branch", "--show-current")
+        self.git("checkout", "-qb", "candidate")
+        self.write("calc.py", "value = 2\n")
+        start = ("import calc, unittest\nclass Check(unittest.TestCase):\n"
+                 "    def test_value(self): ")
+        self.write("test_old.py", start + "self.assertEqual(calc.value, 2)\n")
+        self.write("test_hollow.py", start + "self.assertGreater(calc.value, 0)\n")
+        self.write("test_missing.py", start + "self.assertEqual(calc.missing, 2)\n")
+        self.write("test_empty.py", "print('Ran 1 test in 1s')\n")
+        self.write("test_skipped.py", start + "self.skipTest('keep out')\n")
+        self.write("test_broken.py", start + "self.fail('broken on the tip')\n")
+        self.write("test_new.py", start + "self.assertEqual(calc.new, 3)\n")
+        self.write("calc.py", "value = 2\nnew = 3\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "candidate")
+        self.tip = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", trunk)
+        self.b = c.Brief.new("T-1", "Fix calc", "FIX", "S")
+
+    def test_flag_a_two_sided_pass_but_keep_an_assertion_failure_distinct_from_a_broken_base(self):
+        from sampo import callcards, redfirst
+        if not callcards.confinement()[0]:
+            self.skipTest("base comparison requires confinement")
+        rows = redfirst.compare_tests(self.repo, self.tip)
+        self.assertEqual(rows["test_hollow.py"], "passes on base")
+        self.assertEqual(rows["test_old.py"], "fails on base")
+        self.assertEqual(rows["test_broken.py"], "fails on tip")
+        for name in ("empty", "missing", "skipped", "new"):
+            self.assertEqual(rows["test_" + name + ".py"], "unavailable")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("worktree", "list").count("\n"), 0)
+
+    def test_exemption_must_explain_the_guard_and_skips_no_other_gates(self):
+        from unittest.mock import patch
+        from sampo import redfirst
+        with patch.object(redfirst, "compare_tests", return_value={"test_hollow.py": "passes on base",
+                                                                "test_old.py": "fails on base",
+                                                                "test_other.py": "unavailable"}) as run:
+            self.b.set_section("Regression test", "guard: ")
+            gaps = cli._base_proof_gaps(self.repo, self.tip, self.b)
+            self.assertEqual(len(gaps), 1)
+            self.assertIn("test_hollow.py", gaps[0])
+            self.b.set_section("Regression test", "guard: preserve the existing valid range")
+            self.assertEqual(cli._base_proof_gaps(self.repo, self.tip, self.b), [])
+            run.assert_called_once()
+
+    def test_no_base_or_jail_runs_nothing(self):
+        from unittest.mock import patch
+        from sampo import callcards, redfirst
+        with patch.object(callcards, "_spawn") as run:
+            self.assertFalse(redfirst.compare_tests(self.repo, self.git("rev-parse", "HEAD")))
+            with patch.object(callcards, "confinement", return_value=(False, "unsupported")):
+                self.assertEqual(set(redfirst.compare_tests(self.repo, self.tip).values()), {"unavailable"})
+                dirty = redfirst.compare_tests(self.repo, self.git("rev-parse", "HEAD"),
+                                               tree=self.git("rev-parse", "candidate^{tree}"))
+                self.assertIn("test_hollow.py", dirty)
+            run.assert_not_called()
 
 
 class OutJson(unittest.TestCase):
@@ -82,6 +257,59 @@ class VerifyFreshLane(ForemanTestCase):  # T-3189: T-3113's `cd mods/x && npx vi
         self.assertIn("names no test", lint("python3 plugin/tests/run.py test_nope"))
         self.assertIn("nosuchtool", lint("nosuchtool --x"))
         self.assertEqual(lint("python3 plugin/tests/run.py test_cli"), "")
+
+    def test_import_only_module_example_matches_real_discovery_and_edits(self):
+        # Check the documented canary example against the loader. Looking up
+        # just one known -k could silently lose other classes or stale methods.
+        import ast
+        import inspect
+        import tempfile
+        import test_canary
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        doc = ast.get_docstring(ast.parse(inspect.getsource(c._test_ids)).body[0])
+        examples = re.findall(r"(test_\w+): `from (test_\w+) import (\w+)`", doc or "")
+        self.assertTrue(examples, "test discovery needs an executable re-export example")
+        actual = set()
+        for name, cls in vars(test_canary).items():
+            if isinstance(cls, type) and issubclass(cls, unittest.TestCase):
+                actual.update(f"test_canary.{name}.{m}" for m in unittest.TestLoader().getTestCaseNames(cls))
+        self.assertTrue(actual)
+        self.assertEqual(set(c._test_ids(here, "test_canary")), actual)
+        for alias, source, name in examples:
+            self.assertEqual(alias, "test_canary")
+            self.assertEqual(getattr(test_canary, name).__module__, source)
+            # Reproduce the same import in a small checkout. Only the imported
+            # class changes. The importer and its cached text stay untouched.
+            with tempfile.TemporaryDirectory(dir=self.home) as d:
+                with open(os.path.join(d, alias + ".py"), "w") as stream:
+                    stream.write(f"from {source} import {name}\n")
+                for method in ("test_original", "test_replacement"):
+                    with open(os.path.join(d, source + ".py"), "w") as stream:
+                        stream.write(f"import unittest\nclass {name}(unittest.TestCase):\n    def {method}(self): pass\n")
+                    self.assertEqual(c._test_ids(d, alias), (f"{alias}.{name}.{method}",))
+
+    def test_an_import_only_module_names_the_classes_it_imports(self):
+        # T-13852: test_canary defines no class, only imports PipelineCanary; run.py runs it (T-14269), so the lint must
+        # not warn 'names no test' for it, nor loop on two import-only modules importing from each other
+        import tempfile
+        repo = os.path.join(os.path.dirname(__file__), "..", "..")
+        lint = lambda cmd, root=repo: " ".join(c.lint_verify(cmd, root))  # noqa: E731
+        self.assertEqual(lint("python3 plugin/tests/run.py test_canary"), "")
+        self.assertEqual(lint("python3 plugin/tests/run.py test_canary -k lands_every_reviewed_lane"), "")
+        self.assertIn("matches -k", lint("python3 plugin/tests/run.py test_canary -k no_such_test_here"))
+        with tempfile.TemporaryDirectory(dir=self.home) as d:
+            tests = os.path.join(d, "plugin", "tests")
+            os.makedirs(tests)
+            for name, body in (("test_own", "import unittest\nclass Own(unittest.TestCase):\n    def test_one(self):\n        pass\n"),
+                               ("test_alias", "from test_own import Own  # noqa: F401\n"),
+                               ("test_loop_a", "from test_loop_b import Gone\n"),
+                               ("test_loop_b", "from test_loop_a import Gone\n")):
+                with open(os.path.join(tests, name + ".py"), "w") as f:
+                    f.write(body)
+            self.assertEqual(c._test_ids(tests, "test_alias"), ("test_alias.Own.test_one",))
+            self.assertEqual(lint("python3 plugin/tests/run.py test_alias", d), "")
+            self.assertIn("names no test", lint("python3 plugin/tests/run.py test_loop_a", d))
 
 
 class Init(ForemanTestCase):
@@ -133,6 +361,242 @@ class ShadowRows(ForemanTestCase):  # T-2488: each model use logs the path's own
         self.assertEqual(sum(u == "intake-tier" for u, _ in got), 2)
 
 
+class SelectCheckEvidence(unittest.TestCase):
+    def test_select_verb_cannot_rank_a_partial_or_contradictory_green(self):
+        from unittest import mock
+        from sampo import callcards, distinguish
+        cmd = "python3 -m unittest test_example"
+        result = dict(jail=False, timed_out=False, over=False, rc=0, out="", err="")
+        with mock.patch.object(callcards, "_system_reads", return_value=[]), \
+                mock.patch.object(callcards, "_spawn", return_value=result):
+            for out in ("Ran 1 test in 0.01s\nOK (skipped=1)", "Ran 1 test in 0.01s\nFAILED (failures=1)"):
+                result["out"] = out
+                with self.subTest(out=out), self.assertRaisesRegex(c.PolicyError, "incomplete"):
+                    distinguish._check("fixture", cmd, time.monotonic() + 10)
+            result.update(out="Ran 1 test in 0.01s\nFAILED (failures=1)", rc=1)
+            self.assertFalse(distinguish._check("fixture", cmd, time.monotonic() + 10)[0])
+            result.update(out="", rc=0)
+            self.assertTrue(distinguish._check("fixture", "test -f expected", time.monotonic() + 10)[0])
+
+    def test_select_verb_last_check_must_still_finish_within_the_budget(self):
+        from unittest import mock
+        from sampo import callcards, distinguish
+        result = dict(jail=False, timed_out=False, over=False, rc=0, out="ok", err="")
+        for deadline in (2, 2 * distinguish.RUN_SECS):
+            now = [0]
+            def late(*args):
+                now[0] += args[-1] + 0.01  # the child exits between polling ticks
+                return result
+            with self.subTest(deadline=deadline), mock.patch.object(distinguish, "time") as timer, \
+                    mock.patch.object(callcards, "_system_reads", return_value=[]), \
+                    mock.patch.object(callcards, "_spawn", side_effect=late):
+                timer.monotonic.side_effect = lambda: now[0]
+                with self.assertRaisesRegex(c.PolicyError, "timed out"):
+                    distinguish._check("fixture", "test -f expected", deadline)
+
+    def test_select_verb_last_git_read_cannot_publish_an_overdue_leader(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        from sampo import distinguish
+        args = SimpleNamespace(refs=["a", "b"], base="HEAD", brief="", check=[])
+        now = [0]
+        def git(root, op, *words, **kwargs):
+            if op == "diff":
+                return "1 file changed, 1 insertion(+)"
+            if words[-1] == "b" * 40 + "^{tree}":
+                now[0] = distinguish.WALL_SECS + 1
+            return {"a^{commit}": "a", "b^{commit}": "b"}.get(words[-1], "c") * 40
+        with mock.patch.object(distinguish, "time") as timer, mock.patch.object(c, "_git", side_effect=git), \
+                mock.patch.object(c, "git_root", return_value="/fixture"), mock.patch.object(c, "find_project"), \
+                mock.patch.object(cli, "out") as out:
+            timer.monotonic.side_effect = lambda: now[0]
+            with self.assertRaisesRegex(c.PolicyError, "timed out"):
+                distinguish.cmd(args)
+            out.assert_not_called()
+
+    def test_select_verb_resolves_an_immutable_tip_even_inside_a_cached_reader(self):
+        import tempfile
+        from unittest import mock
+        from sampo import distinguish
+        old, current = "1" * 40, "2" * 40
+        words = ("rev-parse", "--verify", "-q", "--end-of-options", "topic^{commit}")
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(c, "GIT_SEEN", {(root, words): (0, old, "")}), \
+                mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, current, "")):
+            self.assertEqual(distinguish._tip(root, "topic", time.monotonic() + 10), current)
+
+    def test_select_verb_malformed_revisions_cannot_be_ranked(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        from sampo import distinguish
+        args = SimpleNamespace(refs=["a", "b"], base="HEAD", brief="", check=[])
+        for bad in ("a^{commit}", "a" * 40 + "^{tree}"):
+            def git(root, op, *words, **kwargs):
+                return "" if op == "diff" else "a" * (41 if words[-1] == bad else 40)
+            with self.subTest(revision=bad), mock.patch.object(c, "_git", side_effect=git), \
+                    mock.patch.object(c, "git_root", return_value="/fixture"), mock.patch.object(c, "find_project"), \
+                    mock.patch.object(cli, "out") as out:
+                with self.assertRaises(cli.UsageError):
+                    distinguish.cmd(args)
+                out.assert_not_called()
+
+    def test_select_verb_aliases_of_one_commit_must_agree_check_by_check(self):
+        from unittest import mock
+        from sampo import callcards, distinguish, lanes
+        rows = [dict(id="branch", tip="a" * 40), dict(id="tag", tip="a" * 40)]
+        checks = [("test -f left", None), ("cat result", "expected")]
+
+        def measure(*outcomes):
+            with mock.patch.object(cli, "guard_stored"), mock.patch.object(callcards, "confinement", return_value=(True, "")), \
+                    mock.patch.object(lanes, "_extract_archive"), mock.patch.object(distinguish, "_check", side_effect=outcomes) as check:
+                result = distinguish.measure(None, None, "/fixture", rows, checks, time.monotonic() + 10)
+                self.assertEqual(check.call_count, 4)
+                return result
+
+        ok, red, miss = (True, "expected"), (False, ""), (True, "different")
+        self.assertEqual(measure(ok, ok, ok, ok), {"branch": 2, "tag": 2})
+        with self.assertRaisesRegex(c.PolicyError, "same commit"):
+            measure(ok, ok, ok, miss)
+        with self.assertRaisesRegex(c.PolicyError, "same commit"):
+            measure(ok, miss, red, ok)  # even one hit each can disagree on which check passed
+        rows[1]["tip"] = "b" * 40
+        self.assertEqual(measure(ok, ok, ok, miss), {"branch": 2, "tag": 1})
+
+
+class SelectVerb(ForemanTestCase):  # T-8991: `sampo select REF REF... --check CMD` ranks candidates for any harness
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                              capture_output=True, text=True, check=True).stdout
+
+    def branch(self, name, files):
+        self.git("checkout", "-q", "-b", name, self.base)
+        for rel, text in files.items():
+            with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as h:
+                h.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", f"candidate {name}")
+        self.git("checkout", "-q", self.base)
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.git("rev-parse", "HEAD").strip()
+
+    def test_select_verb_ranks_the_candidates_that_pass_and_prints_the_leader(self):
+        self.require_jail()
+        self.branch("good", {"win.txt": "good\n", "pad.txt": "pad\n" * 20})
+        self.branch("bad", {"win.txt": "bad\n"})
+        out = self.fm("select", "good", "bad", "--check", "grep -q good win.txt")
+        self.assertIn("leader: good", out.stdout)
+        got = self.fm_json("select", "good", "bad", "--check", "grep -q good win.txt")
+        by = {r["id"]: r for r in got["candidates"]}
+        self.assertEqual((got["leader"], by["good"]["passed"], by["bad"]["passed"], by["good"]["tests"]), ("good", 1, 0, 1))
+        self.assertLess(by["bad"]["lines"], by["good"]["lines"], "the smaller diff does not win over a failing check")
+
+    def test_select_verb_with_no_check_prefers_the_smaller_diff_and_a_tie_the_first_named(self):
+        self.branch("big", {"win.txt": "one\n" * 30})
+        self.branch("small", {"win.txt": "two\n"})
+        self.assertEqual(self.fm_json("select", "big", "small")["leader"], "small")
+        self.branch("twin", {"win.txt": "two\n"})
+        got = self.fm_json("select", "twin", "small")
+        self.assertEqual((got["leader"], got["same"]), ("twin", [["twin", "small"]]))
+        self.assertIn("identical diffs", self.fm("select", "twin", "small").stdout)
+
+    def test_select_verb_refuses_one_candidate_and_a_ref_git_does_not_know(self):
+        self.branch("only", {"win.txt": "x\n"})
+        one = self.fm("select", "only", check=False)
+        self.assertNotEqual(one.returncode, 0)
+        self.assertIn("two or more", one.stderr)
+        bad = self.fm("select", "only", "no-such-ref", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("no-such-ref", bad.stderr)
+
+    def test_select_verb_refuses_a_ref_with_no_merge_base_instead_of_an_empty_diff(self):  # T-8991 review
+        self.branch("a", {"win.txt": "x\n"})
+        self.git("checkout", "-q", "--orphan", "orph")
+        with open(os.path.join(self.repo, "orph.txt"), "w", encoding="utf-8") as h:
+            h.write("x\n" * 50)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "orphan")
+        self.git("checkout", "-q", self.base)
+        got = self.fm("select", "a", "orph", check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertIn("orph: git cannot diff it against", got.stderr)
+
+    def test_select_verb_a_non_utf8_byte_in_a_patch_is_no_crash(self):  # T-8991 review: _git decoded the patch as UTF-8
+        self.branch("good", {"win.txt": "good\n"})
+        self.git("checkout", "-q", "-b", "latin", self.base)
+        with open(os.path.join(self.repo, "latin.txt"), "wb") as h:
+            h.write(b"caf\xe9\n")  # Latin-1, no NUL: a text diff that is not UTF-8
+        self.git("add", "-A")
+        self.git("commit", "-qm", "candidate latin")
+        self.git("checkout", "-q", self.base)
+        got = self.fm_json("select", "good", "latin")
+        self.assertEqual(sorted(r["id"] for r in got["candidates"]), ["good", "latin"])
+
+    def test_select_verb_reads_its_repo_whatever_git_dir_the_caller_set(self):  # T-8991 review: a hook's GIT_DIR
+        self.branch("a", {"win.txt": "x\n"})
+        self.branch("b", {"win.txt": "y\n"})
+        old = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = os.path.join(self.repo, "no-such-git-dir")
+        try:
+            got = self.fm_json("select", "a", "b")
+        finally:
+            if old is None:
+                del os.environ["GIT_DIR"]
+            else:
+                os.environ["GIT_DIR"] = old
+        self.assertEqual([r["lines"] for r in got["candidates"]], [1, 1])
+
+    def test_select_verb_a_ref_is_never_read_as_an_option(self):
+        self.branch("a", {"win.txt": "x\n"})
+        p = self.fm("select", "--", "a", "--output=/tmp/fm-select-probe", check=False)  # past `--` argparse leaves it a word
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("starts with a dash", p.stderr)
+        self.assertFalse(os.path.exists("/tmp/fm-select-probe"))
+
+    def test_select_verb_a_check_the_guard_refuses_never_runs(self):  # T-8991 review: --check is judged like a stored command
+        self.branch("a", {"win.txt": "x\n"})
+        self.branch("b", {"win.txt": "y\n"})
+        got = self.fm("select", "a", "b", "--check", "sudo -n true", check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertNotIn("leader:", got.stdout)
+
+
+    def require_jail(self):
+        from sampo import callcards
+        if not callcards.confinement()[0]:
+            self.skipTest("select --check requires confinement")
+
+    def test_select_verb_examples_choose_a_passing_side_or_abstain(self):
+        self.require_jail()
+        self.branch("a", {"win.txt": "no\n"})
+        self.branch("b", {"win.txt": "yes\n", "pad": "b\n" * 5})
+        for expected, leader in (("yes", "b"), ("neither", None)):
+            brief = json.dumps({"inputs": [{"cmd": "cat win.txt", "expect": expected}]})
+            got = self.fm_json("select", "a", "b", "--check", "test -f win.txt", "--brief", brief)
+            self.assertEqual(got["leader"], leader)
+            self.assertEqual(got["distinguish"]["spent"], 0)
+        self.assertIsNone(self.fm_json("select", "a", "b", "--check", "false")["leader"])
+
+    def test_select_verb_rejects_ambiguous_examples_even_when_the_trees_match(self):
+        self.branch("a", {"win.txt": "yes\n"})
+        self.branch("b", {"win.txt": "yes\n"})
+        for malformed in ('{"inputs":[]}', '{"inputs":[{"cmd":"cat win.txt","expect":"no","expect":"yes"}]}',
+                          '{"inputs":[{"cmd":"cat win.txt","expect":"yes"},{"cmd":" cat win.txt ","expect":"no"}]}'):
+            with self.subTest(brief=malformed):
+                got = self.fm("select", "a", "b", "--brief", malformed, check=False)
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn("distinct inputs", got.stderr)
+                self.assertNotIn("leader:", got.stdout)
+
+    def test_select_verb_a_missing_program_never_counts_as_a_measured_failure(self):
+        self.require_jail()
+        self.branch("a", {"win.txt": "no\n"})
+        self.branch("b", {"win.txt": "yes\n"})
+        got = self.fm("select", "a", "b", "--check", "missing-check-not-installed", check=False)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertNotIn("leader:", got.stdout)
+
+
 class FlagsAmongPaths(unittest.TestCase):  # T-1671
     def test_a_flag_among_path_words_moves_in_front_and_free_text_is_left_as_typed(self):
         p = cli.build_parser()
@@ -181,7 +645,7 @@ class ParserOnce(unittest.TestCase):
         full = subs(cli.build_parser()).choices
         tiers = list(cli.HELP_TIERS)
         for name in full:
-            part = subs(cli._with_land_keep(cli._build_parser(only=name))).choices  # the flags build_parser adds beside it
+            part = subs(cli._build_parser(only=name)).choices  # a partial build carries the lane flags itself (T-10773, T-11672)
             self.assertEqual(set(part), {name, *(k for k, v in full.items() if v is full[name])}, name)
             self.assertEqual(shape(part[name]), shape(full[name]), name)
         self.assertEqual(cli.HELP_TIERS, tiers, "sampo help's tiers stay whole")
@@ -189,6 +653,26 @@ class ParserOnce(unittest.TestCase):
         with mock.patch.object(cli, "_PARSER", None), mock.patch.dict(cli._PARTS, clear=True):
             self.assertEqual(len(subs(cli._parser_for(["-p", "x", "next"])).choices), 1)
             self.assertEqual(len(subs(cli._parser_for(["nxet"])).choices), len(full), "a typo gets the whole parser")
+
+    def test_a_verb_registers_in_its_own_function(self):  # T-5756: a new verb touches its own function, not _build_parser
+        from unittest import mock
+        add = mock.MagicMock()
+        cli._reg_marks(add)  # each registration function takes add() and calls it for its own verb only
+        self.assertEqual([call.args[0] for call in add.call_args_list], ["marks"])
+
+    def test_the_real_parser_has_the_verbs_moved_to_their_own_functions(self):  # T-5756
+        sub = next(a for a in cli._build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertTrue({"marks", "extras", "works"} <= set(sub.choices))
+
+    def test_a_verb_registered_twice_fails_loudly(self):  # T-5756: the edge lens, a duplicate name is not a silent overwrite
+        from unittest import mock
+
+        def _reg_dup(add):
+            add("marks", cli.cmd_help, tier=("Every task", 999), help="duplicate")
+        with mock.patch.object(cli, "_REGISTRATIONS", cli._REGISTRATIONS + (_reg_dup,)), \
+                mock.patch.object(cli, "HELP_TIERS", []):
+            with self.assertRaisesRegex(ValueError, "conflicting subparser: marks"):
+                cli._build_parser()
 
 
 VERB_FILE = '''NAME = "{name}"
@@ -267,6 +751,18 @@ class VerbModules(unittest.TestCase):
                 os.remove(path)
         with self.patched():
             self.assertEqual([v.name for v in verbs.declared()], ["zed"], "the folder is fine again")
+
+    def test_the_quiet_listing_names_a_verb_behind_500_non_verbs_and_never_lists_or_opens_a_link(self):  # T-11138
+        from unittest import mock
+        from sampo import verbs
+        self.put("zed", order=5)
+        for i in range(600):  # sorted before zed: a cap taken before the name filter drops it
+            open(os.path.join(self.folder, f"a{i:03d}.txt"), "w").close()
+        link = os.path.join(self.folder, "linked.py")
+        os.symlink(os.path.join(self.folder, "zed.py"), link)
+        self.assertEqual(verbs.names(os.path.join(self.tmp.name, "plugin")), {"zed": "Fixture tier"})
+        with mock.patch("builtins.open", side_effect=AssertionError("a link was opened")):
+            self.assertEqual(verbs._literals(link), {})
 
     def test_an_alias_is_a_name_of_the_verb_listed_in_its_tier(self):
         from sampo import verbs
@@ -474,6 +970,128 @@ class NewSkipsLaneFoldAndScope(ForemanTestCase):  # T-7564: --new skips the lane
         self.assertIn("--new files a task instead", out)
 
 
+class CaptureFileFold(ForemanTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.host = self.fm_json("task", "new", "Format plugin/lib/sampo/train.py reports", "--type", "FIX",
+                                 "--tier", "S", "--ac", "cache survives :: true", "--step", "s",
+                                 "--scope", "plugin/lib/sampo/train.py")["id"]
+
+    def capture(self, text):
+        return self.fm("capture", text, "--source", "discovered").stdout
+
+    def test_a_capture_naming_only_a_file_in_the_scope_files_as_its_own_task(self):
+        # A shared path in the title and an incidental word in the criteria used to qualify.
+        before = len(c.load_briefs(self.p))
+        out = self.capture("FIX: cache misses a key in plugin/lib/sampo/train.py")
+        self.assertNotIn(f"appended to {self.host}", out)
+        self.assertEqual(len(c.load_briefs(self.p)), before + 1)
+        self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
+
+    def test_a_capture_naming_the_title_words_and_the_file_still_folds(self):
+        out = self.capture("FIX: reports in plugin/lib/sampo/train.py print an empty line")
+        self.assertIn(f"appended to {self.host}", out)
+
+    def test_a_capture_naming_the_task_id_and_the_file_still_folds(self):
+        out = self.capture(f"FIX: {self.host} timeout near plugin/lib/sampo/train.py")
+        self.assertIn(f"appended to {self.host}", out)
+
+    def test_the_named_host_wins_over_a_title_match_in_the_same_file(self):
+        other = self.fm_json("task", "new", "Decode route keys", "--type", "FIX", "--tier", "S",
+                             "--ac", "valid :: true", "--step", "s", "--scope", "plugin/lib/sampo/train.py")["id"]
+        out = self.capture(f"FIX: {other} reports stale rows in plugin/lib/sampo/train.py")
+        self.assertIn(f"appended to {other}", out)
+
+    def test_examples_dependencies_and_other_files_do_not_select_a_task(self):
+        for text in (f"timeout like {self.host} in plugin/lib/sampo/train.py",
+                     f"missing column in plugin/lib/sampo/train.py #{self.host}",
+                     f"missing import of {self.host}.py in plugin/lib/sampo/train.py",
+                     f"{self.host} reads the wrong key in plugin/lib/sampo/other.py"):
+            with self.subTest(text=text):
+                self.assertNotIn(f"appended to {self.host}", self.capture("FIX: " + text))
+        self.assertEqual(c.find_brief(self.p, self.host).section("Follow-ups captured").strip(), "")
+
+
+class BuilderTaskInLaneT8614(ForemanTestCase):
+    """T-8614 (ledger: 93 "is a builder's task" refusals): a builder in its lane asks what `task finish` would refuse for
+    (--dry: a list out, nothing run or written, T-4147) and got the close's own refusal; a real close stays refused."""
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+        self.fm("task", "new", "Lane work", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
+        self.path = json.loads(self.fm("lane", "new", "T-0001", "--json").stdout)["path"]
+        cli.mutate(self.p, "T-0001", lambda x: x.meta.update(builder=c.now()), "task_set")
+
+    def brief(self):
+        return c.find_brief(self.p, "T-0001")
+
+    def test_t8614_builder_finish_dry_lists_instead_of_refusing_in_the_lane(self):
+        for cwd in (self.path, self.repo):  # the lane's own builder, and the main thread while the lane is live
+            r = self.fm("task", "finish", "T-0001", "--dry", cwd=cwd, check=False)
+            self.assertNotIn("builder's task", r.stdout + r.stderr, (cwd, r.stdout, r.stderr))
+            self.assertNotIn("Nothing was written", r.stderr)
+        self.assertEqual(self.brief().status, "planned", "a dry finish changes nothing")
+        self.assertEqual([e for e in c.ledger_tail(self.p, 200) if e["event"] in ("task_done", "task_finish")], [])
+
+    def test_t8614_builder_a_real_close_from_the_lane_stays_refused(self):
+        for argv in (("done", "T-0001"), ("finish", "T-0001"), ("finish", "T-0001", "--run", "true"),
+                     ("drop", "T-0001"), ("audit", "T-0001", "intent", "read it", "fine"),
+                     ("auto", "T-0001", "--step", "1", "--run", "true")):
+            r = self.fm("task", *argv, cwd=self.path, check=False)
+            self.assertEqual(r.returncode, 2, (argv, r.stdout, r.stderr))
+            self.assertIn("builder's task", r.stderr, argv)
+        self.assertEqual(self.brief().status, "planned")
+        self.assertEqual(self.brief().audits(), [])
+
+    def test_t8614_builder_refusal_names_the_lane_agent_on_record(self):
+        # the lane is the harness's agent-<id> worktree: the refusal says whose lane it is, so the lead sees the builder
+        cli.mutate(self.p, "T-0001", lambda x: x.meta.update(lane=os.path.join(os.path.dirname(self.path), "agent-abc12345")),
+                   "task_set")
+        r = self.fm("task", "done", "T-0001", cwd=self.path, check=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("builder abc12345", r.stderr)
+        self.assertIn("builder's task", r.stderr)
+
+    def test_t8614_builder_task_owner_guidance_follows_new_launch_but_never_grants_self_close(self):
+        tid = "T-0001"
+        c.log_event(self.p, "subagent", task=tid, data={"agent_type": "sampo:builder", "agent_id": "oldbuilder"})
+        cli.mutate(self.p, tid, lambda b: b.meta.pop("lane"), "task_set")
+        c.log_event(self.p, "builder_mark", task=tid, data={"agent": "current123", "returned": False})
+        self.assertIn("Lane work", self.fm("task", "show", tid, "--next", cwd=self.path).stdout)
+        refusal = self.fm("task", "done", tid, cwd=self.path, check=False)
+        self.assertEqual(refusal.returncode, 2)
+        self.assertIn("builder current123", refusal.stderr)
+        self.assertNotIn("oldbuilder", refusal.stderr)
+        self.assertEqual(self.brief().status, "planned")
+
+    def test_t8614_builder_task_owner_clean_accepted_lane_can_close_from_main_only(self):
+        tid = "T-0001"
+        # The recorded builder returned a clean tip already on trunk. The main checkout records its own review.
+        tip = c._git(self.path, "rev-parse", "HEAD").strip()
+        self.assertTrue(c.full_sha(tip))
+        cli.mutate(self.p, tid, lambda b: b.meta.update(accepted_tip=tip, reviewed_tip=tip), "task_set")
+        c.log_event(self.p, "subagent", task=tid, data={"agent_type": "sampo:builder", "agent_id": "builder123"})
+        self.fm("task", "step", tid, "done", "1", "--evidence", "true", "ok")
+        self.fm("task", "ac", tid, "check", "1", "--evidence", "true", "ok")
+        self.fm("task", "audit", tid, "self", "checked the diff", "no findings")
+        refusal = self.fm("task", "done", tid, cwd=self.path, check=False)
+        self.assertEqual(refusal.returncode, 2)
+        self.assertIn("builder builder123", refusal.stderr)
+        self.assertNotEqual(self.brief().status, "done")
+        self.fm("task", "done", tid)
+        self.assertEqual(self.brief().status, "done")
+
+    def test_t8614_builder_refusal_without_an_agent_on_record_still_refuses(self):
+        r = self.fm("task", "done", "T-0001", cwd=self.path, check=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("builder's task", r.stderr)
+        self.assertNotIn("builder None", r.stderr)
+
+
 class CaptureAndIntake(ForemanTestCase):
     def test_a_missing_file_argument_is_a_usage_error(self):
         # T-1189: fm intake --file on a path that isn't there printed a Python traceback
@@ -525,6 +1143,20 @@ class CaptureAndIntake(ForemanTestCase):
         c.add_veto(c.find_project(self.repo), "never push to main")
         self.assertIn("Vetoed: \"never push to main\"", self.fm("capture", "push the release to main").stdout)
         self.assertNotIn("Vetoed", self.fm("capture", "write the release notes").stdout)
+
+    def test_repeating_an_identical_criterion_does_not_rewrite_or_book_another_run(self):
+        self.fm("task", "new", "x", "--type", "FIX", "--tier", "S")
+        args = ("task", "ac", "T-0001", "add")
+        self.fm(*args, "first :: grep alpha .git/config")
+        p = c.find_project(self.repo)
+        before = c.brief_revision(c.find_brief(p, "T-0001").path)
+        out = self.fm(*args, "first", "--verify", "grep alpha .git/config").stdout
+        self.assertIn("already", out)
+        self.assertEqual(c.brief_revision(c.find_brief(p, "T-0001").path), before)
+        self.fm(*args, "second :: grep alpha .git/config")
+        self.fm(*args, "first :: grep beta .git/config")
+        self.assertEqual(len(c.find_brief(p, "T-0001").acceptance()), 3)
+        self.assertEqual(len(list(c.ledger_events(p, ("ac_add",)))), 3)
 
     def test_a_lone_word_no_action_resembles_is_a_step_or_criterion_to_add(self):
         # T-1903: `fm task step T-1 CHANGELOG` was "invalid choice"; a word near an action stays a typo
@@ -669,6 +1301,37 @@ class CaptureAndIntake(ForemanTestCase):
             self.assertTrue(b.title, "a title of only control characters falls back to 'untitled'")
         self.assertNotIn("\x1b]0;pwned", self.fm("watch", "--once").stdout)
 
+    def test_a_failed_replan_preserves_the_original_capture_and_publishes_no_new_plan(self):
+        from unittest import mock
+        self.fm("init")
+        self.fm("capture", "Old title")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        b.add_ac("old criterion", "echo old")
+        b.add_step("old step")
+        c.save_brief(p, b)
+        before = c.find_brief(p, b.id).render()
+        command = ["task", "new", "Revised", "--type", "FIX", "--tier", "S", "--from", b.id,
+                   "--ac", "new criterion :: echo new", "--step", "new step"]
+
+        def events():
+            return [r["event"] for r in c.ledger_events(p, ["task_new", "task_plan"]) if r.get("task") == b.id]
+
+        prior = events()
+        for target, name in ((c.Brief, "add_ac"), (c, "plan_autofill"), (c, "save_brief")):
+            args = cli.build_parser().parse_args(command)
+            with self.subTest(failure=name), mock.patch.object(target, name, side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    cli.task_new(p, args)
+                self.assertEqual(c.find_brief(p, b.id).render(), before)
+                self.assertEqual(events(), prior)
+        self.fm(*command)
+        current = c.find_brief(p, b.id)
+        self.assertEqual((current.status, current.title), ("planned", "Revised"))
+        self.assertEqual(current.verify_cmds(), [(1, "echo new")])
+        self.assertEqual([s.text for s in current.steps()], ["new step"])
+        self.assertEqual(events(), [*prior, "task_new", "task_plan"])
+
     def test_planning_a_capture_replaces_its_criteria_and_steps(self):
         # T-1364: a capture that already has criteria and steps, planned with --from, keeps only the ones given
         # (T-1315 and T-1331 each ended up with every step twice)
@@ -786,7 +1449,7 @@ class CaptureAndIntake(ForemanTestCase):
         got = json.loads(self.fm("task", "show", "T-0001", "--json").stdout)
         self.assertEqual([x["text"] for x in got["criteria"]], ["old"])
         self.fm("task", "new", "big one", "--type", "FIX", "--tier", "S", "--from", "T-0001", "--ac", "new :: true",
-                "--step", "new", "--focus", "--replan")
+                "--step", "the new step", "--focus", "--replan")
         got = json.loads(self.fm("task", "show", "T-0001", "--json").stdout)
         self.assertEqual(([x["text"] for x in got["criteria"]], got["status"]), (["new"], "active"))
         r = self.fm("task", "new", "big one", "--type", "FIX", "--tier", "S", "--from", "T-0001", check=False)
@@ -968,12 +1631,18 @@ class TaskLifecycle(ForemanTestCase):
 
     def _check_script(self):
         # T-5686: a check that counts its runs in ran.txt, so a test can tell a run from a reuse
+        # T-14394: HOME is part of the evidence environment. Use the same private
+        # root the hook would choose for the CLI too, including the negative cases.
+        from unittest import mock
+        home = mock.patch.dict(os.environ, HOME=os.path.join(self.tmp, "nohome"))
+        home.start()
+        self.addCleanup(home.stop)
         with open(os.path.join(self.repo, "check.py"), "w") as f:
             f.write("open('ran.txt', 'a').write('x')\nprint('3 passed in 0.2s')\n")
 
     def _ran(self):
         path = os.path.join(self.repo, "ran.txt")
-        return len(open(path).read()) if os.path.exists(path) else 0
+        return len(read_text(path)) if os.path.exists(path) else 0
 
     def test_evidence_reuses_a_green_run_at_the_same_tree(self):
         # T-5686: the hook saw this command pass on these files and world: the evidence is that run, not a second one
@@ -990,6 +1659,20 @@ class TaskLifecycle(ForemanTestCase):
         self.assertEqual(self._ran(), 0, "the command ran a second time")
         self.assertIn("reused", self.brief().evidence()[-1])
         self.assertIn("3 passed", self.brief().evidence()[-1])
+
+    def test_evidence_reruns_the_same_command_after_changing_only_home(self):
+        self._check_script()
+        self.fm("task", "step", "T-0001", "add", "a")
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("focus", "T-0001")
+        cmd = "python3 check.py test_x"
+        call = {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_use_id": "t1"}
+        self.hook("PreToolUse", call)
+        self.hook("PostToolUse", dict(call, tool_response={"stdout": "3 passed in 0.2s", "stderr": "", "interrupted": False}))
+        out = self.fm("task", "evidence", "T-0001", "--step", "1", "--run", cmd,
+                      env={"HOME": os.path.join(self.tmp, "other-home")}).stdout
+        self.assertNotIn("reused", out)
+        self.assertEqual(self._ran(), 1)
 
     def test_evidence_reruns_after_an_edit_or_a_narrower_run(self):
         # T-5686: a green run never stands for a wider request, for a tree it wasn't seen on, or after a red one there
@@ -1069,6 +1752,18 @@ class TaskLifecycle(ForemanTestCase):
             else:
                 os.environ["FOREMAN_NOW"] = old
 
+    def test_evidence_rejects_a_future_stamp_and_accepts_an_immediate_pass(self):
+        from unittest import mock
+        self._check_script()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, "T-0001")
+        cmd = "python3 check.py test_x"
+        self._seen(cmd, at="2099-01-01T00:00:00Z")
+        self.assertIsNone(cli._green_reuse(p, b, self.repo, cmd))
+        self._seen(cmd)
+        with mock.patch.object(c, "age_days", return_value=0):
+            self.assertIn("3 passed", cli._green_reuse(p, b, self.repo, cmd))
+
     def test_evidence_never_reuses_a_pass_from_another_environment_or_long_ago(self):
         # T-5686 review: a pass is for the environment it ran in (PATH, virtualenv) and for a recent time only
         self._check_script()
@@ -1113,13 +1808,16 @@ class TaskLifecycle(ForemanTestCase):
     def test_evidence_run_never_reads_bytecode_older_than_its_source(self):
         # T-0876: a fix that kept the file's size and second of mtime ran the old code from __pycache__
         import py_compile
+        from unittest import mock
         self.fm("task", "step", "T-0001", "add", "a")
         mod = os.path.join(self.repo, "mod.py")
         with open(mod, "w") as f:
             f.write("X = 1\n")
         t = int(time.time()) - 60
         os.utime(mod, ns=(t * 10**9 + 100, t * 10**9 + 100))
-        pyc = py_compile.compile(mod, doraise=True)
+        with mock.patch.object(sys, "pycache_prefix", None):  # beside the source, as a person's own run leaves it
+            pyc = py_compile.compile(mod, doraise=True)
+        self.assertEqual(os.path.dirname(pyc), os.path.join(self.repo, "__pycache__"))
         os.utime(pyc, ns=(t * 10**9 + 300, t * 10**9 + 300))  # compiled between the two edits of that second
         with open(mod, "w") as f:
             f.write("X = 2\n")
@@ -1142,7 +1840,7 @@ class TaskLifecycle(ForemanTestCase):
         for sec, text in (("Interpretation", "Reading 1: a. Reading 2: b."), (ap, "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")):
             self.fm("task", "set", "T-0002", "--section", sec, "--text", text)
         self.fm("task", "ac", "T-0002", "add", "works", "--verify", "true")
-        self.fm("task", "step", "T-0002", "add", "build")
+        self.fm("task", "step", "T-0002", "add", "build it in cli.py")
         self.fm("focus", "T-0002")
         self.fm("task", "set", "T-0002", "--section", ap, "--text", "just do it")  # the plan now fails the content gate
         for tid in ("T-0001",):
@@ -1159,7 +1857,7 @@ class TaskLifecycle(ForemanTestCase):
                           ("Approach (options → choice → why)", "1) y; fails if: p 2) use what exists: w; fails if: q 3) do less: v; fails if: r Choice 1 (80%): y")):
             self.fm("task", "set", "T-0002", "--section", sec, "--text", text)
         self.fm("task", "ac", "T-0002", "add", "works", "--verify", "pytest")
-        self.fm("task", "step", "T-0002", "add", "build")
+        self.fm("task", "step", "T-0002", "add", "build it in cli.py")
         p = self.fm("focus", "T-0002", check=False)
         self.assertEqual(p.returncode, 2)
         self.assertIn("approval", p.stderr)
@@ -1175,6 +1873,17 @@ class TaskLifecycle(ForemanTestCase):
         self.fm("focus", "T-0002")
         self.assertEqual((self.brief("T-0001").status, self.brief("T-0002").status), ("planned", "active"))
         self.assertEqual(self.fm_json("state")["active"]["id"], "T-0002")
+
+    def test_focus_after_lane_new_set_base_still_records_the_stated_numbers_once(self):  # T-7991: first focus keys on plan0_at
+        from sampo import outcomes
+        self.fm("task", "ac", "T-0001", "add", "works")
+        self.fm("task", "step", "T-0001", "add", "do it")
+        self.fm("task", "set", "T-0001", "confidence=80")
+        cli.mutate(self.p, "T-0001", lambda b: b.meta.update(base="0" * 40), "task_set")  # lane new stamps the start point first
+        self.fm("focus", "T-0001")
+        bets = [r for r in outcomes.ledger(self.p)[0] if r.get("task") == "T-0001"]
+        self.assertEqual(len(bets), 1)
+        self.assertEqual(self.brief().meta["base"], "0" * 40)
 
     def test_set_fields_and_allow(self):
         self.fm("task", "set", "T-0001", "tier=M", "priority=urgent", "--allow", "publish")
@@ -1274,10 +1983,78 @@ class TaskLifecycle(ForemanTestCase):
         self.assertNotIn("lane_stop", self.brief().meta)
         self.assertEqual(self.brief().status, "blocked")
 
+    def test_block_requires_a_reason_before_any_task_write(self):
+        before = self.brief().render()
+        for args in (("block", "T-0001", "  "), ("block", "T-0001", "(revisit later)"),
+                     ("set", "T-0001", "status=blocked"),
+                     ("set", "T-0001", "status=blocked", "tier=M", "--log", "   ")):
+            with self.subTest(args=args):
+                result = self.fm("task", *args, check=False)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("reason", result.stderr)
+                self.assertEqual(self.brief().render(), before)
+
+    def test_a_typed_note_cannot_replace_the_block_reason_or_the_time_of_the_block(self):
+        from sampo import blocked, lanes
+        self.fm("task", "block", "T-0001", "waiting on the user")
+        entry = blocked.last_block(self.brief())
+        for note in ("blocked: fm run: no progress in its lane (exit 1)", "set status=blocked",
+                     "history\n- 2026-12-07T10:00:00Z blocked: prior (resumed 2 times by the queue runner: no more resumes)"):
+            with self.subTest(note=note):
+                self.fm("task", "log", "T-0001", note)
+                b = self.brief()
+                self.assertEqual(blocked.last_block(b), entry)
+                self.assertFalse(lanes._capped(b))
+                self.assertIn(note.splitlines()[-1], b.section("Log"))
+        self.fm("task", "set", "T-0001", "priority=urgent", "--log", "blocked: later note")
+        self.assertEqual(blocked.last_block(self.brief()), entry)
+
+    def test_task_set_is_a_persons_block_even_with_an_inherited_runner_marker(self):
+        from sampo import blocked
+        self.fm("task", "set", "T-0001", "status=blocked", "--log", "fm run: quoted reason",
+                env={"FOREMAN_RUN_BLOCK": "1"})
+        self.assertEqual(blocked.last_block(self.brief())[1], "user: fm run: quoted reason")
+
+    def test_block_reason_survives_reblock_and_is_visible_in_task_show(self):
+        from sampo import blocked
+        self.fm("task", "block", "T-0001", "--why", "waiting for the original answer")
+        self.assertIn("waiting for the original answer", self.fm("task", "show", "T-0001").stdout)
+        self.fm("task", "set", "T-0001", "status=blocked", "priority=urgent", "--log", "fm run: user note")
+        self.assertEqual(self.brief().priority, "urgent")
+        self.assertEqual(blocked.last_block(self.brief())[1], "user: fm run: user note")
+        self.assertIn("blocked: user: fm run: user note", self.fm("task", "show", "T-0001").stdout)
+
+    def test_blocked_summary_uses_the_cause_and_age_not_a_later_note_or_queue_rank(self):
+        b = self.brief()
+        b.meta["status"] = "blocked"
+        b.append_log("blocked: needs /home/privateperson/input " + "detail " * 80, ts="2026-11-01T01:00:00Z")
+        b.append_log("review still waiting", ts="2026-11-01T02:00:00Z")
+        c.save_brief(self.p, b)
+        self.fm("task", "new", "Available", "--type", "FIX", "--tier", "S")
+        for n in range(6):
+            legacy = c.Brief.new(f"T-{n+3:04}", "legacy", "FIX", "S", status="blocked")
+            c.save_brief(self.p, legacy)
+        env = {"FOREMAN_NOW": "2026-11-01T03:00:00Z"}
+        data = self.fm_json("queue", env=env)
+        self.assertEqual([x["id"] for x in data["order"]], ["T-0002"])
+        self.assertEqual(len(data["blocked"]), 5)
+        self.assertEqual(data["blocked_more"], 2)
+        for command in (("queue",), ("task", "ls", "T-0001", "T-0003")):
+            text = self.fm(*command, env=env).stdout
+            self.assertIn("blocked 2.0 h", text)
+            self.assertIn("needs ~/input", text)
+            self.assertIn("no reason recorded", text)
+            self.assertNotIn("privateperson", text)
+            self.assertNotIn("review still waiting", text)
+            self.assertLess(text.count("detail"), 20)
+        shown = self.fm_json("task", "show", "T-0001", env=env)
+        self.assertEqual(shown["block"], data["blocked"][0]["block"])
+        self.assertIn(shown["block"], self.fm("task", "show", "T-0001", env=env).stdout)
+
     def test_a_person_set_blocked_drops_a_stale_lane_stop(self):
         # T-9379 adversary (T-8407): `task set status=blocked` is a person's block too; it must clear a stale machine stop
         cli.mutate(self.p, "T-0001", lambda x: x.meta.update(lane_stop="red_after_merge 2026-11-30T20:00:00Z"), "task_set")
-        self.fm("task", "set", "T-0001", "status=blocked")
+        self.fm("task", "set", "T-0001", "status=blocked", "--log", "waiting on the user")
         self.assertNotIn("lane_stop", self.brief().meta)
         self.assertEqual(self.brief().status, "blocked")
 
@@ -1451,6 +2228,34 @@ class DecideRows(ForemanTestCase):
         self.assertRegex(rows[0]["date"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(len(self.fm_json("decide", "--review")["rows"]), 1)
 
+    def test_file_records_each_item_and_a_bad_item_records_none(self):  # T-14323: decide --file, all checked first
+        import json
+        path = os.path.join(self.tmp, "decisions.json")
+        good = [{"decision": "use sqlite", "why": "one file"},
+                {"decision": "ship without the review", "why": "cap hit", "kind": "costly"}]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(good, f)
+        self.fm("decide", "--file", path)
+        rows = self.fm_json("decide", "--list")["rows"]
+        self.assertEqual([(r["kind"], r["text"], r["why"]) for r in rows],
+                         [(None, "use sqlite", "one file"), ("costly", "ship without the review", "cap hit")])
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(good + [{"decision": "a third", "why": "x", "colour": "red"}], f)
+        p = self.fm("decide", "--file", path, check=False)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("unknown key(s) colour", p.stdout + p.stderr)
+        self.assertEqual(len(self.fm_json("decide", "--list")["rows"]), 2, "the bad item recorded none of the good ones either")
+
+    def test_T14323_a_revisit_that_cannot_parse_is_refused_before_any_item_is_recorded(self):  # T-14323 (review)
+        import json
+        path = os.path.join(self.tmp, "decisions.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([{"decision": "use sqlite", "why": "one file"}, {"decision": "later", "revisit": "someday"}], f)
+        p = self.fm("decide", "--file", path, check=False)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("--revisit takes", p.stdout + p.stderr)
+        self.assertEqual(len(self.fm_json("decide", "--list")["rows"]), 0, "cmd_decide's own refusal no longer lands midway")
+
 
 class EditCriterion(ForemanTestCase):
     def test_edit_sets_the_verify_tail_or_the_text_and_keeps_the_rest(self):
@@ -1479,12 +2284,65 @@ class EditCriterion(ForemanTestCase):
 class UnknownAction(ForemanTestCase):  # T-3869: an action-shaped word that isn't an action is a usage error, never step text
     def test_an_unknown_action_word_is_a_usage_error_not_step_text(self):
         self.fm("task", "new", "x", "--type", "FIX", "--tier", "S")
-        for word in ("List", "LIST", "Show", "lists", "shw", "lst", "sow", "Done", "ADD"):
+        for word in ("List", "LIST", "Show", "lists", "shw", "lst", "sow", "Done", "ADD", "UNCHAGNED", "UNCHANGED"):
             p = self.fm("task", "step", "T-0001", word, check=False)
             self.assertNotEqual(p.returncode, 0, word)
             self.assertEqual(len(c.find_brief(c.find_project(self.repo), "T-0001").steps()), 0, word)
-        self.assertEqual(self.fm("task", "step", "T-0001", "CHANGELOG").returncode, 0)  # T-1903: a word nothing resembles
+        self.assertEqual(self.fm("task", "step", "T-0001", "CHANGELOG").returncode, 0)  # T-1903: the literal close field
         self.assertEqual([s.text for s in c.find_brief(c.find_project(self.repo), "T-0001").steps()], ["CHANGELOG"])
+
+
+class StepAddVerbRefused(ForemanTestCase):  # T-3806: `task step ID add list` filed a step named 'list' (T-0010, T-0022)
+    def test_an_explicit_add_of_a_task_verb_is_refused_and_files_no_step(self):
+        self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--step", "one")
+        steps = lambda: [s.text for s in c.find_brief(c.find_project(self.repo), "T-0001").steps()]  # noqa: E731
+        for word in ("list", "show", "Done", "rm", "list​", "list️", "l͏ist"):  # the last three: a zero-width space, a variation selector and a combining joiner hide nothing
+            p = self.fm("task", "step", "T-0001", "add", word, check=False)
+            self.assertNotEqual(p.returncode, 0, word)
+            self.assertIn("task verb", p.stderr, word)
+            self.assertEqual(steps(), ["one"], word)
+        self.assertEqual(self.fm("task", "step", "T-0001", "add", "CHANGELOG").returncode, 0)  # a word nothing resembles adds
+        self.assertEqual(steps(), ["one", "CHANGELOG"])
+
+    def test_a_step_with_evidence_is_reworded_with_a_reason_and_must_be_proven_again(self):  # T-14319
+        self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--step", "change night.py", "--step", "two")
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "true")
+        self.fm("task", "step", "T-0001", "done", "1")
+        brief = lambda: c.find_brief(c.find_project(self.repo), "T-0001")  # noqa: E731
+        p = self.fm("task", "step", "T-0001", "edit", "1", "read night.py", check=False)
+        self.assertNotEqual(p.returncode, 0, "no reason: the words its evidence proved stay")
+        self.assertIn("--why", p.stderr)
+        self.assertEqual([(s.text, s.done) for s in brief().steps()], [("change night.py", True), ("two", False)])
+        self.fm("task", "step", "T-0001", "edit", "1", "read night.py", "--why", "it is only an input")
+        b = brief()
+        self.assertEqual([(s.text, s.done) for s in b.steps()], [("read night.py", False), ("two", False)])
+        self.assertFalse(b.has_evidence(step=1), "the old proof is of the old words")
+        self.assertIn("(step 1)", b.section("Verification evidence"), "it is kept, marked")
+        self.assertIn("it is only an input", b.section("Log"))
+        self.assertEqual(b.current_step().n, 1)
+        self.fm("task", "evidence", "T-0001", "--step", "1", "--run", "true")
+        self.assertTrue(brief().has_evidence(step=1))
+
+    def test_an_edit_to_a_task_verb_is_refused_and_keeps_the_step(self):  # T-5108 (f-ad9d0613): edit N takes the same guard as add
+        self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--step", "one")
+        steps = lambda: [s.text for s in c.find_brief(c.find_project(self.repo), "T-0001").steps()]  # noqa: E731
+        p = self.fm("task", "step", "T-0001", "edit", "1", "list", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("task verb", p.stderr)
+        self.assertEqual(steps(), ["one"])
+        self.assertEqual(self.fm("task", "step", "T-0001", "edit", "1", "two words").returncode, 0)
+        self.assertEqual(steps(), ["two words"])
+
+    def test_a_task_verb_as_a_step_of_a_new_task_files_nothing(self):  # T-12657: the same refusal at task new
+        self.fm("init")
+        briefs = lambda: c.load_briefs(c.find_project(self.repo))  # noqa: E731
+        p = self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--step", "list", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("task verb", p.stderr)
+        self.assertEqual(briefs(), [], "a refused step files no task")
+        self.assertEqual(self.fm("task", "new", "x", "--type", "FIX", "--tier", "S", "--step", "list the files").returncode, 0)
+        self.assertEqual(self.fm("task", "new", "y", "--type", "FIX", "--tier", "S", "--step", "CHANGELOG").returncode, 0)
+        self.assertEqual(len(briefs()), 2)
 
 
 class AcEdit(ForemanTestCase):  # T-6027: `ac ID edit N "new text"` takes the text after N, as `ac add` takes its text
@@ -1535,6 +2393,101 @@ class AcEdit(ForemanTestCase):  # T-6027: `ac ID edit N "new text"` takes the te
 
 
 class Checks(ForemanTestCase):
+    def test_gate_json_counts_native_classes_separately_from_failed_tests(self):
+        self.fm("init")
+        jobs = ["test_first.C.test_one", "test_first.C.test_two", "test_second.D"]
+        output = ("".join(f"  failed class: {name}\n" for name in jobs)
+                  + "\nRan 3 tests in 0.1s (3 jobs, 1 at a time; slowest: test_first.C)\n\n"
+                  + "FAILED (2 classes: " + ", ".join(jobs) + ")")
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"))
+        with open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w") as fh:
+            fh.write(f"print({output!r})\nraise SystemExit(1)\n")
+        self.fm("check", "add", "python3 plugin/tests/run.py")
+        result = self.fm("check", "--fresh", "--json", check=False)
+        self.assertEqual(result.returncode, 1)
+        gate = json.loads(result.stdout)["results"][0]
+        self.assertEqual((gate["classes_failed"], gate["failing_n"]), (2, 0))
+        p = c.find_project(self.repo)
+        row = [e["data"] for e in c.ledger_tail(p, 50) if e["event"] == "check_run"][-1]
+        self.assertEqual(row["failed_n"], 3)  # exact split job IDs still drive retries
+        self.assertEqual((row["results"][0]["failing_n"], row["results"][0]["failing"]), (0, []))
+
+    def test_native_class_count_requires_a_complete_consistent_runner_report(self):
+        jobs = [f"test_x.Class{i}" for i in range(207)]
+        command = "python3 plugin/tests/run.py"
+        output = ("".join(f"  failed class: {name}\n" for name in jobs)
+                  + "\nRan 300 tests in 0.1s (300 jobs, 1 at a time; slowest: test_x.Class0)\n\n"
+                  + "FAILED (207 classes: " + ", ".join(jobs[:5]) + ", +202 more)\n")
+        def count(text, cmd=command):
+            return c.runner_class_count(cmd, text, c.failed_classes(text))
+        self.assertEqual(count(output.replace("\n", "\r\n")), 207)
+        self.assertIsNone(count(output, 'echo "plugin/tests/run.py"'))
+        for malformed in (output.replace("207 classes:", "206 classes:"),
+                          output.replace("(300 jobs,", "(2 jobs,"),
+                          output.replace("+202 more", "+203 more"),
+                          output.replace("test_x.Class200", "test_x.Class199"),
+                          output.replace("test_x.Class200", "test_x.101"),
+                          output.replace("test_x.Class200", "test_x.invalid!"),
+                          output.replace("  failed class:", ">   failed class:"),
+                          output.replace("FAILED (", "quoted FAILED ("),
+                          output + "OK\n", "  failed class: test_other.Z\n" + output):
+            self.assertIsNone(count(malformed))
+
+    def test_split_class_summary_previews_distinct_classes_and_reads_legacy_job_lists(self):
+        owners = [f"test_x.Class{i}" for i in range(6)]
+        jobs = [owners[0] + ".test_a", owners[0] + ".test_b", *owners[1:]]
+        rows = "".join(f"  failed class: {name}\n" for name in jobs)
+        header = "\nRan 7 tests in 0.1s (7 jobs, 1 at a time; slowest: test_x.Class0)\n\n"
+
+        def count(sample, extra):
+            text = rows + header + "FAILED (6 classes: " + ", ".join(sample[:5]) + f", +{extra} more)\n"
+            return c.runner_class_count("python3 plugin/tests/run.py", text, c.failed_classes(text))
+
+        self.assertEqual(count(owners, 1), 6)
+        self.assertEqual(count(jobs, 2), 6)
+        self.assertIsNone(count(jobs, 1))
+        self.assertIsNone(count(owners, 2))
+        self.assertIsNone(count(owners[::-1], 1))
+
+    def test_red_gate_reuses_failure_details_across_the_log_and_report(self):
+        from unittest import mock
+        self.fm("init")
+        self.fm("check", "add", "false")
+        self.fm("check", "add", "true")
+        p = c.find_project(self.repo)
+        args = cli._build_parser("check").parse_args(["check", "--fresh", "--json", "--timeout", "30"])
+        output = ("==== test_probe.Bad\nFAIL: test_x (test_probe.Bad.test_x)\nAssertionError: x\n"
+                  "  failed class: test_probe.Bad\n")
+        with mock.patch.object(cli, "_check_project", return_value=p), mock.patch.object(cli, "out") as present, \
+                mock.patch.object(c, "run_command", side_effect=lambda root, cmd, *a, **kw:
+                                  (1, output) if cmd == "false" else (0, "")), \
+                mock.patch.object(c, "failed_classes", wraps=c.failed_classes) as classes, \
+                mock.patch.object(c, "failure_causes", wraps=c.failure_causes) as causes:
+            self.assertEqual(cli._cmd_check(args), 1)
+        self.assertEqual((classes.call_count, causes.call_count), (1, 1))
+        _, report, text = present.call_args.args
+        self.assertEqual(report["results"][0]["failing_n"], 1)
+        self.assertNotIn("failing_n", report["results"][1])
+        self.assertIn("test_probe.Bad: ", text)
+        row = [e["data"] for e in c.ledger_tail(p, 50) if e["event"] == "check_run"][-1]
+        self.assertEqual((row["failed_n"], row["failed"]), (1, ["test_probe.Bad"]))
+        self.assertEqual(row["results"][0]["failing"], ["test_probe.Bad.test_x"])
+        self.assertIn(row["failed_causes"][0], text)
+
+    def test_T12398_the_affected_runner_probes_the_projects_own_python3(self):
+        from unittest import mock
+        from sampo import cli, core as c
+        seen = {}
+
+        def probe(env=None):
+            seen["env"] = env
+            return True  # pytest missing from the project's python3: the unittest discover loop
+        with mock.patch.object(c, "_no_pytest", side_effect=probe), \
+                mock.patch.object(c, "_probe_env", create=True, return_value={"PATH": "/proj/.venv/bin"}):
+            cmd = cli.affected_template(self.tmp, {}, ["pytest"])
+        self.assertEqual(seen["env"], {"PATH": "/proj/.venv/bin"}, "the probe runs under the env the affected run uses")
+        self.assertIn("unittest discover", cmd)
+
     def test_affected_template_needs_a_placeholder_and_is_logged(self):
         # T-3416: `sampo check affected FILES` once replaced the template with the file names; every lane's run broke
         self.fm("init")
@@ -1566,6 +2519,58 @@ class Checks(ForemanTestCase):
             self.assertIn("main session", r.stdout + r.stderr)
         self.assertIn("(unset)", self.fm("check", "affected", cwd=wt).stdout)  # reading is fine
 
+    def lane_worktree(self):
+        self.fm("init")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x",
+                        "--allow-empty"], check=True)
+        wt = os.path.join(self.tmp, "wt")
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "wtb", wt], check=True)
+        return wt
+
+    def test_t8614_ambient_edits_and_listings_run_in_a_lane(self):
+        # T-8614 (ledger: 382 refusals): editverdict tells a builder to run `sampo check ambient edits`; the words-test refused
+        # every word after `ambient`, so the read-only one failed in a lane with the config writes
+        wt = self.lane_worktree()
+        r = self.fm("check", "ambient", "edits", cwd=wt, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("main session", r.stdout + r.stderr)
+        self.assertIn("No edits ruled yet", r.stdout)
+        got = json.loads(self.fm("check", "ambient", "edits", "--json", cwd=wt).stdout)
+        self.assertEqual(got["edits"], [])
+        self.assertIn("(unset)", self.fm("check", "affected", cwd=wt).stdout)
+        self.assertEqual(self.fm("check", "affected", "--for", ".js", cwd=wt, check=False).returncode, 0, "a bare listing")
+        self.assertEqual(self.fm("check", "onwrite", cwd=wt, check=False).returncode, 0, "a bare listing")
+
+    def test_t8614_ambient_explicit_project_preserves_lane_read_only_config(self):
+        wt = self.lane_worktree()
+        project = c.find_project(self.repo)
+        self.fm("check", "affected", "pytest {tests}")
+        before = c.read_meta(project)
+        base = ("-p", project.slug, "check")
+        self.assertIn("pytest {tests}", self.fm(*base, "affected", cwd=wt).stdout)
+        self.assertIn("No edits ruled yet", self.fm(*base, "ambient", "edits", cwd=wt).stdout)
+        for change in (("affected", "--clear"), ("ambient", "on"), ("onwrite", "*.py"), ("add", "pytest")):
+            r = self.fm(*base, *change, cwd=wt, check=False)
+            self.assertEqual(r.returncode, 2, change)
+            self.assertIn("main session", r.stderr)
+        after = c.read_meta(project)
+        for key in ("checks", "affected", "ambient", "onwrite"):
+            self.assertEqual(before.get(key), after.get(key), key)
+
+    def test_t8614_ambient_writes_stay_refused_in_a_lane(self):
+        wt = self.lane_worktree()
+        for args in (("ambient", "on"), ("ambient", "off"), ("ambient", "run"), ("ambient", "on", "edits"),
+                     ("ambient", "off", "edits"), ("ambient", "edit"), ("add", "echo hi"), ("rm", "1"),
+                     ("paths", "1", "*.py"), ("affected", "--clear"), ("affected", "--for", ".js", "--clear"),
+                     ("affected", "echo {tests}"), ("onwrite", "*.py", "echo {file}"), ("onwrite", "*.py")):
+            r = self.fm("check", *args, cwd=wt, check=False)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("main session", r.stdout + r.stderr, args)
+        meta = c.read_meta(c.find_project(self.repo, create=False))
+        self.assertFalse(meta.get("ambient"), "no refused call turned ambient on")
+        self.assertFalse(meta.get("checks"), "no refused call added a gate")
+
     def test_every_failing_class_is_printed_and_ledgered(self):  # T-3397: the summary line cut the list at ~200 chars
         self.fm("init")
         names = [f"test_mod_{i}.LongClassNameNumber{i}" for i in range(12)]
@@ -1574,8 +2579,8 @@ class Checks(ForemanTestCase):
                     "print('Ran 9 tests\\n\\nFAILED (12 classes: x, +7 more)')\nsys.exit(1)\n")
         self.fm("check", "add", "python3 run.py")
         p = self.fm("check", "--fresh", check=False)
-        for n in names:
-            self.assertIn(f"\n    {n}\n", p.stdout)
+        for n in names:  # T-3313: each line is the class and its cause (`name: failed` here), one per line, none cut
+            self.assertRegex(p.stdout, rf"\n    {re.escape(n)}(?::[^\n]*)?\n")
         ev = [e for e in c.ledger_tail(c.find_project(self.repo), 50) if e["event"] == "check_run"][-1]
         self.assertEqual(sorted(ev["data"]["failed"]), sorted(names))
         self.assertEqual(c.failed_classes("  failed class: a.B\n  failed class: c.D\n"), ["a.B", "c.D"])
@@ -1583,6 +2588,15 @@ class Checks(ForemanTestCase):
                          ["a.B", "c.D"], "only the last contiguous block, CRLF too")
         many = c.class_lines([f"m.C{i}" for i in range(80)])
         self.assertEqual((len(many), many[-1]), (51, "    (+30 left out (sampo check --json))"))
+
+    def test_a_check_run_result_names_its_gate_and_its_slot_wait(self):  # T-10439: the cli writes both, not a fixture
+        self.fm("init")
+        with open(os.path.join(self.repo, "run.py"), "w") as f:
+            f.write("print('Ran 1 tests in 0.1s\\n\\nOK; waited 7 s of 9 s wall for a slot')\n")
+        self.fm("check", "add", "python3 run.py")
+        self.fm("check", "--fresh")
+        ev = [e for e in c.ledger_tail(c.find_project(self.repo), 50) if e["event"] == "check_run"][-1]
+        self.assertEqual([(r["gate"], r["wait_s"]) for r in ev["data"]["results"]], [("python3 run.py", 7)])
 
     def test_a_red_gate_names_its_classes_in_the_finish_refusal_and_the_affected_print(self):  # T-3397
         self.fm("init")
@@ -1630,6 +2644,205 @@ class Checks(ForemanTestCase):
         self.assertEqual(cli._narrow_rerun("pytest -q", "FAILED a.py::t - x\n=== 1 failed, 3 passed ===\n"),
                          "pytest -q a.py::t")
         self.assertIsNone(cli._narrow_rerun("pytest -q", "FAILED a.py::t - x\n=== 1 failed, 1 error ===\n"))
+
+    def test_wrapped_full_runs_wait_under_an_app_cap_without_granting_full_proof(self):
+        from unittest import mock
+        from sampo import cpu, ledger
+        cmd = "python3 -u plugin/tests/run.py -j 2 --deadline 1650"
+        with mock.patch.object(cpu, "app_quota", return_value=0.25):
+            for suite in (cmd, "/usr/bin/python3.12 -I -Bu -- ./plugin/tests/run.py -j2",
+                          "env -i PATH=/usr/bin " + cmd, "env --ignore-environment -- python3 plugin/tests/run.py -j2",
+                          "env -u USER " + cmd, "env -C '/a b' " + cmd,
+                          "/usr/bin/env -i --unset=HOME --chdir=/tmp -- " + cmd,
+                          "env --chdir . --unset FOO " + cmd,
+                          "env -uUSER -C/tmp " + cmd,
+                          "sh -c 'python3 plugin/tests/run.py -j 2'",
+                          '/bin/sh -c \'exec env -i python3 -u "/a b/plugin/tests/run.py" -j 2\'',
+                          'LC_ALL=C /usr/bin/env -i bash -c "' + cmd + '"'):
+                with self.subTest(suite=suite):
+                    with self.assertRaises(c.PolicyError) as err:
+                        cli._admit_suite(argparse.Namespace(), ["true", suite])
+                    self.assertTrue(err.exception.wait)
+                    self.assertEqual(ledger._suite_options(suite, admission=True)["-j"], 2)
+                    self.assertFalse(ledger._full_suite(suite))
+                    self.assertFalse(ledger._complete_results({"results": [{"cmd": suite, "exit": 0}]}))
+            for other in ("sh -c 'echo python3 plugin/tests/run.py'", "env -i", "env -C", "env -u",
+                          "env -u plugin/tests/run.py", "env -C plugin/tests/run.py echo",
+                          "env -C . python3 plugin/tests/run.py test_run", "env --unset=HOME echo " + cmd,
+                          "python3 -c 'plugin/tests/run.py'", "sh -c 'python3 plugin/tests/run.py --estimate'",
+                          "env -i python3 -u plugin/tests/run.py test_cli", "python3 -m plugin/tests/run.py",
+                          "sh -c 'python3 plugin/tests/run.py -k selected'", "sh -c 'unterminated", "sh -c ''"):
+                with self.subTest(other=other):
+                    self.assertFalse(cli._full_suite_gate(other))
+
+    def test_every_unnamed_gate_is_held_including_the_release_and_cached_commands(self):
+        from unittest import mock
+        from sampo import cpu
+        cmd = "python3 plugin/tests/run.py -j 1 --timeout 520 --deadline 1650"
+        with mock.patch.object(cpu, "app_quota", return_value=0.25), \
+                mock.patch.object(c, "load_scaled", side_effect=lambda n: n):
+            for suite in (cmd, "SAMPO_CACHE_FULL=1 " + cmd, "./tests/run.py --deadline=8 -j2",
+                          '/usr/bin/python3.12 "/repo with spaces/plugin/tests/run.py" --whole --sandbox',
+                          "env SAMPO_CACHE_FULL=1 python3 ./plugin/tests/run.py --timeout=300 -j=2"):
+                with self.subTest(suite=suite):
+                    with self.assertRaises(c.PolicyError) as err:
+                        cli._admit_suite(argparse.Namespace(), ["true", suite])
+                    self.assertTrue(err.exception.wait)
+                    self.assertEqual(cli._gate_deadline(suite, 600), 1800)
+            for suffix in (" test_cpu", " -k cpu", " -p test_cpu.py", " --shard 1/2", " --estimate",
+                           " --last", " --json", " --deadline", " --other", " && true", " '"):
+                self.assertFalse(cli._full_suite_gate(cmd + suffix))
+                self.assertEqual(cli._gate_deadline(cmd + suffix, 600), 600)
+
+    def test_capped_release_command_gets_no_second_window_after_a_timeout(self):
+        from unittest import mock
+        from sampo import cpu
+        self.fm("init")
+        suite = "python3 plugin/tests/run.py -j 1 --timeout 520 --deadline 1650"
+        self.fm("check", "add", suite)
+        args = cli._build_parser("check").parse_args(["check", "--fresh", "--json", "--timeout", "600"])
+        with mock.patch.object(cli, "_check_project", return_value=c.find_project(self.repo)), \
+                mock.patch.object(cli, "out") as present, mock.patch.object(cpu, "app_quota", side_effect=[None, 0.25, 0.25]), \
+                mock.patch.object(c, "run_command", return_value=(124, "timed out")) as gate:
+            self.assertEqual(cli._cmd_check(args), 1)
+        gate.assert_called_once()
+        row = present.call_args.args[1]["results"][0]
+        self.assertEqual(row["exit"], 124)
+        self.assertIn("app CPU cap", row["note"])
+
+    def test_app_cap_holds_a_full_suite_before_any_other_gate_without_marking_it_failed(self):
+        from unittest import mock
+        from sampo import cpu
+        self.fm("init")
+        self.fm("check", "add", "true")
+        self.fm("check", "add", "python3 plugin/tests/run.py")
+        p = c.find_project(self.repo)
+        parser = cli._build_parser("check")
+        for flags in ([], ["--fresh"], ["--repeat", "2"]):
+            args = parser.parse_args(["check", "--timeout", "600", *flags])
+            with mock.patch.object(cli, "_check_project", return_value=p), mock.patch.object(cli, "out"), \
+                    mock.patch.object(cpu, "app_quota", return_value=0.25), \
+                    mock.patch.object(c, "run_command", return_value=(0, "")) as gate:
+                with self.assertRaisesRegex(c.PolicyError, r"app CPU cap.*0\.25.*1 local slot.*--allow-app-cap") as error:
+                    cli._cmd_check(args)
+                self.assertTrue(error.exception.wait)
+                gate.assert_not_called()
+            self.assertFalse(c.read_meta(p).get("gates_running"))
+            self.assertFalse(any(e["event"] == "check_run" for e in c.ledger_tail(p, 50)))
+
+    def test_app_capacity_matches_the_runner_default_and_reports_exact_explicit_jobs(self):
+        from unittest import mock
+        import run
+        suite = "python3 plugin/tests/run.py"
+        with mock.patch.dict(os.environ, SAMPO_SLOTS="2", FOREMAN_SLOT="", SAMPO_SLOT=""), \
+                mock.patch.object(c, "usable_cpus", return_value=6), mock.patch.object(run, "usable_cpus", return_value=4):
+            for nested, flags in (("", []), ("none", []), ("", ["-j", "1"]), ("none", ["-j3"]),
+                                  ("", ["-j=2", "--deadline", "1800", "-j1"])):
+                os.environ["SAMPO_SLOT"] = nested
+                expected = run.parse(flags).j
+                description = cli._app_capacity(3.5, " ".join([suite, *flags]))
+                self.assertIn(f"{expected} local slot", description)
+                self.assertIn("requested" if flags else "default", description)
+            with mock.patch("sampo.cpu.app_quota", return_value=3.5):
+                with self.assertRaisesRegex(c.PolicyError, "1 local slot requested"):
+                    cli._admit_suite(None, [suite, suite + " -j1"], skip=lambda cmd: cmd == suite)
+
+    def test_scope_estimate_respects_slot_override_and_run_selection(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SAMPO_SLOT": "", "FOREMAN_SLOT": "", "SAMPO_SLOTS": "2"}), \
+                mock.patch.object(c, "usable_cpus", return_value=6):
+            self.assertIn("2 local slots", cli._app_capacity(3.5))
+            os.environ["SAMPO_SLOT"] = "none"
+            self.assertIn("1 local slot", cli._app_capacity(3.5))
+        self.assertTrue(cli._full_suite_gate('python3 "/repo with spaces/plugin/tests/run.py"'))
+        for cmd in ("echo plugin/tests/run.py", "python3 plugin/tests/run.py --estimate",
+                    "python3 plugin/tests/run.py test_cli", "python3 other/tests/run.py"):
+            self.assertFalse(cli._full_suite_gate(cmd))
+        with mock.patch("sampo.cpu.app_quota", return_value=0.25):
+            self.assertIsNone(cli._admit_suite(argparse.Namespace(), ["python3 plugin/tests/run.py"], lambda _: True))
+
+    def test_active_rule_allows_a_targeted_check_or_an_existing_proof(self):
+        from unittest import mock
+        from sampo import cpu
+        self.fm("init")
+        self.fm("check", "add", "python3 plugin/tests/run.py test_cpu")
+        p = c.find_project(self.repo)
+        args = cli._build_parser("check").parse_args(["check", "--timeout", "600"])
+        with mock.patch.object(cli, "_check_project", return_value=p), mock.patch.object(cli, "out"), \
+                mock.patch.object(cpu, "app_quota", return_value=0.25), \
+                mock.patch.object(c, "run_command", return_value=(0, "")) as gate:
+            self.assertEqual(cli._cmd_check(args), 0)
+            gate.assert_called_once()
+            self.fm("check", "add", "python3 plugin/tests/run.py")
+            gate.reset_mock()
+            with mock.patch.object(cli, "_cached_pass", return_value="fixture proof"):
+                self.assertEqual(cli._cmd_check(args), 0)
+            gate.assert_not_called()
+
+    def test_full_suite_timeout_under_a_watcher_cap_is_explained_without_an_immediate_retry(self):
+        import io
+        from unittest import mock
+        from sampo import cpu
+        self.fm("init")
+        self.fm("check", "add", "python3 plugin/tests/run.py")
+        p = c.find_project(self.repo)
+        args = cli._build_parser("check").parse_args(["check", "--allow-app-cap", "--fresh", "--json", "--timeout", "3600"])
+        scope = os.path.join(self.tmp, "restricted.scope")
+        os.mkdir(scope)
+        bound = os.path.join(scope, "cpu.max")
+        app = {"applied": {scope: {"quota": "25%"}}}
+        for before, after in (("25000", "25000"), ("max", "25000"), ("25000", "max")):
+            def write(v):
+                with open(bound, "w") as stream:
+                    stream.write(v + " 100000\n")
+            def run(*_args, **_kwargs):
+                write(after)
+                return 124, "timed out after 3600s"
+            write(before)
+            with mock.patch.object(cli, "_check_project", return_value=p), mock.patch.object(cli, "out") as present, \
+                    mock.patch.object(cpu, "own_scope", return_value=scope), \
+                    mock.patch.object(cpu, "_app_state", return_value=(None, {}, app)), \
+                    mock.patch.object(c, "run_command", side_effect=run) as gate, mock.patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(cli._cmd_check(args), 1)
+            gate.assert_called_once()
+            _, report, text = present.call_args.args
+            row = report["results"][0]
+            self.assertEqual(row["exit"], 124)
+            self.assertIn("app CPU cap", row["note"])
+            self.assertIn("1 local slot", row["note"])
+            self.assertIn("0.25", text)
+            self.assertNotIn(self.tmp, text)
+            self.assertEqual("app CPU cap" in err.getvalue(), before == "25000")
+            if before == "25000":
+                self.assertIn("1 local slot", err.getvalue().splitlines()[0])
+            event = [e["data"] for e in c.ledger_tail(p, 50) if e["event"] == "check_run"][-1]
+            self.assertEqual(event["results"][0]["note"], row["note"])
+
+    def test_child_timeout_without_a_gate_deadline_keeps_its_own_status(self):
+        from unittest import mock
+        from sampo import cpu
+        self.fm("init")
+        self.fm("check", "add", "python3 plugin/tests/run.py")
+        p = c.find_project(self.repo)
+        args = cli._build_parser("check").parse_args(["check", "--allow-app-cap", "--fresh", "--json", "--timeout", "0"])
+        with mock.patch.object(cli, "_check_project", return_value=p), mock.patch.object(cli, "out") as present, \
+                mock.patch.object(cpu, "app_quota", return_value=0.25), \
+                mock.patch.object(c, "run_command", return_value=(124, "internal deadline")):
+            self.assertEqual(cli._cmd_check(args), 1)
+        _, report, text = present.call_args.args
+        self.assertEqual(report["results"][0]["exit"], 124)
+        self.assertIn("internal deadline", text)
+        self.assertIn("no gate deadline", text)
+
+    def test_an_old_cap_record_cannot_describe_an_unrelated_cpu_limit(self):
+        from unittest import mock
+        from sampo import cpu
+        with mock.patch.object(cpu, "own_scope", return_value="/fixture"), \
+                mock.patch.object(cpu, "_read", return_value="25000 100000"):
+            for app in ({"applied": {"/fixture": {"quota": "75%"}}}, {"applied": []},
+                        {"applied": {"/fixture": None}}, {}, {"applied": {"/other": {"quota": "25%"}}}):
+                with mock.patch.object(cpu, "_app_state", return_value=(None, {}, app)):
+                    self.assertIsNone(cpu.app_quota())
 
     def test_the_suite_gate_deadline_scales_with_load_and_a_timeout_names_both(self):  # T-3174
         from sampo import cli
@@ -1890,7 +3103,7 @@ class NewTaskCriteria(ForemanTestCase):
     def test_ac_can_carry_its_verify_command(self):
         # T-0042: an M task made in one command must be focusable (every criterion needs a verify command)
         self.fm("task", "new", "Add export", "--type", "FEATURE", "--tier", "M", "--ac", "exports CSV :: pytest -k csv",
-                "--step", "build it")
+                "--step", "build it in export.py")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
         self.fm("focus", "T-0001")
@@ -1920,16 +3133,37 @@ class AuditPrep(ForemanTestCase):
         brief = read_text(os.path.join(p.dir, "audits", "T-0001.review.md"))
         m = re.search(r"(?m)^Checklists[^:]*: (\S+)$", brief)
         self.assertTrue(m, brief[-400:])
+        printed = self.fm("audit", "prep", "T-0001", "--lens", "adversary", "--print").stdout
+        self.assertEqual(printed.splitlines().count(m.group(0)), 1, "printed reviews use the same checklist pointer")
+        self.assertNotIn("Our rule: no bare except", printed)
         text = read_text(m.group(1))
         self.assertIn("review/code-reviewer", text)
         self.assertIn("review/python", text)
         self.assertIn("Our rule: no bare except in handlers.", text, "the project's overlay")
         self.assertNotIn("review/rust", text, "only what the diff's languages call for")
 
+    def test_review_checklists_cover_deleted_quoted_and_spaced_language_paths(self):
+        self.fm("init")
+        removed = os.path.join(self.repo, "gone.rs")
+        with open(removed, "w") as f:
+            f.write("fn gone() {}\n")
+        subprocess.run(["git", "-C", self.repo, "add", "gone.rs"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "base"], check=True)
+        self.fm("task", "new", "Edit", "--type", "FIX", "--tier", "S", "--ac", "works :: true", "--step", "do it",
+                "--focus")
+        os.remove(removed)
+        for name in ("café.py", "two words.ts"):
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write("x = 1\n")
+        self.fm("audit", "prep", "T-0001", "--lens", "edge")
+        text = read_text(os.path.join(c.find_project(self.repo).dir, "audits", "T-0001.checklists.md"))
+        self.assertEqual(set(re.findall(r"(?m)^<!-- review/([\w-]+) ", text)),
+                         {"code-reviewer", "python", "typescript", "rust"})
+
     def test_split_writes_parallel_briefs_by_lens_group(self):
         # T-0216: an L review in up to three fresh contexts (claudekit-style), opt-in for usage
         self.fm("init")
-        self.fm("task", "new", "Big change", "--type", "FEATURE", "--tier", "L", "--step", "do it")
+        self.fm("task", "new", "Big change", "--type", "FEATURE", "--tier", "L", "--step", "do it in cli.py")
         self.fm("task", "ac", "T-0001", "add", "works", "--verify", "true")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -1938,7 +3172,7 @@ class AuditPrep(ForemanTestCase):
         with open(os.path.join(self.repo, "big.py"), "w") as f:
             f.write("".join(f"X{i} = {i}\n" for i in range(900)))
         one = self.fm("audit", "prep", "T-0001").stdout
-        self.assertIn("Run one sampo:fm-reviewer", one)
+        self.assertIn("Run one sampo:reviewer", one)
         self.assertIn("--split", one, "a big L diff gets the suggestion")
         out = self.fm("audit", "prep", "T-0001", "--split").stdout
         briefs = sorted(set(re.findall(r"\S+T-0001\.review-\d\.md", out)))
@@ -1947,11 +3181,14 @@ class AuditPrep(ForemanTestCase):
         lenses = [re.findall(r"(?m)^## (\w+)$", read_text(b)) for b in briefs]
         self.assertEqual(sorted(sum(lenses, [])), sorted(["intent", "adversary", "edge", "operator", "maintainer"]))
         self.assertTrue(all(lenses), "no empty group")
+        for brief in briefs:
+            checklists = os.path.join(os.path.dirname(brief), "T-0001.checklists.md")
+            self.assertRegex(read_text(brief), rf"(?m)^Checklists[^:]*: {re.escape(checklists)}$")
 
     def test_long_compacted_diff_tells_the_reviewer_to_read_in_parts(self):
         # T-0983 (written by the recorded demo session, T-0979): a diff over ~1500 compacted lines doesn't fit one Read
         self.fm("init")
-        self.fm("task", "new", "Add it", "--type", "FEATURE", "--tier", "M", "--step", "add it")
+        self.fm("task", "new", "Add it", "--type", "FEATURE", "--tier", "M", "--step", "add it in cli.py")
         self.fm("task", "ac", "T-0001", "add", "works", "--verify", "true")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -1966,7 +3203,7 @@ class AuditPrep(ForemanTestCase):
     def test_brief_asks_for_report_findings_fields_and_prep_names_the_tool(self):
         # T-0780: findings reach the host review UI; the ranked lines still parse (_FINDING)
         self.fm("init")
-        self.fm("task", "new", "Add it", "--type", "FEATURE", "--tier", "M", "--step", "add it")
+        self.fm("task", "new", "Add it", "--type", "FEATURE", "--tier", "M", "--step", "add it in cli.py")
         self.fm("task", "ac", "T-0001", "add", "works", "--verify", "true")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -1982,7 +3219,7 @@ class AuditPrep(ForemanTestCase):
 
     def test_prep_freezes_the_diff_and_prints_lens_briefs(self):
         self.fm("init")
-        self.fm("task", "new", "Add --verbose", "--type", "FEATURE", "--tier", "L", "--step", "add it")
+        self.fm("task", "new", "Add --verbose", "--type", "FEATURE", "--tier", "L", "--step", "add it in cli.py")
         self.fm("task", "ac", "T-0001", "add", "prints more with --verbose", "--verify", "pytest")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -2055,7 +3292,7 @@ class AuditPrep(ForemanTestCase):
         out = self.fm("audit", "prep", "--print", "T-0001", "--lens", "adversary", "--lens", "edge").stdout
         self.assertEqual(out.count("Diff to review:"), 1)
         self.assertEqual(out.count("=== review"), 1)
-        for needle in ("## adversary", "## edge", "trying to break", "environment", "one sampo:fm-reviewer"):
+        for needle in ("## adversary", "## edge", "trying to break", "environment", "one sampo:reviewer"):
             self.assertIn(needle, out)
 
     def test_the_brief_goes_to_a_file_not_the_conversation(self):
@@ -2108,7 +3345,7 @@ class RoundFiveWorkflow(ForemanTestCase):
 
     def test_audit_prep_note_reaches_the_review_brief(self):
         self.fm("init")
-        self.fm("task", "new", "Add sync", "--type", "FEATURE", "--tier", "L", "--step", "build it")
+        self.fm("task", "new", "Add sync", "--type", "FEATURE", "--tier", "L", "--step", "build it in sync.py")
         self.fm("task", "ac", "T-0001", "add", "syncs", "--verify", "pytest")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Risks and rollback"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
@@ -2119,6 +3356,28 @@ class RoundFiveWorkflow(ForemanTestCase):
                       "--note", "round 3 only").stdout
         self.assertEqual(out.count("threat: a pulled .foreman/ is untrusted"), 1)  # one combined brief (T-0060)
         self.assertEqual(out.count("round 3 only"), 1)
+
+    def test_strict_done_in_does_not_transfer_an_unrelated_machine_pass(self):
+        self.fm("init")
+        self.fm("task", "new", "Host", "--type", "FEATURE", "--tier", "S", "--step", "host", "--ac", "host")
+        self.fm("task", "new", "Manifest", "--type", "FIX", "--tier", "S", "--step", "write manifest.txt",
+                "--ac", "has manifest :: test -f manifest.txt")
+        self.fm("task", "evidence", "T-0001", "--run", "test -d .git")
+        p = c.find_project(self.repo)
+        host = c.find_brief(p, "T-0001")
+        host.meta["status"] = "done"
+        c.save_brief(p, host)
+        c.write_atomic(os.path.join(p.dir, "run.require-proof"), "1")
+        args = ("task", "drop", "T-0002", "delivered with the host", "--done-in", "T-0001")
+        refused = self.fm(*args, check=False)
+        self.assertEqual(refused.returncode, 2, refused.stdout)
+        self.assertIn("T-0002", refused.stderr)
+        self.assertNotEqual(c.find_brief(p, "T-0002").status, "done")
+        with open(os.path.join(self.repo, "manifest.txt"), "w") as f:
+            f.write("entries\n")
+        self.fm("task", "evidence", "T-0001", "--run", "test -f manifest.txt")
+        self.fm(*args)
+        self.assertEqual(c.find_brief(p, "T-0002").meta.get("done_in"), "T-0001")
 
     def test_a_request_done_inside_another_task_is_done_there(self):
         self.fm("init")
@@ -2338,8 +3597,169 @@ class SlowVerifyNote(ForemanTestCase):  # T-3418
         self.assertIsNone(cli._slow_verify_note(self.ran("true", 300), self.CMD))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class AffectedDerived(ForemanTestCase):
+    """T-8169: the affected set is derived from the map, not hand-kept. The standing-rule tests are the test modules no
+    map link ties to a code file; such a module joins every affected set the gate, the close and the train read."""
+
+    def test_a_test_the_map_links_to_no_code_is_a_rule_test(self):
+        m = {"tests": {"plugin/tests/test_linked_probe.py": ["plugin/lib/sampo/other.py"],
+                       "plugin/tests/test_free_probe.py": []}}
+        os.makedirs(os.path.join(self.repo, "plugin", "tests"), exist_ok=True)
+        for name in ("test_linked_probe", "test_free_probe"):
+            with open(os.path.join(self.repo, "plugin", "tests", name + ".py"), "w") as f:
+                f.write("N = 1\n")
+        names = cli.rule_test_names(self.repo, m)
+        self.assertIn("test_free_probe", names)
+        self.assertNotIn("test_linked_probe", names)
+        self.assertEqual(cli.rule_test_names(self.repo, None), (), "no map derives nothing")
+
+    def test_a_new_module_picks_up_the_builders_module_checks_even_when_scoped(self):
+        from unittest import mock
+        from sampo import lanes
+        self.fm("init")
+        self.fm("check", "affected", "python3 -m pytest -q {tests}")
+        old, new = "plugin/lib/sampo/old.py", "plugin/lib/sampo/new.py"
+        names = ("test_docs", "test_rename_aliases", "test_future_module")
+        files = {old: "N = 1\n", "README.md": "# Seed\n"}
+        files.update({f"plugin/tests/{name}.py": "# map-links: README.md\n" for name in names})
+        for rel, body in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write(body)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "seed"], check=True)
+        p = c.find_project(self.repo)
+        checks = tuple(dict(r, classes=(*r["classes"], "test_future_module.Layout")) if r["id"] == "lib-module" else r
+                       for r in lanes.FORESIGHT_RULES)
+        with mock.patch.object(lanes, "FORESIGHT_RULES", checks):
+            _, current, _ = cli.affected(p, only=[old], since="HEAD", replay=True)
+            self.assertNotIn("plugin/tests/test_future_module.py", current)
+            with open(os.path.join(self.repo, new), "w") as f:
+                f.write("N = 2\n")
+            _, added, _ = cli.affected(p, only=[new], since="HEAD", replay=True)
+            for name in names:
+                self.assertIn(f"plugin/tests/{name}.py", added)
+
+    def test_an_unlinked_module_joins_every_affected_set(self):
+        self.fm("init")
+        files = {"plugin/lib/sampo/other.py": "N = 1\n",
+                 "plugin/tests/test_free_pre.py": "N = 1\n"}
+        for rel, body in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with open(os.path.join(self.repo, rel), "w") as f:
+                f.write(body)
+        for args in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed"]):
+            subprocess.run(["git", "-C", self.repo, *args], check=True)
+        self.fm("check", "affected", "python3 -m pytest -q {tests}")
+        self.fm("task", "new", "note it", "--type", "FIX", "--tier", "S", "--ac", "a :: true", "--step", "s", "--focus")
+        p = c.find_project(self.repo, create=False)
+        with open(os.path.join(self.repo, "plugin/lib/sampo/other.py"), "w") as f:
+            f.write("N = 2\n")
+        _, tests, _ = cli.affected(p)
+        self.assertIn("plugin/tests/test_free_pre.py", tests, "a module no map link reaches is in the set, its own import graph aside")
+
+
+class HunkProofDefault(ForemanTestCase):  # T-10455: an M or L close proves each hunk by default; S stays informational
+    BEFORE = "def f():\n    return 1\n\n\nX = 0\n\n\ndef g():\n    return 1\n"
+    AFTER = "def f():\n    return 2\n\n\nX = 0\n\n\ndef g():\n    return 2\n"
+    TEST_F_ONLY = "import calc\nassert calc.f() == 2\n"  # g's hunk is untested
+    TEST_BOTH = "import calc\nassert calc.f() == 2 and calc.g() == 2\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.write("calc.py", self.BEFORE)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "calc"], check=True)
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w") as f:
+            f.write(text)
+
+    def task(self, tier):
+        tid = json.loads(self.fm("task", "new", "Return 2", "--type", "FIX", "--tier", tier, "--ac", "x :: true",
+                                 "--step", "change it in calc.py", "--json").stdout)["id"]
+        if tier == "L":  # standard autonomy: an L plan waits for approval
+            self.fm("task", "set", tid, "approved=true")
+        if tier != "S":  # an M or L task is planned before it can focus: two readings, three options, a choice
+            self.fm("task", "set", tid, "--section", "Interpretation", "--text",
+                    "Reading 1: the close must prove its hunks. Reading 2: only S keeps them optional (ruled out: M and L "
+                    "close with the same proof). The chosen: Reading 1.")
+            self.fm("task", "set", tid, "--section", "Approach", "--text",
+                    "1) prove every hunk at M and L close; fails if: a silent close of an untested hunk. 2) use what exists: "
+                    "the hunk ablation behind --ablate; likely outcome: the close refuses an unproven hunk. 3) do less: keep "
+                    "--ablate opt-in; fails if: M closes ship untested hunks. Choice 1 (90%): the ablation runs by default.")
+            self.fm("task", "set", tid, "--section", "Risks and rollback", "--text",
+                    "A slow ablation or a false refusal; roll back with --skip-ablate.")
+        self.fm("focus", tid)
+        self.fm("task", "set", tid, "--section", "Regression test", "--text", "none: scratch repo")
+        return tid
+
+    def case(self, test_text):
+        self.fm("check", "affected", "python3 {tests}")
+        self.write("calc.py", self.AFTER)
+        self.write("test_calc.py", test_text)
+
+    def finish(self, tid, *extra):
+        lenses = [x for n in ("intent", "edge", "adversary", "operator", "maintainer") for x in ("--lens", f"{n}: ok")]
+        return self.fm("task", "finish", tid, "--audit", "self", *lenses,
+                       "--docs", "none: test", "--lesson", "x", "--why-not-caught", "none: a scratch repo",
+                       "--cause", "add subtracted: a wrong operator", "--sites-checked", "none: a scratch repo",
+                       "--callers-tested", "none: a scratch repo",  # what a FIX close is asked for: these tests judge its hunks
+                       "--run", "true", *extra, check=False,
+                       env={"PYTHONDONTWRITEBYTECODE": "1"})  # a .pyc would change the audited tree
+
+    def test_m_close_with_an_unproven_hunk_is_refused_naming_it(self):
+        tid = self.task("M")
+        self.case(self.TEST_F_ONLY)
+        r = self.finish(tid)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("calc.py", r.stdout + r.stderr)
+        self.assertIn("return 2", r.stdout + r.stderr)
+        self.assertNotEqual(c.find_brief(c.find_project(self.repo), tid).status, "done")
+
+    def test_skip_ablate_closes_the_same_m_task(self):
+        tid = self.task("M")
+        self.case(self.TEST_F_ONLY)
+        r = self.finish(tid, "--skip-ablate")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), tid).status, "done")
+
+    def test_m_close_with_every_hunk_proven_closes(self):
+        tid = self.task("M")
+        self.case(self.TEST_BOTH)
+        r = self.finish(tid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("2/2 hunks proven", r.stdout)
+
+    def test_a_repo_with_no_commit_yet_closes_a_proven_change_and_refuses_an_untested_file(self):
+        shutil.rmtree(os.path.join(self.repo, ".git"))
+        subprocess.run(["git", "init", "-q", "-b", "main", self.repo], check=True)
+        tid = self.task("M")
+        self.case(self.TEST_BOTH)
+        self.write("other.py", "def h():\n    return 3\n")  # no test reads it
+        r = self.finish(tid)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("other.py", r.stdout + r.stderr)
+        self.assertNotEqual(c.find_brief(c.find_project(self.repo), tid).status, "done")
+        os.remove(os.path.join(self.repo, "other.py"))
+        r = self.finish(tid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(c.find_brief(c.find_project(self.repo), tid).status, "done")
+
+    def test_l_close_with_an_unproven_hunk_is_refused(self):
+        tid = self.task("L")
+        self.case(self.TEST_F_ONLY)
+        r = self.finish(tid)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("return 2", r.stdout + r.stderr)
+
+    def test_s_close_stays_informational(self):
+        tid = self.task("S")
+        self.case(self.TEST_F_ONLY)
+        r = self.finish(tid)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("hunks proven", r.stdout, "no ablation by default at S")
 
 
 class VerifyLint(ForemanTestCase):
@@ -2430,11 +3850,16 @@ class SetLists(ForemanTestCase):
         open(os.path.join(self.repo, "plugin", "tests", "run.py"), "w").close()
         bad = "python3 plugin/tests/run.py test_missing"
         last = lambda r: r.stdout.strip().splitlines()[-1]  # noqa: E731 — the line a 2>&1 | tail -1 shows (stderr went first)
-        r = self.fm("task", "new", "W", "--type", "FIX", "--tier", "S", "--ac", f"ok :: {bad}", "--step", "s",
-                    "--focus")
-        self.assertIn("names no test", last(r))
+        new = ("task", "new", "W", "--type", "FIX", "--tier", "S", "--step", "s", "--focus")
+        r = self.fm(*new, "--ac", f"ok :: {bad}", check=False)  # T-8612: refused where the criterion is made
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("names no test", r.stderr)
+        self.fm(*new, "--ac", "ok :: python3 plugin/tests/run.py test_real")
         tid = c.active_brief(c.load_briefs(c.find_project(self.repo))).id
-        self.assertIn("names no test", last(self.fm("task", "ac", tid, "add", f"two :: {bad}")))
+        r = self.fm("task", "ac", tid, "add", f"two :: {bad}", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("names no test", r.stderr)
+        self.assertIn("names no test", last(self.fm("task", "ac", tid, "edit", "1", "--verify", bad)))
         self.assertIn("matches -k Nope", last(self.fm("task", "ac", tid, "edit", "1", "--verify",
                                                        "python3 plugin/tests/run.py test_real -k Nope")))
         self.assertEqual(last(self.fm("task", "ac", tid, "edit", "1", "--verify",
@@ -2512,6 +3937,45 @@ class InboxList(ForemanTestCase):
         self.assertIn("Add a dark theme", r.stdout)
         self.assertEqual(json.loads(self.fm("inbox", "--json").stdout)["inbox"][0]["id"], "T-0001")
         self.assertIn("{gh,spec,",self.fm("inbox", "--help").stdout)  # the tracker source is still there
+
+    def test_inbox_limit_matches_the_state_ranking_and_reports_the_full_count(self):
+        self.fm("init")
+        self.fm("capture", "Choose the plot colours")
+        self.fm("capture", "Rotate the axes")
+        items = self.fm_json("state")["inbox"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(self.fm_json("inbox"), {"inbox": items})
+        self.assertEqual(self.fm_json("inbox", "--limit", "1"), {"inbox": items[:1], "total": 2})
+        text = self.fm("inbox", "--limit", "1").stdout
+        self.assertIn(items[0]["id"], text)
+        self.assertNotIn(items[1]["id"], text)
+        self.assertIn("1 more", text)
+        self.assertIn("sampo inbox", text)
+        self.assertEqual(self.fm("inbox", "--limit", "2").stdout, self.fm("inbox").stdout)
+        for n in ("0", "-2"):
+            r = self.fm("inbox", "--limit", n, check=False)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--limit", r.stderr)
+
+    def test_inbox_only_reads_the_ranked_visible_briefs_and_skips_the_project_report(self):
+        from unittest.mock import patch
+        from sampo import cli, core as c, eco
+        self.fm("init")
+        p = c.find_project(self.repo)
+        bs = [c.Brief.new(f"T-{n:04d}", "item", "FIX", "S") for n in range(1, 12)]
+        for b in bs:
+            b.meta["status"] = "captured"
+        bs[0].meta["lane"] = os.path.join(self.repo, "busy")
+        bs[-1].meta["priority"] = "urgent"
+        args = cli.build_parser().parse_args(["inbox", "--limit", "2"])
+        with patch.object(cli, "resolve", return_value=p), patch.object(c, "load_briefs", return_value=bs), \
+                patch.object(c, "state_dict", side_effect=AssertionError("unrelated state")), \
+                patch.object(c, "brief_summary", wraps=c.brief_summary) as detail, patch.object(cli, "out") as output:
+            eco.cmd_inbox(args)
+        self.assertEqual(detail.call_count, 2)
+        result = output.call_args.args[1]
+        self.assertEqual(result["total"], 10)
+        self.assertEqual([b["id"] for b in result["inbox"]], [bs[-1].id, bs[1].id])
 
 
 class AffectedPairs(ForemanTestCase):
@@ -2600,6 +4064,7 @@ class AffectedPairs(ForemanTestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         ev = c.find_brief(c.find_project(self.repo), "T-0001").section("Verification evidence")
         self.assertIn("affected tests only", ev)
+        self.assertIn(c.AFFECTED_MARK, ev)  # lane accept counts only a line with the check's own mark (train._affected_state)
         self.assertIn("test_green", ev)
 
     def test_an_affected_run_with_all_steps_records_on_every_step_and_lock_is_refused(self):  # T-3958 review
@@ -2649,6 +4114,12 @@ class SelfRunningLine(ForemanTestCase):  # T-2364: what ran by itself, in fm sta
         view = json.loads(self.fm("ui", "--json").stdout)
         self.assertTrue(any(s["text"].startswith("Self-running:") for s in view["signals"]), view["signals"])
 
+    def test_T6697_an_ask_from_an_unattended_session_is_queued_for_the_user(self):
+        self.fm("init")
+        self.fm("task", "new", "t", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s", "--focus")
+        out = self.fm("ask", "T-0001", "plugin", "--why", "needs a linter", env={"FOREMAN_UNATTENDED": "1"}).stdout
+        self.assertIn("Queued for the user", out, "no dialog can answer it here: it waits on the task, grants nothing")
+
 
 class TaskShowInALane(ForemanTestCase):  # T-5687: a builder's `task show` is the short view; --full is the rest
     def setUp(self):
@@ -2671,6 +4142,35 @@ class TaskShowInALane(ForemanTestCase):  # T-5687: a builder's `task show` is th
         self.assertRegex(short, r"Open evidence[^\n]*criteria 1, 2")
         self.assertIn("sampo task show T-0001 --full", short)
         self.assertNotIn("## Raw request", short, "the brief's body is for --full")
+
+    def test_compact_groups_only_exact_repeats_with_the_same_check_state(self):
+        from sampo import cli, core
+        b = core.find_brief(core.find_project(self.repo), "T-0001")
+        cmd = 'python3 check.py --case "two  spaces"'
+        variants = [cmd, "other", cmd, cmd, cmd.replace("  ", " ")]
+        lines = [f"- [{'x' if i == 3 else ' '}] " + core.criterion_check("check the queue", value)
+                 for i, value in enumerate(variants)]
+        b.set_section("Acceptance criteria", "\n".join(lines))
+        before = b.section("Acceptance criteria"), b.verify_cmds(), b.evidence()
+        short = cli.render_compact(b)
+        self.assertIn("Criteria: 1 of 5 checked", short)
+        self.assertIn(f"1, 3 [ ] check the queue — verify `{cmd}`", short)
+        self.assertIn("2 [ ] check the queue — verify `other`", short)
+        self.assertIn(f"4 [x] check the queue — verify `{cmd}`", short)
+        self.assertIn(f"5 [ ] check the queue — verify `{variants[-1]}`", short)
+        self.assertEqual(short.count("check the queue"), 4)
+        self.assertEqual(before, (b.section("Acceptance criteria"), b.verify_cmds(), b.evidence()))
+
+    def test_worker_can_read_scope_without_the_entire_story(self):
+        from sampo import cli, core
+        p = core.find_project(self.repo)
+        files = ["src/a.py::queue", "tests/test_a.py"] + [f"src/area/test_{i}.py" for i in range(30)]
+        cli.mutate(p, "T-0001", lambda b: b.meta.update(scope=files), None)
+        compact = self.fm("task", "show", "T-0001", cwd=self.lane).stdout
+        self.assertIn(files[0], compact)
+        self.assertIn("sampo task show T-0001 --section Scope", compact)
+        self.assertEqual(self.fm("task", "show", "T-0001", "--section", "Scope",
+                                 cwd=self.lane).stdout.splitlines(), files)
 
     def test_task_show_full_json_and_main_checkout_are_unchanged(self):
         full = self.fm("task", "show", "T-0001", "--full", cwd=self.lane).stdout
@@ -2785,6 +4285,19 @@ class EmptyModule(unittest.TestCase):
         self.assertIn("restored", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
+    def test_the_module_that_all_others_stand_on_is_restored_before_anything_imports_it(self):  # T-15181: py asked core for a config list
+        core = os.path.join(os.path.dirname(self.cli), "core.py")
+        for text, path in (("SAYS = 'ran'\n", core), ("from sampo import core\n\n\ndef main():\n    print(core.SAYS)\n    return 0\n", self.cli)):
+            with open(path, "w") as f:
+                f.write(text)
+        subprocess.run(["git", "-C", self.root, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.root, "commit", "-qm", "core"], check=True)
+        open(core, "w").close()
+        r = self.run_bin()
+        self.assertEqual((r.returncode, r.stdout), (0, "ran\n"), r.stderr)
+        self.assertIn("restored from git HEAD (a crash emptied them): plugin/lib/sampo/core.py", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_a_module_empty_in_head_too_is_named_with_the_one_fix(self):
         with open(self.cli, "w"):
             pass
@@ -2815,11 +4328,88 @@ class UnknownVerbHints(ForemanTestCase):  # T-5537: an unknown verb or flag name
     def test_an_unknown_flag_names_the_real_one(self):
         cases = [(("task", "new", "x", "--type", "FIX", "--tier", "S", "--priority", "urgent"), "capture --urgent"),
                  (("bus", "read", "--all"), "bus read"),
-                 (("lane", "train", "--status"), "lane --stats")]
+                 (("lane", "train", "--status"), "lane stats")]
         for argv, hint in cases:
             p = self.fm(*argv, check=False)
             self.assertEqual(p.returncode, 2, argv)
             self.assertIn(hint, p.stderr, argv)
+
+    def test_T14360_lane_show_and_status_run_as_lane_list(self):  # the words agents type run as lane list, not a retry
+        for word in ("show", "status"):
+            p = self.fm("lane", word, check=False)
+            self.assertEqual(p.returncode, 0, (word, p.stderr))
+
+    def test_T12800_task_new_urgent_and_task_follow_new_name_their_home(self):  # agents type these; the flag's home is named
+        cases = [(("task", "new", "x", "--type", "FIX", "--tier", "S", "--urgent"), "capture --urgent"),
+                 (("task", "follow", "T-0001", "--new"), "capture --new")]
+        for argv, hint in cases:
+            p = self.fm(*argv, check=False)
+            self.assertEqual(p.returncode, 2, argv)
+            self.assertIn(hint, p.stderr, argv)
+
+    def test_T11596_queue_filter_flags_name_the_verb_that_holds_them(self):  # queue takes no filters; the verb that holds them
+        for argv, hint in ((("queue", "--status", "blocked"), "sampo blocked list"),
+                           (("queue", "--all"), "already lists every open task")):
+            p = self.fm(*argv, check=False)
+            self.assertEqual(p.returncode, 2, argv)
+            self.assertIn(hint, p.stderr, argv)
+
+    def test_T12800_research_read_and_lease_status_run_their_verbs(self):  # the verb that holds them, run quietly
+        p = self.fm("lease", "status", check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = self.fm("research", "read", check=False)
+        self.assertIn("research show", p.stdout + p.stderr)
+
+
+class LeadSequences(ForemanTestCase):  # T-6312: the lead's three most repeated sequences each run as one verb
+    def task_id(self, *extra):
+        self.fm("init")
+        return self.fm_json("task", "new", "Fold it", "--type", "FIX", "--tier", "S", "--ac", "it holds :: true",
+                            "--step", "do it", "--focus", *extra)["id"]
+
+    def test_lead_sequences_new_with_plan_and_focus_flags_is_one_call(self):
+        self.fm("init")
+        tid = self.fm_json("task", "new", "Fold one", "--type", "FIX", "--tier", "S", "--interpretation", "the narrow reading",
+                           "--approach", "the small change", "--ac", "it holds :: true", "--step", "do it", "--focus")["id"]
+        shown = self.fm("task", "show", tid).stdout
+        self.assertIn("the narrow reading", shown, "the plan went in with the task")
+        self.assertIn("the small change", shown)
+
+    def test_lead_sequences_set_with_log_writes_the_note_in_the_same_call(self):
+        tid = self.task_id()
+        self.fm("task", "set", tid, "--section", "Interpretation", "--text", "the reading", "--log", "chose the narrow reading")
+        self.assertIn("chose the narrow reading", self.fm("task", "show", tid).stdout,
+                      "set's --log writes the note the lead used to write with a second call")
+
+    def test_set_note_clears_replan_and_logs_once(self):
+        tid = self.task_id()
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, tid)
+        b.meta["replan"] = True
+        c.save_brief(p, b)
+        text = "replan: new evidence"
+        self.fm_json("task", "set", tid, "priority=urgent", "--log", text)
+        b = c.find_brief(p, tid)
+        self.assertNotIn("replan", b.meta)
+        self.assertEqual(b.section("Log").count(text), 1)
+        self.assertEqual([row["data"]["text"] for row in c.ledger_tail(p, kinds=("note",)) if row["task"] == tid], [text])
+
+    def test_lead_sequences_set_with_log_writes_no_note_when_the_set_refuses(self):
+        tid = self.task_id()
+        r = self.fm("task", "set", tid, "nosuchkey=1", "--log", "must not land", check=False)
+        self.assertNotEqual(r.returncode, 0, "precondition: this set is refused")
+        self.assertNotIn("must not land", self.fm("task", "show", tid).stdout)
+
+    def test_lead_sequences_finish_with_run_is_one_call_that_records_the_evidence(self):
+        self.fm("init")
+        tid = self.fm_json("task", "new", "Fold it", "--type", "FIX", "--tier", "S", "--ac", "it holds",
+                           "--step", "do it", "--focus")["id"]  # no verify command: a close has no check of its own
+
+        def gaps(*extra):  # the numbered things a dry close would refuse for
+            text = self.fm("task", "finish", tid, "--dry", *extra, check=False).stdout
+            return [x for x in text.splitlines() if re.match(r"  \d+\. ", x)]
+        self.assertEqual(len(gaps("--run", "true")), len(gaps()) - 1,
+                         "finish --run runs the step's check: one refusal fewer than a close with no run")
 
 
 class PlanLeftLinkedScratch(ForemanTestCase):
@@ -2828,7 +4418,7 @@ class PlanLeftLinkedScratch(ForemanTestCase):
 
     def plan_one(self):
         tid = json.loads(self.fm("task", "new", "Plan me", "--type", "FIX", "--tier", "M", "--raw", "plan me",
-                                 "--ac", "it works", "--step", "do it", "--json").stdout)["id"]
+                                 "--ac", "it works", "--step", "work in notes.md", "--json").stdout)["id"]
         p = c.find_project(self.repo)
         return tid, cli._plan_left(p, [c.find_brief(p, tid)])
 
@@ -2925,3 +4515,168 @@ class WorktreeExclude(ForemanTestCase):  # T-3702: Claude's builder worktrees ne
         self.fm("lane", "new", tid)  # the first lane in a repo writes the exclude as init does
         self.assertIn("/.claude/worktrees/", self.exclude_lines())
 
+
+class ShowNext(ForemanTestCase):  # T-10426: one call gives a task's brief, its next action and its evidence state
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.tid = json.loads(self.fm("task", "new", "Show the next action", "--type", "FEATURE", "--tier", "S",
+                                      "--ac", "shows :: true", "--step", "print it", "--json").stdout)["id"]
+        self.fm("focus", self.tid)
+
+    def test_ShowNext_one_call_holds_the_brief_the_next_action_and_the_evidence_state(self):
+        r = self.fm("task", "show", self.tid, "--next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("- [ ] shows", r.stdout)  # the whole brief's criteria (review round 1, T-10426: --next holds the brief)
+        self.assertIn("Open evidence (no passing run yet): step 1 (no run); criterion 1 (no run)", r.stdout)
+        self.assertIn(f"Next: step 1 of 1: print it — do it, then sampo task evidence {self.tid} --step 1", r.stdout)
+
+    def test_ShowNext_holds_the_whole_brief_not_only_the_short_view(self):
+        r = self.fm("task", "show", self.tid, "--next")
+        full = self.fm("task", "show", self.tid, "--full").stdout
+        brief = r.stdout.split("Open evidence", 1)[0]
+        self.assertTrue(full.startswith(brief), "the --next view begins with the brief's own render, prose included")
+
+    def test_ShowNext_plain_show_keeps_its_output_without_the_next_line(self):
+        self.assertNotIn("Next:", self.fm("task", "show", self.tid).stdout)
+
+
+from html import escape as html_escape
+
+
+class SessionShare(ForemanTestCase):  # T-8909: `sampo session share ID` writes one task's story as a private page, or refuses
+    TERM = "zz-share-canary.example.test"  # a private term of this test's own: never the user's list
+
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.home_path = os.path.join(os.path.expanduser("~"), "lane-x")
+        self.tid = self.fm_json("task", "new", "Share <script>alert(1)</script> the story", "--type", "FIX", "--tier", "S",
+                                "--ac", f"page shows this criterion, read from {self.home_path} and {self.repo}/x.py :: true",
+                                "--step", "render the page", "--json")["id"]
+        self.fm("task", "evidence", self.tid, "--ac", "1", "--run", "true")
+        self.out = os.path.join(self.tmp, "share.html")
+
+    def write_terms(self, text):
+        with open(os.path.join(self.home, "state", c.PRIVATE_TERMS), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_session_share_writes_an_escaped_private_page_with_redacted_paths(self):
+        p = self.fm("session", "share", self.tid, "--out", self.out)
+        self.assertIn(self.out, p.stdout)
+        html = read_text(self.out)
+        self.assertIn("page shows this criterion", html)
+        self.assertIn("render the page", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("noindex", html)
+        self.assertNotIn(self.home_path, html, "a home path is redacted")
+        self.assertNotIn(self.repo, html, "the project's own root is redacted")
+        self.assertIn("not recorded", html, "no tip recorded: the diffstat says so, not silence")
+        ev = c.find_brief(c.find_project(self.repo), self.tid).evidence()
+        self.assertTrue(ev, "the evidence run is recorded")
+        self.assertIn(html_escape(ev[0]), html, "the evidence the task holds is on the page")
+
+    def test_session_share_follows_the_project_flag(self):
+        p = self.fm("-p", "no-such-project-zz", "session", "share", self.tid, "--out", self.out, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("unknown project", p.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_session_share_refuses_a_private_term_and_names_only_the_count(self):
+        leak = self.fm_json("task", "new", "Share a body that leaks a term", "--type", "FIX", "--tier", "S",
+                            "--ac", f"criterion leaks {self.TERM} :: true", "--step", "s", "--json")["id"]  # before the list
+        self.write_terms(json.dumps([self.TERM]))
+        p = self.fm("session", "share", leak, "--out", self.out, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertRegex(p.stderr, r"\b[1-9]\d* private-term hits?\b")
+        self.assertNotIn(self.TERM, p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(self.out), "no file is written on a refusal")
+
+    def test_session_share_refuses_when_the_term_list_is_unreadable(self):
+        self.write_terms("{not json")
+        p = self.fm("session", "share", self.tid, "--out", self.out, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("private-term list", p.stderr)
+        self.assertFalse(os.path.exists(self.out), "no file is written on a refusal")
+
+
+
+class CheckCallerGone(ForemanTestCase):  # T-6433: a check run whose caller died ends its test group and frees its claim
+    def test_a_check_run_ends_its_test_group_when_its_caller_dies(self):
+        self.fm("init")
+        pid_file = os.path.join(self.tmp, "gate.pid")
+        self.fm("check", "add", f"echo $$ > '{pid_file}'; sleep 300")
+        env = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_DOCTOR_BENCH="0")
+        log = os.path.join(self.tmp, "caller.out")
+        with open(log, "w") as out:  # a shell starts the check and waits, as a worker's Bash call does
+            caller = subprocess.Popen(["bash", "-c", f"'{sys.executable}' '{FM}' check & wait"], cwd=self.repo, env=env,
+                                      stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            deadline = time.time() + 60 * busy_factor()
+            while time.time() < deadline and not (os.path.exists(pid_file) and read_text(pid_file).strip()):
+                time.sleep(0.1)
+            gate = int(read_text(pid_file).strip())
+            os.kill(caller.pid, signal.SIGKILL)  # the shell dies alone; its check is re-parented and keeps running
+            caller.wait(30 * busy_factor())
+            deadline = time.time() + 15 * busy_factor()  # the poll interval is 1 s: the group must be gone well within this
+            while time.time() < deadline and _group_alive(gate):
+                time.sleep(0.1)
+            self.assertFalse(_group_alive(gate), "the check's test group outlived its caller")
+            p = c.find_project(self.repo, create=False)
+            deadline = time.time() + 15 * busy_factor()  # the claim is freed when the check process exits, so a second one can start
+            while True:
+                try:
+                    with c.check_claim(p, "full"):
+                        break
+                except c.PolicyError:
+                    if time.time() >= deadline:
+                        raise
+                    time.sleep(0.1)
+        finally:
+            if caller.poll() is None:
+                caller.kill()
+                caller.wait()
+            with contextlib.suppress(OSError, ValueError):
+                pgid = int(read_text(pid_file).strip())
+                if pgid > 1:  # never 0 or 1: killpg(0) would signal this test runner's own group
+                    os.killpg(pgid, signal.SIGKILL)
+
+
+def _group_alive(pgid):
+    """T-6433: whether any process is still in the process group pgid."""
+    try:
+        os.killpg(pgid, 0)
+    except OSError:
+        return False
+    return True
+
+
+class TaskNewBriefHonoured(ForemanTestCase):  # T-7355: task new --brief prints the new brief, alone, with --focus, and
+    # under --json as task show --json does (the brief's JSON shape); without it the summary line stays as it was
+    def new(self, *extra):
+        self.fm("init")
+        return self.fm("task", "new", "Brief me", "--type", "FIX", "--tier", "S", "--ac", "shown :: true", "--step",
+                       "s", *extra)
+
+    def test_brief_alone_prints_the_brief(self):
+        out = self.new("--brief").stdout
+        self.assertIn("Brief me", out)
+        self.assertIn("Acceptance criteria", out)
+        self.assertNotIn("— planned (", out, "the summary line is replaced by the brief")
+
+    def test_brief_with_focus_prints_the_brief_after_focus(self):
+        out = self.new("--brief", "--focus").stdout
+        self.assertIn("Acceptance criteria", out)
+        self.assertIn("Brief me", out)
+
+    def test_brief_under_json_is_the_brief_json(self):
+        data = json.loads(self.new("--brief", "--json").stdout)
+        self.assertEqual(data["title"], "Brief me")
+        self.assertEqual([x["verify"] for x in data["criteria"]], ["true"])
+        self.assertIn("meta", data)
+        self.assertIn("blockers", data)
+
+
+if __name__ == "__main__":
+    unittest.main()

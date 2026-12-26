@@ -33,7 +33,7 @@
   Done when: `fm next` after a step closes does one file read, and the file's contents match a cold build.
 
 - **Wild: Spend leftover quota on speculative gates** — FEATURE — value 3 — effort L — risk med — category: speculation
-  Why: assumption: the user's budget has idle headroom (the $15/day cap is rarely reached). While the model is thinking, speculatively run the likely next verify commands in a scratch worktree, so by the time it asks, the result is already there. Capped by `fm budget`, and the result is used only if the file hashes still match.
+  Why: assumption: the user's budget has idle headroom (the $N/day cap is rarely reached). While the model is thinking, speculatively run the likely next verify commands in a scratch worktree, so by the time it asks, the result is already there. Capped by `fm budget`, and the result is used only if the file hashes still match.
   Done when: a verify command speculated beforehand returns instantly in the next step with a "speculated, hashes match" label, and a mismatch discards it.
 
 - **Wild: Add a token X-ray for each task** — FEATURE — value 3 — effort M — risk low — category: cost visibility

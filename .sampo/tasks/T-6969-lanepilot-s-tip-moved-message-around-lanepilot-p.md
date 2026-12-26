@@ -10,7 +10,6 @@ source: discovered
 created: 2026-11-26T22:41:23Z
 updated: 2026-12-03T17:36:27Z
 asked: derived
-done_in: T-6846
 ---
 # Lanepilot's tip-moved message (around lanepilot.py:2210) prints the same sha twice when…
 ## Raw request
@@ -28,5 +27,4 @@ done_in: T-6846
 ## Verification evidence
 ## Log
 - 2026-11-26T22:41:23Z created
-- 2026-12-03T17:36:27Z done in T-6846
 ## Follow-ups captured

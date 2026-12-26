@@ -464,7 +464,8 @@ class ProvingData(unittest.TestCase):
         self.assertEqual(got, [
             {"run": "s8-046", "arm": "smith", "tier": "", "model": {"family": "qwen", "size": "27b"}, "scenarios": 12,
              "fixable": 48, "fixed": 9, "done": 10, "false_done": 2, "cost": 0.75},
-            {"run": "s8-046", "arm": "oracle", "tier": "", "model": {"family": "local", "size": ""}, "scenarios": 12,
+            # A missing model has no label. Only a supplied private name (the long run below) maps to local.
+            {"run": "s8-046", "arm": "oracle", "tier": "", "model": {}, "scenarios": 12,
              "fixable": 48, "fixed": 40, "done": 12, "false_done": 0, "cost": 2.5},
             {"run": "l001", "arm": "oracle", "tier": "long", "model": {"family": "local", "size": ""}, "scenarios": 2,
              "fixable": 0, "fixed": 0, "done": 1, "false_done": 1, "cost": 1.0}])
@@ -475,10 +476,21 @@ class ProvingData(unittest.TestCase):
         got = self.stats.proving(tower(self.tmp, exam=None, moons=None, not_yet=None, rated=None))
         self.assertEqual(got["runs"], [])
         self.assertEqual(got["parity"]["rows"], 5)
-        self.assertEqual(got["parity"]["per_class"], {"S/FEATURE": {"n": 5, "matched": 5, "rate": 1.0, "failed": 0,
+        self.assertEqual(got["parity"]["per_class"], {"S/feature": {"n": 5, "matched": 5, "rate": 1.0, "failed": 0,
                                                               "reworked": 0, "causes": {}}})
-        self.assertEqual(got["parity"]["matches"], ["S/FEATURE"])
+        self.assertEqual(got["parity"]["matches"], ["S/feature"])
         self.assertEqual(list(got["parity"]["per_model"]), ["qwen 27b"])
+
+    def test_only_valid_grades_count_and_trailing_uses_individual_models(self):
+        from unittest import mock
+        loss = dict(PROVING_PARITY[0], tests_pass=False, model={"family": "qwen", "size": "8b"})
+        rows = PROVING_PARITY + [loss] * 5 + [dict(loss, **{"class": "M/FIX"})] * 5
+        rows += [dict(loss, tokens=0), dict(loss, graded=False)]
+        with mock.patch("sampo.shadow.parity_rows", return_value=rows):
+            parity = self.stats.proving(tower(self.tmp, exam=None, moons=None, not_yet=None, rated=None))["parity"]
+        self.assertEqual(parity["rows"], 15)
+        self.assertEqual(parity["matches"], ["S/feature"])
+        self.assertEqual(parity["trailing"], ["M/fix"])
 
     def test_main_writes_the_proving_section(self):
         self.assertIn('"proving": proving(state)', inspect.getsource(self.stats.main))

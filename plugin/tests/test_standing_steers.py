@@ -1,9 +1,11 @@
 """T-6607: the standing steers of batch T-6607, each as a rule plus a check (standing intent 8: every lesson becomes code).
 Each check reads the rule where it lives, so an edit that drops the rule turns its check red. The steers without a
-checkable rule (kith held, the usage cap that expired 2026-11-25, the open-ended cost and runner work) are not here:
-they are blocked in the task with their reasons."""
+checkable rule (kith held, the open-ended cost and runner work) are not here: they are blocked in the task with their
+reasons. SteerRows (T-8424) is the check of one steer row that had none; the checks here read the rule's text where
+it lives, so they prove its wording, not that the code honours it."""
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -35,6 +37,19 @@ class StandingSteers(unittest.TestCase):
         self.assertIn("in any project, not only Sampo", genesis)
         self.assertIn("what it cannot yet see", genesis)
 
+    def test_T_7657_a_change_to_how_sampo_thinks_is_a_merged_candidate_and_the_idea_ceiling_is_named(self):
+        genesis = flat(GENESIS)
+        self.assertIn("built as a candidate in a lane or worktree and merged by the user, not written straight into this template",
+                      genesis)
+        self.assertIn("the genesis of genesis", genesis)
+        self.assertIn("idea set stops at 26 (T-3315)", genesis)
+        self.assertIn("names what those 26 cannot see", genesis)
+
+    def test_T_7657_never_trade_safety_for_autonomy_stays_intent_item_10(self):
+        # a line start: a later insertion above it renumbers it, and a reference to "item 9" then points at the wrong rule
+        with open(INTENT, encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^10\. Never trade safety for autonomy\.$")
+
     def test_T_3491_after_a_task_review_its_result_and_go_on(self):  # post_task_review
         # the always-on rules sit near their size cap, so this rule lives in the skill that runs at a task's end
         nxt = flat(NEXT_SKILL)
@@ -52,33 +67,51 @@ class StandingSteers(unittest.TestCase):
 # ledger is per-user state (the tests run with a fresh FOREMAN_HOME), so these tests hold the repo fact each rule rests
 # on, not the record itself. The sudo credential is never written here: its steer is checked by the absence of any
 # pipe of a value into sudo.
-REPO = os.path.abspath(os.path.join(PLUGIN, "..", ".."))
+REPO = os.path.dirname(PLUGIN)
+CLI = [sys.executable, os.path.join(PLUGIN, "bin", "sampo")]
+
+
+def scratch_project(home):
+    env = dict(os.environ, HOME=home, FOREMAN_HOME=home, SAMPO_HOME=home)
+    folder = os.path.join(home, "app")
+    os.makedirs(folder)
+    subprocess.run(["git", "init", "-q", folder], check=True, capture_output=True, env=env)
+    subprocess.run([*CLI, "init"], cwd=folder, env=env, capture_output=True, text=True, timeout=120, check=True)
+    return folder, env
 
 
 def sampo(*args):
-    return subprocess.run(["sampo", *args], cwd=REPO, capture_output=True, text=True, timeout=120)
+    with tempfile.TemporaryDirectory() as home:
+        folder, env = scratch_project(home)
+        return subprocess.run([*CLI, *args], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
 
 
 def git_grep_finds_nothing(pattern):
     """True when git grep ran and matched nothing (exit 1); a git error (128) is not 'nothing found'."""
     r = subprocess.run(["git", "grep", "-qiE", pattern, "--", "plugin", "docs"], cwd=REPO, capture_output=True)
+    if r.returncode not in (0, 1):
+        r.check_returncode()
     return r.returncode == 1
 
 
 class BatchSteers(unittest.TestCase):
+    def test_scan_uses_this_checkout_and_finds_a_known_template(self):
+        self.assertEqual(os.path.join(REPO, "plugin"), PLUGIN)
+        self.assertFalse(git_grep_finds_nothing("MUST: the framework reviews itself"))
+
     def test_T3754_a_repeated_correction_is_a_standing_rule_with_a_check(self):
         # a user steer recorded by decide is a rule: without --check decide warns that it will be flagged, with one it does
-        # not (run in a scratch home and folder, so no real ledger is written)
+        # not (run in a scratch home and folder, so no real ledger is written). The folder is a git repo because sampo
+        # creates a project only inside one; outside a repo it finds none and refuses to decide (T-8424)
         with tempfile.TemporaryDirectory() as home:
-            env = dict(os.environ, FOREMAN_HOME=home)
-            folder = os.path.join(home, "app")  # decide needs a project here: a scratch one, made in the scratch home
-            os.makedirs(folder)
-            subprocess.run(["sampo", "init"], cwd=folder, env=env, capture_output=True, text=True, timeout=120, check=True)
+            folder, env = scratch_project(home)
             base = ["decide", "Keep answers short", "--why", "the user repeated it", "--cites", "user steer: keep answers short"]
-            bare = subprocess.run(["sampo", *base], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+            bare = subprocess.run([*CLI, *base], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(bare.returncode, 0, bare.stderr)
             self.assertIn("no --check", bare.stderr, "a steer recorded with no check is flagged")
-            with_check = subprocess.run(["sampo", *base, "--check", "sampo doctor"], cwd=folder, env=env,
+            with_check = subprocess.run([*CLI, *base, "--check", "pending T-8424"], cwd=folder, env=env,
                                         capture_output=True, text=True, timeout=120)
+            self.assertEqual(with_check.returncode, 0, with_check.stderr)
             self.assertNotIn("no --check", with_check.stderr, "a steer recorded with a check is not flagged")
 
     def test_T3889_the_sudo_credential_is_never_piped_into_sudo_from_a_file(self):
@@ -124,7 +157,7 @@ class BatchSteers(unittest.TestCase):
 
 # T-6614: the batch of steers T-3158, T-3319, T-4170, T-5448, T-5515, T-5532, T-6167, T-6394, each a rule in the standing
 # intent (items 19-26). Each test holds the rule's distinctive phrases, so an edit that drops one turns its check red.
-# Where a steer names a behaviour, its check reads the code that does it: T-5532's builder default is agents/fm-builder.md
+# Where a steer names a behaviour, its check reads the code that does it: T-5532's builder default is agents/builder.md
 # and the hook note that names the builder's model. The rules are written; their runtime behaviour (automatic session
 # restart, every automation written, every model surface) is not built here and is not claimed by these checks.
 class StandingSteersBatch(unittest.TestCase):
@@ -164,10 +197,10 @@ class StandingSteersBatch(unittest.TestCase):
         intent = flat(INTENT)
         self.assertIn("Builder agents default to Haiku, the cheapest model that does the job well", intent)
         self.assertIn("a model the user or a task sets by hand wins", intent)
-        self.assertIn("model: haiku", read_text(os.path.join(PLUGIN, "agents", "fm-builder.md")))
+        self.assertIn("model: haiku", read_text(os.path.join(PLUGIN, "agents", "builder.md")))
         from sampo import hooks  # behaviour, not source text: the note a plain build call gets names the Haiku builder
         note = hooks.fit_flag({"prompt": "add a flag to the parser"})
-        self.assertIn("subagent_type sampo:fm-builder (Haiku)", note)
+        self.assertIn("subagent_type sampo:builder (Haiku)", note)
 
     def test_T6167_speed_and_performance_are_a_standing_acceptance_criterion(self):
         intent = flat(INTENT)
@@ -180,6 +213,16 @@ class StandingSteersBatch(unittest.TestCase):
         self.assertIn("Mechanical, repeatable work is automated, not done by hand each turn", intent)
         self.assertIn("write the script, hook or CI job (one that touches protected core or leaves the machine still needs the user's yes), prove it once", intent)
         self.assertIn("save model turns for judgment work", intent)
+
+
+class SteerRows(unittest.TestCase):
+    """T-8424: a steer row with no --check fails fm doctor. Its check is this class, where the rule's repo fact lives."""
+
+    def test_T_5563_genesis_has_no_spend_cap_on_building(self):
+        # the usage-cap steer's window ended; what it left is the genesis rule that building and proving carry no cap.
+        # A line start, not a substring: a quote or a comment that repeats the sentence does not count as the rule
+        with open(GENESIS, encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^MUST: no spend cap on building and proving\.")
 
 
 if __name__ == "__main__":

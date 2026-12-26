@@ -32,8 +32,6 @@ Tasks: T-2532 (done), T-2536 (done), T-2534 (dropped: an exact duplicate), T-253
 - The Mission was filed before its briefs were grounded. Three of five turned out to be built, or to have no failure
   behind them, and were found only at planning. The file was revised three times through the cold reader. The next
   Mission grounds each brief before filing: is it built, and has the failure happened?
-- #12's tier 3-4 share is 25% (one of four built or carried briefs), under gen-0 §3's 70%. The remaining tier 3-4 work
-  is in the guard's parser, which the standing safety rules hold for the user (T-1937, T-1928, T-2261, T-2068).
 - Subagents were paused by the budget's pace rule throughout, so all grounding ran in the main thread.
 
 ## What the next Seed should change

@@ -161,7 +161,7 @@ class BigNeverLane(ForemanTestCase):
                                  "--ac", "ok :: true", "--step", "s", "--json").stdout)["id"]
         r = self.fm("lane", "brief", "--ready", check=False)
         out = r.stdout + r.stderr
-        self.assertNotIn(f"sampo:fm-builder {tid}", out)
+        self.assertNotIn(f"sampo:builder {tid}", out)
         self.assertIn("a big task runs through its children", out)
 
 

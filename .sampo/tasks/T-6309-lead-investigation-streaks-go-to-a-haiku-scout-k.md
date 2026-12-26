@@ -45,7 +45,6 @@ accepted_at: 1796332043.4
 parked_tip: ed2d6bb81d57eb41bf61dd397a8806293eeb6982
 parked_for: T-9748
 builder: 2026-12-03T05:01:04Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_ad56f92a-023-88
 lane_started: 2026-12-03T06:17:35Z
 dead_ask_said: 95edad3c99942bfb4596b2a6379b4882a7c9e8eb
@@ -285,7 +284,6 @@ A lead session (the main thread, never a builder, fixer or other subagent) that 
 - 2026-11-29T19:34:58Z moved from the main checkout to lane ~/.claude/foreman/.claude/worktrees/agent-a3365bf1b852a5962: its start point is now this checkout's (was f97fe0b01); work done in the other is not in this diff
 - 2026-11-29T19:34:58Z focused
 - 2026-11-29T19:35:09Z focused
-- 2026-11-29T21:24:36Z land: parked: its change lands in plugin/lib/fmguard.py::_reads_only_seg (task T-8155 (session 8f80c555)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-11-30T17:25:42Z red_after_merge fixed in lane: merged foreman/build; MIRRORS rehashed (fast_equiv Passthrough+Streak green); Typos red from merge fixed; redaction longest-first. Commits f439e60524, 44f11e2eee, ed2d6bb81d. Ready for the train.
 - 2026-12-01T22:33:19Z blocked: T-6309 stopped a third time (stalled 15+ min) after 3 recoveries: attempt 1 at 2026-11-29T19:32:39Z (the lane pilot asked for changes); attempt 2 at 2026-11-29T21:36:26Z (?); attempt 3 at 2026-11-30T16:39:42Z (?)
 - 2026-12-03T04:59:36Z lane removed: ~/.claude/foreman/.claude/worktrees/agent-a3365bf1b852a5962 (branch worktree-agent-a3365bf1b852a5962 kept: not merged)
@@ -296,13 +294,11 @@ A lead session (the main thread, never a builder, fixer or other subagent) that 
 - 2026-12-03T06:17:23Z focused
 - 2026-12-03T13:18:15Z follow-ups settled: f-913f7e08 captured T-10364
 ## Follow-ups captured
-- [captured T-10364] FIX: duplicate pilots run for one lane (T-6309 and T-6149 each had 2 sampo lane pilot processes): pilotsig, the runner and fm lane pilot --all start pilots with no per-lane lock (fix in blocked lane T-6846; make sure it lands) (f-913f7e08 folded)
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-4951 [FIX M, done, 3 steps] A Rust lane that sets CARGO_TARGET_DIR to its own worktree builds a second copy beside… — lesson: A setting written where git won't ignore …
 - T-5592 [PERFORMANCE M, done, 4 steps] Nav-batching nudge: a PostToolUse counter notes after 3 back-to-back single-read turns… — lesson: A hook that counts a behaviour ac…
 - T-6161 [FIX M, active, 3 steps] Reviewers and scouts can search. The agent files list Grep and Glob, which this Claude…
-- decision 2026-11-22: T-5547 state guard: fail closed on any real state assignment unless every reached command is a bare-name text program (echo, printf, true, false, te…
 - similar finished tasks took 3–4 steps
 ## Close fields
 CHANGELOG: Lead read streaks of three or more calls now get a one-line note naming a sampo:fm-scout brief, and five in a row log an investigation_streak turn waste for sampo cost --turns (T-6309).

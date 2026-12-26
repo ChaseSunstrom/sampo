@@ -7,6 +7,7 @@ replaced at once, so `sampo watch --web --url` always prints a URL that still wo
 
 GET /            the page: plugin/web/live/index.html (its __NONCE__ becomes the CSP nonce), or a placeholder
 GET /static/NAME a file of plugin/web/live/ (live.css, live.js)
+GET /api/panel   a kit SVG by key, scheme and current snapshot hash
 GET /api/state   one snapshot (the contract: research live-schema)
 GET /api/stream  Server-Sent Events: a `state` event with the snapshot every STREAM_S (2 s); a new stream gets the last frame
                  at once, marked `"stale": true` while a fresh one is held (T-5549)
@@ -20,14 +21,17 @@ stamp moved (or FRAME_MAX_S passed), and kept on disk for the next run (T-5549).
 Model calls come from what the code already logs: the ledger's cards_grow, moons_grow,
 moons_funnel, run_session, genesis_confirm and genesis_review events (each names its models) and state/spend.jsonl."""
 import calendar
+import contextlib
+from contextvars import ContextVar
+import fcntl
 import hmac
+import itertools
 import json
 import math
 import os
 import re
 import secrets
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -53,7 +57,7 @@ STREAMS_MAX = 8  # open streams at once: a thread each
 FLOW_S, CALL_S = 60, 300
 NET_TIMEOUT = 1.0
 TAIL_B = 1 << 20  # jeff-train's events: the last megabyte holds the steps and, usually, the latest start
-OLLAMA, JEFF = "http://127.0.0.1:11434/api/ps", "http://127.0.0.1:8766/v1/models"
+OLLAMA = "http://127.0.0.1:11434/api/ps"  # T-10597: the jeff decider's port 8766 is no longer polled (its service is stopped)
 TYPES = {".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png",
          ".json": "application/json", ".woff2": "font/woff2", ".html": "text/html"}
 JOBS = ((r"(?:moons|genesis moonshot) funnel", "funnel"), (r"(?:playbooks small|moons|genesis moonshot) grow", "grow"),
@@ -66,17 +70,28 @@ FLOW_OF = {"cards_grow": ("card grow", "write"), "moons_grow": ("moon grow", "wr
 CALL_KINDS = ((r"grow|card|write", "write"), (r"funnel|judge|moon", "judge"), (r"embed", "embed"), (r"train", "train"),
               (r"plan", "plan"), (r"review|audit", "review"))  # T-3014: the calling verb's spark colour; else act
 _CACHE, _LOCK = {}, threading.Lock()
+CACHE_MAX = 256  # T-3946: the most keys _CACHE keeps; past it the longest-written go (a key is cheap to recompute)
 _STALE = {}  # T-4071: key -> the one thread refreshing it
 
 
-def _cached(key, ttl, fn):
+def _evict():
+    """T-3946: the cache's bound. The caller holds _LOCK; the keys written longest ago go first, and a key a refresh
+    thread is rebuilding (_STALE) stays."""
+    over = len(_CACHE) - CACHE_MAX
+    if over > 0:
+        for k in sorted((k for k in _CACHE if k not in _STALE), key=lambda k: _CACHE[k][0])[:over]:
+            del _CACHE[k]
+
+
+def _cached(key, ttl, fn, *, stamp=None, fresh=False):
     with _LOCK:
         hit = _CACHE.get(key)
-        if hit and time.monotonic() - hit[0] < ttl:
+        if not fresh and hit and time.monotonic() - hit[0] < ttl and hit[2:] == (stamp,):
             return hit[1]
     val = fn()
     with _LOCK:
-        _CACHE[key] = (time.monotonic(), val)
+        _CACHE[key] = (time.monotonic(), val, stamp)
+        _evict()
     return val
 
 
@@ -94,6 +109,7 @@ def _stale(key, ttl, fn, empty):
                 with _LOCK:
                     _CACHE[key] = (time.monotonic(), val)
                     _STALE.pop(key, None)
+                    _evict()
             _STALE[key] = threading.Thread(target=run, daemon=True, name="live-stale")
             _STALE[key].start()
     return hit[1] if hit else empty
@@ -117,17 +133,36 @@ def _smi():
     return r.stdout if r.returncode == 0 else ""
 
 
+PROC = "/proc"  # T-15067: the process table's root; a host without it (macOS) is asked through ps and lsof
+
+
+def _ps(*argv):
+    """T-15067: the lines ps prints, for a host with no /proc; [] when it can't say."""
+    try:
+        got = subprocess.run(["ps", *argv], capture_output=True, text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return got.stdout.splitlines()
+
+
+def _ps_procs():
+    """[(pid, command line)] of every process ps lists but this one."""
+    rows = (line.strip().partition(" ") for line in _ps("-axww", "-o", "pid=,args="))
+    return [(int(n), args.strip()) for n, _, args in rows if n.isdecimal() and int(n) != os.getpid()]
+
+
 def _procs():
-    """[(pid, command line)] of every process /proc lists (empty where it isn't there)."""
+    """[(pid, command line)] of every process /proc lists, or ps where there is none (T-15067: an empty list on a Mac hid
+    every job, and _progress_files removed the running jobs' files)."""
     out = []
     try:
-        names = os.listdir("/proc")
+        names = os.listdir(PROC)
     except OSError:
-        return out
+        return [(n, args[:4096]) for n, args in _ps_procs()]
     for n in names:
         if n.isdigit() and int(n) != os.getpid():
             try:
-                with open(f"/proc/{n}/cmdline", "rb") as f:
+                with open(f"{PROC}/{n}/cmdline", "rb") as f:
                     out.append((int(n), f.read(4096).replace(b"\0", b" ").decode("utf-8", "replace").strip()))
             except OSError:
                 continue
@@ -140,14 +175,39 @@ BRIEFS_S = 25  # T-6013: the parsed briefs are kept this long while no brief fil
 _BRIEFS = {}  # project dir -> (the tasks folder's listing, monotonic time, the briefs)
 
 
+_FRAME_BRIEFS = ContextVar("live_frame_briefs", default=None)
+
+
 def _briefs(p):
+    # All synchronous collectors see one consistent parse. Do not share it with a concurrent request.
+    frame = _FRAME_BRIEFS.get()
+    if frame is None:
+        return _read_briefs(p)
+    if p.dir not in frame:
+        frame[p.dir] = _read_briefs(p)
+    return frame[p.dir]
+
+
+def _tasks_listing(p):
+    """The tasks folder's listing, read once per frame build: the briefs and the Board both key on it (T-3811 shared it per
+    frame; T-6740's Board key read it a second time). Outside a frame it is read on each call."""
+    frame = _FRAME_BRIEFS.get()
+    if frame is None:
+        return _listing(os.path.join(p.dir, "tasks"))
+    k = ("listing", p.dir)
+    if k not in frame:
+        frame[k] = _listing(os.path.join(p.dir, "tasks"))
+    return frame[k]
+
+
+def _read_briefs(p):
     """The project's briefs. T-6013: a build re-parsed them every tick; they are now kept while the tasks folder's listing
     (each brief's name, mtime and size) is the one they were read under, for at most BRIEFS_S seconds. Only the parse is
     kept: every collector still reads its own live inputs (the autonomy, git, the clock, processes) on each build, so
     nothing it derives is stale."""
     now = time.monotonic()
     try:
-        key = _listing(os.path.join(p.dir, "tasks"))
+        key = _tasks_listing(p)
     except Exception:
         key = None
     with _LOCK:
@@ -193,23 +253,41 @@ def closed_today(p):
     return _closed_today(p)[:30]
 
 
-def lanes(p):
+def lanes(p, *, for_report=False):
+    """The Board shows every wait flag. A Factory report uses it only to count lanes at work."""
     from sampo import lanes as lanes_mod
-    out, briefs = [], _briefs(p)
-    try:  # T-3170: count builders the way lanes.builder_brief's cap does; a lane waiting on a merge isn't at work
-        done = set(c.finished_lanes(p, briefs, quiet_min=0))
-    except Exception:
-        done = set()
+    out, briefs, candidates = [], _briefs(p), []
     auto = None
     for b in briefs:
         if b.status in c.CLOSED or not b.meta.get("lane"):
             continue
         steps = b.steps()
-        wait = b.id in done or bool(b.meta.get("builder_returned")) or lanes_mod._stop(b)[0] == "merged"
+        wait = bool(b.meta.get("builder_returned")) or lanes_mod._stop(b)[0] == "merged"
         if auto is None:  # T-6013: read once per build: it loads meta.json and the risk budget, and a build has 100+ lanes
             auto = c.effective_autonomy(p)
+        stage = c.stage(b, auto, root=p.root)
+        if for_report and not wait and stage in AT_WORK:
+            candidates.append(b)
         out.append({"task": b.id, "waiting": wait, "title": b.title, "model": b.meta.get("builder_model"), "since": b.meta.get("updated"),
-                    "step": f"{sum(s.done for s in steps)}/{len(steps)}", "stage": c.stage(b, auto, root=p.root)})
+                    "step": f"{sum(s.done for s in steps)}/{len(steps)}", "stage": stage})
+        if for_report and b.meta.get("lane"):  # T-10619: the lane's tip, read from its files (no git child process)
+            out[-1]["head"] = c._git_head(b.meta["lane"])
+        if for_report and b.status == "blocked":  # T-12761: the Factory's Pipeline page says why a lane is held
+            from sampo import blocked
+            out[-1]["why"] = _cut(blocked.last_block(b)[1], 300) or None
+    # T-12600: a scoped read keeps a partial lane list out of the scheduler's full cache.
+    if for_report and not candidates:
+        return out
+    try:
+        if for_report and len(candidates) < len(briefs):
+            done = set(c.finished_lanes(p, candidates, quiet_min=0, scoped=True))
+        else:
+            done = set(c.finished_lanes(p, briefs, quiet_min=0))
+    except Exception:
+        done = set()
+    for row in out:
+        if row["task"] in done:
+            row["waiting"] = True
     return out
 
 
@@ -218,14 +296,14 @@ def _ticks(pid):
     and parens, so count from the last ')'), or None. Unlike /proc/PID's ctime it is the real start. T-4672: where
     there is no /proc at all (macOS) the start in epoch seconds from ps: the same stamp every call for one process."""
     try:
-        with open(f"/proc/{pid}/stat") as f:
+        with open(f"{PROC}/{pid}/stat") as f:
             return int(f.read(4096).rsplit(")", 1)[1].split()[19])
     except (IndexError, ValueError):
         return None
     except OSError:
         pass
     try:
-        with open("/proc/self/stat"):  # a /proc that answers for this process: the pid just isn't there
+        with open(f"{PROC}/self/stat"):  # a /proc that answers for this process: the pid just isn't there
             return None
     except OSError:
         return c.ps_start(pid)
@@ -238,7 +316,7 @@ def _started(pid):
     if t is None:
         return None
     try:
-        with open("/proc/stat") as f:
+        with open(f"{PROC}/stat") as f:
             boot = next(int(x.split()[1]) for x in f if x.startswith("btime "))
         return boot + t / os.sysconf("SC_CLK_TCK")
     except OSError:  # no /proc/stat: no boot time to add ticks to
@@ -249,16 +327,17 @@ def _started(pid):
 
 def _mine(pid):
     try:
-        return os.stat(f"/proc/{pid}").st_uid == os.getuid()
+        return os.stat(f"{PROC}/{pid}").st_uid == os.getuid()
     except OSError:
         return False
 
 
 def _environ(pid):
+    """The environment of this user's process pid, {} where it can't be read: no /proc (macOS), another user's, gone."""
     if not _mine(pid):
         return {}
     try:
-        with open(f"/proc/{pid}/environ", "rb") as f:  # the kernel lets only the same uid read it
+        with open(f"{PROC}/{pid}/environ", "rb") as f:  # the kernel lets only the same uid read it
             return dict(x.split("=", 1) for x in f.read(65536).decode("utf-8", "replace").split("\0") if "=" in x)
     except OSError:
         return {}
@@ -268,14 +347,14 @@ def _open_mine(path, cap=None):
     """A binary file object on a regular file this uid owns, or None: no symlink at the end (O_NOFOLLOW), no waiting on
     a FIFO (O_NONBLOCK), and the type and owner are read from the open fd, so nothing swaps in after the check."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        f = c.open_regular(path)
     except (OSError, TypeError, ValueError):
         return None
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or (cap and st.st_size > cap):
-        os.close(fd)
+    st = os.fstat(f.fileno())
+    if st.st_uid != os.getuid() or (cap and st.st_size > cap):
+        f.close()
         return None
-    return os.fdopen(fd, "rb")
+    return f
 
 
 def _num(x):
@@ -315,7 +394,7 @@ def _train_progress(pid):
         return None
     try:
         if not os.path.isabs(path):  # relative to the trainer's own directory
-            path = os.path.join(os.readlink(f"/proc/{pid}/cwd"), path)
+            path = os.path.join(os.readlink(f"{PROC}/{pid}/cwd"), path)
     except OSError:
         return None
     f = _open_mine(path)
@@ -354,9 +433,24 @@ def _train_progress(pid):
     return _shape(b.get("step"), total, "steps", f"loss {loss:.3g}" if loss is not None else "", rate)
 
 
+def _progress_record(path):
+    f = _open_mine(path, 4096)  # not a symlink, FIFO or big file
+    if f:
+        with f:
+            try:
+                rec = json.loads(f.read(4096))
+            except (OSError, ValueError):
+                return None
+        return rec if isinstance(rec, dict) else None
+    return None
+
+
 def _progress_files(alive):
-    """{pid: parsed progress file} for live pids; a file whose pid is gone is removed."""
+    """{pid: parsed progress file} for live pids; a file whose pid is gone is removed. No pid at all means the process
+    list could not be read, never that nothing runs: then nothing is removed (T-15067)."""
     d, out = os.path.join(c.state_dir(), "progress"), {}
+    if not alive:
+        return out
     try:
         names = os.listdir(d)
     except OSError:
@@ -371,14 +465,7 @@ def _progress_files(alive):
             except OSError:
                 pass
             continue
-        f = _open_mine(os.path.join(d, n), 4096)  # not a symlink, FIFO or big file
-        if f:
-            with f:
-                try:
-                    rec = json.loads(f.read(4096))
-                except (OSError, ValueError):
-                    continue
-            out[pid] = rec if isinstance(rec, dict) else None
+        out[pid] = _progress_record(os.path.join(d, n))
     return out
 
 
@@ -495,14 +582,16 @@ def _ended_registered(p, rows, regs, now):
     return out
 
 
-def jobs(p, ended=False):
+def jobs(p, ended=False, *, include=None):
     """The running background jobs, each with elapsed, typical, ratio and last log line (jobprog, T-5034), the process
     list's and the registry's (sampo jobs add, a long verb's journal entry: each with its why, and a gauge read from its
     own log, T-4108); ended=True adds the ones that ended in the last few minutes, each with its result, and the registry
     jobs that ended in the last day with theirs."""
     out = []
     procs = _procs()
-    files = _progress_files({pid for pid, _ in procs})
+    # A scoped pane only reads the selected jobs. It never sweeps the
+    # machine's progress directory or prunes another process's records.
+    files = _progress_files({pid for pid, _ in procs}) if include is None else {}
     for pid, cmd in procs:
         words = cmd.split()
         if not words or os.path.basename(words[0]) not in ("sampo", "fm") and not os.path.basename(words[0]).startswith("python"):
@@ -514,8 +603,10 @@ def jobs(p, ended=False):
         rest = " ".join(words[at + 1:]) if at is not None else cmd
         rest = re.sub(r"(?:^|\s)(?:-p|--project)(?:\s+|=)\S+", "", rest).strip()  # -p SLUG anywhere: the verb names the job
         kind = "train" if prog == "jeff-train" else next((k for rx, k in JOBS if at is not None and re.match(rx, rest)), None)
-        if not kind:
+        if not kind or (include is not None and not include(pid, cmd)):
             continue
+        if include is not None and kind != "train":
+            files[pid] = _progress_record(os.path.join(c.state_dir(), "progress", f"{pid}.json"))
         m = re.search(r"--(?:profile|model)[ =](\S+)", cmd)
         since = _started(pid)
         since = c.iso(since) if since else None
@@ -569,10 +660,6 @@ def models(p):
         if name:
             seen[name] = {"name": name, "family": _family(name), "where": "gpu" if vram else "cpu", "loaded": True,
                           "vram_mb": vram}
-    for r in (_cached("jeff", 3, lambda: _get_json(JEFF)) or {}).get("data") or []:
-        if isinstance(r, dict) and r.get("id"):
-            seen.setdefault(str(r["id"]), {"name": str(r["id"]), "family": "jeff", "where": "remote", "loaded": True,
-                                           "vram_mb": None})
     calls = _calls(p)
     local = {to for _, _, to, _, w in calls if w == "local"}  # any local row wins over a ledger row seen first
     for _, _, to, _, _ in calls:
@@ -589,7 +676,9 @@ def gpu(p):
     for line in _smi().splitlines():
         name, *nums = [x.strip() for x in line.split(",")]
         if len(nums) == 3 and all(x.isdigit() for x in nums):
-            return {"name": name, "used_mb": int(nums[0]), "total_mb": int(nums[1]), "util_pct": int(nums[2])}
+            from sampo import models as _models  # T-10149: calls running plus waiting; None when the ledger is busy
+            return {"name": name, "used_mb": int(nums[0]), "total_mb": int(nums[1]), "util_pct": int(nums[2]),
+                    "queue": _models.gpu_depth()}
     return None
 
 
@@ -647,12 +736,37 @@ def stats(p, wait=True):
     from sampo import cost, louhi
     key = ("stats", p.dir)
     native = (lambda: cost.native_series(p, cost.NATIVE_DAYS))  # T-6060: 14 days of transcripts: never read in a page's request
+    gap = (lambda: louhi.gap_series(p))
     return dict(_cached(key, SLOW_S, slow) if wait else _stale(key, SLOW_S, slow, {}), closed_today=len(_closed_today(p)),
-                gap=_cached(("gap", p.dir), 30, lambda: louhi.gap_series(p)),  # T-3930: the models panel's trend
+                # T-3930: the models panel's trend; T-5679: read in the background by a page's request, as the totals above
+                gap=_cached(("gap", p.dir), 30, gap) if wait else _stale(("gap", p.dir), 30, gap, {}),
                 native=_stale(("native", p.dir), NATIVE_S, native, {}))  # background only, even for wait=True; an error there keeps the last trend (or {}) and leaves the cards and moons alone
 
 
+_BOARD = {}  # project dir -> (the input stamp, monotonic time, the Board's facts)
+
+
 def board(p):
+    """T-6040, T-6069: the Board's facts, kept while the frame's input stamp (the project folder, the layout, the progress
+    folder) and the tasks folder's listing are the ones they were read under, for at most FRAME_MAX_S seconds. Each part
+    of sampo.board costs ~0.2 s cold; a page build used to pay that on every tick (T-6013 left it the largest one)."""
+    now = time.monotonic()
+    try:
+        key = (_stamp(p), _tasks_listing(p))
+    except Exception:  # an input that will not read: the facts are collected rather than trusted
+        key = None
+    with _LOCK:
+        hit = _BOARD.get(p.dir)
+    if key is not None and key[0] is not None and hit and hit[0] == key and now - hit[1] < FRAME_MAX_S:
+        return hit[2]
+    got = _board_facts(p)
+    if key is not None and key[0] is not None:
+        with _LOCK:
+            _BOARD[p.dir] = (key, now, got)
+    return got
+
+
+def _board_facts(p):
     """T-3659: the Board's own facts (sampo.board imports this module, so it loads here), with the layout in force
     (T-3739)."""
     from sampo import board as b
@@ -667,32 +781,110 @@ def board(p):
     return {**b.collect(p), "layout": view, "layout_global": glob}
 
 
-COLLECTORS = {"project": project, "focus": focus, "queue": queue, "closed_today": closed_today, "lanes": lanes, "jobs": jobs,
+COLLECTORS = {"project": project, "focus": focus, "queue": queue, "closed_today": closed_today, "lanes": lanes, "jobs": lambda p: jobs(p, ended=True),
               "models": models, "gpu": gpu, "flows": flows, "events": events,
               "stats": lambda p: stats(p, wait=False), "board": board}
 EMPTY = {"project": {}, "focus": None, "gpu": None, "stats": {}, "board": {}}  # every other field's empty is []
+SCOPED = ("project", "focus", "queue", "closed_today", "lanes", "jobs", "flows", "events", "stats", "board")  # T-3834: a project's own
 
 
 def _build_one(p):
     """The contract's snapshot of one project, built now; a collector that raises leaves its field empty."""
     s = {"at": c.now()}
-    for name, fn in COLLECTORS.items():
-        try:
-            s[name] = fn(p)
-        except Exception:  # a collector is cheap and optional; the rest of the page stands
-            s[name] = EMPTY.get(name, [])
+    token = _FRAME_BRIEFS.set({})
+    try:
+        for name, fn in COLLECTORS.items():
+            try:
+                s[name] = fn(p)
+            except Exception:  # a collector is cheap and optional; the rest of the page stands
+                s[name] = EMPTY.get(name, [])
+    finally:
+        _FRAME_BRIEFS.reset(token)
+    # Keep the public jobs counter running-only. Rebinding a drawing uses
+    # this same tiny projection, without a second process or registry scan.
+    recent = [r for r in s.get("jobs") or [] if r.get("ended")]
+    if recent:
+        s["jobs"] = [r for r in s["jobs"] if not r.get("ended")]
+        if isinstance(s.get("board"), dict):
+            summaries = _recent_jobs(recent)
+            if summaries:
+                s["board"] = dict(s["board"], recent_jobs=summaries, recent_more=len(recent) - len(summaries))
+    # Do not mutate a shared collector result (in particular EMPTY["board"]).
+    if isinstance(s.get("board"), dict):
+        s["board"] = dict(s["board"], kit=_one_kit(s))
     return s
 
 
 def snapshot(p, fresh=False):
     """/api/state's snapshot: _build_one, cached CACHE_S seconds per project. A stream's frame builder asks for a `fresh`
     build, which also refreshes that cache, so a project's build is shared by the frames and /api/state (T-5549)."""
-    if fresh:
-        s = _build_one(p)
-        with _LOCK:
-            _CACHE[("snap", p.dir)] = (time.monotonic(), s)
-        return s
-    return _cached(("snap", p.dir), CACHE_S, lambda: _build_one(p))
+    # Sampo replaces briefs atomically. A save changes the directory even within the short TTL.
+    stamp = _meta(os.path.join(p.dir, "tasks"))
+    return _cached(("snap", p.dir), CACHE_S, lambda: _build_one(p), stamp=stamp, fresh=fresh)
+
+
+def _recent_jobs(rows):
+    """Only sanitized result fields from the selected snapshot. Never carry process names, logs or paths."""
+    try:
+        terms = c.private_terms()
+        def text(value, width):
+            return c.fit(c.redact_local(c.redact(c.plain(str(value or ""))), terms), width)
+        return [dict(kind=text(r.get("kind"), 12), result=text(r.get("result"), 30), ended=True,
+                     last=text(r.get("last"), 32), why=text(r.get("why"), 23)) for r in rows[:5]]
+    except Exception:
+        return []
+
+
+def _project_jobs(p):
+    """Only the project's own registered jobs belong to its slice. Never copy the global command list."""
+    try:
+        terms = c.private_terms()
+        def text(value, width):
+            return c.fit(c.redact_local(c.redact(c.plain(str(value or ""))), terms), width)
+        return [{"name": text(r["name"], 60), "why": text(r.get("why"), 120),
+                 "kind": text(r["kind"], 32), "since": c.iso(r["start"]) if r.get("start") else None,
+                 "pid": r.get("pid"), "id": text(r["id"], 60)}
+                for r in jobsreg.rows(p) if r.get("state") == "running"]
+    except Exception:
+        return []
+
+
+def _one_kit(s, *, required=None):
+    try:
+        projects = [{"slug": p.slug, "name": os.path.basename(p.root.rstrip("/")) or p.slug,
+                     "sensitive": bool(meta.get("sensitive"))} for p, meta in c.all_projects()]
+        if required is not None and not any(row["slug"] == required and not row["sensitive"] for row in projects):
+            return []
+        return _kit(s, projects)
+    except Exception:
+        return []
+
+
+def _kit(s, projects):
+    """Mount only authorized machine rows. Current visibility takes precedence over the machine cache."""
+    from sampo import boardkit
+    try:
+        cached = {r["slug"]: r for r in machine()["projects"]}
+    except Exception:
+        cached = {}
+    rows = []
+    for row in projects:
+        data = dict(row)
+        source = cached.get(row["slug"]) or {}
+        if not row.get("sensitive") and not source.get("sensitive"):
+            data.update({k: source[k] for k in ("task", "stage", "queue") if k in source})
+        rows.append(data)
+    try:
+        # A machine collector can predate a privacy change. Never feed cached session details for hidden slugs.
+        board = s.get("board") or {}
+        sessions = board.get("sessions")
+        if isinstance(sessions, dict):
+            allowed = {r["slug"] for r in rows if not r["sensitive"]}
+            kept = [r for r in sessions.get("rows") or [] if r.get("project") in allowed]
+            s = dict(s, board=dict(board, sessions=dict(sessions, rows=kept)))
+        return boardkit.panels(s, ctx={"machine": {"projects": rows}})
+    except Exception:
+        return []  # private-term failures and invalid inputs must never fall back to unredacted data
 
 
 def _slice(p):
@@ -700,8 +892,8 @@ def _slice(p):
     ALL_S seconds."""
     def build():
         from sampo import board as bd
-        out = {"queue": queue(p)}
-        for name in ("lanes", "train", "loop", "asks", "ship"):
+        out = {"queue": queue(p), "jobs": _project_jobs(p)}
+        for name in ("lanes", "train", "loop", "asks", "ship", "bigs", "bigs_more"):
             try:
                 out[name] = getattr(bd, "part_" + name)(p)
             except Exception:
@@ -714,15 +906,21 @@ def _tag(rows, slug):
     return [{**r, "project": slug} for r in rows or []]
 
 
-def snapshot_all(default, base=None):
+def snapshot_all(default, base=None, *, hidden=()):
     """T-3730: every open project at once. The machine-wide fields are the server's own project's snapshot (built once,
     or `base` when a frame builder has just built it); each other project adds its slice, cached ALL_S seconds. Items
     carry "project"; a sensitive project is its name only, with no items."""
     base = snapshot(default) if base is None else base
+    omitted = set(hidden)
+    if default.slug in omitted or c.read_meta(default).get("sensitive"):  # T-3834: the server's own project is then no items here, only its name
+        base = {**{k: EMPTY.get(k, []) for k in SCOPED}, "at": base.get("at"), "models": base.get("models") or [],
+                "gpu": base.get("gpu")}  # models and gpu are the machine's, not the project's
     s = dict(base)
     queue_, lanes_, rows, trains, loops, asks, ships, slugs = [], [], [], [], [], [], [], []
-    more = 0
+    more, bigs, bigs_more, running = 0, [], 0, []
     for p, meta in c.all_projects():
+        if p.slug in omitted:
+            continue
         name = os.path.basename(p.root.rstrip("/")) or p.slug
         if meta.get("sensitive"):
             rows.append({"slug": p.slug, "name": name, "sensitive": True})
@@ -732,9 +930,13 @@ def snapshot_all(default, base=None):
         if p.slug == default.slug:
             b = base.get("board") or {}
             sl = {"queue": base.get("queue"), "lanes": b.get("lanes"), "train": b.get("train"), "loop": b.get("loop"),
-                  "asks": b.get("asks"), "ship": b.get("ship")}
+                  "asks": b.get("asks"), "ship": b.get("ship"), "bigs": b.get("bigs"), "bigs_more": b.get("bigs_more"),
+                  "jobs": _cached(("own-jobs", p.dir), CACHE_S, lambda: _project_jobs(p))}
         else:
             sl = _slice(p)
+        bigs += _tag(sl.get("bigs"), p.slug)
+        bigs_more += sl.get("bigs_more") or 0
+        running += _tag(sl.get("jobs"), p.slug)
         queue_ += _tag(sl["queue"], p.slug)
         lanes_ += _tag(sl["lanes"], p.slug)
         if sl["train"]:
@@ -750,9 +952,16 @@ def snapshot_all(default, base=None):
     s["all"] = True
     s["projects"] = rows
     s["queue"] = queue_
+    s["jobs"] = running
     s["lanes"] = [{**r, "project": default.slug} for r in base.get("lanes") or []]
     s["board"] = {**(base.get("board") or {}), "lanes": lanes_, "trains": trains, "loops": loops, "ships": ships}
+    s["board"].pop("recent_jobs", None)  # selected-project history never belongs to All
+    s["board"].pop("recent_more", None)
     from sampo import board as bd
+    s["board"].update(bigs=bd.once_each(bigs), bigs_more=bigs_more)
+    sessions = s["board"].get("sessions")
+    if isinstance(sessions, dict):
+        s["board"]["sessions"] = dict(sessions, rows=[r for r in sessions.get("rows", []) if r.get("project") in slugs])
     asks.sort(key=lambda r: r.get("age_h") or 0)  # T-3731: every project's asks on one river: the newest kept,
     kept = asks[:bd.ASKS_MAX][::-1]  # drawn oldest first
     s["board"]["asks"] = {"rows": kept, "days": bd.ASK_DAYS, "more": more + len(asks) - len(kept)}
@@ -764,6 +973,7 @@ def snapshot_all(default, base=None):
         s["board"]["guard"] = bd.guard_all(slugs)
     except Exception:  # noqa: BLE001 - the gate's picture is optional
         s["board"]["guard"] = None
+    s["board"]["kit"] = _kit(s, rows)
     return s
 
 
@@ -822,11 +1032,12 @@ def _strip_hidden(s):
     def keep(rows):
         return [r for r in rows if not (isinstance(r, dict) and r.get("project") in hidden)] if isinstance(rows, list) else rows
     out = dict(s)
-    for k in ("queue", "lanes"):
+    for k in ("queue", "lanes", "jobs"):
         if k in out:
             out[k] = keep(out[k])
     b = dict(s["board"]) if isinstance(s.get("board"), dict) else {}
-    for k in ("lanes", "trains", "loops", "ships"):
+    b.pop("kit", None)  # cached metadata predates this visibility check
+    for k in ("lanes", "trains", "loops", "ships", "bigs"):
         if k in b:
             b[k] = keep(b[k])
     if isinstance(b.get("asks"), dict):
@@ -1012,12 +1223,49 @@ def _frames_of(srv, p, all_):
     return f
 
 
+def _machine_registry():
+    registry = list(c.all_projects())
+    stamp = tuple((p.slug, p.dir, p.root, bool(meta.get("sensitive")), meta.get("drive", True),
+                   None if meta.get("sensitive") else _meta(os.path.join(p.dir, "tasks")))
+                  for p, meta in registry)
+    return registry, stamp
+
+
+def report_key():
+    """What decides which projects a report may name (T-13981): a kept report is dropped the moment it changes."""
+    registry = list(c.all_projects())
+    return (tuple(sorted((p.slug, p.root, bool(meta.get("sensitive"))) for p, meta in registry)),
+            tuple(sorted(c.unreadable_slugs(registry))))
+
+
+COMMIT_ROWS = 12  # T-12266: the newest asks the rail shows per project
+
+
+def _commit_rows(p):
+    """T-12266: a project's user asks with their probe verdicts, newest first, read through commitments.scoreboard (the
+    same rows `sampo commitments` prints). Sanitized like _recent_jobs; a failed read shows no rows, never an error."""
+    try:
+        from sampo import commitments
+        terms = c.private_terms()
+        def text(value, width):
+            return c.fit(c.redact_local(c.redact(c.plain(str(value or ""))), terms), width)
+        rows = commitments.scoreboard(p)[-COMMIT_ROWS:][::-1]
+        return [dict(project=p.slug, id=text(r["id"], 24), text=text(r["text"], 90), verdict=text(r["verdict"], 10),
+                     status=text(r["status"], 8), repeated=int(r["repeated"] or 1)) for r in rows]
+    except Exception:
+        return []
+
+
 def machine():
-    """T-3023: every registered project and every live session here; a sensitive project is its name and nothing else."""
+    """T-3023: every registered project and every live session here. Only the name of a sensitive project is visible."""
+    return _machine(*_machine_registry())
+
+
+def _machine(registry, stamp):
     def build():
         from sampo import bus
-        projects, hidden, replies = [], set(), []
-        for p, meta in c.all_projects():
+        projects, hidden, replies, commits = [], c.unreadable_slugs(registry), [], []  # T-12452: an unreadable project is hidden too
+        for p, meta in registry:
             name = os.path.basename(p.root.rstrip("/")) or p.slug
             if meta.get("sensitive"):
                 hidden.add(p.slug)
@@ -1025,7 +1273,7 @@ def machine():
                 continue
             briefs = []
             try:
-                briefs = c.load_briefs(p)
+                briefs = _briefs(p)
                 b = c.active_brief(briefs, p.lane)
                 row = {"slug": p.slug, "name": name, "sensitive": False, "drive": bool(meta.get("drive", True)),
                        "task": b.id if b else None, "stage": c.stage(b, c.effective_autonomy(p, meta), root=p.root) if b else None,
@@ -1033,6 +1281,7 @@ def machine():
             except Exception:  # one unreadable project doesn't hide the rest
                 row = {"slug": p.slug, "name": name, "sensitive": False}
             replies += _andon_replies(p, briefs)  # a sensitive project never reached this line
+            commits += _commit_rows(p)  # T-12266: the asks' verdicts, shown in the rail; a sensitive project never reaches it
             projects.append(row)
         sessions = []
         try:
@@ -1046,8 +1295,619 @@ def machine():
             sessions.append({"id": str(s["session_id"])[:8], "project": s.get("project"),
                              "task": None if quiet else r.get("task"), "model": None if quiet else s.get("model"),
                              "context_pct": s.get("context_pct"), "seen": s.get("ts")})
-        return {"at": c.now(), "projects": projects, "sessions": sessions, "replies": replies}
-    return _cached("machine", CACHE_S, build)
+        return {"at": c.now(), "projects": projects, "sessions": sessions, "replies": replies, "commitments": commits}
+    return _cached("machine", CACHE_S, build, stamp=stamp)
+
+
+def _steps(text):
+    """T-12236: a lane's 'n/m' step text as two whole numbers; None for each when it reads otherwise."""
+    a, _, b = str(text or "").partition("/")
+    try:
+        return int(a), int(b)
+    except ValueError:
+        return None, None
+
+
+SPEND_ROWS = 200  # T-12236: the newest spend rows a report posts; a re-posted window is stored once (usage.record_report)
+SPEND_AT = "%Y-%m-%dT%H:%M:%SZ"
+SPEND_LOOKBACK = 4096  # extra lines of the same second to inspect for duplicates, even with a frozen clock
+
+
+def _spend_window():
+    """T-14681: (row, id input) in ledger order. Keep the old id for the first occurrence so an existing hub
+    counts it once after an upgrade. Distinguish repeats by their absolute byte offsets. A second can straddle the
+    window, so look back for earlier copies without posting them."""
+    rows, first = [], {}
+    try:
+        with open(os.path.join(c.state_dir(), "spend.jsonl"), "rb") as f:
+            end = f.seek(0, os.SEEK_END)
+            if not end:
+                return
+            f.seek(end - 1)
+            delimiter = int(f.read(1) == b"\n")
+            for i in range(SPEND_ROWS + SPEND_LOOKBACK):
+                if end <= 0:
+                    break
+                raw = c._last_line(f, end)
+                end -= len(raw) + delimiter
+                delimiter = 1  # earlier lines always have the delimiter
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or not isinstance(row.get("ts"), str):
+                    continue
+                if i >= SPEND_ROWS and (not rows or row["ts"] != rows[-1][1]["ts"]):
+                    break
+                key = json.dumps(row, sort_keys=True).encode()
+                if i < SPEND_ROWS:
+                    rows.append((end, row, key))
+                if i < SPEND_ROWS or key in first:
+                    first[key] = end
+    except FileNotFoundError:
+        return
+    for offset, row, key in reversed(rows):
+        if first[key] != offset:
+            key += b":" + str(offset).encode()
+        yield row, key
+
+
+def _spend_rows(hidden):
+    """T-12236: this machine's newest spend rows (state/spend.jsonl) as usage rows. A row that the hub's usage checks would
+    refuse, or that belongs to a sensitive project, is left out: one refused row would refuse the whole post. The id is
+    stable across retries, so a window posted again stores nothing twice. A row with a child's model and token use (T-8635)
+    names its provider and tokens; a row without them, and any account the row does not name, is 'unknown', null and 0.
+    A run that told no cost is sent at 0: what the caps assume for it is no spend (_spend_day names it)."""
+    import hashlib
+    out = []
+    for e, key in _spend_window():
+        try:
+            time.strptime(str(e["ts"]), SPEND_AT)
+            usd = float(e.get("usd") or 0)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not math.isfinite(usd) or usd < 0:
+            continue
+        proj = e.get("project")
+        proj = proj.strip() if isinstance(proj, str) and proj.strip() else ""
+        if proj in hidden or (not proj and hidden):  # T-12452: a row naming no project may be a sensitive one's
+            continue
+        proj = proj or "unknown"
+        if proj in hidden:
+            continue
+        digest = hashlib.sha256(key).hexdigest()[:32]
+        # T-14080: a paid child's row names its model and token use (budget.child_fields); a row without them stays 0
+        model = e.get("model") if isinstance(e.get("model"), str) else ""
+        use = e.get("use") if isinstance(e.get("use"), dict) else {}
+        tok = {k: v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10**12 else 0
+               for k, v in use.items()}
+        acct = e.get("account")
+        out.append({"id": digest, "project": proj,
+                    "provider": "anthropic" if re.search(r"claude|anthropic|opus|sonnet|haiku", model, re.I) else "unknown",
+                    "account": acct if isinstance(acct, str) and acct else None, "model": model[:120],
+                    "tokens_in": min(10**12, tok.get("input", 0) + tok.get("cache_read", 0) + tok.get("cache_write", 0)),
+                    "tokens_out": tok.get("output", 0), "cost_usd": usd, "at": e["ts"]})  # usage.py's per-row bound
+    return out
+
+
+AT_WORK = ("executing", "verifying", "documenting", "auditing", "closing")  # T-12776: a lane doing work now
+
+# T-13761: the Factory overview's feeds, read from the project state the looks' concept pages replayed: the ledger's
+# landings and trains, the spend ledger against the day's cap, the statusline's weekly allowance, the active brief and
+# the guard's last hour. Each is rebuilt at most FEED_S seconds apart (the report itself is asked for every 15 s).
+FEED_S = 60
+LANDED_H = 24  # the landings window, hours
+LANDINGS_MAX, QUEUE_MAX, SERIES_MAX, CRITERIA_MAX = 60, 12, 84, 4
+TRAINS_MAX = 12  # T-12605: the newest trains a report carries
+FEED_ROWS = 30  # T-11284: the most jobs, and the most failing or running test classes, one report names
+SPEND_HOURS = 24  # the hourly spend bars: the last day of hours
+_ISO = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _iso_of(ts):
+    """Epoch seconds as the report's UTC stamp; None for anything that is not a finite number."""
+    return time.strftime(_ISO, time.gmtime(ts)) if isinstance(ts, (int, float)) and math.isfinite(ts) else None
+
+
+def _epoch_of(iso):
+    try:
+        return calendar.timegm(time.strptime(str(iso), _ISO))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _cut(text, n):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def landed(p, now=None):
+    """T-13761: what project p landed on its trunk in the last LANDED_H hours, from its ledger. landings: each lane_landed
+    row (when, which tasks), oldest first, the newest LANDINGS_MAX; lanes: the tasks they carried (each once); trains: the
+    land_train rows in the window that merged a lane; left_out: how many lanes the newest train left out (None: no train in
+    the window); min_per_lane: the median minutes from a landed lane's birth to its landing (None: no birth known);
+    recent_trains (T-12605): the newest TRAINS_MAX trains, newest first: when each ended, how many lanes it merged and left
+    out, and its seconds in all and in its gates (None: the row has no such figure)."""
+    def figure(v):
+        return round(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e9 else None
+    now = time.time() if now is None else now
+    rows = c.ledger_events(p, ("lane_landed", "land_train"), since=_iso_of(now - LANDED_H * 3600))
+    landings, trains, left_out, seen, recent = [], 0, None, {}, []
+    for e in rows:
+        if not isinstance(e, dict):
+            continue
+        d = e.get("data") if isinstance(e.get("data"), dict) else {}
+        if e.get("event") == "land_train":
+            trains += 1 if d.get("lanes") else 0
+            lo = d.get("left_out")
+            left_out = len(lo) if isinstance(lo, list) else 0
+            if _epoch_of(e.get("ts")) is not None:
+                merged = d.get("lanes")
+                recent.append({"at": e["ts"], "lanes": len(merged) if isinstance(merged, list) else 0, "left_out": left_out,
+                               "seconds": figure(d.get("seconds")), "gate_s": figure(d.get("gate_s"))})
+            continue
+        at = _epoch_of(e.get("ts"))
+        tasks = [t for t in (d.get("tasks") or [e.get("task")]) if isinstance(t, str) and t]
+        if at is None or not tasks:
+            continue
+        landings.append({"at": e["ts"], "tasks": tasks[:20]})
+        for t in tasks:
+            seen[t] = at
+    born = {b.id: _epoch_of(b.meta.get("lane_born")) for b in _briefs(p) if b.id in seen}
+    mins = sorted((seen[t] - b) / 60 for t, b in born.items() if b is not None and seen[t] >= b)
+    mid = (mins[len(mins) // 2] if len(mins) % 2 else (mins[len(mins) // 2 - 1] + mins[len(mins) // 2]) / 2) if mins else None
+    return {"window_h": LANDED_H, "lanes": len(seen), "landings": landings[-LANDINGS_MAX:], "trains": trains,
+            "left_out": left_out, "min_per_lane": None if mid is None else round(mid),
+            "recent_trains": recent[-TRAINS_MAX:][::-1]}
+
+
+def _spend_day(hidden, now=None):
+    """T-13761: today's spend (local day) from state/spend.jsonl against the day's cap (budget's day cap, which the pooled
+    accounts share: pooled is how many), and each hour's dollars over the last SPEND_HOURS hours, oldest first, the
+    current hour last (hour0: when the first began), so a page drawn just after midnight still has a day of bars. A
+    sensitive project's rows are left out, as _spend_rows does."""
+    from sampo import accounts, budget
+    now = time.time() if now is None else now
+    t0 = time.localtime(now)
+    start = time.mktime((t0.tm_year, t0.tm_mon, t0.tm_mday, 0, 0, 0, 0, 0, -1))
+    first = (now // 3600 - (SPEND_HOURS - 1)) * 3600
+    hrs, today, unsure = [0.0] * SPEND_HOURS, 0.0, 0.0
+    for e in c.tail_jsonl(os.path.join(c.state_dir(), "spend.jsonl"), 10000):
+        if not isinstance(e, dict):
+            continue
+        proj = e.get("project") if isinstance(e.get("project"), str) else ""
+        if proj.strip() in hidden or (not proj.strip() and hidden):
+            continue
+        at = _epoch_of(e.get("ts"))
+        try:
+            usd = float(budget.charged(e))  # as the cap counts it
+        except (TypeError, ValueError):
+            continue
+        if at is None or not math.isfinite(usd) or usd < 0 or at > now + 60:
+            continue
+        today += usd if at >= start else 0
+        unsure += (e.get("assumed_usd") or 0) if at >= start else 0
+        h = int((at - first) // 3600)
+        if 0 <= h < SPEND_HOURS:
+            hrs[h] += usd
+    n = len(accounts.accounts())
+    return {"day": time.strftime("%Y-%m-%d", t0), "usd": round(today, 2), "cap": budget.caps()["day"],
+            **({"assumed": round(unsure, 2)} if unsure else {}),  # the part of usd whose cost nobody knows
+            "pooled": n if n > 1 else 1, "hourly": [round(x, 2) for x in hrs], "hour0": _iso_of(first)}
+
+
+def _allowance(now=None):
+    """T-13761: the weekly allowance the statusline last read (budget.forecast's seven_day window): used %, the share of
+    the week gone, the projection at the reset at the pace so far, when it fills (before the reset), and this week's
+    samples (state/usage-samples.jsonl) thinned to SERIES_MAX. None when no reading stands. A week's use only grows until
+    its reset, so the series is its running high: a stray low sample (the file holds some) draws no dip."""
+    from sampo import budget
+    now = time.time() if now is None else now
+    w, rows = budget.forecast(now).get("seven_day"), budget.samples()
+    if not isinstance(w, dict) or w.get("used") is None:
+        last = rows[-1] if rows else None
+        if last is not None:
+            same = [float(e["used"]) for e in rows if abs(float(e["resets"]) - float(last["resets"])) < 3600]
+            last = dict(last, used=max(same))
+        w = _week_from_sample(last, now, budget.READ_STALE_S)
+        if w is None:
+            return None
+    resets = w.get("resets_at")
+    xs = list(itertools.accumulate((float(e["used"]) for e in rows
+                                    if resets is None or abs(float(e["resets"]) - resets) < 3600), max))
+    if len(xs) > SERIES_MAX:
+        xs = [xs[int(i * (len(xs) - 1) / (SERIES_MAX - 1))] for i in range(SERIES_MAX)]
+    return {"used": round(float(w["used"]), 1), "gone": w.get("gone"), "projected": budget.figure(w),  # T-14080: blended
+            "resets_at": _iso_of(resets), "full_at": _iso_of(w.get("full_at")),
+            "read_at": _iso_of(budget._windows(now).get("read") or (rows[-1]["ts"] if rows else None)),
+            "series": [round(x, 1) for x in xs]}
+
+
+def _week_from_sample(row, now, stale_s):
+    """T-13761: the newest weekly usage sample as forecast()'s seven_day shape, when the statusline snapshots at hand
+    carry no weekly figure (the newest sessions are headless, say): a sample no older than stale_s whose week has not
+    reset, projected at its pace so far. None otherwise."""
+    span = 7 * 86400
+    try:
+        ts, used, resets = float(row["ts"]), float(row["used"]), float(row["resets"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    if not (math.isfinite(used) and now - ts <= stale_s and resets > now):
+        return None
+    left = min(resets - now, span)
+    gone = span - left
+    rate = used / gone if gone > 0 else 0
+    full_at = now + (100 - used) / rate if rate and used < 100 else None
+    return {"used": used, "resets_at": resets, "projected": round(used + rate * left, 1),
+            "full_at": full_at if full_at is not None and full_at < resets else None, "gone": round(gone / span, 4)}
+
+
+def _focus_feed(projects):
+    """T-13761: the task in focus on this machine: the active brief of a project's main checkout, the most recently
+    updated one; its stage, steps (the current one's words) and acceptance criteria (how many checked, the first few)."""
+    best = None
+    for p in projects:
+        b = c.active_brief(_briefs(p), p.lane)
+        if b and (best is None or str(b.meta.get("updated") or "") > str(best[1].meta.get("updated") or "")):
+            best = (p, b)
+    if not best:
+        return None
+    p, b = best
+    steps, acs = b.steps(), b.acceptance()
+    cur = next((s for s in steps if s.current), None) or next((s for s in steps if not s.done), None)
+    return {"project": p.slug, "id": b.id, "title": _cut(b.title, 200), "type": b.type, "tier": b.tier,
+            "stage": c.stage(b, c.effective_autonomy(p), root=p.root),
+            "steps_done": sum(1 for s in steps if s.done), "steps_total": len(steps),
+            "step_text": _cut(cur.text, 160) if cur else None,
+            "criteria_done": sum(1 for a in acs if a.checked), "criteria_total": len(acs),
+            "criteria": [{"text": _cut(a.text.split(" — verify")[0], 140), "ok": bool(a.checked)} for a in acs[:CRITERIA_MAX]]}
+
+
+def _guard_feed(slugs):
+    """T-13761: the guard's last hour across these projects (board.guard_all): calls let through, refused, top rules."""
+    from sampo import board
+    g = board.guard_all(slugs)
+    return {"window_s": 3600, "allowed": int(g.get("allowed") or 0), "refused": int(g.get("refused") or 0),
+            "rules": [{"rule": _cut(r.get("rule"), 40), "n": int(r.get("n") or 0)} for r in (g.get("rules") or [])[:3]]}
+
+
+def _queue_feed(projects):
+    """A bounded preview in rounds, preserving each project's own run order.
+    One large backlog or unreadable project must not hide the next project."""
+    groups, failed = [], False
+    for p in projects:
+        try:
+            rows = [dict(r, title=_cut(r["title"], 120), project=p.slug) for r in queue(p)]
+        except Exception:  # like the lane collector, isolate a failed project
+            failed = True
+            continue
+        if rows:
+            groups.append(rows)
+        if len(groups) >= QUEUE_MAX:
+            break
+    if not groups and failed:
+        return None
+    in_order = (r for batch in itertools.zip_longest(*groups) for r in batch if r is not None)
+    return list(itertools.islice(in_order, QUEUE_MAX))
+
+
+def _gates_feed(projects):
+    """T-11208: the newest GATES_MAX trains' gates of the last day across these projects, oldest first: {train, gate,
+    result}, pass when the train landed a lane, fail when its gate let none through."""
+    out, since = [], _iso_of(time.time() - LANDED_H * 3600)
+    for p in projects:
+        for e in c.ledger_events(p, ("land_train",), since=since):
+            d = e.get("data") if isinstance(e, dict) and isinstance(e.get("data"), dict) else {}
+            start = _num(d.get("start"))
+            if start is not None:
+                kind = d.get("gate_kind")
+                out.append((start, {"train": f"{p.slug}-{int(start)}", "gate": _cut(kind, 20) if kind else "suite",
+                                    "result": "pass" if d.get("lanes") else "fail"}))
+    return [row for _, row in sorted(out, key=lambda x: x[0])[-GATES_MAX:]]
+
+
+GATES_MAX, TESTS_MAX = 24, 60
+_TEST_ID = re.compile(r"(test_\w+)(?:\.([A-Za-z_]\w*))?(?:\.\w+)?")
+
+
+def _load_feed():
+    """T-11208, T-11481: this machine's CPU load (the 1-minute average over its CPUs), memory in use and the state disk's use, each a
+    percentage; one that cannot be read is left out."""
+    out = {}
+    got = c.host_load()
+    if got and got[1] > 0:
+        out["cpu"] = min(100, round(100 * got[0] / got[1]))
+    try:
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1048576
+        out["mem"] = round(100 * (1 - c._mem_available_mb() / total))
+    except (OSError, ValueError, StopIteration, ZeroDivisionError):
+        pass
+    try:
+        st = os.statvfs(c.state_dir())
+        out["disk"] = round(100 * (1 - st.f_bavail / st.f_blocks))
+    except (OSError, ZeroDivisionError):
+        pass
+    return out or None
+
+
+def _test_procs(proc=None):
+    """[(argv, cwd)] of the processes that run a test class here (python) or send one to a test worker (its client). A
+    test child's argv holds its whole boot script, so it is read past _procs' 4 KB. T-15067: from ps and lsof where there
+    is no /proc."""
+    out, proc = [], proc or PROC
+    if not os.path.isdir(proc):
+        from sampo import lanes
+        found = [(n, args.split()) for n, args in _ps_procs() if "test_" in args]
+        cwds = dict(lanes.proc_table() or []) if found else {}
+        return [(argv, cwds[n]) for n, argv in found if n in cwds]
+    for n in os.listdir(proc):
+        if not n.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, n, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read(1 << 16).split(b"\0") if a]
+            if argv and any("test_" in a for a in argv):
+                out.append((argv, os.readlink(os.path.join(proc, n, "cwd"))))
+        except OSError:
+            continue
+    return out
+
+
+def _tests_feed(projects, hidden, procs=None):
+    """T-11208: the test slots of this machine and the test classes running now, each with where it runs: `here`, or the
+    name of the test worker its class was sent to. A class run here in a tree no shown project owns is a count without its
+    name; a sent class carries no tree, so its name shows only while no project is hidden."""
+    from sampo import cli, workers
+    pool = cli._run_timing()
+    folder, n = pool.slot_path(), min(pool.slot_count(), 1024)
+    used = len(pool.slot_holders(folder, n)) if pool.fcntl and os.path.isdir(folder) else 0
+    boxes = [(name, {str(e.get(k)) for k in ("address", "pod") if e.get(k)}, os.path.basename(str(e.get("client") or "kith")))
+             for name, e in workers.registry()["workers"].items()]
+    roots = [os.path.realpath(p.root) for p in projects]
+    rows, private = {}, 0
+    for argv, cwd in _test_procs() if procs is None else procs:
+        exe, where = os.path.basename(argv[0]), None
+        if exe.startswith("python"):
+            ids = [m for m in map(_TEST_ID.fullmatch, argv[1:]) if m] if any("unittest" in a for a in argv) else []
+            where, known = "here", any(cwd == r or cwd.startswith((r + os.sep, r + ".lanes" + os.sep)) for r in roots)
+        else:
+            where = next((name for name, at, client in boxes if exe in ("ssh", client) and at & set(argv)), None)
+            ids, known = [m for m in _TEST_ID.finditer(" ".join(argv)) if m[2] and m[2] != "py"] if where else [], not hidden
+        for m in ids[:4]:
+            if known:
+                rows[(f"{m[1]}.{m[2]}" if m[2] else m[1], where)] = None
+            else:
+                private += 1
+    return {"slots": n, "used": used, "private": private,
+            "running": [{"class": _cut(k, 120), "on": w} for k, w in sorted(rows)[:TESTS_MAX]]}
+
+
+def _test_colours(projects):
+    """T-11284: the test classes of these projects by their last run: the failing ones by name (a trunk's red classes, else
+    the module), and how many modules are green."""
+    from sampo import board
+    failing, green = [], 0
+    for p in projects:
+        part = board.part_tests(p)
+        red = list(part["trunk_classes"])
+        whole = {x.split(".")[0] for x in red}
+        failing += red + [m["name"] for m in part["modules"] if m["state"] == "fail" and m["name"] not in whole]
+        green += sum(m["state"] == "cached" for m in part["modules"])
+    return {"failing": failing[:FEED_ROWS], "green": green}
+
+
+def _machine_feeds(projects, hidden):
+    """T-11208: load and tests, read with each report (the live map shows them move), None when unread. The tests' colours
+    move with a run and cost a read of each project's verdicts, so they are kept FEED_S."""
+    shown = tuple(sorted(p.slug for p in projects))
+    out = {}
+    for key, fn in (("load", _load_feed), ("tests", lambda: _tests_feed(projects, hidden)),
+                    ("colours", lambda: _cached(("report-colours", shown), FEED_S, lambda: _test_colours(projects)))):
+        try:
+            out[key] = fn()
+        except Exception:  # noqa: BLE001 — as feeds(): a feed that will not read is None, never a failed report
+            out[key] = None
+    colours = out.pop("colours")
+    if out["tests"] is not None or colours:
+        out["tests"] = {**(colours or {}), **(out["tests"] or {})}
+    return out
+
+
+def _jobs_feed(projects):
+    """T-11284: each project's own registered jobs that run now: how far each is, its time against its typical, its last
+    line. Only a registered job is named, never a command of the process list (it could be a sensitive project's)."""
+    terms = c.private_terms()
+
+    def text(value, width):
+        return c.fit(c.redact_local(c.redact(c.plain(str(value or ""))), terms), width)
+    out = []
+    for p in projects:
+        for r in jobs(p, include=lambda pid, cmd: False):
+            g = r.get("progress") if isinstance(r.get("progress"), dict) else None
+            out.append({"project": p.slug, "kind": text(r.get("kind"), 32), "name": text(r.get("name"), 60),
+                        "since": r.get("since"), "elapsed": r.get("elapsed"), "typical": r.get("typical"), "ratio": r.get("ratio"),
+                        "last": text(r.get("last"), 120), "progress": g and {k: g.get(k) for k in ("done", "total", "eta_s")}})
+    return out[:FEED_ROWS]
+
+
+RUN_FILES, RUN_BYTES, RUN_DAYS = 8, 512 * 1024, 14  # T-2740: the newest `sampo code` histories one report reads, and how much of each
+
+
+def code_runs(path):
+    """T-2740: the runs one task's `sampo code` history (code/T-N.events.jsonl) holds, oldest first: when each started, how it
+    ended (closed, blocked, error, or open: it runs or was killed), the steps and fix rounds it began, how many of its
+    actions were refused, and how many of the checks it ran last passed. Counts only: no command, prompt or diff."""
+    out, run, checks = [], None, {}
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - RUN_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        kind = e.get("event") if isinstance(e, dict) else None
+        if kind == "start":
+            run, checks = {"task": os.path.basename(path).split(".")[0], "at": _iso_of(e.get("ts")), "state": "open", "steps": 0,
+                           "fixes": 0, "refused": 0, "checks": 0, "passed": 0}, {}
+            out.append(run)
+        elif run is None:
+            continue  # the cut of the tail: this run's start is not in it
+        elif kind in ("step", "fix"):
+            run["steps" if kind == "step" else "fixes"] += 1
+        elif kind == "action":
+            run["refused"] += e.get("result") == "refused"
+        elif kind == "verify" and e.get("label") == "verify":
+            checks[str(e.get("criterion"))] = e.get("exit") == 0
+            run.update(checks=len(checks), passed=sum(checks.values()))
+        elif kind in c.RUN_ENDS:
+            run["state"] = kind
+    return out
+
+
+def _runs_feed(projects):
+    """T-2740: the newest `sampo code` runs of these projects, for the hub's task pages."""
+    found = []
+    for p in projects:
+        try:
+            with os.scandir(os.path.join(p.dir, "code")) as it:
+                found += [(e.stat().st_mtime, e.path) for e in it if re.fullmatch(r"T-\d+\.events\.jsonl", e.name)]
+        except OSError:
+            continue
+    keep = sorted(f for f in found if f[0] > time.time() - RUN_DAYS * 86400)[-RUN_FILES:]
+    return [r for _, path in keep for r in code_runs(path)][-FEED_ROWS:]
+
+
+def _asks_feed(projects):
+    """T-10555: the asks whose stage names the page channel, for the hub's Queue page to list. Told there, never answered there."""
+    from sampo import hitl
+    return [r for p in projects for r in hitl.page_asks(p)][:FEED_ROWS]
+
+
+def _bigs_feed(projects):
+    """T-11284: each project's open big tasks (T-4223): children done of all, the wave, and a mark per child."""
+    from sampo import board
+    return board.once_each([{"project": p.slug, "id": t["id"], "title": _cut(t["title"], 80), "tier": t["tier"], "done": t["done"],
+             "total": t["total"], "wave": t["wave"], "waves": t["waves"],
+             "children": [{"id": k["id"], "status": k["status"]} for k in t["children"]]}
+            for p in projects for t in board.part_bigs(p) if t["status"] not in c.CLOSED])[:QUEUE_MAX]
+
+
+def feeds(hidden, registry=None):
+    """T-13761: the overview feeds of report(), each None when it cannot be read (one unreadable feed hides no other).
+    report() passes the registry it has already read, so the projects are read once per report (T-12236)."""
+    def build():
+        reg = c.all_projects() if registry is None else registry
+        projects = [p for p, meta in reg if p.slug not in hidden]
+        out = {}
+        for key, fn in (("landed", lambda: _merge_landed([landed(p) for p in projects])),
+                        ("spend_day", lambda: _spend_day(hidden)), ("allowance", _allowance),
+                        ("focus", lambda: _focus_feed(projects)), ("guard", lambda: _guard_feed([p.slug for p in projects])),
+                        ("queue", lambda: _queue_feed(projects)), ("gates", lambda: _gates_feed(projects)),
+                        ("jobs", lambda: _jobs_feed(projects)), ("bigs", lambda: _bigs_feed(projects)),
+                        ("runs", lambda: _runs_feed(projects)), ("asks", lambda: _asks_feed(projects))):
+            try:
+                out[key] = fn()
+            except Exception:  # noqa: BLE001 — a feed that will not read is None, never a failed report
+                out[key] = None
+        return out
+    return _cached(("report-feeds", tuple(sorted(hidden))), FEED_S, build)
+
+
+def _merge_landed(rows):
+    """Each project's landed() as one: landings merged by time, lanes and trains summed, the newest train's left_out."""
+    rows = [r for r in rows if r]
+    if not rows:
+        return None
+    lands = sorted((x for r in rows for x in r["landings"]), key=lambda x: x["at"])[-LANDINGS_MAX:]
+    mids = [r["min_per_lane"] for r in rows if r["min_per_lane"] is not None]
+    lo = [r["left_out"] for r in rows if r["left_out"] is not None]
+    return {"window_h": LANDED_H, "lanes": sum(r["lanes"] for r in rows), "landings": lands,
+            "trains": sum(r["trains"] for r in rows), "left_out": max(lo) if lo else None,
+            "min_per_lane": round(sorted(mids)[len(mids) // 2]) if mids else None}
+
+
+def _system():
+    """T-12776: this machine's system ('Linux 7.3.5') and Sampo's version, for the hub's Machines page."""
+    import platform
+    try:
+        with open(os.path.join(c.PLUGIN_ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            ver = str(json.load(f).get("version") or "")
+    except (OSError, ValueError, AttributeError):
+        ver = ""
+    kind = platform.system() or "unknown"
+    rel = platform.release().split("-")[0]
+    return (f"{kind} {rel}".strip() if rel else kind), (ver or "unknown")
+
+
+def report():
+    """T-12236: what this machine posts to the Factory hub, in the shapes the native views read: sessions, lanes, trains,
+    tasks and usage. Built from machine()'s snapshot and each project's own collectors (lanes, train_hold, _closed_today),
+    so each is read once for the live page and once for the hub, never copied. A sensitive project contributes no lane,
+    train, task count or spend row; its name is only what machine() already shows. Its session has no project name on
+    the hub. The result is cached CACHE_S seconds.
+    T-13761: it also carries the overview feeds (feeds(): landed, spend_day, allowance, focus, guard, queue; T-11208: gates;
+    T-11284: the live map's jobs and bigs; T-2740: runs for a task's page; T-10555: asks) and _machine_feeds()'s load and
+    tests, each None when it cannot be read; a sensitive project adds nothing to any of them."""
+    registry, stamp = _machine_registry()
+
+    def build():
+        token = _FRAME_BRIEFS.set({})
+        try:
+            return collect()
+        finally:
+            _FRAME_BRIEFS.reset(token)
+
+    def collect():
+        from sampo import train
+        base = _machine(registry, stamp)
+        hidden = {p.slug for p, meta in registry if meta.get("sensitive")} | c.unreadable_slugs(registry)  # T-12452
+        lanes_out, trains, done, at_work = [], [], 0, 0
+        for p, meta in registry:
+            if p.slug in hidden:
+                continue
+            try:  # one unreadable train record (a bad at, lanes not a list of ids) doesn't hide the rest
+                held = train.train_hold(p)
+                tid = f"{p.slug}-{int(held['at'])}" if held else None
+                in_train = set(held["lanes"]) if held else set()
+            except Exception:
+                held, tid, in_train = None, None, set()
+            if held:
+                trains.append({"id": tid, "state": "running", "started": held["at"]})
+            try:
+                rows = lanes(p, for_report=True)
+            except Exception:
+                rows = []
+            for r in rows:
+                step, steps = _steps(r["step"])
+                lane = {"task": r["task"], "title": _cut(r["title"], 300), "project": p.slug, "stage": r["stage"],
+                        "model": r["model"] or "not briefed", "started": r["since"], "step": step, "steps": steps}
+                if r.get("stage") in AT_WORK and not r.get("waiting"):
+                    at_work += 1
+                if r["task"] in in_train:
+                    lane["train"] = {"id": tid}
+                if r.get("head"):  # T-10619: the tip; the hub's lane.commit reads a moved one
+                    lane["head"] = r["head"]
+                if r.get("why"):
+                    lane["why"] = r["why"]
+                lanes_out.append(lane)
+            try:
+                done += len(_closed_today(p))
+            except Exception:
+                pass
+        queued = sum(r.get("queue", 0) for r in base["projects"] if not r.get("sensitive"))
+        blocked = sum(1 for lane in lanes_out if lane["stage"] == "blocked")
+        tasks = {"active": at_work, "queued": queued, "blocked": blocked, "done_today": done}
+        system, version = _system()
+        # T-14681: the local machine page names quiet projects. Keep that cached snapshot intact.
+        sessions = [dict(s, project=None) if s["project"] in hidden else s for s in base["sessions"]]
+        return {"at": base["at"], "os": system, "version": version, "sessions": sessions, "lanes": lanes_out,
+                "trains": trains, "tasks": tasks, "usage": _spend_rows(hidden), **feeds(hidden, registry),
+                **_machine_feeds([p for p, _ in registry if p.slug not in hidden], hidden)}
+    return _cached("report", CACHE_S, build, stamp=stamp)
 
 
 def resolve(default, slug):
@@ -1073,11 +1933,11 @@ def resolve(default, slug):
 _LOOP = {"127.0.0.1": ("0100007F", "0000000000000000FFFF00000100007F"), "::1": ("00000000000000000000000001000000",)}
 
 
-def peer_uid(caddr, cport, sport, root="/proc", saddr="127.0.0.1"):
+def peer_uid(caddr, cport, sport, root=PROC, saddr="127.0.0.1"):
     """T-3023: the uid owning the client-side socket of a loopback connection, from root/net/tcp and tcp6 (IPv4-mapped
     rows too). T-3027: the row's local address must be the client's own (caddr:cport) and its remote end the server
     (saddr:sport): matching ports alone let another uid connect from 127.0.0.2 with the user's port number and inherit
-    the user's uid. Exactly one such row, else None (the cookie path answers)."""
+    the user's uid. Exactly one such row, else None: the link's cookie answers, as it always does where there is no /proc."""
     mine, server = _LOOP.get(caddr), _LOOP.get(saddr)
     if not mine or not server:
         return None
@@ -1117,7 +1977,9 @@ ACTIONS = {  # T-3026: action -> (needs a project, the sampo argv); nothing else
     "drive_on": (True, ["drive", "on"]), "drive_off": (True, ["drive", "off"]), "checkpoint": (True, ["checkpoint"]),
     "resume": (True, ["resume"]), "pause_now": (False, ["pause", "on", "--now"]), "pause_off": (False, ["pause", "off"]),
     "note": (False, None), "board_layout": (False, None), "board_layout_reset": (False, None),
-    "lane_reply": (True, None)}  # T-3345: the phone's answer to a lane's open andon
+    "works_pick": (False, ["works", "pick"]),  # T-3111: the user's verdict on one work of the gallery
+    "lane_reply": (True, None),  # T-3345: the phone's answer to a lane's open andon
+    "say": (True, None)}  # T-8398: the console's typed request (the same writer as `sampo say`)
 
 
 def _run(argv, p):
@@ -1154,7 +2016,7 @@ def _board_layout(default, body, data):
             return 400, {"ok": False, "error": "unknown project"}
     try:
         if data["action"] == "board_layout":
-            b.layout_set(scope, p, body.get("layout"), replace=True, base=body.get("base"))  # base: the page's global
+            b.layout_set(scope, p, body.get("layout"), replace=True, base=body.get("base"), before=body.get("before"))
         else:
             b.layout_reset(scope, p)
         code = 0
@@ -1195,6 +2057,12 @@ def act(default, body):
     if name == "pause_now" and body.get("confirmed") is not True:
         return 400, {"ok": False, "error": "pause now needs confirmed: true"}
     p, data = default, {"action": name}
+    if name == "works_pick":  # T-3111: the id names a file and rides the command line, so only a plain work id gets through
+        from sampo import worksgallery
+        wid, label = body.get("id"), body.get("label")
+        if not worksgallery.valid_id(wid) or not isinstance(label, str) or label not in worksgallery.VERDICTS:
+            return 400, {"ok": False, "error": "a pick needs a work id and a label: pick, veto or clear"}
+        argv, data = argv + [wid, label], {"action": name, "id": wid, "label": label}
     if needs:
         slug = body.get("project")
         p = resolve(default, slug) if isinstance(slug, str) and slug else None
@@ -1231,6 +2099,21 @@ def act(default, body):
         except Exception:
             code = 1
         data.update(len=len(text), task=task)
+    elif name == "say":  # T-8398: a typed request to a session, task or all, through bus.say (no shell, no wake)
+        from sampo import bus
+        text, kind, to = body.get("text"), body.get("kind"), body.get("to")
+        if not isinstance(text, str) or not text.strip() or len(text) > NOTE_MAX or kind not in bus._STEER_TYPES \
+                or not isinstance(to, str) or not to:
+            return 400, {"ok": False, "error": "a say needs a kind, a target and 1-2000 characters"}
+        if p.slug in {q.slug for q, meta in c.all_projects() if meta.get("sensitive")}:
+            return 400, {"ok": False, "error": "unknown project"}
+        from sampo import cli
+        try:
+            bus.say(p, text.strip(), kind, to)
+            code = 0
+        except cli.UsageError as e:  # a refusal (a target that names no live session) is said, not a 500
+            return 400, {"ok": False, "error": str(e)[:200]}
+        data.update(len=len(text.strip()), kind=kind, to=to[:12])
     elif name in ("board_layout", "board_layout_reset"):
         return _board_layout(default, body, data)
     else:
@@ -1241,16 +2124,59 @@ def act(default, body):
     return 200, {"ok": code == 0, "exit": code, "action": name}
 
 
+def panel_for(default, query, recorded=None):
+    """Resolve the requested view before looking up any drawing. Cache membership conveys no access. recorded: the entries
+    of a recording (T-3870), which has one view and no project to resolve."""
+    from sampo import boardkit
+    if len(query) > 4096:
+        return None
+    args = urllib.parse.parse_qs(query, keep_blank_values=True)
+    if set(args) - {"project", "key", "h", "scheme", "hide", "still", "body"} or any(len(v) != 1 for v in args.values()):
+        return None
+    slug, key, digest, scheme, hide = (args.get(k, [""])[0] for k in ("project", "key", "h", "scheme", "hide"))
+    if (not re.fullmatch("[a-z][a-z0-9_-]{0,39}", key) or not re.fullmatch("[0-9a-f]{64}", digest)
+            or scheme not in ("light", "dark") or (hide and slug != "all")):
+        return None
+    if recorded is not None:
+        entries = recorded
+    elif slug == "all":
+        merged = snapshot_all(default, hidden=hide.split(",") if hide else ())
+        # A slow slice may have outlived a privacy change in another project.
+        current = {p.slug for p, meta in c.all_projects() if not meta.get("sensitive")}
+        if any(row["slug"] not in current and not row["sensitive"] for row in merged["projects"]):
+            return None
+        entries = merged["board"]["kit"]
+    else:
+        project = resolve(default, slug)
+        if project is None:
+            return None
+        # Rebind against current visibility even within the collector cache lifetime.
+        selected = None if project.slug == default.slug else project.slug
+        entries = _one_kit(snapshot(project), required=selected)
+    if not any(e["key"] == key and e["hash"] == digest for e in entries):
+        return None
+    if "still" in args and args["still"] != ["1"]:
+        return None
+    body = boardkit.shape(args["body"][0]) if "body" in args else None
+    if "body" in args and body is None:
+        return None
+    picture = boardkit.svg(key, scheme, digest, body)
+    if picture and "still" in args:
+        from sampo import panelmotion
+        return panelmotion.frame(picture, 0)
+    return picture
+
+
 class Handler(settingsserve.Handler):
     CMD, PATHS = "sampo watch --web --url", ()  # the 403 names the command that prints a fresh link
 
     def _json(self, obj):
         self._send(200, json.dumps(obj, ensure_ascii=False), ctype="application/json; charset=utf-8")
 
-    def _page(self):
+    def _page(self, name="index.html"):
         nonce = secrets.token_urlsafe(16)
         try:
-            with open(os.path.join(WEB, "index.html"), encoding="utf-8") as f:
+            with open(os.path.join(WEB, name), encoding="utf-8") as f:
                 body = f.read().replace("__NONCE__", nonce)
         except OSError:
             body = PLACEHOLDER
@@ -1281,6 +2207,16 @@ class Handler(settingsserve.Handler):
         except (OSError, UnicodeDecodeError):
             return self._send(404, "not found")
         self._send(200, data, ctype=TYPES[ext] + ("; charset=utf-8" if ext in (".css", ".js", ".svg", ".json") else ""))
+
+    def _work(self, name):
+        """T-3111: one work's render for a theme (<id>.light.svg), its clean source with its ink set, and no other file of the
+        store. Untrusted drawing: the CSP gives it no network, no script and a sandbox, even if it is opened on its own."""
+        from sampo import worksgallery
+        hit = worksgallery.THEME_FILE.fullmatch(name)
+        svg = worksgallery.render(hit.group(1), hit.group(2), dirname=worksgallery.store_dir(self.server.project)) if hit else None
+        if svg is None:
+            return self._send(404, "not found")
+        self._send(200, svg, ctype="image/svg+xml; charset=utf-8", csp="default-src 'none'; sandbox")
 
     def _stream(self, p, all_=False):
         """T-5549: the view's frames (one builder for every stream of it); the first event at once, from the held frame."""
@@ -1356,7 +2292,7 @@ class Handler(settingsserve.Handler):
                                    act_token(self.server).encode()):
             return self._bad(403, "refused: reload the page")
         size = self.headers.get("Content-Length") or ""
-        if self.headers.get("Transfer-Encoding") or not (size.isascii() and size.isdigit()):
+        if self.headers.get_all("Transfer-Encoding") or not (size.isascii() and size.isdigit()):  # any one, even empty: get() sees the first only
             return self._bad(411, "a Content-Length is required")
         if int(size) > ACT_MAX:
             return self._bad(413, f"over {ACT_MAX} bytes")
@@ -1375,6 +2311,24 @@ class Handler(settingsserve.Handler):
             return self._bad(405, "POST only")
         if path == "/":
             return self._page()
+        if path == "/works":  # T-3111: the gallery, with the act token its pick buttons send
+            return self._page("works.html")
+        if path == "/api/works":  # T-3111: a page of the list (?offset=N); the page asks for the next until it has them all
+            from sampo import worksgallery
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("offset", ["0"])[0]
+            offset = int(query) if query.isascii() and query.isdigit() and len(query) <= 9 else 0  # ASCII only: '²' is a digit to isdigit, not to int
+            return self._json(worksgallery.gallery(worksgallery.store_dir(self.server.project), offset=offset))
+        if path.startswith("/works/"):
+            return self._work(path[len("/works/"):])
+        if path == "/api/panel":
+            try:
+                picture = panel_for(self.server.project, urllib.parse.urlsplit(self.path).query)
+            except Exception:
+                picture = None
+            if picture is None:
+                return self._send(404, "unknown panel")
+            # The server keeps immutable pictures by content hash. The browser must reauthorize every request.
+            return self._send(200, picture, ctype="image/svg+xml; charset=utf-8", csp="default-src 'none'; sandbox")
         if path in ("/api/state", "/api/stream", "/api/machine"):
             if path == "/api/machine":
                 return self._json(machine())
@@ -1391,20 +2345,95 @@ class Handler(settingsserve.Handler):
         self._send(404, "not found")
 
 
+class RecordedHandler(Handler):
+    """T-3870: the page fed one recorded snapshot, for a public shot: no project, machine or gallery of this host is read."""
+
+    def do_GET(self):
+        path = self._allowed()
+        if path is None:
+            return
+        if path == "/":
+            return self._page()
+        if path.startswith("/static/"):
+            return self._static(path[len("/static/"):])
+        if path == "/api/state":
+            return self._json(self.server.recorded)
+        if path == "/api/panel":
+            picture = panel_for(None, urllib.parse.urlsplit(self.path).query, recorded=self.server.recorded["board"]["kit"])
+            if picture is None:
+                return self._send(404, "unknown panel")
+            return self._send(200, picture, ctype="image/svg+xml; charset=utf-8", csp="default-src 'none'; sandbox")
+        if path != "/api/stream":  # /api/machine and the works are this host's own: a recording has none
+            return self._send(404, "not in the recording")
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"event: state\ndata: " + json.dumps(self.server.recorded).encode() + b"\n\n")
+            self.wfile.flush()
+            self.server.stop.wait()
+        except OSError:
+            pass  # the page went away
+        self.close_connection = True
+
+    def do_POST(self):
+        self._send(403, "a recording takes no action")
+
+
+@contextlib.contextmanager
+def recorded(path):
+    """T-3870: the live page's URL while it is fed the snapshot in the JSON file `path`; ValueError when it holds none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            snap = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        raise ValueError(f"{path} can't be read as a JSON snapshot: {e}") from None
+    if not isinstance(snap, dict) or not isinstance(snap.get("project"), dict) or not isinstance(snap.get("board"), dict):
+        raise ValueError(f"{path} is no live page snapshot (an object with a project and a board, as /api/state answers)")
+    from sampo import boardkit
+    # The pictures are drawn from the snapshot by today's kit: a recorded kit names pictures this process never drew.
+    slug = str(snap["project"].get("slug") or "")
+    snap["board"] = dict(snap["board"], kit=boardkit.panels(snap, ctx={"machine": {"projects": [
+        {"slug": slug, "name": slug, "sensitive": False}]}}))
+    server, _ = settingsserve.make(handler=RecordedHandler)
+    server.recorded, server.stop = snap, threading.Event()
+    server.handle_error = lambda request, client_address: None  # a page closed in mid-request is no fault to print
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/"
+    finally:
+        server.stop.set()
+        server.shutdown()
+        server.server_close()
+
+
 def _session(p):
     """T-3021: the cookie's secret outlives a restart (a deploy, the systemd unit): an open tab keeps working. Kept 0600
     in the project's state; the URL's token still works once per start."""
     path = os.path.join(p.dir, "live.session")
+    # T-14291: one flock on a sidecar (never unlinked) across the read and the create, so two starts can't each write a
+    # secret and return a different one; closing the descriptor releases it
+    lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        with open(path, encoding="utf-8") as f:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _session_under_lock(path)
+    finally:
+        os.close(lock)
+
+
+def _session_under_lock(path):
+    try:  # T-13998: read and chmod through O_NOFOLLOW: a link planted at the name is never read or re-moded
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, encoding="utf-8") as f:
             s = f.read().strip()
-        if len(s) >= 40:
-            os.chmod(path, 0o600)
-            return s
+            if len(s) >= 40:
+                os.fchmod(f.fileno(), 0o600)
+                return s
     except OSError:
         pass
     s = secrets.token_urlsafe(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(s)
     os.chmod(path, 0o600)
@@ -1426,8 +2455,8 @@ def url_path(p):
 
 
 def write_url(p, url):
-    c.write_atomic(url_path(p), url + "\n")
-    os.chmod(url_path(p), 0o600)  # the URL holds a token that opens the page
+    c.write_atomic(url_path(p), url + "\n", mode=0o600)  # T-13998: the temp file is 0600 before the token is written
+    os.chmod(url_path(p), 0o600)  # the URL holds a token that opens the page (an older file keeps its own mode)
 
 
 def _url(server):

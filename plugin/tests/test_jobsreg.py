@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -78,6 +79,15 @@ class Jobsreg(ForemanTestCase):
         (r,) = jobsreg.rows(self.p)
         self.assertEqual((r["id"], r["state"]), (e["id"], "gone"), "a reboot ended it: listed as gone")
 
+    def test_a_live_pid_with_another_start_time_reads_gone(self):  # T-14810: the pid AND its start time, as add() stores them
+        ticks = c.proc_ticks(os.getpid())
+        if not ticks:
+            self.skipTest("this machine can't read a process's start time")
+        self.assertEqual(jobsreg.state({"pid": os.getpid(), "ticks": ticks}, now_boot="x"), "running")
+        self.assertEqual(jobsreg.state({"pid": os.getpid(), "ticks": ticks + 1}, now_boot="x"), "gone",
+                         "the pid answers, but it is not the process that was registered")
+        self.assertEqual(jobsreg.state({"pid": os.getpid()}, now_boot="x"), "running", "no start time: the pid stands")
+
     def test_a_dead_pid_reads_gone_and_a_pidless_job_runs_until_ended(self):
         gone = jobsreg.add(self.p, "died", "w", pid=self.dead_pid())
         free = jobsreg.add(self.p, "no pid", "w")
@@ -108,6 +118,18 @@ class Jobsreg(ForemanTestCase):
                 self.age(jobsreg.add(self.p, name, "w")["id"], 200)
             jobsreg.add(self.p, "c", "w")  # refused if the two from before the boot still count as running
         self.assertEqual(sorted(r["state"] for r in jobsreg.rows(self.p)), ["gone", "gone", "running"])
+
+    def test_progress_requires_the_registered_live_worker_and_an_open_job(self):
+        jid = jobsreg.add(self.p, "worker", "update", pid=os.getpid(), ticks=c.proc_ticks(os.getpid()))["id"]
+        self.assertFalse(jobsreg.progress(self.p, jid, "other", "wait"))
+        with mock.patch.object(c, "same_process", return_value=False):
+            self.assertFalse(jobsreg.progress(self.p, jid, "worker", "wait"))
+        self.assertTrue(jobsreg.progress(self.p, jid, "worker", "suite"))
+        with open(os.path.join(self.p.dir, "running", f"manual-{jid}.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["phase"], "suite")
+        jobsreg.end(self.p, jid, "finished")
+        self.assertFalse(jobsreg.progress(self.p, jid, "worker", "late"))
+        self.assertEqual(jobsreg.rows(self.p)[0]["phase"], "suite")
 
     def test_end_records_the_result_and_a_second_end_keeps_the_first(self):
         e = jobsreg.add(self.p, "build", "w", pid=os.getpid())
@@ -203,6 +225,29 @@ class Jobsreg(ForemanTestCase):
         self.assertNotEqual(self.fm("jobs", "end", "zzzzzz", check=False).returncode, 0)
 
 
+    def test_T5659_jobs_wait_returns_when_the_pid_exits_with_the_last_ten_log_lines(self):
+        log = os.path.join(self.p.dir, "step.log")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write("".join(f"line {i}\n" for i in range(12)))
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+        reaper = threading.Timer(0.0, proc.wait)  # reaps the child the moment it exits, so the job reads gone
+        reaper.start()
+        self.addCleanup(reaper.join)
+        job = json.loads(self.fm("jobs", "add", "step", "run", "--why", "a test", "--pid", str(proc.pid), "--log", log,
+                                 "--json").stdout)
+        out = json.loads(self.fm("jobs", "wait", job["id"], "--max", "20", "--json").stdout)
+        self.assertTrue(out["changed"], out)
+        self.assertEqual(out["tail"], [f"line {i}" for i in range(2, 12)], "the last ten lines, in order")
+
+    def test_T5659_jobs_wait_at_max_names_the_elapsed_time_and_exits_124(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        job = json.loads(self.fm("jobs", "add", "slow", "run", "--why", "a test", "--pid", str(proc.pid), "--json").stdout)
+        res = self.fm("jobs", "wait", job["id"], "--max", "1", check=False)
+        self.assertEqual(res.returncode, 124, res.stdout + res.stderr)
+        self.assertRegex(res.stdout, r"still waiting after 1(?:\.[1-9])? s: job ")
+
+
 class LinkedScratchIsNoLogRoot(ForemanTestCase):
     """T-7642: a linked .fm-scratch is no tail-able log root: its target is outside the repo, so a log there is refused
     (the realpath of the link used to widen the roots to the target). A real .fm-scratch folder still is a root."""
@@ -236,6 +281,30 @@ class LinkedScratchIsNoLogRoot(ForemanTestCase):
         with open(log, "w", encoding="utf-8") as f:
             f.write("tail me\n")
         self.assertTrue(jobsreg.log_ok(self.p, log))
+
+
+class RootRelSymlink(ForemanTestCase):  # T-14810: a touched file reached through a symlinked root is the repo's own file
+    def setUp(self):
+        super().setUp()
+        self.real = os.path.join(self.tmp, "real")
+        os.makedirs(os.path.join(self.real, "sub"))
+        self.link = os.path.join(self.tmp, "link")
+        os.symlink(self.real, self.link)
+
+    def test_root_rel_reads_a_link_and_a_real_path_alike(self):
+        from types import SimpleNamespace
+        p = SimpleNamespace(root=self.link)
+        want = os.path.join("sub", "a.py")
+        self.assertEqual(c.root_rel(p, os.path.join(self.link, "sub", "a.py")), want)
+        self.assertEqual(c.root_rel(p, os.path.join(self.real, "sub", "a.py")), want)
+        self.assertIsNone(c.root_rel(p, os.path.join(self.tmp, "elsewhere.py")), "outside the project")
+
+    def test_touched_files_count_a_write_through_a_symlinked_root(self):
+        from types import SimpleNamespace
+        p = SimpleNamespace(root=self.link)
+        events = [{"event": "touched", "task": "T-1", "ts": "2026-12-20T10:00:00Z",
+                   "data": {"file": os.path.join(self.real, "sub", "a.py")}}]
+        self.assertIn(os.path.join("sub", "a.py"), c._touched_files(p, events).get("T-1", {}))
 
 
 if __name__ == "__main__":

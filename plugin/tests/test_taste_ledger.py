@@ -199,6 +199,194 @@ class Calibration(ForemanTestCase):
         self.assertEqual(order[-1], "look-cartographer")
         self.assertIn("look-observatory", self.fm("looks").stdout.splitlines()[1])
 
+    def test_a_turned_down_look_is_skipped_in_the_brief_and_its_last_why_is_quoted(self):  # T-12269
+        from types import SimpleNamespace
+        from sampo import critic, lanes
+        taste.record("not", "look-cartographer", why="too busy")
+        taste.record("not", "look-cartographer", why="no rivers")
+        taste.record("kept", "look-lido")
+        self.assertEqual(taste.last_why("look-cartographer"), "no rivers")
+        self.assertEqual(taste.last_why("look-lido"), "")
+        b = SimpleNamespace(id="T-1", title="a pool timetable", meta={"scope": []})
+        cards = [("look-cartographer", "Cartographer"), ("look-lido", "Lido")]
+        with mock.patch.object(lanes, "art_purpose", return_value=True), \
+                mock.patch.object(taste, "look_cards", return_value=cards):
+            lines = lanes.look_section(None, b)
+        text = "\n".join(lines)
+        self.assertIn("- look-lido: Lido", text)
+        self.assertNotIn("look-cartographer", text)
+        cards = [("look-cartographer", "Cartographer")]
+        with mock.patch.object(lanes, "art_purpose", return_value=True), \
+                mock.patch.object(taste, "look_cards", return_value=cards):
+            self.assertIn("No look card matches", "\n".join(lanes.look_section(None, b)))
+        taste.record("kept", "look-cartographer")
+        taste.record("kept", "look-cartographer")
+        taste.record("kept", "look-cartographer")
+        with mock.patch.object(lanes, "art_purpose", return_value=True), \
+                mock.patch.object(taste, "look_cards", return_value=cards):
+            self.assertIn("- look-cartographer: Cartographer (last turned down: no rivers)",
+                          "\n".join(lanes.look_section(None, b)))
+        self.assertIn("last turned down: no rivers", critic._taste_lines())
+
+
+class Said(ForemanTestCase):  # T-12269: the user's own words on a design they were shown
+    WORDS = "those still look weird/generic though, and don't look that great"
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.repo, "DESIGN.md"), "w") as f:
+            f.write("# Shop\n\n## Look\n\nlook-lido, seed 7\n\n## Type\n\nlook-observatory\n")
+        p = mock.patch.object(os, "getcwd", return_value=self.repo)  # a suite run from a lane is not the user's folder
+        p.start()
+        self.addCleanup(p.stop)
+
+        p = mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.fm("init")
+
+    def react(self, text, root=None, session="s1"):
+        return taste.react(root or self.repo, text, session)
+
+    def test_a_plain_reaction_to_the_screen_shown_last_is_kept_with_its_picture_and_look(self):
+        self.assertIsNone(self.react(self.WORDS), "nothing was shown")
+        taste.shown("/shots/cart/viewport.png")
+        self.assertEqual(self.react(self.WORDS), "rejected")
+        self.assertIsNone(self.react(self.WORDS), "one verdict a screen")
+        v, = taste.verdicts()
+        self.assertEqual((v["verdict"], v["look"], v["quote"], v["shot"]),
+                         ("rejected", "look-lido", self.WORDS, "/shots/cart/viewport.png"))
+        self.assertEqual(taste.last_why("look-lido"), self.WORDS)
+        self.assertTrue(taste.ledger_path().startswith(c.state_dir() + os.sep), "never in a repo")
+
+    def test_only_the_first_message_after_the_shot_judges_it(self):
+        taste.shown("/shots/cart/viewport.png")
+        self.assertIsNone(self.react("now add a checkout page"), "no verdict in it")
+        self.assertIsNone(self.react(self.WORDS), "about whatever came after")
+        self.assertEqual(taste.verdicts(), [])
+        self.assertLessEqual(taste.SHOWN_S, 900)
+
+    def test_the_prompt_hook_keeps_the_words_of_the_session_the_shot_was_taken_in(self):
+        for who, want in (("s2", []), ("s1", [self.WORDS])):
+            taste.shown("/shots/cart/viewport.png")
+            self.hook("UserPromptSubmit", {"prompt": self.WORDS, "session_id": who, "cwd": self.repo})
+            self.assertEqual([v["quote"] for v in taste.verdicts()], want, who)
+
+    def test_one_read_rejection_lowers_a_look_and_two_or_a_typed_one_skip_it(self):
+        def score():
+            return {r["look"]: r["score"] for r in taste.rank()}["look-lido"]
+        taste.shown("/shots/a.png")
+        self.react(self.WORDS)
+        self.assertEqual((score(), taste.rejected()), (-1, set()))
+        taste.shown("/shots/b.png")
+        self.react("that is ugly")
+        self.assertEqual((score(), taste.rejected()), (-2, {"look-lido"}))
+        taste.verdict("rejected", "goofy", look="look-observatory")
+        self.assertEqual(taste.rejected(), {"look-lido", "look-observatory"})
+
+    def test_which_words_are_a_verdict(self):
+        for text, want in (
+                (self.WORDS, "rejected"), ("plain, and boring, and like AI generated", "rejected"),
+                ("I don\u2019t like this", "rejected"), ("that doesn't look good", "rejected"), ("that is ugly", "rejected"),
+                ("That's ugly.", "rejected"), ("I hate this design", "rejected"), ("the colors look dated", "rejected"),
+                ("I don't like it. The header is far too tall.", "rejected"), ("this isn't great", "rejected"),
+                ("I really like this one", "liked"), ("love it", "liked"), ("This is beautiful", "liked"),
+                ("wow, looks great!", "liked"), ("I love how this looks", "liked"),
+                # the reviewer's: ordinary work messages that say nothing of a screen
+                ("does this look right?", None), ("make it look nice", None),
+                ("I like this approach, now add the retry to the queue", None), ("the diff looks good, merge", None),
+                ("looks good but the header is too tall", None), ("The error looks weird, can you check the log?", None),
+                ("I hate how slow the build is", None), ("I don't like that the test takes 9 minutes", None),
+                ("make it work like before, not like the old API", None),
+                ("looks great, ship it", None), ("looks good, please merge", None), ("I like it but the header looks ugly", None),
+                ("does the page look up the price?", None), ("make sure it looks good", None), ("the plan is good", None),
+                ("write it like that", None), ("great", None), ("", None), (None, None)):
+            self.assertEqual(taste.reaction(text), want, text)
+
+    def test_another_project_or_session_never_judges_the_screen(self):
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        taste.shown("/shots/a.png")
+        self.assertIsNone(self.react(self.WORDS, root=other))
+        self.assertIsNone(self.react(self.WORDS, session="s2"))
+        self.assertIsNone(self.react(self.WORDS, session=None))
+        self.assertEqual(taste.verdicts(), [])
+        self.assertEqual(self.react(self.WORDS), "rejected", "the session that was shown it still can")
+
+    def test_a_sensitive_projects_screen_is_never_noted(self):
+        with mock.patch.object(c, "read_meta", return_value={"sensitive": True}):
+            taste.shown("/shots/secret.png")
+        self.assertFalse(os.path.exists(taste.shown_path()))
+        with mock.patch.object(c, "read_meta", side_effect=ValueError("unreadable")):
+            taste.shown("/shots/secret.png")
+        self.assertFalse(os.path.exists(taste.shown_path()), "unknown counts as sensitive")
+
+    def test_a_screen_nobody_was_shown_is_not_judged(self):
+        with mock.patch.dict(os.environ, {"FOREMAN_WORKER_OF": "s1"}):
+            taste.shown("/shots/b.png")
+        with mock.patch.object(os, "getcwd", return_value="/home/u/shop.lanes/T-0001/web"):
+            taste.shown("/shots/c.png")
+        c.stamp_call("toolu_1", session="s1", agent="a1", command="sampo shot http://localhost:3000", tool="Bash")
+        taste.shown("/shots/a-subagents.png")  # a subagent's own check, still running
+        self.assertFalse(os.path.exists(taste.shown_path()))
+        c.call_done("toolu_1")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "FOREMAN_SESSION_ID": ""}):
+            taste.shown("/shots/no-session.png")
+        self.assertFalse(os.path.exists(taste.shown_path()))
+        taste.shown("/shots/a.png")
+        with mock.patch.object(taste, "SHOWN_S", -1):
+            self.assertIsNone(self.react(self.WORDS, session="s2"))
+        self.assertFalse(os.path.exists(taste.shown_path()), "an old one is dropped by any session's message")
+        for broken in ("{", "[]", '{"ts": 3, "shot": "a"}'):
+            with open(taste.shown_path(), "w") as f:
+                f.write(broken)
+            self.assertIsNone(self.react(self.WORDS), broken)
+            self.assertFalse(os.path.exists(taste.shown_path()), broken)
+
+    def test_rules_and_verdicts_reach_the_critic_and_stay_small(self):
+        from sampo import critic
+        self.assertEqual(taste.block(), [])
+        rule = "Crafted, animated, real data. Never goofy."
+        taste.add_rule(rule)
+        taste.add_rule(rule)
+        self.assertEqual(taste.rules(), [rule])
+        for i in range(12):
+            taste.verdict("liked", f"round {i} " + "dense board " * 20, shot="/shots/x.png")
+        text = critic._taste_lines()
+        self.assertIn(f"- rule: {rule}", text)
+        self.assertIn("round 11", text)
+        self.assertNotIn("round 0 ", text)
+        self.assertLessEqual(len("\n".join(taste.block()).encode()), taste.BRIEF_MAX)
+        with self.assertRaises(ValueError):
+            taste.verdict("liked", "  ")
+        with self.assertRaises(ValueError):
+            taste.add_rule("")
+
+    def test_the_seeded_pick_skips_a_look_the_user_turned_down(self):
+        first = self.fm_json("design", "roll", "--seed", "7")["look"]
+        self.assertEqual(self.fm_json("design", "roll", "--seed", "7")["look"], first)
+        taste.verdict("rejected", "goofy", look=first)
+        self.assertNotEqual(self.fm_json("design", "roll", "--seed", "7")["look"], first)
+
+    def test_the_profile_shows_them(self):
+        taste.add_rule("Never goofy.")
+        taste.verdict("rejected", self.WORDS, shot="/shots/cart/viewport.png")
+        out = self.fm("profile").stdout
+        for part in ("Never goofy.", self.WORDS, "/shots/cart/viewport.png", "rejected"):
+            self.assertIn(part, out)
+        self.assertEqual(self.fm_json("profile")["taste"]["verdicts"][0]["quote"], self.WORDS)
+
+    def test_a_rule_and_a_verdict_can_be_typed(self):
+        from argparse import Namespace
+        from sampo import cli, profile
+        with mock.patch.object(cli, "out") as out:
+            profile.cmd_profile(Namespace(action="rule", tool="Never", rest=["goofy."], look=None, shot=None, json=False))
+            profile.cmd_profile(Namespace(action="verdict", tool="liked", rest=["dense", "board"], look="lido", shot=None, json=False))
+            with self.assertRaises(cli.UsageError):
+                profile.cmd_profile(Namespace(action="verdict", tool="meh", rest=["x"], look=None, shot=None, json=False))
+        self.assertEqual(out.call_args.args[2], 'taste verdict kept: liked look-lido: "dense board" (no screenshot)')
+        self.assertEqual(taste.rules(), ["Never goofy."])
+
 
 class Sources(ForemanTestCase):
     def _page(self):
@@ -326,6 +514,12 @@ class CodeApp(ForemanTestCase):
         self.assertIn("no calibration", app.message)
 
 
+def directions_text():
+    """The directions skill as Claude reads it: its stub and the procedure that the stub sends it to first."""
+    folder = os.path.join(PLUGIN, "skills", "directions")
+    return read_text(os.path.join(folder, "SKILL.md")) + read_text(os.path.join(folder, "references", "procedure.md"))
+
+
 class Divergence(ForemanTestCase):
     """T-1536: a tournament the user answers match by match (each winner +1, each loser -1), opposite day, a lookbook
     page, and five historical idioms of one layout for the directions skill."""
@@ -362,7 +556,7 @@ class Divergence(ForemanTestCase):
         self.assertNotEqual(self.fm("looks", "book", check=False).returncode, 0, "it writes a page: --out")
 
     def test_the_skill_and_command_offer_them(self):
-        skill = read_text(os.path.join(PLUGIN, "skills", "directions", "SKILL.md"))
+        skill = directions_text()
         for word in ("sampo looks opposite", "sampo looks book", "/sampo:looks tournament", "references/idioms.md"):
             self.assertIn(word, skill)
         idioms = read_text(os.path.join(PLUGIN, "skills", "directions", "references", "idioms.md"))
@@ -379,10 +573,10 @@ class Surfaces(unittest.TestCase):
         self.assertIn("disable-model-invocation: true", cmd)
         for word in ("AskUserQuestion", "sampo looks calibrate", "--answers", "--round", "sampo looks learn"):
             self.assertIn(word, cmd)
-        skill = read_text(os.path.join(PLUGIN, "skills", "directions", "SKILL.md"))
+        skill = directions_text()
         for word in ("sampo looks", "sampo looks keep", "sampo looks not", "sampo looks revert", "the least negative",
                      "Record nothing in `sampo looks`: it holds the user's choices only.",
-                     "run `sampo looks keep` or `sampo looks revert` yourself"):
+                     "Run `sampo looks keep` or `sampo looks revert` yourself"):  # a sentence start in the skill
             self.assertIn(word, skill)
         for word in ("--why '", "a quote", "AskUserQuestion is denied", "record nothing",
                      "run `sampo looks keep` or `sampo looks revert` yourself"):

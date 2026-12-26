@@ -71,8 +71,13 @@
                 },
                 "value": {
                   "type": "number",
-                  "minimum": 1,
+                  "minimum": 0,
                   "maximum": 1000000000.0
+                },
+                "sub": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
                 }
               },
               "required": [
@@ -81,7 +86,7 @@
               ],
               "additionalProperties": false
             },
-            "minItems": 2,
+            "minItems": 1,
             "maxItems": 8
           },
           "gate": {

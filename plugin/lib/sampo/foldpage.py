@@ -1,13 +1,15 @@
 """T-5020 (slice of T-4325): the fold ledger. `sampo fold set ID VERDICT [--to ID] [--evidence path:line] [--why T]`
 records one verdict for a task; `sampo fold page` prints every captured and planned task (the inbox and the queue) with its
 verdict or 'unfolded'; `sampo fold [--json]` counts them, and counts the standalone ones (verdict stays, or no verdict).
-`sampo fold check` is T-5022's second reader (foldcheck.cmd_check).
+`sampo fold check` is T-5022's second reader (foldcheck.cmd_check). A successful review of a current brief adds
+review_key to its built row. Applying requires the same brief and evidence. Setting a new verdict clears the key.
 
 The ledger is one file per project, fold.json in the project's state folder (task ids repeat across projects), apart from the briefs (no brief is rewritten, so a live lane's
 task file is never raced). Its schema is shared with foldcheck and does not change without it:
   {"rows": {"T-0001": {"verdict": "joined|merged|dropped|built|stays", "to": "T-0002 or empty",
                         "evidence": "path:line or empty", "why": "", "checked": null | "ok" | "refuted"}}}
 """
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -68,14 +70,22 @@ def _norm_id(text, what="task"):
     return tid
 
 
-def set_verdict(p, tid, verdict, to="", evidence="", why=""):
-    """Records the verdict; returns the row. Raises UsageError, writing nothing, on input that is no ruling."""
+def unplaced(b, known):
+    # Match order_queue and rank_inbox. A missing, dropped or completed host holds nothing.
+    return b.status in OPEN and not c.is_big(b) and not b.meta.get("parent") and not c.batched(b, known)
+
+
+def batch_work(b, known):
+    """Hosts count as one unit of work. Neither end of an active batch may move by a fold."""
+    return bool(b and (b.meta.get("batch") or b.meta.get("host") or c.batched(b, known)))
+
+
+def _validated(known, tid, verdict, to="", evidence="", why=""):
     from sampo import cli
     tid = _norm_id(tid)
     verdict = str(verdict or "").strip().lower()
     if verdict not in VERDICTS:
         raise cli.UsageError(f"{verdict!r} is not a verdict: {', '.join(VERDICTS)}")
-    known = {b.id for b in c.load_briefs(p, include_archive=True)}
     if tid not in known:
         raise cli.UsageError(f"no task {tid} in this project")
     to = str(to or "").strip()
@@ -95,35 +105,82 @@ def set_verdict(p, tid, verdict, to="", evidence="", why=""):
     if verdict == "built" and not evidence:
         raise cli.UsageError("a verdict of built needs --evidence path:line: where the work already is")
     row = {"verdict": verdict, "to": to, "evidence": evidence, "why": c.defang(c.plain(_line(why)))[:WHY_MAX], "checked": None}
-    with c.lock(p.dir):  # two sets at once each keep their row
-        rows = load(p)
-        rows[tid] = row
-        c.write_atomic(ledger_path(p), json.dumps({"rows": rows}, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
-    return row
+    return tid, row
 
 
-def snapshot(p):
-    """What the page and the counts read: the open tasks (inbox, then queue, by id) each with its row's verdict, the
-    counts, and the ledger's rows for tasks no longer open (kept: a verdict never vanishes with its task)."""
+def set_verdicts(p, rows, *, locked=False, proposals=False):
+    """Validate an ID-to-row mapping once under the project lock. Return (written, refused), both keyed by id."""
+    from sampo import cli
+    written, refused = {}, {}
+    with nullcontext() if locked else c.lock(p.dir):
+        ledger = load(p)
+        known = {b.id: b for b in c.load_briefs(p, include_archive=True)}
+        for key, data in rows.items():
+            try:
+                if not isinstance(data, dict):
+                    raise cli.UsageError("expected a verdict row")
+                tid, row = _validated(known, key, data.get("verdict"), data.get("to"), data.get("evidence"), data.get("why"))
+                if proposals:
+                    if verdict_of(ledger.get(tid)):
+                        raise cli.UsageError("already has a verdict")
+                    if batch_work(known[tid], known) or batch_work(known.get(row["to"]), known):
+                        raise cli.UsageError("part of a batch")
+                    if not unplaced(known[tid], known):
+                        raise cli.UsageError("no longer open and unplaced")
+                ledger[tid] = written[tid] = row
+            except cli.UsageError as e:
+                refused[key] = str(e)
+        if written:
+            c.write_atomic(ledger_path(p), json.dumps({"rows": ledger}, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+    return written, refused
+
+
+def set_verdict(p, tid, verdict, to="", evidence="", why=""):
+    from sampo import cli
+    tid = _norm_id(tid)
+    written, refused = set_verdicts(p, {tid: dict(verdict=verdict, to=to, evidence=evidence, why=why)})
+    if refused:
+        raise cli.UsageError(refused[tid])
+    return written[tid]
+
+
+def snapshot(p, *, briefs=None, counts_only=False):
+    """Full page or the same totals without sorting or rendering any task, title or evidence."""
     rows = load(p)
-    open_ = sorted((b for b in c.load_briefs(p) if b.status in OPEN), key=lambda b: (int(b.id[2:]) if b.id[2:].isdigit() else 0, b.id))
-    tasks = []
-    for b in open_:
+    pool = c.load_briefs(p) if briefs is None else briefs
+    known = {b.id: b for b in pool}
+    if not counts_only:
+        from sampo import foldcheck
+        rows = foldcheck.current_reviews(p, rows, known)
+    tasks, here = [], set()
+    verdicts = dict.fromkeys(VERDICTS, 0)
+    verdicts["unfolded"] = 0
+    captured = 0
+    for b in known.values():
+        if b.status not in OPEN:
+            continue
+        here.add(b.id)
+        captured += b.status == "captured"
         row = rows.get(b.id)
         v = verdict_of(row)
-        tasks.append({"id": b.id, "status": b.status, "type": b.type, "tier": b.tier, "title": _line(b.title),
-                      "verdict": v or "unfolded", **({"to": _safe(row.get("to") or ""), "evidence": _safe(row.get("evidence") or ""),
-                                                      "why": _safe(row.get("why") or ""), "checked": _safe(row.get("checked"))} if v else {})})
-    here = {t["id"] for t in tasks}
-    gone = [{"id": c.plain(str(k)), **{f: (_safe(rows[k].get(f)) if isinstance(rows[k], dict) else None) for f in ("verdict", "to", "evidence", "why", "checked")}}
-            for k in sorted(rows) if k not in here and verdict_of(rows[k])]
-    verdicts = {v: 0 for v in VERDICTS}
-    verdicts["unfolded"] = 0
-    for t in tasks:
-        verdicts[t["verdict"]] += 1
-    return {"open": len(tasks), "captured": sum(t["status"] == "captured" for t in tasks),
-            "planned": sum(t["status"] == "planned" for t in tasks), "verdicts": verdicts,
-            "standalone": verdicts["stays"] + verdicts["unfolded"], "gone": len(gone), "tasks": tasks, "closed_rows": gone}
+        status = (v or "unfolded") if unplaced(b, known) else "placed"
+        verdicts[status] = verdicts.get(status, 0) + 1
+        if not counts_only:
+            task = {"id": b.id, "status": b.status, "type": b.type, "tier": b.tier, "title": _line(b.title),
+                    "verdict": status}
+            if v:
+                task.update(to=_safe(row.get("to") or ""), evidence=_safe(row.get("evidence") or ""),
+                            why=_safe(row.get("why") or ""), checked=_safe(row.get("checked")))
+            tasks.append(task)
+    archived = [k for k in rows if k not in here and verdict_of(rows[k])]
+    counts = {"open": len(here), "captured": captured, "planned": len(here) - captured, "verdicts": verdicts,
+              "standalone": verdicts["stays"] + verdicts["unfolded"], "gone": len(archived)}
+    if counts_only:
+        return counts
+    tasks.sort(key=lambda t: (int(t["id"][2:]) if t["id"][2:].isdigit() else 0, t["id"]))
+    gone = [{"id": c.plain(str(k)), **{f: _safe(rows[k].get(f)) for f in ("verdict", "to", "evidence", "why", "checked")}}
+            for k in sorted(archived)]
+    return dict(counts, tasks=tasks, closed_rows=gone)
 
 
 def _item(t):
@@ -138,7 +195,7 @@ def _item(t):
 
 def summary(d):
     v = d["verdicts"]
-    done = ", ".join(f"{v[k]} {k}" for k in VERDICTS if v[k])
+    done = ", ".join(f"{v[k]} {k}" for k in (*VERDICTS, "placed") if v.get(k))
     return (f"{d['open']} open ({d['captured']} captured, {d['planned']} planned): "
             f"{done or 'no verdicts yet'}, {v['unfolded']} unfolded; standalone {d['standalone']} "
             f"(stays {v['stays']} plus unfolded {v['unfolded']})")
@@ -161,16 +218,29 @@ def page(d):
 def cmd_fold(args):
     from sampo import cli
     action = args.action
-    if action == "check":  # T-5022's reader: built when its module is there
-        import importlib
-        try:
-            foldcheck = importlib.import_module("sampo.foldcheck")
-        except ModuleNotFoundError as e:  # only its own absence: a module it imports that is missing is a real fault
-            if e.name != "sampo.foldcheck":
-                raise
-            print("sampo fold check: not built yet (T-5022 supplies it)")
-            return 1
+    for opt, verb in (("from_file", "propose"), ("only", "accept"), ("dry_run", "apply")):
+        if getattr(args, opt, None) and action != verb:
+            raise cli.UsageError(f"this option belongs to sampo fold {verb}")
+    if action == "check":  # T-6908: a literal import, so the outcome census sees foldcheck.cmd_check's caller
+        from sampo import foldcheck
         return foldcheck.cmd_check(args)
+    modules = {"propose": "foldpropose", "accept": "foldpropose", "apply": "foldapply"}
+    if action in modules:
+        import importlib
+        name = "sampo." + modules[action]
+        try:
+            module = importlib.import_module(name)
+        except ModuleNotFoundError as e:
+            if e.name != name:
+                raise
+            print(f"sampo fold {action}: not built yet")
+            return 1
+        if action == "apply":
+            return module.cmd_apply(args)
+        if action == "accept":
+            return module.cmd_accept(args)
+        if action == "propose":
+            return module.cmd_propose(args)
     p = cli.resolve(args, create=False)
     if action == "set":
         if len(args.words) != 2:

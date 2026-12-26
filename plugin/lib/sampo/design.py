@@ -56,6 +56,15 @@ RULES = [
     {"id": "afterglow", "why": "a state change (:hover, :focus, :active, [aria-*], .is-*) of colour, background, "
                                "transform or opacity with no transition: an instant jump reads as a glitch",
      "fix": "add a transition (or animation) on the element for the property, with a duration token"},
+    {"id": "emoji-icon", "why": "an emoji is the only content of a feature, benefit, icon or tile: the stock icon of "
+                                "generated cards",
+     "fix": "use an icon set or an SVG drawn for the feature, or drop the icon and let the heading carry the card"},
+    {"id": "identical-card-grid", "why": "a grid, cards or features container of three or more same-tag, same-class "
+                                         "children, each with an h2-h4: the stock feature grid",
+     "fix": "vary the cards (a lead card, a list, a wide row) or say the three points in prose"},
+    {"id": "stock-copy", "why": "the heading is a slogan that fits any product, or the text is lorem ipsum: the stock copy of "
+                                "generated pages",
+     "fix": "say in the heading what this product does for this reader, in words only it could use"},
 ]
 BY_ID = {r["id"]: r for r in RULES}
 NOT_COVERED = ("not read: computed style and the cascade; .js/.ts files; tailwind.config theme values (but a fontFamily "
@@ -65,7 +74,8 @@ NOT_COVERED = ("not read: computed style and the cascade; .js/.ts files; tailwin
                "count and direction; afterglow matches a state block to a transition by selector text, so a transition set by a "
                "parent rule, a nested &:hover or the cascade is missed, and CSS-in-JS state styles (styled templates, "
                "style objects in .jsx/.tsx) aren't read for it; Tailwind state classes are matched to a transition "
-               "class on the same element only, and Tailwind state classes in @apply aren't read for it; animations run from JS (the Web Animations API, framer-motion props); Math.random in Vue and Svelte scripts")
+               "class on the same element only, and Tailwind state classes in @apply aren't read for it; animations run from JS (the Web Animations API, framer-motion props); Math.random in Vue and Svelte scripts; stock copy outside a heading or worded another way (left to the reviewer); emoji built in a JSX expression and "
+               "card grids whose children are not direct markup (a map() or a component)")
 
 EXTS = {".css", ".scss", ".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte"}
 MARKUP = {".html", ".htm", ".vue", ".svelte"}
@@ -119,6 +129,26 @@ CLASS_CALL = re.compile(r"\b(?:cn|clsx|classnames|classNames|twMerge|cva)\(([^()
 QUOTED = re.compile(r"\"([^\"\n]*)\"|'([^'\n]*)'|`([^`]*)`")
 NEXT_FONT = re.compile(r"import\s*\{([^}]{0,2000})\}\s*from\s*['\"]next/font/(google|local)['\"]")
 GOOGLE_FONTS = re.compile(r"fonts\.googleapis\.com/css2?\?[^\"'\s)>]*")
+# T-12161: in the symbol blocks only what a browser draws as an emoji: a character with default emoji presentation, or one
+# that U+FE0F asks for; a plain tick, cross, star or arrow there is text, as is any character before U+FE0E
+EMOJI = (r"(?:[\U0001F000-\U0001FAFF\u2614\u2615\u2648-\u2653\u267F\u2693\u26A1\u26AA\u26AB\u26BD\u26BE\u26C4\u26C5\u26CE"
+         r"\u26D4\u26EA\u26F2\u26F3\u26F5\u26FA\u26FD\u2705\u270A\u270B\u2728\u274C\u274E\u2753-\u2755\u2757\u2795-\u2797"
+         r"\u27B0\u27BF\u2B1B\u2B1C\u2B50\u2B55](?!\uFE0E)|[\u2600-\u27BF\u2B00-\u2BFF]\uFE0F)"
+         r"(?:\uFE0F|\u200D[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]|[\U0001F3FB-\U0001F3FF])*")
+EMOJI_ICON = re.compile(r"(?:^|[\s_-])(?:icons?|features?|benefits?|tiles?)(?=$|[\s_-])")
+EMOJI_ONLY = re.compile(r"[^<>]{0,300}>\s*(" + EMOJI + r"(?:\s*" + EMOJI + r")*)\s*<")  # the element's whole text
+# T-12161: a whole h1-h3 of one of these shapes; the verb alone is ordinary copy ("Unlock your phone"), so it never counts
+STOCK_HEADING = re.compile(
+    r"(?:(?:elevate|supercharge|revolutioni[sz]e) (?:your|the way you)\b.{1,60}|"
+    r"(?:unlock|unleash) (?:the (?:full |true )?(?:power|potential) of\b.{1,60}|your (?:full |true )?potential)|"
+    r"(?:welcome to )?the future of .{1,40} is here|welcome to the future of .{1,40}|"
+    r"take your .{1,40} to the next level)[.!]?", re.I)
+HEADING = re.compile(r"<h([1-3])\b[^<>]{0,1000}>(.{0,600}?)</h\1\s*>", re.I | re.S)
+LOREM = re.compile(r"\blorem ipsum\b", re.I)
+GRID_CLASS = re.compile(r"(?:^|[\s_-])(?:grid|cards|features)(?=$|[\s_-])")
+TAG = re.compile(r"<(/?)([A-Za-z][\w.:-]*)([^<>]*?)(/?)>")
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track",
+             "wbr"}
 
 
 def _blank(text, pattern, flags=re.S):
@@ -372,6 +402,33 @@ def _in_render(code, pos):
             i -= 1
         i -= 1
     return False
+
+
+def _class_of(attrs):
+    m = re.search(r"class(?:Name)?\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|\{\s*[\"'`]([^\"'`]*))", attrs)
+    return next((g for g in m.groups() if g is not None), None) if m else None
+
+
+def _children(code, start):
+    """(tag, class, begin, end) of each direct child of the element whose body starts at start; the scan stops at its
+    close tag or 20,000 characters on, and a child with no class is still listed (class None)."""
+    depth, kids, cur = 0, [], None
+    for m in TAG.finditer(code, start, start + 20000):
+        closing, name, attrs, selfclosing = m.group(1), m.group(2).lower(), m.group(3), m.group(4)
+        void = name in VOID_TAGS or bool(selfclosing)
+        if closing:
+            if depth == 0:
+                break
+            depth -= 1
+            if depth == 0:
+                kids.append((cur[0], cur[1], cur[2], m.end()))
+        elif depth == 0 and void:
+            kids.append((name, _class_of(attrs), m.start(), m.end()))
+        elif depth == 0:
+            cur, depth = (name, _class_of(attrs), m.start()), 1
+        elif not void:
+            depth += 1
+    return kids
 
 
 class Run:
@@ -688,9 +745,54 @@ class Run:
                               "duration-* or animate-* class beside it; add one (transition-colors duration-150), or "
                               "silence with design-lint: allow afterglow <why>")
 
+    def emoji_icon(self):
+        """T-12161: an emoji is the whole text of an element whose class names an icon, feature, benefit or tile."""
+        for s in self.sources:
+            if s.css_file:
+                continue
+            for m in CLASS_ATTR.finditer(s.code):
+                cls = next(g for g in m.groups() if g is not None)
+                only = EMOJI_ONLY.match(s.code, m.end()) if EMOJI_ICON.search(cls) else None
+                if only:
+                    self.flag("emoji-icon", s, s.line(m.start()), f"{only.group(1)} is all of class \"{cls.strip()[:40]}\"")
+
+    def stock_copy(self):
+        """T-12161: an h1-h3 whose whole text is a stock slogan (STOCK_HEADING), or lorem ipsum anywhere in the markup."""
+        for s in self.sources:
+            if s.css_file:
+                continue
+            for m in HEADING.finditer(s.code):
+                text = " ".join(re.sub(r"<[^<>]*>", " ", m.group(2)).split())
+                if STOCK_HEADING.fullmatch(text):
+                    self.flag("stock-copy", s, s.line(m.start()), f"the heading \"{text[:60]}\" fits any product")
+            for m in LOREM.finditer(s.code):
+                self.flag("stock-copy", s, s.line(m.start()), "lorem ipsum is placeholder text")
+
+    def identical_card_grid(self):
+        """T-12161: a grid, cards or features container with three or more direct children of one tag and class, each
+        with a heading (h2-h4): the stock feature grid. A list of unlike items is not flagged."""
+        for s in self.sources:
+            if s.css_file:
+                continue
+            for m in CLASS_ATTR.finditer(s.code):
+                cls = next(g for g in m.groups() if g is not None)
+                if not GRID_CLASS.search(cls):
+                    continue
+                groups = {}
+                for name, kcls, a, b in _children(s.code, m.end()):
+                    if kcls is not None:
+                        groups.setdefault((name, kcls), []).append((a, b))
+                for (name, kcls), items in groups.items():
+                    heads = [1 for a, b in items if re.search(r"<h[2-4]\b", s.code[a:b])]
+                    if len(heads) >= 3:
+                        self.flag("identical-card-grid", s, s.line(m.start()),
+                                  f"{len(heads)} <{name}> cards of class \"{kcls.strip()[:40]}\" in one grid")
+                        break
+
     def check(self):
         for rule in (self.generic_font, self.gradient, self.one_radius, self.same_shadow, self.img_alt, self.motion,
-                     self.flash, self.unseeded_random, self.untokened_duration, self.afterglow, self.afterglow_classes):
+                     self.flash, self.unseeded_random, self.untokened_duration, self.afterglow, self.afterglow_classes,
+                     self.emoji_icon, self.identical_card_grid, self.stock_copy):
             rule()
         by_path = {s.path: s for s in self.sources}
         kept = [f for f in self.found if f["rule"] not in by_path[f["file"]].allowed.get(f["line"], ())]
@@ -783,6 +885,40 @@ def collect(paths):
     return files, skipped, configs, empty
 
 
+CONTEXT_MAX = 12  # T-13105: stylesheets and tailwind configs read as context per edit (own and ancestor folders)
+
+
+def lint_edit(path, root):
+    """T-13105: the findings in the one edited file. The stylesheets of its own folder and of each ancestor up to root (not
+    recursive, CONTEXT_MAX at most) are read as context, so a token defined there is not missed; only the edited file's
+    findings come back. A folder walk is not made."""
+    here = os.path.normpath(path)
+    ctx, d, root = [], os.path.dirname(os.path.abspath(path)), os.path.abspath(root)
+    while len(ctx) < CONTEXT_MAX:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            names = []
+        for n in names:
+            full = os.path.join(d, n)
+            if (n.startswith("tailwind.config.") or os.path.splitext(n)[1].lower() in (".css", ".scss")) \
+                    and ".min." not in n and full != os.path.abspath(path) and os.path.isfile(full) \
+                    and not os.path.islink(full):
+                ctx.append(full)
+        if d == root or os.path.dirname(d) == d or len(ctx) >= CONTEXT_MAX:
+            break
+        d = os.path.dirname(d)
+    ctx = ctx[:CONTEXT_MAX]
+    cfg = [_read(f)[0] or "" for f in ctx if os.path.basename(f).startswith("tailwind.config.")]
+    sources = []
+    for f in [f for f in ctx if not os.path.basename(f).startswith("tailwind.config.")] + [path]:
+        text, why = _read(f)
+        if not why:
+            sources.append(Source(f, text))
+    found = Run(sources, any("fontFamily" in t for t in cfg)).check()
+    return [f for f in found if os.path.normpath(f["file"]) == here]
+
+
 def run(paths):
     """(findings, files linted, skipped, empty paths, the texts read: linted files and tailwind.config files)."""
     files, skipped, configs, empty = collect(paths)
@@ -830,6 +966,43 @@ def lint(paths, skipped=None):
 
 def render(found):
     return [f"{f['file']}:{f['line']}: {f['rule']}: {f['detail']} — fix: {f['fix']}" for f in found]
+
+
+# T-13048: the same findings for CI: SARIF 2.1.0 (GitHub code scanning and any SARIF viewer) and GitHub workflow
+# commands (::warning lines that the Actions log turns into annotations on the pull request's diff)
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+
+
+def _uri(path):
+    """The file as a relative URI reference (repo-relative in CI, which runs at the checkout root)."""
+    try:
+        path = os.path.relpath(path)
+    except ValueError:  # another drive on Windows: keep it as given
+        pass
+    return path.replace(os.sep, "/")
+
+
+def sarif(found):
+    """A SARIF 2.1.0 log: one result per finding, its rule described once in the driver's rule list."""
+    rules = [{"id": r["id"], "shortDescription": {"text": r["why"]}, "help": {"text": r["fix"]}} for r in RULES]
+    results = [{"ruleId": f["rule"], "level": "warning", "message": {"text": f"{f['detail']} — fix: {f['fix']}"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": _uri(f["file"])},
+                                                    "region": {"startLine": f["line"]}}}]} for f in found]
+    return {"$schema": SARIF_SCHEMA, "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "sampo design lint", "rules": rules}}, "results": results}]}
+
+
+def _escape(text, prop=False):
+    """GitHub's workflow-command escaping: % and line breaks always; the property values also : and ,."""
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+
+def annotations(found):
+    """One `::warning` workflow command per finding: file, line, the rule as the title, the detail and fix as text."""
+    return [f"::warning file={_escape(_uri(f['file']), True)},line={f['line']},"
+            f"title={_escape('design lint ' + f['rule'], True)}::{_escape(f['detail'] + ' — fix: ' + f['fix'])}"
+            for f in found]
 
 
 def rules_help():
@@ -1034,6 +1207,8 @@ QUALS = r"(?:\.[\w-]+|\[[^\]]{0,200}\]|:[\w-]+(?:\([^()]{0,200}\))?)*"
 ROOT_PART = re.compile(r"(?::root|html|:host(?:\([^()]{0,200}\))?)" + QUALS +
                        r"|(?:\.(?:theme-)?(?:dark|light)|\[data-[\w-]*(?:theme|mode|scheme)\b[^\]]{0,200}\])+", re.I)
 DARK = re.compile(r"\bdark\b", re.I)
+LIGHT = re.compile(r"prefers-color-scheme\s*:\s*light|\.(?:theme-)?light(?![\w-])|"
+                   r"\[data-[\w-]*(?:theme|mode|scheme)\s*=\s*[\"']?light", re.I)  # a light override (T-14162)
 
 
 def _block(sel, parent):
@@ -1051,23 +1226,28 @@ def _props(src):
     """(name, value, dark, offset) for each custom property set in a token block (:root, html or :host with any
     qualifiers, @theme, a .dark or [data-theme] block, or an at-rule or &-selector nested in one); dark when the block
     or one around it says dark. Other @media, @supports and @container blocks are overrides, not the token, and are
-    left out. Each block's flags come from its parent's, so deep nesting stays linear. ponytail: a dark-first file
-    (dark in :root, light in a prefers-color-scheme: light block) reads as light only."""
+    left out. Each block's flags come from its parent's, so deep nesting stays linear. A dark-first file (its :root
+    dark, a prefers-color-scheme: light or .light block holding the light values, and no dark-marked block) swaps the
+    columns: the :root values read as dark (T-14162)."""
     text = re.sub(r"#\{([^{}\n]{0,200})\}", lambda m: "  " + m.group(1) + " ", src.braces)  # SCSS #{$x}: not a block
-    css, stack, last, out = src.css, [], 0, []
+    css, stack, lights, last, out = src.css, [], [], 0, []
     for m in re.finditer(r"[{};]", text):
         if m.group() == "{":
             sel = re.sub(r":not\([^()]{0,200}\)", "", css[max(last, m.start() - 2000):m.start()]).strip()
             stack.append(_block(sel, stack[-1] if stack else (False, False, False)))
+            lights.append(bool(lights and lights[-1]) or LIGHT.search(sel) is not None)  # its own or an outer block's, as _block's flags
         else:
             d = re.match(r"\s*(--[\w-]+)\s*:(.*)", css[last:m.start()], re.S)
             value = d and re.sub(r" ?! ?important$", "", " ".join(d.group(2).split()), flags=re.I)
             if value and stack and stack[-1][0] and not stack[-1][2]:
-                out.append((d.group(1), value, stack[-1][1], last + d.start(1)))
+                out.append((d.group(1), value, stack[-1][1], last + d.start(1), bool(lights and lights[-1])))
             if m.group() == "}" and stack:
                 stack.pop()
+                lights.pop()
         last = m.end()
-    return out
+    light = any(lt and not d for _, _, d, _, lt in out)  # a light override holds tokens
+    swap = light and not any(d for _, _, d, _, _ in out) and not re.search(r"(?<![\w-])color-scheme\s*:\s*light", css)
+    return [(n, v, d or (swap and not lt), o) for n, v, d, o, lt in out]
 
 
 def _branch(value, dark):
@@ -1710,7 +1890,7 @@ def xray(args, cli):
         return 2
     with shot.killable():  # SIGTERM unwinds, so the browser's process group dies
         try:
-            b = shot.Browser(path, shot.SIZE)
+            b = shot.shared(path, shot.SIZE)
         except (OSError, RuntimeError, EOFError, ValueError) as e:
             return fail(f"the browser ({shot.safe(path)}) did not start: {cr.clean(e, 300)}")
         try:
@@ -1847,7 +2027,7 @@ def to_app(tokens, theme=None):
         faint = [f"{n} ({why})" for n in base if n not in styles and n not in ("screen", "panel", "border", "track",
                  "shade", "glow") for why in [T._faint(base[n], now)] if why]  # glow: a flash's mix colour, not text
         text = "\n".join([
-            f"# fm code app theme: DESIGN.md's ## Tokens ({'light' if light else 'dark'} values), for tui.toml",
+            f"# sampo code app theme: DESIGN.md's ## Tokens ({'light' if light else 'dark'} values), for tui.toml",
             "# roles: " + ", ".join(f"{r} {n}" for r, (n, _) in roles.items()),
             f"theme = {T._toml(preset)}", "", "[colors]"] +
             [f"{T._toml_key(n)} = {T._toml(s)}" for n, s in styles.items()] +
@@ -1881,7 +2061,13 @@ def _default_out(at=None):
     from sampo import core
     at = at or os.getcwd()
     at = at if os.path.isdir(at) else os.path.dirname(os.path.abspath(at))
-    root = core.git_root(at) or at
+    git = core.git_root(at)
+    root = git or at
+    d = at  # T-14162: the nearest DESIGN.md at or above `at`, up to the repo root (the filesystem's root outside one)
+    while not os.path.isfile(os.path.join(d, "DESIGN.md")) and d != git and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    if os.path.isfile(os.path.join(d, "DESIGN.md")):
+        return os.path.join(d, "DESIGN.md")
     out, docs = os.path.join(root, "DESIGN.md"), os.path.join(root, "docs", "DESIGN.md")
     return docs if not os.path.lexists(out) and os.path.isfile(docs) else out
 
@@ -1896,7 +2082,7 @@ def _design_tokens(args, cli):
     try:
         if act in ("palette", "tokens") and getattr(args, "out", None) not in (None, "-") \
                 and os.environ.get("FOREMAN_WORKER_OF"):  # T-1652 review: --out writes past the run's write guard
-            raise ValueError(f"--out writes a file: not from an fm code worker (fm design {act} prints without it)")
+            raise ValueError(f"--out writes a file: not from a sampo code worker (fm design {act} prints without it)")
         if act == "palette":
             if len(args.paths) != 1:
                 raise ValueError("palette takes one seed colour, e.g. fm design palette '#3366cc'")
@@ -1912,7 +2098,7 @@ def _design_tokens(args, cli):
                 if out and out != "-":  # T-1714: --out was advertised and ignored
                     if os.path.islink(out):
                         raise ValueError(f"{out} is a symbolic link: give the file itself")
-                    cli.c.write_atomic(os.path.abspath(out), text)
+                    cli.c.write_atomic(os.path.abspath(out), cli.c.redact_local(cli.c.redact(text)))  # T-6772: --out is a path the user gave
                     print(f"palette: written to {out}", file=err)
                 else:
                     sys.stdout.write(text)
@@ -1927,7 +2113,7 @@ def _design_tokens(args, cli):
             return 1 if failed else 0
         if act == "tokens" and (getattr(args, "save", False) or getattr(args, "clear", False)) \
                 and os.environ.get("FOREMAN_WORKER_OF"):  # T-1717: the user's pane, never a worker's to repaint
-            raise ValueError("--save and --clear change the pane's palette: not from an fm code worker")
+            raise ValueError("--save and --clear change the pane's palette: not from a sampo code worker")
         if act == "tokens" and getattr(args, "clear", False):  # T-1717
             had = os.path.exists(core.pane_palette_path())
             if had:
@@ -2010,7 +2196,7 @@ def _design_tokens(args, cli):
             raise ValueError(f"no :root custom properties under {', '.join(args.paths)} (it reads :root, html, :host, "
                              "@theme and .dark or [data-theme] blocks, and tailwind.config colours)"
                              + (f"; skipped: {gone}" if gone else ""))
-        out = args.out or _default_out()
+        out = args.out or _default_out(args.paths[0])
         base_dir = os.getcwd() if out == "-" else os.path.dirname(os.path.realpath(out))
         lines = section(rows, proofs, args.paths, base_dir)
         if out != "-":
@@ -2054,7 +2240,7 @@ def cmd_design(args):
             if args.out:
                 os.makedirs(args.out, exist_ok=True)
                 for k, (name, text) in enumerate(zip(names, briefs), 1):
-                    core.write_atomic(os.path.join(args.out, f"variant-{k}-{name}.md"), text)
+                    core.write_atomic(os.path.join(args.out, f"variant-{k}-{name}.md"), core.redact_local(core.redact(text)))
         except (ValueError, OSError) as e:
             print(f"sampo: design diverge: {e}", file=sys.stderr)
             return 2
@@ -2089,6 +2275,8 @@ def cmd_design(args):
         # project root; tokens --clear forgets the saved pane palette and names no file (T-1717)
         print(f"sampo: design {args.action}: needs an argument (fm design -h)", file=sys.stderr)
         return 2
+    if args.action == "overflow":  # T-13050: the per-width horizontal-overflow gate
+        return _overflow(args, cli)
     if args.action == "xray":  # T-1652
         return xray(args, cli)
     if args.action != "lint":
@@ -2096,6 +2284,10 @@ def cmd_design(args):
     missing = [p for p in args.paths if not os.path.exists(p)]
     if missing:
         print(f"sampo: design lint: no such file or directory: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    ci = [f for f in ("sarif", "annotations") if getattr(args, f, False)]  # T-13048: CI output, exit 1 on findings
+    if len(ci) > 1:
+        print("sampo: design lint: --sarif and --annotations: name one", file=sys.stderr)
         return 2
     src, names = getattr(args, "tokens", None), []  # T-1874: report only, the exit stays the lint's
     tokens = src or _default_out(args.paths[0])
@@ -2110,6 +2302,13 @@ def cmd_design(args):
         print(f"sampo: design lint: no UI files under {', '.join(empty)} (it reads {' '.join(sorted(EXTS))})",
               file=sys.stderr)
         return 2
+    if ci:
+        if ci[0] == "sarif":
+            print(json.dumps(sarif(found), indent=2, ensure_ascii=False))
+        else:
+            for line in annotations(found):
+                print(line)
+        return 1 if found else 0
     n = len(linted)
     text = "\n".join(render(found) + [f"{len(found)} finding(s) in {n} file(s)"]) if found else \
         f"design lint: clean ({n} file(s))"
@@ -2127,7 +2326,8 @@ def cmd_design(args):
 # T-1646: a11y and debt ("- debt: advisory 40": its budget of untokened literals)
 # T-1669: trial runs advisory and logs each would-block; it blocks once TRIAL_MIN are logged with under TRIAL_RATE of
 # the last TRIAL_WINDOW marked wrong (fm design check --wrong GATE), and the same rule demotes it
-GATES = ("brief", "a11y", "debt")
+# T-13050: overflow runs the horizontal-overflow measure on each HTML page (`- overflow: blocking`)
+GATES = ("brief", "a11y", "debt", "overflow")
 MODES = ("advisory", "blocking", "trial")
 TRIAL_MIN, TRIAL_RATE, TRIAL_WINDOW = 10, 0.10, 20
 A11Y_RULES = (("reduced motion", "reduced-motion"), ("no fast flashes", "flash"), ("img alt text", "img-alt"))
@@ -2375,6 +2575,30 @@ def swatches(root, base, files):
     return {"colours": list(dict.fromkeys(cols))[:12], "motion": list(dict.fromkeys(motion))[:12]}
 
 
+def _overflow_musts(root, files):
+    """T-13050: the overflow measure on each HTML page under root, one must per page (the widths it overflows named).
+    No browser: one failing must, so a blocking gate never passes a page it did not measure."""
+    from sampo import shot
+    pages = [f for f in files if os.path.splitext(f)[1].lower() in (".html", ".htm")]
+    path, note = shot.find_browser("fm design check overflow") if pages else (None, "")
+    if pages and not path:
+        return [{"must": "overflow: not run (no browser)", "pass": False, "why": note}]
+    musts = []
+    with shot.killable():
+        for f in pages:
+            rel = os.path.relpath(f, root)
+            try:
+                rows, _ = overflow(path, f)
+            except (OSError, RuntimeError, EOFError, ValueError) as e:
+                musts.append({"must": f"overflow: {rel}", "pass": False, "why": f"not run: {e}"})
+                continue
+            bad = [str(r["width"]) for r in rows if r["over"]]
+            flawed = [f"at {r['width']} px {r['flaws'][0]}" for r in rows if r["flaws"]]
+            why = ([f"overflows at {', '.join(bad)} px"] if bad else []) + flawed
+            musts.append({"must": f"overflow: {rel}", "pass": not why, "why": "; ".join(why) or "no width overflows"})
+    return musts
+
+
 def check_gates(root):
     """{design, gates: [{gate, mode, musts: [{must, pass, why}]}], notes}: the gates DESIGN.md under root opts into,
     each run over the UI files under root (debt adds files: its top 10 by untokened literals). Nothing opted in: no
@@ -2406,6 +2630,9 @@ def check_gates(root):
         if mode not in MODES:
             out["notes"].append(f"unknown mode '{mode}' for {gate}: read as advisory ({' or '.join(MODES)})")
             mode = "advisory"
+        if gate == "overflow":  # T-13050: it measures pages in a browser, not the source the lint reads
+            out["gates"].append({"gate": gate, "mode": mode, "musts": _overflow_musts(root, files)})
+            continue
         if gate != "brief":
             if run is None:
                 run = Run([Source(rel, body) for rel, body in bodies])
@@ -2508,6 +2735,135 @@ def render_gates(got):
         lines += [f"    {safe(r['file'])} {r['count']} (" + ", ".join(f"{k} {n}" for k, n in r["kinds"].items()) + ")"
                   for r in g.get("files", ())]
     return "\n".join(lines + [safe(n) for n in got["notes"]])
+
+
+# ---------------------------------------------------------------- T-13050: the overflow gate
+
+OVERFLOW_WIDTHS = (360, 768, 1024, 1440)  # the phone, tablet, laptop and desktop widths a page must not overflow
+OVERFLOW_JS = "[document.documentElement.scrollWidth, innerWidth]"
+# T-3755 (T-8134): the flaws a person sees at once and a width does not show: an empty slot in a grid (data-empty-ok on
+# the grid allows it), text cut by its box (an ellipsis whose whole text is in a title or aria-label is fine, as is anything
+# under data-cut-ok), and two texts on top of each other. The first 20 lines, then how many more.
+FLAWS_JS = """
+(() => {
+  const out = [], all = [...document.body.querySelectorAll('*')].slice(0, 6000);
+  const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : e.classList[0] ? '.' + e.classList[0] : '');
+  const shown = e => e.checkVisibility({opacityProperty: true, visibilityProperty: true});
+  const meet = (a, b) => ({left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom)});
+  const size = r => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
+  const texts = [];
+  for (const e of all) {
+    if (!shown(e)) continue;
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    if (r.width < 2 || r.height < 2) continue;
+    if (s.display.endsWith('grid') && !e.hasAttribute('data-empty-ok')) {
+      const cut = (t, gap, at) => t.split(' ').map(parseFloat).filter(x => x >= 0).map(x => { const c = [at, at + x]; at += x + (parseFloat(gap) || 0); return c; }).filter(c => c[1] - c[0] > 8);
+      const cols = cut(s.gridTemplateColumns, s.columnGap, r.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft));
+      const rows = cut(s.gridTemplateRows, s.rowGap, r.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop));
+      const kids = [...e.children].filter(k => shown(k) && !['absolute', 'fixed'].includes(getComputedStyle(k).position)).map(k => k.getBoundingClientRect());
+      if (cols.length > 1 && kids.length && rows.length * cols.length <= 400)
+        rows.forEach((y, i) => cols.forEach((x, j) => {
+          if (!kids.some(k => size(meet(k, {left: x[0], right: x[1], top: y[0], bottom: y[1]})) > 1))
+            out.push(`${name(e)}: nothing in row ${i + 1}, column ${j + 1} of its grid`);
+        }));
+    }
+    const own = [...e.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
+    if (!own.length) continue;
+    const said = own[0].data.trim().slice(0, 40);
+    const whole = s.textOverflow === 'ellipsis' && e.closest('[title], [aria-label]') || e.closest('[data-cut-ok]');  // cut on purpose
+    if (!whole && (['hidden', 'clip'].includes(s.overflowX) && e.scrollWidth > e.clientWidth + 1 || ['hidden', 'clip'].includes(s.overflowY) && e.scrollHeight > e.clientHeight + 4))
+      out.push(`${name(e)}: its text is cut ("${said}")`);
+    let bound = {left: -1e6, top: -1e6, right: 1e6, bottom: 1e6};
+    for (let up = e; up && up !== document.body; up = up.parentElement)
+      if (getComputedStyle(up).overflow !== 'visible') bound = meet(bound, up.getBoundingClientRect());
+    for (const n of own) {
+      const g = document.createRange();
+      g.selectNodeContents(n);
+      for (const box of g.getClientRects()) { const b = meet(box, bound); if (size(b) > 4) texts.push([e, b, said]); }
+    }
+  }
+  const told = new Set();
+  for (let i = 0; i < Math.min(texts.length, 1500); i++)
+    for (let j = i + 1; j < Math.min(texts.length, 1500); j++) {
+      const [a, p, x] = texts[i], [b, q, y] = texts[j];
+      if (a === b || size(meet(p, q)) <= 0.25 * Math.min(size(p), size(q))) continue;
+      const line = `${name(a)} ("${x}") and ${name(b)} ("${y}"): their texts overlap`;
+      if (!told.has(line)) { told.add(line); out.push(line); }
+    }
+  return out.length > 20 ? [...out.slice(0, 20), `and ${out.length - 20} more`] : out;
+})()"""
+
+
+def overflow(browser, target, widths=OVERFLOW_WIDTHS):
+    """(rows, notes): the page's document scrollWidth against the viewport's width at each width, and the layout flaws
+    FLAWS_JS finds there, in shot's headless Chromium at `browser`. rows: {width, scroll, viewport, over, flaws, pass}
+    (over: px past the viewport). The page opens as fm design xray opens it (requests held to its root). ValueError for a
+    target that isn't a page."""
+    from sampo import critique as cr
+    from sampo import shot
+    url, root = cr._url(target, False)
+    b = shot.shared(browser, (widths[0], shot.SIZE[1]))  # T-3631: one browser per run
+    rows, notes = [], []
+    try:
+        for i, w in enumerate(widths):
+            b.emulate((w, shot.SIZE[1]), 1)
+            if i == 0:  # the frozen profile and the request guard go in once, before the first load
+                notes = cr._open(b, url, root, False)
+            else:
+                shot.load(b, url)
+                cr._eval(b, shot.HOLD)
+            got = cr._eval(b, OVERFLOW_JS)
+            if not (isinstance(got, list) and len(got) == 2 and all(
+                    isinstance(x, (int, float)) and not isinstance(x, bool) for x in got)):
+                raise RuntimeError("the browser answered oddly to the width measure")
+            scroll, inner = int(got[0]), int(got[1])
+            over = max(0, scroll - inner)
+            flaws = cr._eval(b, FLAWS_JS)
+            if not isinstance(flaws, list):
+                raise RuntimeError("the browser answered oddly to the layout check")
+            flaws = [cr.clean(x, 200) for x in flaws]
+            rows.append({"width": w, "scroll": scroll, "viewport": inner, "over": over, "flaws": flaws,
+                         "pass": over == 0 and not flaws})
+    finally:
+        b.close()
+    return rows, notes
+
+
+def render_overflow(rows):
+    """One ✓/✗ line per width with its layout flaws under it, then the gate's pass or fail line (the failing widths named)."""
+    lines = [f"{'✓' if r['pass'] else '✗'} {r['width']} px: scrollWidth {r['scroll']} against the viewport "
+             f"{r['viewport']}" + (f", overflows by {r['over']} px" if r["over"] else "")
+             + "".join(f"\n    {x}" for x in r["flaws"]) for r in rows]
+    bad = [str(r["width"]) for r in rows if not r["pass"]]
+    lines.append(f"overflow gate: FAIL at {', '.join(bad)} px" if bad else
+                 f"overflow gate: pass at {', '.join(str(r['width']) for r in rows)} px")
+    return lines
+
+
+def _overflow(args, cli):
+    """fm design overflow PAGE [--json]: the overflow gate (T-13050). Exit 0 when no width overflows, 1 when one does,
+    2 when it can't run (no browser, not a page)."""
+    from sampo import critique as cr
+    from sampo import shot
+
+    def fail(msg):
+        print(f"sampo: design overflow: {msg}", file=sys.stderr)
+        return 2
+    if len(args.paths) != 1:
+        return fail("takes one page: an HTML file, or http(s) on localhost")
+    path, note = shot.find_browser("fm design overflow")
+    if not path:
+        cli.out(args, {"skipped": note}, f"fm design overflow: not run: {note}")
+        return 2
+    with shot.killable():  # SIGTERM unwinds, so the browser's process group dies
+        try:
+            rows, notes = overflow(path, args.paths[0])
+        except (OSError, RuntimeError, EOFError, ValueError) as e:
+            return fail(f"not run: {cr.clean(e, 300)}")
+    ok = all(r["pass"] for r in rows)
+    cli.out(args, {"rows": rows, "pass": ok, "notes": notes},
+            "\n".join(render_overflow(rows) + [cr.clean(n, 300) for n in notes]))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":  # T-1507: a CI without Foreman copies this file (stdlib only) and runs the proof

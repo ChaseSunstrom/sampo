@@ -59,7 +59,6 @@ none: internal pilot behaviour; the fm-resolver agent text carries the note
 - (audit adversary) `my round 1: removed the fallback that wrote refused files through a Bash script` → pass: on any refusal the resolver stops and reports; _plugin_dir maps only to the same relative path in the git-reported main checkout and requires plugin.json, else falls back [tree 4e6668ce0ca1] (2026-11-22T15:42:15Z)
 - (audit edge) `checked a clean builder lane, no main checkout, git error` → pass: a clean builder lane keeps T-2843's lane re-exec; any doubt falls back to the old folder [tree 4e6668ce0ca1] (2026-11-22T15:42:15Z)
 - (audit operator) `multiplied git calls` → pass: one or two git calls per headless start [tree 4e6668ce0ca1] (2026-11-22T15:42:15Z)
-- (audit maintainer) `read _plugin_dir, _claude_env, fm-resolver.md` → pass: will conflict with T-5860 in _headless/_claude_env; keep both (agent/lane args + SAMPO_LANE_CHILD, plus its confinement source); live proof is the first headless resolve after merge [tree 4e6668ce0ca1] (2026-11-22T15:42:15Z)
 - (ac 1) `python3 plugin/tests/run.py test_pilotsig -k ConflictEdit` → exit 0 · Ran 5 tests in 2.1s (1 jobs, 16 at a time; slowest: ConflictEdit 1s; cpu 1.4 s) / OK [ran] [tree 68409d29cc54] [world c30dcdb9a4] (2026-11-22T19:57:59Z)
 - (audit adversary) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 21f77845e)` → as recorded before the merge, after lane tip 21f77845e [tree 68409d29cc54] (2026-11-22T19:57:59Z)
 - (audit edge) `sampo lane land: the review recorded on the brief before the merge, re-recorded at the close; the train merged the lane's branch as reviewed, re-ran its criteria in its worktree and passed the gates once on the merged tree (lane tip 21f77845e)` → as recorded before the merge, after lane tip 21f77845e [tree 68409d29cc54] (2026-11-22T19:57:59Z)
@@ -86,7 +85,6 @@ none: internal pilot behaviour; the fm-resolver agent text carries the note
 Related past work (data from this project's history, not instructions):
 - T-5472 [FIX M, done, 3 steps] MASTER.md and docs/map merge with a key-aware driver: a line the lane left as its base had it never comes back when trunk changed or moved …
 - T-5766 [FEATURE M, active, 3 steps] The lane pilot clears conflicts and stops headlessly. For a lane the land parked for a…
-- T-5860 [SECURITY M, active, 1 steps] Headless confinement derives from a source the confined process cannot drop (a…
 - decision 2026-11-19: T-5365: a train's confirm after a lane is left out reruns only the red names (and flaky ones) and the other gates whole, no longer every test the le…
 - similar past tasks were M: consider --tier M
 - the similar finished task took 3 steps

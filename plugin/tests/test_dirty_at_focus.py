@@ -57,6 +57,13 @@ class DirtyAtFocus(ForemanTestCase):
         self.assertEqual(sorted(self.git("show", "--no-renames", "--name-only", "--format=").splitlines()), ["clean.py", "renamed.py"])
         self.assertEqual(self.git("status", "--porcelain").count("clean.py"), 0)
 
+    def test_auto_with_commits_the_named_file_once_after_its_background_check(self):
+        base = self.git("rev-parse", "HEAD").strip()
+        self.fm("task", "auto", "T-0001", "--step", "1", "--audit", "self", "--run", "true", "--background",
+                "--commit", "Do it", "--with", "mine.py")
+        self.assertEqual(self.git("rev-parse", "HEAD^").strip(), base)
+        self.assertEqual(sorted(self.committed()), ["clean.py", "mine.py"])
+
     def test_with_commits_it(self):
         self.finish("--with", "mine.py")
         self.assertEqual(sorted(self.committed()), ["clean.py", "mine.py"])

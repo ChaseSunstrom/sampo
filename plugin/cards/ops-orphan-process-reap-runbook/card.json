@@ -1,0 +1,25 @@
+{
+  "name": "ops-orphan-process-reap-runbook",
+  "kind": "template",
+  "deterministic": true,
+  "purpose": "Write an orphan-process runbook for one user: list processes whose parent has exited (reparented to PID 1), check none is a managed service, stop the confirmed ones politely first, with a dry run first.",
+  "examples": [
+    "write a runbook for orphan processes",
+    "reap orphaned processes for the build user",
+    "processes left behind after a crash, what do we do",
+    "runbook to stop zombie and orphan jobs"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": ["out", "owner"],
+    "additionalProperties": false,
+    "properties": {
+      "out": {"type": "string", "format": "newpath", "maxLength": 160, "default": "docs/runbooks/orphan-processes.md",
+              "description": "the runbook file to write, relative to the worktree"},
+      "owner": {"type": "string", "pattern": "^[a-z_][a-z0-9_-]{0,31}$", "maxLength": 32,
+                "description": "the user whose orphaned processes are listed"}
+    }
+  },
+  "render": {"$out": "runbook.md.tmpl"},
+  "creates": ["$out"]
+}

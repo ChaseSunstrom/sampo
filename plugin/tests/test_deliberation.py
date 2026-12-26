@@ -29,7 +29,7 @@ class Base(ForemanTestCase):
 class Dissent(Base):
     def test_objections_stay_open_until_answered_and_the_close_lists_them(self):
         self.fm("task", "new", "Cache the report", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true",
-                "--step", "s")
+                "--step", "work in report.py")
         for sec in ("Interpretation", "Approach (options → choice → why)"):
             self.fm("task", "set", "T-0001", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
         self.fm("second", "plan", "T-0001", env=self.env)
@@ -55,7 +55,7 @@ class Panel(Base):
         out = self.fm("second", "plan", "T-0001", env=self.env).stdout
         self.assertIn("skipped", out)
         self.assertFalse(c.find_brief(self.p, "T-0001").section("Plan review").strip())
-        self.fm("task", "new", "Big change", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Big change", "--type", "FEATURE", "--tier", "L", "--ac", "ok :: true", "--step", "work in notes.md")
         for sec in ("Interpretation", "Approach (options → choice → why)", "Build vs reuse", "Risks and rollback"):
             self.fm("task", "set", "T-0002", "--section", sec, "--text", "Reading 1: a. Reading 2: b. 1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
         self.fm("task", "drop", "T-0001", "not needed")

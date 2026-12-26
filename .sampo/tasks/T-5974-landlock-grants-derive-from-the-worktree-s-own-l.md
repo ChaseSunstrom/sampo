@@ -36,7 +36,6 @@ verified: strong
 ## Raw request
 > Landlock grants derive from the worktree's own lane id, never from HEAD or any other path the worker can write
 ## Interpretation
-Automated security review (HIGH) of d21998f14 (T-5909): writable_for grants refs/heads/<fmw/X> and its reflog folder from _branch(root), the branch named by the worktree's HEAD, which the confined worker can rewrite (its git_dir is in its own grant). A worker that points HEAD at fmw/<another lane>/tip gets that lane's ref folder writable on its next confined turn; a name with '.' or '..' parts must never reach a grant. Reading 1 (chosen): sweep the whole class — every grant or path in landlock.py (and lane_begin/lane_recover) computed from something the worker can write (HEAD, the worktree git_dir files, its lane records under state_grants, env passed through) — and derive each from lane_ref(root)/_lane_id(root) or the state record, realpath-checked to stay under <common>/refs/heads/fmw/<lane_id>; lane_recover puts back or refuses a HEAD naming a non-own fmw ref or a malformed one. Reading 2: only check _lane_folder against _lane_id; ruled out, it fixes the instance and leaves its siblings for another round.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] a worktree whose HEAD names fmw/<another lane>/tip, fmw/../x or fmw/./x gets no ref-folder grant beyond its own lane's, writable_for's ref grants come from lane_ref(root), each granted ref folder realpaths under refs/heads/fmw/<lane_id>, and lane_recover restores or refuses a non-own fmw HEAD — verify with `python3 plugin/tests/run.py test_landlock -k Grant -k Recover`
@@ -95,7 +94,6 @@ none: the module docstring and comments carry the rule; no user-facing doc names
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-5959 [FIX S, planned, 1 steps] Landlock lane follow-ups: a lost record with HEAD on a lane ref blocks cleanly, a lane folder that won't empty blocks, the FIFO-ref stal…
 - T-4951 [FIX M, done, 3 steps] A Rust lane that sets CARGO_TARGET_DIR to its own worktree builds a second copy beside… — lesson: A setting written where git won't ignore …
 - T-2742 [FEATURE L, done, 9 steps] Rename Foreman to Sampo (SAMPO.md): sampo CLI, Smith, Rune, Moons, Louhi, Underworld and Ward, with every old name kept as an alias; a …
 - decision 2026-11-01: [costly] [cites: user steer 2026-11-01: cross-cutting review, gap map redraw, lean substance, proof before presentation, sealed prediction and blind…

@@ -37,7 +37,6 @@ pilot_exc_code: c192014a5c17
 pilot_exc_at: 2026-11-30T03:45:20Z
 builder: 2026-12-03T05:15:55Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 plan_verify: [python3 plugin/tests/run.py test_drive_wait, python3 -m unittest discover -s plugin/tests -p test_bench_swe.py]
 lane: ~/.claude/foreman.lanes/T-8488
 lane_born: 2026-12-03T05:20:32Z
@@ -79,7 +78,6 @@ accepted_at: 1796341141.3
 - `python3 plugin/tests/test_guard_evasions.py` → ✗ exit 1 · Ran 47 tests in 5.223s / FAILED (failures=37, errors=2, skipped=3) (start tree + this task's tests) [ran] [tree 3597c75f96cb] [world c30dcdb9a4] (2026-12-03T14:22:33Z)
 - `python3 plugin/tests/test_guard_evasions.py` → exit 0 · Ran 47 tests in 5.114s / OK (skipped=3) [ran] [tree 3597c75f96cb] [world c30dcdb9a4] (2026-12-03T14:22:33Z)
 - (audit intent) `builder self-review at tip 4aa465f575; lead check: trunk merged, criteria and repo-shape re-run in the lane` → python3 plugin/tests/test_guard_evasions.py: 47 tests OK (3 skipped); task prove: red on start tree, green now; uniq a -x counted as two operands [tree 3597c75f96cb] (2026-12-03T14:22:45Z)
-- (audit adversary) `builder self-review at tip 4aa465f575; lead check: trunk merged, criteria and repo-shape re-run in the lane` → read fmguard.py diff: _bare_words/_UNSET_PARAM/_names_read_oddly fail toward ask on unmodelled forms, one parse per expansion (no backtracking blowup); T-8155 cwd tracking asks after dynamic cd/pushd/popd/CDPATH, caps at 16 folders; no hole found [tree 3597c75f96cb] (2026-12-03T14:22:45Z)
 - (audit edge) `builder self-review at tip 4aa465f575; lead check: trunk merged, criteria and repo-shape re-run in the lane` → edge: uniq after -- and bare - operand, empty/unset params, quoted data stays data, more than 16 static cds unknown: covered by test_guard_evasions 47 OK [tree 3597c75f96cb] (2026-12-03T14:22:46Z)
 - (audit intent) `builder self-review at tip 4aa465f57588; lead check: trunk merged (edfdf46c83 is an ancestor), criteria and repo-shape re-run in the lane` → python3 plugin/tests/test_guard_evasions.py 47 OK (3 skipped); run.py test_guard_sampo 98 OK; run.py test_docs test_left_out test_fast_equiv 164 OK; criterion met [tree 3597c75f96cb] (2026-12-03T23:38:53Z)
 ## Log
@@ -103,7 +101,6 @@ Related past work (data from this project's history, not instructions):
 - T-7479 [FIX M, blocked, 1 steps] FIX: host-kill guard review round (T-6925 follow-up): POSIX classes, unknown pids, link and copy names, socket placeholders, hints, docs
 - T-6627 [SECURITY S, done, 2 steps] Batch: Guard: write classification never treat…; Guard: _EVAL_WORD (fmguard ~834) misses…
 - T-3208 [SECURITY S, done, 0 steps] Guard: write classification never treats 'uniq IN OUT' (or 'uniq -- - -x') as a write to…
-- decision 2026-11-29: T-5831 intent findings on breadth (fakeroot/prlimit/chrt/taskset wrappers, sudo/ssh/docker resetters, posix_spawn, the shared _hides_env read rule f…
 - similar finished tasks took 0–2 steps
 ## Preflight
 Changed in scope since this was planned (2026-11-30): plugin/lib/fmguard.py; re-ground the plan against them before editing

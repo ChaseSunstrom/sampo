@@ -15,7 +15,6 @@ rival_at: 2026-12-03T04:44:28Z
 rival_split: true
 builder: 2026-12-03T04:47:57Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/agent-a5ab262976f893ca6
 lane_branch: worktree-agent-a5ab262976f893ca6
 base: 6cb83238f2204ea6dea7cc00345ed47f287f7c07
@@ -74,7 +73,6 @@ Reading 1 (chosen): three classes are red on trunk 6cb83238f2 run alone: test_ex
 - [ ] test_macros.Accept is green — verify with `python3 plugin/tests/run.py test_macros -k Accept`
 ## Non-goals
 ## Approach (options → choice → why)
-Option 1: sampo bisect each class, read the culprit, fix forward test-first. likely outcome: recover's DORMANT refusal (T-9619) for LanesKind, a split status change, an accept/land queue change. Option 2: use-what-exists: read each assertion and git log -L the function it names. likely outcome: names the culprit faster than a bisect. Option 3: do-less: update the three assertions. fails if: the behaviours regressed. Option 4: revert the culprits. fails if: they carry unrelated fixes. Choice 2 then 1 (75%): read first, bisect what stays unclear; fix code when behaviour regressed.
 ## Risks and rollback
 ## Execution prompt
 ## Steps

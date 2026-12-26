@@ -136,7 +136,7 @@ done
 # 5. Report what stays
 say "5. Kept as is"
 say "   login, MCP servers, folder trust (~/.claude.json); history + auto memory (~/.claude/projects); themes, keybindings"
-KNOWN=" CLAUDE.md rules skills commands agents output-styles hooks settings.json plugins projects themes keybindings.json .credentials.json backups todos shell-snapshots statsig ide sessions foreman "
+KNOWN=" CLAUDE.md rules skills commands agents output-styles hooks settings.json plugins projects themes keybindings.json .credentials.json backups todos shell-snapshots statsig ide sessions foreman sampo "
 OTHER=""
 for p in "$CH"/* "$CH"/.[!.]*; do
   [ -e "$p" ] || continue
@@ -148,5 +148,10 @@ done
 if [ "$APPLY" = 1 ]; then
   say ""
   say "Done. Undo everything with:  tar -xzf $ARCHIVE/claude-home.tgz -C ~"
-  say "Next: ~/.claude/foreman/install.sh --build   (or ./install.sh --build from the repo)"
+  home="${SAMPO_HOME:-${FOREMAN_HOME:-}}"
+  if [ -z "$home" ]; then
+    home="$CH/sampo"
+    if [ ! -f "$home/install.sh" ] && [ -f "$CH/foreman/install.sh" ]; then home="$CH/foreman"; fi
+  fi
+  printf 'Next: %q --build   (or ./install.sh --build from the repo)\n' "$home/install.sh"
 fi

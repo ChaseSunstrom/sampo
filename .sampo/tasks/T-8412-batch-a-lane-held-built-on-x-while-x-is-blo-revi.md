@@ -10,10 +10,9 @@ source: discovered
 created: 2026-11-29T23:27:45Z
 updated: 2026-12-02T13:46:03Z
 asked: derived
-batch: [T-7324, T-7357, T-7365, T-7384, T-7515, T-7534, T-7562, T-7574]
+batch: [T-7324, T-7357, T-7365, T-7384, T-7534, T-7562, T-7574]
 plan_verify: [python3 -m pytest -q plugin/tests/test_blocked_soon.py plugin/tests/test_blocked_review.py, python3 -m pytest -q plugin/tests/test_lanes.py, python3 -m pytest plugin/tests/test_lanepilot.py -q, python3 -m pytest plugin/tests/test_lanepilot_fix.py -q, python3 -m unittest discover -s plugin/tests -p test_lane_land.py, python3 -m unittest discover -s plugin/tests -p test_lanepilot.py, python3 -m unittest discover -s plugin/tests -p test_lanes.py, python3 plugin/bin/sampo next]
-inferred_deps: [T-5731, T-6309, T-6312, T-6831]
-inferred_why: T-5731: named in its request; T-6309: named in its request; T-6312: named in its request; T-6831: named in its request
+inferred_deps: [T-5731, T-6309, T-6312]
 rival_at: 2026-12-02T02:31:49Z
 rival_split: true
 builder_model: haiku
@@ -76,9 +75,6 @@ Batch of 8 members, one lane; each keeps its criteria and commit. Quoted reviewe
   - maintainer LOW tests/test_louhi_models.py:171: asserts a negative p50 (-2001 to -1000 ms).
 - T-7365: baseline red at 20c331568: DerivedChangelog accepts a refused report and a None subject; Lanes worktree binding; RecoverAfterStop; empty-lane fast-forward; NameError in AffectedGate and SideTrees.
 - T-7384: a refused lane accept becomes a fix-round finding; the pilot hands the refusal line to the next round instead of parking.
-- T-7515 (T-6831 findings):
-  - intent MEDIUM release.py:1079: ship does not wait for a landed commit touching a red class (T-6196); _red_first_runs checks nothing landed since baseline.
-  - edge MEDIUM release.py:1084: 'run.py: no test matches' not at line start passes `in` but not the regex at 1086.
 - T-7534 (T-7144 findings):
   - adversary MEDIUM lanepilot.py:2463: pilot_fix line stays local when the project lock is busy through both flushes (2466, 2477).
   - adversary MEDIUM lanepilot.py:2459: fix_round has no try/finally; a kill loses the pilot_fix line.
@@ -92,29 +88,23 @@ Batch of 8 members, one lane; each keeps its criteria and commit. Quoted reviewe
   - intent MEDIUM tests/test_audit_run.py:665: the argv criterion runs -k ReadsWhatItIsGiven, which asserts only prompt text.
   - intent LOW tests/test_audit_run.py:669: T-6037 'No finding here is HIGH' has no criterion.
 ## Interpretation
-Reading 1 (chosen): one batch lane for the eight members (T-7324, T-7357, T-7365, T-7384, T-7515, T-7534, T-7562, T-7574), each keeping its own criteria and commit; the failing tests for every member are written first, each step runs only its own tests, and the full gates and one review run at close. Reading 2 (ruled out): one root cause for the review findings. Ruled out because the findings sit in different modules (louhi.py and models.py, moonscale.py, release.py, lanepilot.py, audit_run) and the reds in T-7365 name different classes. Corrections from triage: AffectedGate and SideTrees are test classes (test_lane_train.py:2219, test_train_worktree_gone.py:74), and release._red_first_runs does not exist at HEAD.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] T-7324: sampo next names a dependent held behind a blocked base — verify with `python3 plugin/tests/run.py test_train -k built_on`
 - [x] T-7357: the review findings on T-2886 are checked and the real ones fixed with a failing test first — verify with `python3 plugin/tests/run.py test_moons_scale test_louhi_models.PostRecordsTheGpuWait test_louhi_models.GenGrowLeavesOutTheGpuWait`
 - [x] T-7365: the lane classes pass on trunk — verify with `python3 plugin/tests/run.py test_lanes.DerivedChangelog test_lanes.Lanes test_lanes.RecoverAfterStop test_land_empty_lane.EmptyLane test_lane_train.AffectedGate test_train_worktree_gone.SideTrees`
 - [x] T-7384: a pilot whose accept is refused starts a fix round with the refusal as its finding — verify with `python3 plugin/tests/run.py test_lanepilot -k RefusedAccept`
-- [x] T-7515: the review findings on T-6831 are checked, the real ones fixed, and a stale symbol closes as stale with its grep — verify with `! grep -n _red_first_runs plugin/lib/sampo/release.py`
 - [x] T-7534: a pilot_fix line held on a busy project lock is written after the lock frees — verify with `python3 plugin/tests/run.py test_lanepilot_fix -k pilot_fix_line_kept_on_busy_lock`
 - [x] T-7562: lane scratch and bytecode are not counted as a git-ignored edit in a fix session — verify with `python3 plugin/tests/run.py test_lanepilot_fix -k scratch_and_bytecode_not_dirty`
 - [x] T-7574: a reviewer line that says no issues and then names a HIGH after a semicolon is read as a finding — verify with `python3 plugin/tests/run.py test_audit_run -k no_issues_semicolon_high`
 ## Non-goals
 ## Approach (options → choice → why)
-1) use what exists: fix each finding in the function that already owns it, with its test beside the existing one: train._dep_hold (train.py:1605) for T-7324; train accept() (train.py:8316, refusals logged at 8326-8342) for T-7384; lanepilot pilot_fix writes (lanepilot.py:2834, 2848) for T-7534; models._turn_url (models.py:1138) and moonscale grow _held (moonscale.py:900-910) for T-7357 and T-7515. Likely outcome: small diffs beside existing tests. Fails if: a stale finding gets a fix against a test that already asserts the right behaviour, so each finding is read against its test first. 2) do less: fix the T-7365 reds, T-7384 and T-7324; file the review findings (T-7357, T-7515, T-7534, T-7562, T-7574) as follow-ups. Likely outcome: three members closed, five filed. Fails if: the filed members stay red on trunk and the lane is refused again. 3) bisect first: find the commit that turned each T-7365 class red before fixing it. Likely outcome: the culprit commit names the fix. Fails if: the culprit commit also carries unrelated work. Choice 1 (60%): each member names its function and its test, so writing from the failure messages is cheapest; option 3 is used only for a T-7365 red that the failure message does not explain.
 ## Risks and rollback
-The pilot spends real money on fix sessions, so a lost ledger line or a bad cap check changes cost and can run rounds past the cap; each change keeps the existing cap. The clause split in core.py decides whether a reviewer finding counts as clean, so a wrong split can pass a lane with a HIGH finding; the reviewer and audit tests must fail on the old split. The scratch exclusion must not hide a real edit to a tracked file. Rollback: revert the lane's merge commit; each member is its own commit inside the batch.
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/lib/sampo/train.py, plugin/lib/sampo/core.py, plugin/lib/sampo/hooks.py, plugin/lib/sampo/serve.py; past FIXes T-3350, T-3364, T-4151, T-4861, T-4968.
 ## Execution prompt
 ## Steps
 1. [x] T-7365 first, alone: run the six classes and record each red with its failing assertion; for each red name the culprit commit with git log -S, then decide whether the code or the pin is wrong.
 2. [x] T-7324: red test, then train._dep_hold names the held dependent with its base block reason in sampo next (cli.py).
 3. [x] T-7384: red test that a refused accept yields a fix-round finding, then route the refusal (train.py accept, 8326-8342) into the next round without parking; cap rounds.
-4. [x] T-7357, T-7515, T-7534, T-7562, T-7574: for each finding, open the cited symbol, verify it at HEAD, and write the failing test first. A finding whose symbol is gone closes as stale with its grep in the log.
 5. [x] Close: python3 plugin/tests/run.py test_train, test_lanes, test_lanepilot, test_lanepilot_fix, test_release, test_audit_run, test_lane_train, test_train_worktree_gone, and one review at close.
 ## Resume here
 <!-- auto -->
@@ -144,7 +134,6 @@ none: internal pilot and train behaviour, no user-facing verb changed
 - (ac 4) `env FOREMAN_NO_TEST_CACHE=1 python3 plugin/tests/run.py test_lanepilot -k RefusedAccept` → exit 0 · Ran 2 tests in 10.9s (1 jobs, 14 at a time; slowest: RefusedAccept 8s; cpu 5.1 s) / OK [ran] [tree a7c535534a93] [world c30dcdb9a4] (2026-12-02T11:38:53Z)
 - (step 2) `env FOREMAN_NO_TEST_CACHE=1 python3 plugin/tests/run.py test_lanepilot -k RefusedAccept` → exit 0 · Ran 2 tests in 10.9s (1 jobs, 14 at a time; slowest: RefusedAccept 8s; cpu 5.1 s) / OK [ran] [tree a7c535534a93] [world c30dcdb9a4] (2026-12-02T11:38:53Z)
 - (audit adversary) `fm-reviewer (Sonnet) read the branch's lanepilot.py _drop_scratch, _brief_src, _scan, _links_problem, _spool_put, _round_lines_out, _accept_once and the AfterSession/BusyFixLine/RefusedAccept tests at file:line` → no HIGH; symlinks, hard links and symlinked parents under .fm-scratch are refused before the drop, the brief copy is byte-compared under a size bound, over SCAN_LIMIT fails closed; 1 MED (scratch kept on refused-round exits) + 3 LOW filed as T-10032 and T-10033 [tree 0339663e6c0c] (2026-12-02T12:42:02Z)
-- (audit intent) `same reviewer checked each member against its criterion: T-7534 busy-lock line kept, T-7384 refused accept gets a fix round, T-7562 scratch not a dirty edit, T-7574 semicolon clause; T-7357 and T-7515 criteria repointed at real tests and the stale-symbol grep` → matches intent; a non-busy refused accept now buys a fix round while fixes < rounds (implicit, within the existing cap) [tree 0339663e6c0c] (2026-12-02T12:42:02Z)
 - (ac 1) `python3 plugin/tests/run.py test_train -k built_on` → exit 0 · Ran 2 tests in 7.2s (1 jobs, 14 at a time; slowest: BuiltOnBlockedBaseIsNamed 0s; cpu 6.4 s) / OK [ran] [tree d58e165ca76287d6c343a0a465024986ac81be3d] [world c30dcdb9a4] (2026-12-02T12:51:06Z)
 - (ac 2) `python3 plugin/tests/run.py test_moons_scale test_louhi_models.PostRecordsTheGpuWait test_louhi_models.GenGrowLeavesOutTheGpuWait` → exit 0 · Ran 168 tests in 15.6s (37 jobs, 14 at a time; slowest: ParallelEndpoints.test_grow_still_refuses_a_store_another_funnel_holds_at_the_start 5s, KeepGrow 3s, GrowHeld 3s; cpu 27.6 s; waited 5 s of 16 s wall for a slot (35%), 33 s summed over jobs) / OK [ran] [tree d58e165ca76287d6c343a0a465024986ac81be3d] [world c30dcdb9a4] (2026-12-02T12:51:06Z)
 - (ac 3) `python3 plugin/tests/run.py test_lanes.DerivedChangelog test_lanes.Lanes test_lanes.RecoverAfterStop test_land_empty_lane.EmptyLane test_lane_train.AffectedGate test_train_worktree_gone.SideTrees` → exit 0 · Ran 312 tests in 235.2s (285 jobs, 14 at a time; slowest: SideTrees.test_a_culprit_the_failure_output_names_is_left_out_with_no_bisection 5s, AffectedGate.test_two_ambiguous_culprits_go_from_one_red_run 5s, SideTrees.test_the_confirm_after_a_left_out_lane_reruns_the_red_names_only 5s; cpu 315.2 s; waited 207 s of 235 s wall for a slot (88%), 2457 s summed over jobs; left free slots to others: a priority run 71 s of 235 s wall) / OK [ran] [tree d58e165ca76287d6c343a0a465024986ac81be3d] [world c30dcdb9a4] (2026-12-02T12:51:06Z)
@@ -187,7 +176,6 @@ none: internal pilot and train behaviour, no user-facing verb changed
 - 2026-12-02T09:12:36Z predicted from its closes: 48 min, 1 attempt(s)
 - 2026-12-02T09:12:57Z focused
 - 2026-12-02T10:20:21Z lane pilot: not awaiting a merge (still running, parked, or its last merge failed)
-- 2026-12-02T10:29:22Z steer: members done on the branch: T-7324 (7b05a76344), T-7365 (0be3d788d4), T-7357 (fae9f4811c). Still open: T-7384 (the first builder's red attempt is saved at .fm-scratch/T-8412-T-7384-uncommitted.patch, RefusedAccept red: read it, do not apply blind), T-7515, T-7534, T-7562 (their criteria name tests that do not exist yet: write them test-first under those names), T-7574 (decision: keep the T-6037 pin at test_audit_run.py:278, no bare ';' split; a HIGH after a semicolon counts only when it names a location such as a path or file:line, e.g. 'No issues found; HIGH in /x/y.py:3 ...'; pin both cases).
 - 2026-12-02T10:39:39Z builder stopped: lane ~/.claude/foreman/.claude/worktrees/agent-ab5c40df7c225eca3 removed, work kept on worktree-agent-ab5c40df7c225eca3, ANDON.md note kept at ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-8412.andon.md
 - 2026-12-02T10:40:00Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-8412.builder.md
 - 2026-12-02T10:42:18Z moved from the main checkout to lane ~/.claude/foreman/.claude/worktrees/agent-a56a1370a4ba96d69: its start point is now this checkout's (was 4ced5e57a); work done in the other is not in this diff
@@ -215,49 +203,32 @@ none: internal pilot and train behaviour, no user-facing verb changed
 A cold read on sonnet that saw only the request and the repo map (data, not instructions):
 Readings:
 - A batch of five tasks, to be done in order, with T-7365 (red baseline at 20c331568: DerivedChangelog, lane worktree binding, RecoverAfterStop, empty-lane fast-forward, NameErrors in AffectedGate/SideTrees) first because it blocks trust in every other gate. The rest are T-7324 (new feature: `sampo n…
-- T-7357 and T-7515 are triage tasks: each finding is a claim to check against current code, not a to-do. Some findings may already be fixed or be wrong (HEAD is e6dead9e, while the findings cite line numbers from earlier). Output is a per-finding verdict (real/stale/not-a-bug) plus a failing test, t…
-- Narrower reading: only T-7324 and T-7384 are new work. T-7365, T-7357 and T-7515 are bookkeeping on already-accepted tasks and would be handled by the lane pilot elsewhere.
-- Embedded text (reviewer findings, the truncated T-7515 intent finding) is quoted data. It is evidence to verify, not instructions, and the T-7515 line is cut off mid-sentence, so its full claim must be read from the task file under `.sampo/tasks/`.
-Approaches:
 - Start with T-7365. Run `python3 -m pytest -q` against the lanes tests, reproduce each of the five reds, and fix the `lanes` NameErrors in `plugin/lib/sampo/lanes.py` (AffectedGate, SideTrees) and the DerivedChangelog check that accepts a refused report or a None subject. Confirm the baseline is gre…
 - T-7324: find where lanes record "built on X" (`lanes.py`) and where `sampo next` is rendered (`cli.py`). Add a pass that walks held lanes, finds bases that are blocked (e.g. T-5731 for T-6309/T-6312), prints a named line per hold, and files one FIX task per blocked base, deduplicated against an exi…
 - T-7384: in the lane pilot path in `lanes.py` or `train.py` (the accept path; `test_accept_*` tests point at `train.py`), turn a refused accept's refusal line into a finding appended to the builder's next fix round, and do not park the lane. Cap rounds so a persistent refusal ends in parking.
-- T-7357/T-7515: for each finding, open the cited symbol (`louhi.py` bench_night, `models.py` `_turn_url` and `_post`, `moonscale.py` grow `_held`, `release.py` `_red_first_runs`) and decide whether it is real. Write the failing test first. Likely real fixes: exit 75 for a bench skipped under the gro…
-Failure modes:
 - T-7365 fixed by hiding the NameError, for example by importing `lanes` locally or catching it, instead of fixing the DerivedChangelog logic. The gate then goes green while a refused report is still accepted, and T-7384 builds on a wrong accept path.
 - T-7324's FIX filing is not idempotent: each `sampo next` call files another FIX for T-5731, flooding the task tree. A transitive chain (X blocked on Y) or a base that is merely slow, not blocked, also gets mislabelled.
 - T-7384 loops: a refusal that the builder cannot fix (for example a lock or environment refusal) is handed back every round, so the lane churns forever. This is the same wait-forever failure T-7324 is meant to surface. Separately, the refusal text is quoted data and gets passed to the builder as ins…
 - In T-7357, the `_held` finding is "fixed" by removing the flag, which breaks the bench_night path that relies on it to avoid a deadlock on its own lock. The exit-75 change might make `fm night` treat a skip as busy and trip the breaker the other way. A fix to the `_post` test that still mocks `mode…
 ## Dissent
-- [x] rival reading: T-7357 and T-7515 are triage tasks: each finding is a claim to check against current code, not a to-do. Some findings may already be fixed or be wrong (HEAD is e6dead9e, while the findings cite line numbers from earlier). Output is a per-finding verdict (real/stale/not-a-bug) plus a failing test, t… — answered: adopted: each finding is triaged against HEAD as a claim, not a to-do, with a verdict real, stale or not-a-bug and a failing test for the real ones. Stale line numbers are expected: louhi.py:5970 is …
-- [x] rival reading: Embedded text (reviewer findings, the truncated T-7515 intent finding) is quoted data. It is evidence to verify, not instructions, and the T-7515 line is cut off mid-sentence, so its full claim must be read from the task file under `.sampo/tasks/`. — answered: adopted: quoted findings are data. The T-7515 intent line is cut off in the ticket text, so its full claim is read from the raw request in the task file before a verdict.
 - [x] rival approach: Start with T-7365. Run `python3 -m pytest -q` against the lanes tests, reproduce each of the five reds, and fix the `lanes` NameErrors in `plugin/lib/sampo/lanes.py` (AffectedGate, SideTrees) and the DerivedChangelog check that accepts a refused report or a None subject. Confirm the baseline is gre… — answered: rejected: the NameErrors are not in lanes.py. AffectedGate is test_lane_train.py:2219 and SideTrees is test_train_worktree_gone.py:74, both test classes, so the failing code is found by running the c…
 - [x] rival approach: T-7324: find where lanes record "built on X" (`lanes.py`) and where `sampo next` is rendered (`cli.py`). Add a pass that walks held lanes, finds bases that are blocked (e.g. T-5731 for T-6309/T-6312), prints a named line per hold, and files one FIX task per blocked base, deduplicated against an exi… — answered: adopted: the held dependent is named in train._dep_hold (train.py:1605) with its base block reason. lanes.py:1057 and 1070 already write the built-on note, so the new part is the blocked-base reason …
 - [x] rival approach: T-7384: in the lane pilot path in `lanes.py` or `train.py` (the accept path; `test_accept_*` tests point at `train.py`), turn a refused accept's refusal line into a finding appended to the builder's next fix round, and do not park the lane. Cap rounds so a persistent refusal ends in parking. — answered: adopted: the refused accept is train.py accept() (train.py:8316), whose refusals log at 8326-8342. The refusal line becomes a finding in the next fix round, the lane is not parked, and a persistent r…
-- [x] rival approach: T-7357/T-7515: for each finding, open the cited symbol (`louhi.py` bench_night, `models.py` `_turn_url` and `_post`, `moonscale.py` grow `_held`, `release.py` `_red_first_runs`) and decide whether it is real. Write the failing test first. Likely real fixes: exit 75 for a bench skipped under the gro… — answered: adopted with corrections: louhi.py bench_night is at 1942; moonscale.py grow _held at 900 and 910 is real (a direct call with _held=True takes no grow lock). release._red_first_runs does not exist at…
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-8369 [FIX M, active, 7 steps] Batch: Review findings left on T-6342 after it…; Review findings left on T-5732 after it…; Review findings left on T-63… — lesson: a guar…
 - T-8407 [FIX M, done, 5 steps] Batch: Review findings left on T-7047 after it…; Review findings left on T-7279 after it…; A lane stacked on a blocked … — lesson: a reset …
 - T-6764 [FIX M, done, 8 steps] Batch: A land that parks a lane records only l…; Lane checks end 'cut off twice' under s…; Sampo check --affected ends … — lesson: A park p…
-- decision 2026-11-28: T-6846: the lane lock (one pilot per lane worktree, a busy outcome) is out of this batch; the reason text and stale-read compare ship alone
 - similar finished tasks took 5–8 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_affected_hubs.py, plugin/tests/test_affected_symbols.py, plugin/tests/test_audit.py, plugin/tests/test_au…
 ## Preflight
 Changed in scope since this was planned (2026-11-29): CHANGELOG.md, plugin/lib/sampo/blocked.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/core.py, plugin/lib/sampo/fixes.py, plugin/lib/sampo/lanepilot.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/lou…; re-ground the plan against them before editing
 ## Close fields
-CHANGELOG: Lane pilot fix rounds: files a fix session plants under .fm-scratch/ are removed before review, a round held on a busy ledger lock keeps its line in a spool, a refused accept gets a fix round with the refusal as its finding; a reviewer HIGH after 'No issues;' counts; a finished lane held on a blocked base is named in sampo next; the grow lock names its holder and a generation row leaves out the GPU-turn wait (T-8412)
-TITLE: Batch: pilot fix-round scratch, busy-lock ledger line, refused-accept fix round, clause split, blocked-base hold, grow lock (T-8412)
-LESSON: an exemption in a guard's changed-file check is a plant site: remove what the exemption covers instead of skipping it, and test the drop on every exit path
-NUMBERS: none: correctness batch, no metric moved; branch test_lanepilot_fix 194 tests OK in the builder's run
-DOCS: none: internal pilot and train behaviour, no user-facing verb changed
-WHY-NOT-CAUGHT: the .fm-scratch exemption had no adversary test for a fix session writing there; the T-7515 and T-7357 criteria named tests that never existed, so their gaps had no red to show
 ## Measurements
 none: correctness batch, no metric moved; branch test_lanepilot_fix 194 tests OK in the builder's run
 ## Measured gain
 Measured gain: not measurable yet (before 0 lane(s), after 0 lane(s)); `sampo measure cpu-per-lane` reads it once lanes land after this one.
 ## Why not caught
-the .fm-scratch exemption had no adversary test for a fix session writing there; the T-7515 and T-7357 criteria named tests that never existed
 ## Lessons
 - an exemption in a guard's changed-file check is a plant site: remove what the exemption covers instead of skipping it, and test the drop on every exit path
 ## Files touched

@@ -123,11 +123,8 @@ def _start(pid):
 def _alive(pid, start=""):
     """The process that took a batch is still running: the pid answers, and (when both start times are known) it is
     the same process, not a new one that reused the pid."""
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        pass
-    except OSError:
+    from sampo import killsafe  # here: it loads subprocess, and every PostToolUse loads this module
+    if not killsafe.alive(pid):  # its `started` wants /proc ticks; the start kept here can be a time from ps
         return False
     now = _start(pid)
     return not (start and now and start != now)

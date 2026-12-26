@@ -112,6 +112,13 @@ class CodeStampAtLoad(unittest.TestCase):
         with mock.patch.object(c, "LOADED_NS", 1 << 62):
             self.assertFalse(c.code_changed(None), "nothing on disk moved after a load in the far future")
 
+    def test_a_dangling_link_in_a_subpackages_place_is_no_change(self):  # T-11138: it read as changed on every call
+        with tempfile.TemporaryDirectory() as d:
+            link = os.path.join(d, "base")
+            os.symlink(os.path.join(d, "gone"), link)
+            with mock.patch.object(c, "CODE_SUBPACKAGES", (link,)), mock.patch.object(c, "LOADED_NS", 1 << 62):
+                self.assertFalse(c.code_changed(None))
+
     def test_a_package_folder_that_cannot_be_read_is_a_change(self):
         with mock.patch.object(c, "__file__", os.path.join(TOP, "no-such-folder", "core.py")):
             self.assertTrue(c.code_changed(None))

@@ -16,9 +16,6 @@
   Why: the user asked for conflict-free shared registries. MASTER.md index lines, PluginFiles lists and card indexes are where lanes collide and where the trunk-red docs-cap failures come from. A card adds an entry in sorted position, wraps it to the line cap and checks the section cap, so builders stop hand-editing these.
   Done when: two lanes adding registry entries via the card merge with zero conflicts, and `test_docs` passes after each.
 
-- **Answer a Ward denial with a card** — FEATURE — value 4 — effort M — risk med — category: guard
-  Why: T-5379's guard hard-denies ordinary commands in unattended sessions. A denial that only says no wastes turns. Pair each denial class with a safe-equivalent card (jailed, no sockets) so the agent gets "refused, here is the card call that does it".
-  Done when: a denied `env`-style command returns a card suggestion, and the replayed call succeeds without a guard bypass.
 
 - **Backtest a card request against history** — FEATURE — value 4 — effort M — risk low — category: prioritisation
   Why: there are 92 card requests and no way to rank them by value. Replay each proposed card against the pre-states of the last ~200 merged tasks and count where it would have produced the shipped diff or caught the review finding. Drain the requests in order of the turns they would have saved.

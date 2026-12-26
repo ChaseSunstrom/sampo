@@ -10,14 +10,11 @@ source: followup
 created: 2026-11-28T01:42:30Z
 updated: 2026-11-29T23:27:33Z
 asked: derived
-inferred_deps: [T-5831, T-5900]
-inferred_why: T-5831: named in its request; T-5900: named in its request
+inferred_deps: [T-5900]
 batched_in: T-8402
 ---
 # Killpg with a non-zero signal in lib/sampo/drill.py:468 and lib/sampo/shadow.py:462…
 ## Raw request
-> killpg with a non-zero signal in lib/sampo/drill.py:468 and lib/sampo/shadow.py:462 fails test_killguard TheShape (T-5900 shape; not from T-5831)
-> (a follow-up captured on T-5831)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

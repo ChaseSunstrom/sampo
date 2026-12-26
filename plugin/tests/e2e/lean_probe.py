@@ -19,10 +19,22 @@ from sampo import models  # noqa: E402
 def run(argv, cwd):
     env = dict(smith.worker_env(), FOREMAN_QUIET="1", FOREMAN_WORKER_OF="fm-code-probe")
     p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
-    res = next(filter(None, map(models.stream_result, reversed(p.stdout.splitlines()))), None) or {}
+    res, seen = result(p.stdout)
+    return res, seen, p
+
+
+def result(stdout):
+    res = next(filter(None, map(models.stream_result, reversed(stdout.splitlines()))), None) or {}
     u = res.get("usage") or {}
     seen = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-    return res, seen, p
+    return res, seen
+
+
+def offline_probe():
+    """Check token accounting against a fixture without a CLI or a model."""
+    _, seen = result('{"type":"result","usage":{"input_tokens":5,"cache_read_input_tokens":3}}')
+    if seen != 8 or not smith.RUNNERS["claude"]["plan"]:
+        raise ValueError("missing planner or bad input count")
 
 
 def main():

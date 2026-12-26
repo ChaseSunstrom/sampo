@@ -72,6 +72,29 @@ class EmptyLane(LandCase):
         self.assertIn("--drop-empty", r.stdout, "it offers the drop")
         self.assertNotIn("left active", self.brief(empty).section("Log"))
 
+    def test_named_sweep_limits_closes_and_empty_lane_removal_after_the_shared_check(self):
+        first_id, second_id = self.lanes_ready(2)
+        drop, keep = self.unbuilt(3), self.unbuilt(4)
+        self.hand_merge(1, 2)
+        result = self.sweep(f"{first_id.lower()},{drop}", first_id, "--drop-empty", "--json")
+        data = json.loads(result.stdout)
+        self.assertEqual(data["closed"], [first_id])
+        self.assertEqual(data["dropped"], [drop])
+        self.assertEqual(data["empty"], [])
+        self.assertEqual(self.gate_runs(), 1)
+        self.assertFalse(self.done(second_id))
+        self.assertTrue(self.folder(2) and self.folder(4))
+        self.assertEqual(self.brief(keep).status, "active")
+        self.land(second_id, "--merged")
+        self.assertTrue(self.done(second_id))
+
+    def test_blank_explicit_selection_cannot_turn_into_drop_every_empty_lane(self):
+        empty = self.unbuilt(1)
+        result = self.sweep(" , ", "--drop-empty", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.folder(1))
+        self.assertEqual(self.brief(empty).status, "active")
+
     def test_an_empty_lane_alone_runs_no_gate_and_closes_nothing(self):
         empty = self.unbuilt(1)
         r = self.sweep()
@@ -104,6 +127,64 @@ class EmptyLane(LandCase):
         self.assertEqual(self.brief(empty).status, "active")
         self.assertRegex(r.stdout, rf"(?m)^  empty {empty}: .*uncommitted")
         self.assertNotRegex(r.stdout, rf"(?m)^  dropped {empty}")
+
+    def test_clearing_the_subject_cache_after_a_write_does_not_break_the_reader(self):
+        from unittest import mock
+
+        class Evict(dict):
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                self.clear()
+
+        with mock.patch.object(train, "_SUBJECTS", Evict()):
+            self.assertFalse(train._names_task(self.repo, "T-9992"))
+
+    def test_unreadable_history_defers_both_closing_and_dropping(self):
+        from unittest import mock
+        tid = self.unbuilt(1)
+        p, real = c.find_project(self.repo), train._git
+        for command in ("log", "rev-list"):
+            def missing(root, *args, **kwargs):
+                if args[0] == command and ("--format=%s" in args or "--first-parent" in args):
+                    return subprocess.CompletedProcess(args, 128, "", "unreadable history")
+                return real(root, *args, **kwargs)
+
+            with self.subTest(command=command), mock.patch.object(train, "_SUBJECTS", {}):
+                with mock.patch.object(train, "_git", missing):
+                    on, left, empty = train._merged_lanes(p, self.repo)
+                self.assertEqual((on, empty), ([], []))
+                self.assertIn("history", dict(left)[tid])
+                self.assertEqual(train._SUBJECTS, {})
+                self.assertEqual(train._merged_lanes(p, self.repo)[2][0][0], tid, "the next sweep can read it again")
+
+    def test_subjects_are_read_from_the_attributed_commit_even_if_head_moves(self):
+        from unittest import mock
+        real = train._git
+
+        def move(root, *args, **kwargs):
+            if args[0] == "log":
+                self.git("commit", "-qm", "added in T-9992", "--allow-empty")
+            return real(root, *args, **kwargs)
+
+        with mock.patch.object(train, "_SUBJECTS", {}):
+            with mock.patch.object(train, "_git", move):
+                self.assertFalse(train._names_task(self.repo, "T-9992"))
+            self.assertTrue(train._names_task(self.repo, "T-9992"))
+
+    def test_the_trunk_s_subjects_are_read_once_for_every_lane_the_sweep_asks(self):
+        # T-13806: _names_task walked the whole trunk history once per lane under the land lock
+        from unittest import mock
+        train._SUBJECTS.clear()
+        real, logs = train._git, []
+
+        def count(root, *args, **k):
+            if args[:1] == ("log",):
+                logs.append(args)
+            return real(root, *args, **k)
+        with mock.patch.object(train, "_git", count):
+            self.assertFalse(train._names_task(self.repo, "T-9991"))
+            self.assertFalse(train._names_task(self.repo, "T-9992"))
+        self.assertEqual(len(logs), 1)
 
     def test_a_lane_landed_under_another_tasks_merge_is_not_empty_and_never_dropped(self):
         ids = self.lanes_ready(1, bare=(1,))

@@ -1,6 +1,8 @@
 """py-callers: every definition, call, import and other reference of one name across the worktree's Python files."""
 import ast
+import io
 import keyword
+import tokenize
 
 from cardkit import DEFS, emit, fail, read_input, source
 
@@ -22,6 +24,27 @@ def add(kind, rel, line, scope, lines):
                       "code": lines[line - 1].strip()[:200]})
 
 
+def import_line(alias, text):
+    """Report the matching word, even when the import starts several lines above it."""
+    if alias.asname == name:
+        return alias.end_lineno
+    if alias.name.rsplit(".", 1)[-1] != name:
+        return None
+    if alias.lineno == alias.end_lineno or "." not in alias.name:
+        return alias.lineno
+    if not alias.asname:
+        return alias.end_lineno
+    # A dotted name followed by an alias can end between the two AST positions.
+    segment = ast.get_source_segment(text, alias)
+    line = alias.lineno
+    for token in tokenize.generate_tokens(io.StringIO(segment).readline):
+        if token.type == tokenize.NAME:
+            if token.string == "as":
+                break
+            line = alias.lineno + token.start[0] - 1
+    return line
+
+
 for rel in sorted(inp["files"]):
     text = source(rel)
     try:
@@ -29,7 +52,8 @@ for rel in sorted(inp["files"]):
     except SyntaxError as e:
         skipped.append(f"{rel} line {e.lineno}: {e.msg}")
         continue
-    lines = text.splitlines()
+    # Python source lines end at CR, LF or CRLF. A Unicode separator inside a string is data.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     called = set()
 
     def walk(node, scope):
@@ -54,8 +78,11 @@ for rel in sorted(inp["files"]):
                 called.add(id(f))
                 add("calls", rel, f.end_lineno, scope, lines)  # the line holding the name, for a.b\n.name( too
         elif isinstance(ch, (ast.Import, ast.ImportFrom)):
-            if any(name in (a.name.rsplit(".", 1)[-1], a.asname) for a in ch.names):
-                add("imports", rel, ch.lineno, scope, lines)
+            for alias in ch.names:
+                line = import_line(alias, text)
+                if line is not None:
+                    add("imports", rel, line, scope, lines)
+                    break  # Keep one site per matching import statement.
         elif (isinstance(ch, ast.Name) and ch.id == name) or (isinstance(ch, ast.Attribute) and ch.attr == name):
             if id(ch) not in called:
                 add("references", rel, ch.end_lineno, scope, lines)
@@ -67,7 +94,8 @@ for rel in sorted(inp["files"]):
     walk(tree, [])
 
 counts = {k: len(v) for k, v in out.items()}
-emit({"name": name, **out, "truncated": truncated, "skipped": skipped,
+scanned = len(inp["files"]) - len(skipped)  # T-5672: the files read and parsed, named in the summary like the siblings' counts
+emit({"name": name, **out, "truncated": truncated, "skipped": skipped, "scanned": scanned,
       "summary": f"{name}: {counts['definitions']} definition(s), {counts['calls']} call(s), {counts['imports']} "
                  f"import(s), {counts['references']} other reference(s)" + (", cut at 200 each" if truncated else "")
-                 + (f"; {len(skipped)} file(s) don't parse" if skipped else "")})
+                 + (f"; {len(skipped)} file(s) don't parse" if skipped else "") + f"; {scanned} file(s) scanned"})

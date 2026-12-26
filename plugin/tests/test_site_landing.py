@@ -20,7 +20,8 @@ from test_site_hero import ROOT, build_copy, build_module, hero, ledger
 sys.path.insert(0, os.path.join(PLUGIN, "lib"))
 from sampo import design  # noqa: E402
 
-MYTH = ("Kalevala", "Ilmarinen", "Väinämöinen", "Louhi", "Smith", "Rune", "Moons", "Underworld", "Ward")
+# the prompt tower is Kalevala there, no longer Rune: the user asked for it (T-3458)
+MYTH = ("Kalevala", "Ilmarinen", "Väinämöinen", "Louhi", "Smith", "Moons", "Underworld", "Ward")
 
 
 def text(fragment):

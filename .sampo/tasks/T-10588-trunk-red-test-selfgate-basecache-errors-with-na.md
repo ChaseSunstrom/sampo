@@ -12,7 +12,6 @@ updated: 2026-12-04T00:31:40Z
 asked: derived
 builder: 2026-12-03T22:27:35Z
 builder_model: haiku
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_46527c38-393-1
 lane_branch: worktree-wf_46527c38-393-1
 base: edfdf46c8314fb0fd09d10b4fb57d0263822e213
@@ -69,7 +68,6 @@ Option 1: add from sampo import selfgate as g inside the test, as its siblings d
 Related past work (data from this project's history, not instructions):
 - T-6708 [FEATURE M, done, 5 steps] Batch: Catch it earlier: nothing watched the b…; Catch it earlier: no land test closed a…; Catch it earlier (T-3133): t… — lesson: A ca…
 - T-6761 [FEATURE M, done, 4 steps] Batch: run.py` and `lanes.py` carry two copies…; - `~/.claude/foreman/plugin/t…; plugin/tests/run.py:2717-276… — lesson: A te…
-- T-10583 [FIX S, active, 3 steps] Trunk red blocking the pipeline-fix train: test_code.TaskRun (fm code ignores a task's confirm allow in the test's moved state since T-5…
 - decision 2026-11-27: Merge conflict: trunk T-6869 code-change design wins in core
 - similar past tasks were M: consider --tier M
 - similar finished tasks took 4–5 steps

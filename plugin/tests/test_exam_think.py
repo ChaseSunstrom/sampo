@@ -13,7 +13,7 @@ import shutil
 import time
 from unittest import mock
 
-from helpers import BuiltOnce, ForemanTestCase
+from helpers import BuiltOnce, ForemanTestCase, shared_exam_checks
 
 from sampo import core as c
 from sampo import louhi, rune, smith
@@ -30,6 +30,7 @@ class KeptArmKit:
 
     def setUp(self):
         super().setUp()
+        shared_exam_checks(self)  # T-6567: the grades run in this process; a slow check's timeout and each tree's verdict
         g = self.fixture
         self.run_id, self.by = g["run"], {s["kind"]: s for s in g["scenarios"]}
         self.run_dir = os.path.dirname(os.path.dirname(self.by["bug"]["repo"]))

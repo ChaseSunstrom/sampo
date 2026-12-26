@@ -11,7 +11,7 @@ from sampo.connectors import registry
 
 MODULES = (
     "sampo.connectors.fake",  # the in-memory kind
-    "sampo.connectors.perms",  # c2: allow, deny, who
+    "sampo.connectors.perms",  # c2: allow, ask, deny, revoke, who
     "sampo.connectors.gateway",  # c3: call
     "sampo.connectors.http",  # c4: the http kind
     "sampo.connectors.outbox",  # c6: outbox
@@ -81,11 +81,13 @@ def _path(args):
     return registry.store_path(cli.resolve(args))
 
 
-def describe(conn):
-    """The connector as data: what list and show print. Names of secrets only."""
+def describe(conn, spawn=True):
+    """The connector as data: what list and show print. Names of secrets only. spawn=False lists no actions of a dynamic
+    kind, so no stored command starts (add uses it; T-10535)."""
     return {"name": conn.name, "kind": conn.kind, "config": dict(conn.config), "secret_refs": [*conn.secret_refs],
             "registered": conn.kind in registry.kinds(),
-            "actions": {n: {"access": a.access, "params": [*a.params]} for n, a in sorted(conn.actions.items())}}
+            "actions": {n: {"access": a.access, "params": [*a.params]}
+                        for n, a in sorted(conn.listed_actions(spawn=spawn).items())}}
 
 
 def _t(x):
@@ -119,7 +121,7 @@ def cmd_add(args, words):
     conn = registry.add(_path(args), ns.name, ns.kind, config, ns.secret)
     from sampo import cli
     refs = f"; secrets by name: {', '.join(conn.secret_refs)} (set each in the environment or secrets.env)" if conn.secret_refs else ""
-    cli.out(args, describe(conn), f"Added connector {conn.name} ({conn.kind}){refs}.")
+    cli.out(args, describe(conn, spawn=False), f"Added connector {conn.name} ({conn.kind}){refs}.")
     return 0
 
 

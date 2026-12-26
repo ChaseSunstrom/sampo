@@ -87,7 +87,7 @@ class RaceMetrics(ForemanTestCase):
 
     def task(self):
         return json.loads(self.fm("task", "new", "Make it load", "--type", "FEATURE", "--tier", "S", "--ac",
-                                  "it loads :: test -f win.txt", "--step", "s", "--json").stdout)["id"]
+                                  "it loads :: test -f win.txt", "--step", "write win.txt", "--json").stdout)["id"]
 
     def side(self, tid, name, files):
         """What a builder does: its own worktree, fm focus there, a committed change."""

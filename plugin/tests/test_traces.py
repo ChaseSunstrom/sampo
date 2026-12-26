@@ -32,12 +32,12 @@ def journal(model="gemma", planner=None, worker=None):
             {"kind": "end", "status": "done"}]
 
 
-GREEN = [{"event": "verify", "label": "verify", "exit": 0}, {"event": "closed", "text": "ok"}]
+GREEN = [{"event": "verify", "label": "verify", "criterion": 1, "exit": 0}, {"event": "closed", "text": "ok"}]
 RED = [{"event": "verify", "label": "verify", "exit": 1}, {"event": "blocked", "text": "no"}]
 
 
 class Traces(unittest.TestCase):
-    def arm(self, recs, events, model="gemma", planner=None, tmp=None, plant=False, check="suite"):
+    def arm(self, recs, events, model="gemma", planner=None, tmp=None, plant=False, check="suite", suite_ok=True):
         base, work = os.path.join(tmp, "base"), os.path.join(tmp, "work")
         os.makedirs(os.path.join(base, "repo"), exist_ok=True)
         with open(os.path.join(base, "repo", "a.py"), "w") as h:
@@ -49,10 +49,54 @@ class Traces(unittest.TestCase):
         os.makedirs(os.path.dirname(log), exist_ok=True)
         key = {"id": "s1", "request": "fix it", "kind": "bug", "lang": "python", "origin": "minted",
                "defects": [{"kind": "bug", "check": {"type": check}}]}
-        with mock.patch.object(smithbench, "FM", fm), mock.patch.object(models, "resolve", lambda m: {"name": m}), \
+        with mock.patch.object(louhi, "suite", return_value=(suite_ok, "")), \
+                mock.patch.object(smithbench, "FM", fm), mock.patch.object(models, "resolve", lambda m: {"name": m}), \
                 mock.patch.object(models, "complete", lambda *a, **k: {"text": "{}", "tool_calls": []}):
             louhi._smith_arm(base, key, work, model, None, log, planner)
         return log[:-len(".events.jsonl")] + ".journal.jsonl"
+
+    def test_self_reported_green_needs_independent_proof_and_complete_verification(self):
+        close = GREEN[-1]
+        first = dict(GREEN[0], criterion=1)
+        second = dict(first, criterion=2)
+        for verdict, events, check in [
+                (False, [first, close], "suite"),
+                (True, [first, close], "intact"),
+                (True, [dict(first, exit=None), close], "suite"),
+                (True, [dict(first, exit=False), close], "suite"),
+                (True, [dict(first, exit=1), second, close], "suite"),
+                (True, [second, close], "suite"),
+                (True, [close, first], "suite")]:
+            with self.subTest(events=events, check=check), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(louhi, "passes", return_value=verdict):
+                self.assertFalse(os.path.exists(self.arm(journal(), events, tmp=tmp, check=check)))
+
+    def test_a_repaired_criterion_counts_its_last_result(self):
+        first = GREEN[0]
+        events = [dict(first, exit=1), dict(first, criterion=2), first, GREEN[1]]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(os.path.isfile(self.arm(journal(), events, tmp=tmp)))
+
+    def test_card_bench_grades_once_and_keeps_the_claim_without_crediting_a_false_close(self):
+        from sampo import callcards
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(os.path.join(tmp, "repo"))
+            fm = os.path.join(tmp, "fm.py")
+            key = {"id": "s1", "request": "fix it", "defects": [{"check": {"type": "suite"}}]}
+            for grade, events in [(False, GREEN), (True, GREEN), (True, GREEN[-1:])]:
+                with open(fm, "w") as f:
+                    f.write(FAKE_FM % (False, json.dumps(journal()), json.dumps(events)))
+                with self.subTest(grade=grade, events=events), mock.patch.object(smithbench, "FM", fm), \
+                        mock.patch.object(models, "resolve", return_value={"name": "fixture"}), \
+                        mock.patch.object(models, "complete", return_value={"text": "{}"}) as extra, \
+                        mock.patch.object(louhi, "passes", return_value=grade) as check:
+                    got = callcards._bench_one(tmp, key, "fixture", "on")
+                    self.assertEqual((check.call_count, extra.call_count), (1, 0))
+                    self.assertTrue(got["claimed_closed"])
+                    self.assertEqual(got["passed"], grade)
+                    self.assertEqual(got["closed"], grade and events == GREEN)
+                    if not grade:
+                        self.assertEqual(got["failure_class"], "false_done")
 
     def test_green_keeps_stripped_journal_red_keeps_none(self):
         with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
@@ -62,8 +106,9 @@ class Traces(unittest.TestCase):
                 text = f.read()
             self.assertNotIn("/home/zed", text)
             self.assertIn("    indented", text, "code keeps its indentation")
-            self.assertEqual(json.loads(text.splitlines()[0])["meta"]["origin"], "minted")
-            self.assertFalse(os.path.exists(self.arm(journal(), RED, tmp=t2)))
+            meta = json.loads(text.splitlines()[0])["meta"]
+            self.assertEqual((meta["origin"], meta["proof"]), ("minted", "independent-v1"))
+            self.assertFalse(os.path.exists(self.arm(journal(), RED, tmp=t2, suite_ok=False)))
 
     def test_a_run_the_grader_calls_fixed_keeps_its_journal_without_a_close(self):  # live: 27B fixed 1 of 4, no close
         with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
@@ -136,7 +181,7 @@ class Traces(unittest.TestCase):
 
     def kept(self, model="gemma", planner=None, worker=None):
         meta = {"meta": {"scenario": "s1", "language": "python", "kind": "bug", "origin": "seeded", "model": model,
-                         "planner": planner, "worker": worker, "outcome": "green"}}
+                         "planner": planner, "worker": worker, "outcome": "green", "proof": "independent-v1"}}
         return [meta] + [r for r in journal(model) if r["kind"] == "msg"]
 
     def test_export_chat_shape_provenance_and_dedupe(self):
@@ -146,7 +191,16 @@ class Traces(unittest.TestCase):
         self.assertEqual([m["role"] for m in row["messages"]], ["system", "user", "assistant", "tool", "assistant"])
         self.assertEqual(row["messages"][2]["tool_calls"][0]["id"], "c1")
         self.assertEqual(row["provenance"], {"scenario": "s1", "language": "python", "kind": "bug", "origin": "seeded",
-                                             "model": "gemma", "outcome": "green"})
+                                             "model": "gemma", "outcome": "green",
+                                             "proof": "independent-v1"})
+
+    def test_export_counts_old_and_inconsistent_journals_without_selecting_them(self):
+        old, broken = self.kept(), self.kept()
+        old[0]["meta"].pop("proof")
+        broken[0]["meta"]["outcome"] = "failed"
+        res = self.export({"old.journal.jsonl": old, "broken.journal.jsonl": broken,
+                           "confirmed.journal.jsonl": self.kept()})
+        self.assertEqual((res["conversations"], res["dupes"], res.get("unverified")), (1, 0, 2))
 
     def test_export_refuses_a_journal_with_no_model_in_its_meta(self):  # T-2995 review: fail closed
         res = self.export({"s1.journal.jsonl": [r for r in self.kept() if "meta" not in r]})
@@ -172,7 +226,7 @@ class TracesShortest(unittest.TestCase):
                     f.write(text)
         for sid, (tokens, extra, outcome) in files.items():
             meta = {"meta": {"scenario": sid, "language": "python", "kind": "bug", "origin": "seeded", "model": "gemma",
-                             "planner": None, "worker": None, "outcome": outcome}}
+                             "planner": None, "worker": None, "outcome": outcome, "proof": "independent-v1"}}
             msgs = [r for r in journal("gemma") if r["kind"] == "msg"]
             msgs += [{"kind": "msg", "phase": "s1", "msg": {"role": "user", "content": f"{name} more {i}"}} for i in range(extra)]
             with open(os.path.join(d, sid + traces.SUFFIX), "w") as f:

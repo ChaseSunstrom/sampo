@@ -30,7 +30,10 @@ SHOWS = {"gradients and lighting": "a linearGradient or radialGradient of two st
          "motion": "an animation (SMIL animate or CSS @keyframes) that loops forever"}
 LOOKS = {"icon": "a small symbol on a 24 by 24 grid", "spot": "a small spot illustration",
          "card": "a card-sized graphic, text allowed", "scene": "a full illustration of many shapes",
-         "figure": "a chart or table for a README"}
+         "figure": "a chart or table for a README",
+         "logo": "a mark of a few shapes that reads at 24 px", "emblem": "a badge inside one closed outline",
+         "pattern": "a texture that fills its viewBox and tiles", "diagram": "labelled boxes and arrows",
+         "screen": "one app window with real text", "map": "a map or an isometric scene"}  # T-3112
 LIGHTS, DEPTHS = {"feDiffuseLighting", "feSpecularLighting"}, {"feDropShadow", "feGaussianBlur", "feOffset"}
 OPACITY = re.compile(r"(?<![\w-])(?:fill-|stroke-)?opacity\s*:\s*([^;}!]+)", re.I)
 SYSTEM = ("You write cards for small language models (4B to 27B parameters) that draw SVG: short, explicit, numbered, "

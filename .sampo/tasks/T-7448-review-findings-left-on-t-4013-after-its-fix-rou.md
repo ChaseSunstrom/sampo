@@ -11,7 +11,6 @@ created: 2026-11-27T19:37:58Z
 updated: 2026-11-29T23:26:06Z
 asked: derived
 deferred_from: T-4013
-batched_in: T-8330
 ---
 # Review findings left on T-4013 after its fix rounds
 ## Raw request
@@ -32,5 +31,4 @@ batched_in: T-8330
 ## Verification evidence
 ## Log
 - 2026-11-27T19:37:58Z created
-- 2026-11-29T23:26:06Z batched into T-8330
 ## Follow-ups captured

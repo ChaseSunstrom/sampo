@@ -95,7 +95,7 @@ class SizedDeadline(unittest.TestCase):
         for name in ("test_a.Two.", "test_a::Two", "test_a.Two"):
             self.assertEqual(runpy.estimate([name], times, slots=4)["seconds"], 10.0, name)
         self.assertEqual(runpy.estimate(runpy.parse(["test_a::One", "test_b"]).names, times, slots=4),
-                         {"seconds": 90.0, "known": 2, "slots": 4}, "the names as the command line parses them")
+                         {"seconds": 90.0, "known": 2, "slots": 4, "unknown": 0}, "the names as the command line parses them")
         self.assertEqual(runpy.estimate(["test_a.Tw."], times, slots=4)["known"], 0, "a prefix is no class")
 
     def test_run_py_answers_estimate_without_running_a_test(self):
@@ -178,6 +178,81 @@ class HoldProgress(unittest.TestCase):
         self.assertTrue(all(l.startswith("run.py: progress: ") for l in lines), lines)
         self.assertIn("2 of 2 classes finished", lines[-1])
 
+    def test_a_long_split_reports_completed_jobs_without_claiming_a_class_or_a_verdict(self):
+        import concurrent.futures as cf
+        import io
+        from unittest import mock
+        pairs = []
+        for i in range(6):
+            job = f"test_page.Page.private_{i}"
+            f = cf.Future()
+            f.set_result((job, int(i == 1), "unpublished diagnostics", 1, 5.0))
+            pairs.append((job, f))
+        out = io.StringIO()
+        with mock.patch.object(runpy.time, "monotonic", side_effect=[0, 5, 30, 31, 59, 61, 62]):
+            runpy.progress_lines(pairs, lambda job: job.rsplit(".", 1)[0], out)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 3, lines)
+        for line, completed in zip(lines[:-1], (2, 5)):
+            self.assertTrue(line.startswith("run.py: progress: "))
+            self.assertIn(f"{completed} of 6 jobs returned", line)
+            self.assertNotIn("classes finished", line)
+        self.assertIn("1 of 1 classes finished", lines[-1])
+        self.assertIn("nonzero exit, verdict pending", lines[-1])
+        for word in ("private_", "unpublished", "FAILED", "failed class:", "OK"):
+            self.assertNotIn(word, out.getvalue())
+
+    def _progress(self, results):
+        import concurrent.futures as cf
+        import io
+        from unittest import mock
+        pairs = []
+        for result in results:
+            future = cf.Future()
+            future.set_result(result)
+            pairs.append((result[0], future))
+        out = io.StringIO()
+        with mock.patch.object(cf, "as_completed", side_effect=iter), mock.patch.object(runpy, "ENDED", [15]):
+            runpy.progress_lines(pairs, lambda job: ".".join(job.split(".")[:2]), out)
+        self.assertEqual([f.result() for _, f in pairs], results)
+        return out.getvalue().splitlines()
+
+    def test_a_cancelled_queue_reports_one_stop_count_without_a_false_finish(self):
+        results = [(f"test_queue.C{i}", 1, runpy.NOT_STARTED, 0, 0.0) for i in range(4472)]
+        lines = self._progress(results)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("0 of 4472 classes finished", lines[0])
+        self.assertIn("4472 stopped", lines[0])
+        self.assertNotIn("nonzero", lines[0])
+
+    def test_split_stops_and_deferrals_stay_out_of_progress_in_either_order(self):
+        results = [
+            ("test_a.Ok", 0, "", 1, 0.1),
+            ("test_a.Bad", 1, "private failure", 1, 1.0),
+            ("test_a.Part.one", 0, "", 1, 0.1),
+            ("test_a.Part.two", 1, runpy.ADMISSION_STOP, 0, 0.0),
+            ("test_a.Part.three", 1, runpy.NOT_STARTED, 0, 0.0),
+            ("test_a.Cut", -9, "run.py: test_a.Cut still running at the run's deadline (10s)\n", 0, 1.0),
+            ("test_a.End", -9, "run.py: test_a.End still running when the run was ended from outside (SIGTERM)\n", 0, 1.0),
+            ("test_a.Join.one", 0, runpy.DEFERRED, 0, 0.0),
+            ("test_a.Join.two", 0, runpy.DEFERRED, 0, 0.0),
+        ]
+        for order in (results, results[::-1]):
+            lines = self._progress(order)
+            self.assertEqual(len(lines), 3)
+            self.assertIn("2 of 6 classes finished", lines[-1])
+            self.assertIn("3 stopped, 1 deferred", lines[-1])
+            self.assertIn("nonzero exit, verdict pending", next(line for line in lines if "test_a.Bad" in line))
+            self.assertNotIn("private", str(lines))
+
+    def test_a_real_failure_in_a_stopped_split_remains_visible(self):
+        lines = self._progress([("test_a.Part.one", 1, "private", 1, 1.0),
+                                ("test_a.Part.two", 1, runpy.NOT_STARTED, 0, 0.0)])
+        self.assertIn("test_a.Part", lines[0])
+        self.assertIn("nonzero exit, verdict pending", lines[0])
+        self.assertIn("0 of 1 classes finished", lines[-1])
+        self.assertNotIn("private", str(lines))
+
     def test_hold_progress_echo_streams_each_line_and_keeps_the_output(self):
         from sampo import core
         got = []
@@ -186,6 +261,35 @@ class HoldProgress(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out, "one\ntwo\n")
         self.assertEqual(got, ["one\n", "two\n"])
+
+    def test_slot_wait_spends_the_budget_but_the_message_names_the_full_deadline(self):
+        from contextlib import nullcontext
+        from unittest import mock
+
+        for echoed in (False, True):
+            with self.subTest(echoed=echoed), tempfile.TemporaryDirectory() as d:
+                with mock.patch.object(c, "_command_slot", return_value=nullcontext((dict(os.environ), .15))):
+                    code, out = c.run_command(d, "sleep 2", timeout=5, echo=(lambda line: None) if echoed else None)
+                self.assertEqual(code, 124, out)
+                self.assertIn("timed out after 5s", out)
+
+    def test_streamed_timeouts_reap_the_child_and_close_the_output_pipe(self):
+        from unittest import mock
+
+        children = []
+        spawn = subprocess.Popen
+
+        def remember(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            children.append(child)
+            return child
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(subprocess, "Popen", side_effect=remember):
+            code, out = c._run_bash(d, "sleep 20", dict(os.environ), subprocess.DEVNULL,
+                                    False, .2, None, 1, echo=lambda _: None)
+        self.assertEqual(code, 124, out)
+        self.assertIsNotNone(children[0].returncode, "the child still needs reaping")
+        self.assertTrue(children[0].stdout.closed, "the reader owns the pipe until EOF")
 
     def test_hold_progress_echo_run_past_its_timeout_keeps_the_lines_read(self):
         from sampo import core
@@ -212,7 +316,24 @@ class HoldProgress(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             cli._hold_progress("run.py: progress: 1 of 2 classes finished\n")
             cli._hold_progress("ordinary test output\n")
-        self.assertEqual(err.getvalue(), "run.py: progress: 1 of 2 classes finished\n")
+            cli._hold_progress("run.py: waiting for a CPU slot, 40 s so far\n")  # T-7828: what it waits on is said too
+        self.assertEqual(err.getvalue(), "run.py: progress: 1 of 2 classes finished\n"
+                                         "run.py: waiting for a CPU slot, 40 s so far\n")
+
+
+class WholeWorkload(unittest.TestCase):
+    def test_the_observed_cold_suite_fits_at_two_workers_even_without_a_times_file(self):
+        names = {f"test_mod.C{i}" for i in range(4807)}
+        self.assertGreaterEqual(runpy.whole_deadline(names, {}, 2, 480), 9604 * 1.49)
+        self.assertEqual(runpy.whole_deadline({"test_a.One"}, {}, 2, 480), runpy.SHORT_RUN_S)
+        self.assertEqual(runpy.whole_deadline({"test_a.A", "test_a.B", "test_a.C"}, {}, 2, 480), 3840)
+
+    def test_a_whole_run_prices_known_work_once_and_keeps_an_upper_bound(self):
+        names = {"test_a.A", "test_a.B", "test_a.C"}
+        times = {"test_a.A": 5000, "test_a.A.one": 2400, "test_a.A.two": 2100, "test_a.B": 1000}
+        self.assertEqual(runpy.whole_deadline(names, times, 1, 480), 9006)
+        times["test_a.B"] = 10**8
+        self.assertEqual(runpy.whole_deadline(names, times, 1, 480), 86400)
 
 
 class ShortRunDeadline(unittest.TestCase):

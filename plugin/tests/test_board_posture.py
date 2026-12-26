@@ -64,6 +64,13 @@ class BoardPosture(ForemanTestCase):
         self.assertFalse(any("lane" in w for w in c.lint_verify(absolute, self.repo)))
         self.assertFalse(any("lane" in w for w in c.lint_verify("python3 -m pytest tests/state", self.repo)))
 
+    def test_lint_names_the_research_command_for_a_mirror_path(self):  # T-14129: T-13058 read a lane-side .sampo mirror
+        mirror = c.lint_verify("test -s .sampo/research/models.md", self.repo)
+        self.assertTrue(any("sampo research show models" in w and "lane never holds" in w for w in mirror), mirror)
+        self.assertFalse(any("reads Sampo's state" in w for w in mirror), mirror)
+        other = c.lint_verify("test -s .sampo/decisions.md", self.repo)
+        self.assertTrue(any("reads Sampo's state" in w for w in other), other)
+
     def test_compact_output_shadow_records_savings_and_never_rewrites(self):
         home = os.path.join(self.tmp, "userhome")
         os.makedirs(os.path.join(home, ".claude"))
@@ -106,14 +113,14 @@ class BoardPosture(ForemanTestCase):
         p = c.find_project(self.repo)
         stop = lambda agent, msg: self.hook("SubagentStop", {"agent_type": agent, "agent_id": "a1",
                                                               "last_assistant_message": msg})
-        stop("sampo:fm-builder", "x" * 200)
+        stop("sampo:builder", "x" * 200)
         stop("Explore", "ok")
         self.assertFalse([e for e in c.ledger_tail(p) if e.get("event") == "hollow_return"])
         self.assertNotIn("hollow", self.fm("next").stdout)
-        stop("sampo:fm-reviewer", "Done.")
+        stop("sampo:reviewer", "Done.")
         [e] = [e for e in c.ledger_tail(p) if e.get("event") == "hollow_return"]
-        self.assertEqual(e["data"]["agent_type"], "sampo:fm-reviewer")
-        self.assertIn("fm-reviewer", self.fm("next").stdout)
+        self.assertEqual(e["data"]["agent_type"], "sampo:reviewer")
+        self.assertIn("reviewer", self.fm("next").stdout)
 
     # T-3949: the reply tripwire reader: advisory findings, a stubbed model, never a gate
     def _tripwire_setup(self):
@@ -140,19 +147,19 @@ class BoardPosture(ForemanTestCase):
     def test_tripwire_flags_a_hollow_and_a_no_evidence_return_and_not_a_clean_one(self):
         p, patch, prompts = self._tripwire_setup()
         with patch:
-            self._stop("sampo:fm-builder", "Done.")  # hollow: flagged with no model call
+            self._stop("sampo:builder", "Done.")  # hollow: flagged with no model call
             self.assertEqual(prompts, [])
             [hollow] = self._tripwires(p)
-            self.assertEqual(hollow["data"]["agent_type"], "sampo:fm-builder")
+            self.assertEqual(hollow["data"]["agent_type"], "sampo:builder")
             self.assertEqual(hollow["data"]["verdict"], "reported")
             self.assertEqual(hollow["task"], "T-0001")
-            self._stop("sampo:fm-reviewer", "I looked at everything and it is all fine, the work is complete. " * 6)
+            self._stop("sampo:reviewer", "I looked at everything and it is all fine, the work is complete. " * 6)
             self.assertEqual(len(prompts), 1)
             self.assertIn("alpha works", prompts[0], "the criteria go to the reader")
             self.assertIn("beta works", prompts[0])
             self.assertEqual(len(self._tripwires(p)), 2)
-            self.assertEqual(self._tripwires(p)[1]["data"]["agent_type"], "sampo:fm-reviewer")
-            self._stop("sampo:fm-builder", "alpha works and beta works. ran: python3 plugin/tests/run.py test_x exit 0. " * 3)
+            self.assertEqual(self._tripwires(p)[1]["data"]["agent_type"], "sampo:reviewer")
+            self._stop("sampo:builder", "alpha works and beta works. ran: python3 plugin/tests/run.py test_x exit 0. " * 3)
             self.assertEqual(len(prompts), 2)
             self.assertEqual(len(self._tripwires(p)), 2, "a clean return logs none")
             self._stop("Explore", "x")  # other agent types are never read
@@ -177,15 +184,15 @@ class BoardPosture(ForemanTestCase):
                                          {"kind": "claim", "text": "claims done with no output"}]})
         msg = "I finished the work and it is all fine, the change is complete. " * 6
         with mock.patch.object(tripwire, "ask", side_effect=fake):
-            self._stop("sampo:fm-builder", msg)
+            self._stop("sampo:builder", msg)
             self.assertIn("Evidence the ledger holds", prompts[0])
             self.assertIn("test_ac1", prompts[0], "the passing run of criterion 1 goes to the reader")
             [claim] = self._tripwires(p)  # criterion 2 has no run: the claim flag is not refuted yet
             self.assertEqual(claim["data"]["flag"], "claims done with no output")
             self._tripwire_evidence(p, 2)
-            self._stop("sampo:fm-builder", msg)
+            self._stop("sampo:builder", msg)
             self.assertEqual(len(self._tripwires(p)), 1, "every criterion has a passing run: both flags refuted")
-            self.assertEqual(tripwire.read(p, "T-0001", "sampo:fm-builder", msg, ask=fake), [])
+            self.assertEqual(tripwire.read(p, "T-0001", "sampo:builder", msg, ask=fake), [])
 
     def test_tripwire_ledger_keeps(self):  # T-8606: no evidence, a plain string and a scope flag still log
         from unittest import mock
@@ -200,7 +207,7 @@ class BoardPosture(ForemanTestCase):
                                          "names a file outside the scope",
                                          {"kind": "scope", "ac": 1, "text": "touches other.py"}]})
         with mock.patch.object(tripwire, "ask", side_effect=fake):
-            self._stop("sampo:fm-builder", "I finished the work and it is all fine, the change is complete. " * 6)
+            self._stop("sampo:builder", "I finished the work and it is all fine, the change is complete. " * 6)
         flags = [e["data"]["flag"] for e in self._tripwires(p)]
         self.assertEqual(flags, ["beta never mentioned", "names a file outside the scope", "touches other.py"])
         self.assertEqual(self._tripwires(p)[0]["data"].get("ac"), 2)
@@ -208,7 +215,7 @@ class BoardPosture(ForemanTestCase):
 
     def test_tripwire_report_shape(self):  # T-8606: the builder's Report paragraph puts one check line per criterion first
         here = os.path.dirname(os.path.abspath(__file__))
-        text = read_text(os.path.join(here, "..", "agents", "fm-builder.md"))
+        text = read_text(os.path.join(here, "..", "agents", "builder.md"))
         para = [x for x in text.split("\n\n") if x.startswith("Report in at most 3000 characters")]
         self.assertEqual(len(para), 1)
         self.assertRegex(para[0], r"(?s)one compact ✓/✗ line per criterion.*first")
@@ -222,11 +229,11 @@ class BoardPosture(ForemanTestCase):
         long = "a long report that names no command and no result at all. " * 6
         for err in (ValueError("budget refused: tripwire is over its cap"), RuntimeError("boom"), OSError("no claude")):
             with mock.patch.object(tripwire, "ask", side_effect=err):
-                self._stop("sampo:fm-builder", long)  # must not raise
+                self._stop("sampo:builder", long)  # must not raise
         self.assertEqual(self._tripwires(p), [])
         for junk in ("not json at all", '{"flags": "nope"}', "[1, null, {}]", ""):
             with mock.patch.object(tripwire, "ask", return_value=junk):
-                self._stop("sampo:fm-builder", long)
+                self._stop("sampo:builder", long)
         self.assertEqual(self._tripwires(p), [])
         note = read_text(os.path.join(p.dir, "tripwire.log"))
         self.assertEqual(note.count("budget refused"), 1, "the reason is said once, not once a return")
@@ -237,7 +244,7 @@ class BoardPosture(ForemanTestCase):
         p, _, _ = self._tripwire_setup()
         env = {k: v for k, v in os.environ.items() if k != "FOREMAN_NO_BACKGROUND"}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tripwire.subprocess, "Popen") as pop:
-            self._stop("sampo:fm-builder", "a long report that names no command and no result at all. " * 6)
+            self._stop("sampo:builder", "a long report that names no command and no result at all. " * 6)
         [call] = pop.call_args_list
         self.assertEqual(call.args[0][-3:-1], ["tripwire", "read"])
         self.assertTrue(call.kwargs["start_new_session"], "the hook never waits for the model")
@@ -263,7 +270,7 @@ class BoardPosture(ForemanTestCase):
         from sampo import tripwire
         p, patch, prompts = self._tripwire_setup()
         with patch, mock.patch.object(c, "panicked", return_value=True):
-            self._stop("sampo:fm-builder", "a long report that names no command and no result at all. " * 6)
+            self._stop("sampo:builder", "a long report that names no command and no result at all. " * 6)
         self.assertEqual((prompts, self._tripwires(p)), ([], []))
 
     def test_a_return_cannot_close_the_data_fence(self):  # review 3
@@ -290,9 +297,9 @@ class BoardPosture(ForemanTestCase):
             with open(os.path.join(folder, f"busy{i}.json"), "w") as f:
                 f.write("{}")
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(tripwire.subprocess, "Popen") as pop:
-            self._stop("sampo:fm-builder", long)  # the fourth
+            self._stop("sampo:builder", long)  # the fourth
             self.assertEqual(pop.call_count, 1)
-            self._stop("sampo:fm-builder", long)  # a fifth: skipped
+            self._stop("sampo:builder", long)  # a fifth: skipped
             self.assertEqual(pop.call_count, 1)
         self.assertIn("running", read_text(os.path.join(p.dir, "tripwire.log")))
 
@@ -303,7 +310,7 @@ class BoardPosture(ForemanTestCase):
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, "1-1.json")
         with open(path, "w") as f:
-            json.dump({"task": "T-0001", "agent_type": "sampo:fm-builder", "agent_id": "a9", "session": "s",
+            json.dump({"task": "T-0001", "agent_type": "sampo:builder", "agent_id": "a9", "session": "s",
                        "msg": "it all works, trust me. " * 10}, f)
         r = self.fm("tripwire", "read", path, env=stub_claude(self.tmp, json.dumps({"flags": ["no command shown"]})))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -317,7 +324,7 @@ class BoardPosture(ForemanTestCase):
         p = c.find_project(self.repo)
         for tid, agent, flagged in (("T-0001", "a1", True), ("T-0002", "a2", True), ("T-0003", "a3", False),
                                     ("T-0004", "a4", False), ("T-0005", "a5", False), ("T-0006", "a6", False)):
-            c.log_event(p, "subagent", task=tid, data={"agent_type": "sampo:fm-builder", "agent_id": agent})
+            c.log_event(p, "subagent", task=tid, data={"agent_type": "sampo:builder", "agent_id": agent})
             if flagged:
                 c.log_event(p, "finding", task=tid, data={"kind": "tripwire", "flag": "x", "agent_id": agent})
         c.log_event(p, "subagent", task="T-0007", data={"agent_type": "Explore", "agent_id": "a7"})  # not read
@@ -347,7 +354,7 @@ class BoardPostureBench(tbf._Bench):
         self.assertEqual([len(d) for d in dirs], [1, 0], "Foreman's arm, then a bare one")
         bare = args[1]
         hooks = json.loads(bare[bare.index("--settings") + 1])["hooks"]["PreToolUse"]
-        self.assertIn("hooks/fast", hooks[0]["hooks"][0]["command"], "the bare arm keeps the guard (bypass mode)")
+        self.assertIn("hooks/guard", hooks[0]["hooks"][0]["command"], "the bare arm keeps the guard (bypass mode)")
         self.assertIn("none", res["with"])
         self.assertIn("verdict", res)
 
@@ -365,6 +372,7 @@ class BoardPostureBench(tbf._Bench):
     def test_a_duel_skips_court_cases_and_runs_each_case_n_times_in_parallel(self):
         # T-1231: court cases test what Foreman learned from this user's state; a fresh duel has none, so both arms
         # failed them and the duel's first run read as noise
+        self.fm("budget", "set", "--run", "20", "--day", "100", "--because", "this test checks the duel's cases and runs; the stub reports no cost, so each run is an assumed charge", env=self.env)
         self.fm("bench", "build", env=self.env)
         path = os.path.join(c.find_project(self.repo).dir, "bench", "cases.json")
         cases = json.loads(read_text(path))

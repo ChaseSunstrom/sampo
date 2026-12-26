@@ -11,7 +11,6 @@ created: 2026-11-29T08:31:54Z
 updated: 2026-11-29T23:28:23Z
 asked: derived
 deferred_from: T-7297
-batched_in: T-8445
 ---
 # Review findings left on T-7297 after its fix rounds
 ## Raw request
@@ -33,5 +32,4 @@ batched_in: T-8445
 ## Verification evidence
 ## Log
 - 2026-11-29T08:31:54Z created
-- 2026-11-29T23:28:23Z batched into T-8445
 ## Follow-ups captured

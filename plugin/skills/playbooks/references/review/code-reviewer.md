@@ -166,6 +166,8 @@ function processUsers(users) {
 }
 ```
 
+- **Stale prompts and docs (T-3351)** — a change to behaviour, a name, a model or a flag leaves a prompt, agent file, skill or help text that still names the old one. Grep for the old name before approving.
+
 ### Performance (MEDIUM)
 
 - **Inefficient algorithms** — O(n^2) when O(n log n) or O(n) is possible

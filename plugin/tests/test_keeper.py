@@ -107,6 +107,54 @@ class KeeperRig:
         return self.task(title, focus=False)
 
 
+class LeadPane(KeeperRig, HookCase):
+    """T-14233: fake tmux is idle and owned. A protected lead still receives no keystrokes."""
+
+    def test_calling_pane_shows_compaction_instead_of_typing_or_starting_the_keeper(self):
+        from sampo import apiretry, bus, keeper, modelup, tmuxpane
+        self.snap()
+        with unittest.mock.patch.dict(os.environ, dict(self.env, TMUX_PANE=self.PANE)), \
+                unittest.mock.patch.object(keeper, "spawn") as spawn:
+            line = keeper.after_stop({"session_id": "lead-1", "cwd": self.repo})
+            self.assertIn("/compact", line or "")
+            spawn.assert_not_called()
+            self.assertFalse(bus.wake("lead-1"))
+            self.assertFalse(apiretry._pane_nudge("lead-1"))
+            self.assertIsNone(modelup._send("lead-1"))
+            self.assertFalse(tmuxpane.send("%07", "continue"))
+        self.assertEqual(self.keys(), [])
+
+    def test_named_lead_is_protected_even_by_an_alias_and_other_sessions_still_compact(self):
+        from sampo import bus, keeper, tmuxpane
+        self.snap()
+        self.snap(sid="alias")
+        self.snap(sid="independent", pane="%8")
+        for key in ("SAMPO_LEAD_SID", "FOREMAN_LEAD_SID"):
+            with unittest.mock.patch.dict(os.environ, dict(self.env, **{key: "lead-1"})):
+                self.assertFalse(bus.wake("alias"))
+                self.assertFalse(tmuxpane.send(self.PANE, "continue"))
+                row, = keeper.tick(self.project(), only_sid="lead-1")
+                self.assertEqual(row["action"], "skipped")
+                self.assertIn("lead", row["why"])
+        self.assertEqual(self.keys(), [])
+        with unittest.mock.patch.dict(os.environ, dict(self.env, SAMPO_LEAD_SID="lead-1", TMUX_PANE=self.PANE)):
+            row, = keeper.tick(self.project(), only_sid="independent")
+            self.assertEqual(row["action"], "sent")
+            self.assertEqual(len(self.keys()), 2)
+            self.assertTrue(all("-t %8 " in line for line in self.keys()))
+
+    def test_a_named_lead_keeps_the_bus_watcher_without_a_typed_fallback(self):
+        from sampo import bus
+        self.snap()
+        with unittest.mock.patch.dict(os.environ, dict(self.env, SAMPO_LEAD_SID="lead-1")):
+            beat = os.path.join(bus._dir(), "watch-lead-1")
+            open(beat, "w").close()
+            self.assertTrue(bus.wake("lead-1"))
+            os.unlink(beat)
+            self.assertFalse(bus.wake("lead-1"))
+        self.assertEqual(self.keys(), [])
+
+
 class KeeperCompact(KeeperRig, HookCase):
     def test_compact_is_typed_once_with_the_resume_focus(self):
         tid = self.queued()
@@ -118,6 +166,29 @@ class KeeperCompact(KeeperRig, HookCase):
         self.assertTrue(keys[0].startswith(f"send-keys -t {self.PANE} -l /compact "), keys[0])
         self.assertIn(tid, keys[0], "the focus comes from the resume line: the next task in the queue")
         self.assertEqual(keys[1], f"send-keys -t {self.PANE} Enter")
+
+    def test_a_large_window_is_not_compacted_far_below_the_users_compact_point(self):
+        # T-6408 set a bar of 120k tokens, 12% of a 1M window. The user's later choice is that window with the compact at
+        # 75% (2026-12-12, T-12650), so a lead at 200k or 500k tokens keeps its context.
+        self.queued()
+        for pct in (20, 50):
+            self.snap(pct=pct, size=1000000)
+            self.assertEqual([x["action"] for x in self.keep()["sessions"]], ["skipped"], pct)
+        self.assertEqual(self.keys(), [])
+
+    def test_session_dry_run_preserves_pane_state_and_live_keeper_stamp(self):
+        self.queued()
+        self.snap()
+        self.snap(sid="lead-2")
+        stamp = os.path.join(self.home, "state", "keeper-run-lead-1")
+        with open(stamp, "w") as f:
+            f.write("active")
+        result = self.keep("--dry", "--session", "lead-1")
+        self.assertEqual(self.keys(), [])
+        self.assertEqual([(r["session"], r["action"]) for r in result["sessions"]], [("lead-1", "would send")])
+        self.assertFalse(os.path.exists(self.state_path()))
+        with open(stamp) as f:
+            self.assertEqual(f.read(), "active")
 
     def test_compact_focus_is_one_clean_line(self):
         self.queued("Fix the login\n/exit\x1b[31m now")
@@ -215,9 +286,23 @@ class KeeperCompact(KeeperRig, HookCase):
                                      "output_tokens": 5}, "content": []}}
         with open(os.path.join(folder, "lead-1.jsonl"), "w") as f:
             f.write(json.dumps(use(30000)) + "\n" + json.dumps(use(150000)) + "\n")
+        warm = self.keep()["sessions"][0]
+        self.assertEqual(warm["pct"], 75)
+        self.assertIn("cache warm", warm["why"])
+        self.assertEqual(self.keys(), [])
+        now = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=6)).isoformat()
+        with open(os.path.join(folder, "lead-1.jsonl"), "w") as f:
+            f.write(json.dumps(use(30000)) + "\n" + json.dumps(use(150000)) + "\n")
         env_cwd = self.keep()
         self.assertEqual(len(self.keys()), 2, env_cwd)
         self.assertEqual(env_cwd["sessions"][0]["pct"], 75)
+
+    def test_session_filter_cannot_substitute_for_project_ownership(self):
+        self.queued()
+        self.snap(sid="elsewhere", cwd=self.tmp)
+        self.assertEqual(self.keep("--session", "elsewhere")["sessions"], [])
+        self.assertEqual(self.keys(), [])
+        self.assertFalse(os.path.exists(self.state_path()))
 
     def test_compact_ignores_a_session_of_another_project_and_a_stale_snapshot(self):
         self.queued()
@@ -339,6 +424,178 @@ class KeeperDecide(unittest.TestCase):
         self.assertEqual(keeper.decide(90, True, now - 3600, {"now": now, "snap": 6, "last_snap": 5})[0], True)
 
 
+class ColdCacheGate(unittest.TestCase):  # K40 (T-14457): a compact rewrites a warm prompt cache for nothing
+    """A session whose last turn is younger than the prompt cache's life waits for the cache to lapse (its compact would
+    throw the warm cache away), unless its context is past the hard cap. A reading with no turn age is judged as before."""
+
+    def test_a_warm_cache_defers_the_compact_under_the_hard_cap(self):
+        from sampo import keeper
+        now = 100000.0
+        act, why = keeper.decide(72, True, None, {"now": now, "idle": 60})
+        self.assertFalse(act)
+        self.assertIn("cache warm", why)
+
+    def test_a_cold_cache_compacts_and_so_does_a_full_context(self):
+        from sampo import keeper
+        now = 100000.0
+        self.assertEqual(keeper.decide(72, True, None, {"now": now, "idle": keeper.CACHE_TTL_S + 1})[0], True)
+        self.assertEqual(keeper.decide(keeper.HARD_PCT, True, None, {"now": now, "idle": 60})[0], True)
+
+    def test_no_turn_age_keeps_the_old_rule(self):
+        from sampo import keeper
+        self.assertEqual(keeper.decide(72, True, None, {"now": 100000.0}), (True, ""))
+
+    def test_the_turn_age_is_read_from_the_last_assistant_row(self):
+        import tempfile
+        from sampo import keeper
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-12-14T10:00:00Z",
+                                    "message": {"usage": {"input_tokens": 5}}}) + "\n")
+                f.write(json.dumps({"type": "user", "timestamp": "2026-12-14T10:05:00Z"}) + "\n")
+            t0 = datetime.datetime(2026, 12, 14, 10, 1, 0, tzinfo=datetime.timezone.utc).timestamp()
+            self.assertEqual(keeper._cache_age(keeper._usage_row("s", {"transcript_path": path}), t0)[0], 60.0)
+            self.assertIsNone(keeper._usage_row("s", {"transcript_path": os.path.join(d, "none.jsonl")}))
+
+    def test_the_millisecond_stamps_Claude_Code_writes_give_the_turn_age(self):  # T-14457 review HIGH
+        import tempfile
+        from sampo import keeper
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-12-14T10:00:00.123Z",
+                                    "message": {"usage": {"input_tokens": 5}}}) + "\n")
+            t0 = datetime.datetime(2026, 12, 14, 10, 1, 0, tzinfo=datetime.timezone.utc).timestamp()
+            self.assertAlmostEqual(keeper._cache_age(keeper._usage_row("s", {"transcript_path": path}), t0)[0], 59.877, places=3)
+
+    def test_a_one_hour_cache_is_read_from_the_usage_row(self):  # T-14457 review MEDIUM: a session can write the 1 h cache
+        import tempfile
+        from sampo import keeper
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-12-14T10:00:00Z",
+                                    "message": {"usage": {"input_tokens": 5, "cache_creation_input_tokens": 9,
+                                                          "cache_creation": {"ephemeral_1h_input_tokens": 9}}}}) + "\n")
+            t0 = datetime.datetime(2026, 12, 14, 10, 10, 0, tzinfo=datetime.timezone.utc).timestamp()
+            self.assertEqual(keeper._cache_age(
+                keeper._usage_row("s", {"transcript_path": path}), t0), (600.0, keeper.LONG_TTL_S))
+            act, why = keeper.decide(72, True, None, {"now": t0, "idle": 600, "ttl": keeper.LONG_TTL_S})
+            self.assertFalse(act)
+            self.assertIn("cache warm", why)
+
+    def test_the_pass_hands_the_turn_age_to_decide(self):  # T-14457 review MEDIUM: the wiring had no test
+        import tempfile
+        from unittest import mock
+        from sampo import keeper
+        now = datetime.datetime(2026, 12, 14, 10, 1, 0, tzinfo=datetime.timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as d:
+            sdir = os.path.join(d, "sessions")
+            os.makedirs(sdir)
+            with open(os.path.join(sdir, "s.json"), "w", encoding="utf-8") as f:
+                json.dump({"ts": "2026-12-14T10:01:00Z", "cwd": d, "context_pct": 72}, f)
+            p = mock.Mock(slug="x", lane=None)
+            with mock.patch.object(keeper.c, "find_project", return_value=p), \
+                    mock.patch.object(keeper, "_load", return_value={"panes": {}}), \
+                    mock.patch.object(keeper, "_cache_age", return_value=(42.0, 300)), \
+                    mock.patch.object(keeper, "decide", return_value=(False, "x")) as dec, \
+                    mock.patch.object(keeper.c, "active_brief_fast", return_value=None):
+                keeper._pass(p, now, True, "s", False, True, sdir, ["s.json"], [])
+            state = dec.call_args[0][3]
+            self.assertEqual((state["idle"], state["ttl"]), (42.0, 300))
+
+    def test_the_stop_hook_line_is_not_held_back_by_a_warm_cache(self):  # T-14457 review MEDIUM: at Stop the turn just ended
+        import tempfile
+        from unittest import mock
+        from sampo import keeper
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "sessions"))
+            with open(os.path.join(d, "sessions", "s.json"), "w", encoding="utf-8") as f:
+                json.dump({"context_pct": 80, "cwd": d}, f)
+            p = mock.Mock(slug="x", lane=None, root=d)
+            row = {"action": "print", "pct": 80, "line": "/compact x"}
+            with mock.patch.object(keeper.c, "find_project", return_value=p), \
+                    mock.patch.object(keeper.c, "headless", return_value=False), \
+                    mock.patch.object(keeper.c, "state_dir", return_value=d), \
+                    mock.patch.object(keeper.c, "active_brief_fast", return_value=None), \
+                    mock.patch.object(keeper.tmuxpane, "valid", return_value=False), \
+                    mock.patch.object(keeper, "tick", return_value=[row]) as t:
+                line = keeper.after_stop({"session_id": "s", "cwd": d})
+        self.assertIn("/compact x", line)
+        self.assertFalse(t.call_args[1].get("cache_gate", True))  # the hook cannot wait for the cache: it shows the line
+
+    def test_watch_waits_for_the_cache_to_lapse_then_compacts(self):
+        from unittest import mock
+        from sampo import keeper
+        warm = [{"action": "skipped", "why": "cache warm: the last turn ended 60 s ago"}]
+        sent = [{"action": "sent", "why": "", "line": "/compact"}]
+        with mock.patch.object(keeper, "tick", side_effect=[warm, warm, sent]) as tick, \
+                mock.patch.object(keeper.time, "sleep"):
+            rows = keeper.watch(None, "s", delay=0, poll=5, tries=1)
+        self.assertEqual(rows, sent)
+        self.assertEqual(tick.call_count, 3)
+
+    def test_watch_waits_out_a_one_hour_cache_in_short_naps(self):  # T-14457 review MEDIUM: the wait_s branch
+        from unittest import mock
+        from sampo import keeper
+        clock, naps, sent = [1000.0], [], [{"action": "sent", "why": "", "line": "/compact"}]
+        lapse = clock[0] + 3010  # far past COLD_WAIT_S: only the deadline moved by wait_s reaches it
+
+        def tick(p, only_sid):
+            left = lapse - clock[0]
+            return [{"action": "skipped", "why": "cache warm", "wait_s": round(left)}] if left > 0 else sent
+
+        def sleep(s):
+            naps.append(s)
+            clock[0] += s
+
+        with mock.patch.object(keeper, "tick", side_effect=tick), \
+                mock.patch.object(keeper.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(keeper.time, "sleep", side_effect=sleep):
+            self.assertEqual(keeper.watch(None, "s", delay=0, poll=5, tries=1), sent)
+        self.assertEqual((max(naps), naps[-1], sum(naps)), (keeper.WAIT_NAP_S, 10, 3010))
+
+    def test_a_new_turn_does_not_extend_the_deadline_or_leave_a_stale_launch_stamp(self):
+        from unittest import mock
+        from sampo import keeper
+        clock = [0]
+
+        def advance(secs):
+            clock[0] += secs
+            self.assertLessEqual(clock[0], keeper.COLD_WAIT_S)
+
+        renewed = [{"action": "skipped", "why": "cache warm", "wait_s": 300}]
+        with mock.patch.object(keeper, "tick", return_value=renewed), \
+                mock.patch.object(keeper.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(keeper.os, "utime") as touch, mock.patch.object(keeper.time, "sleep", side_effect=advance):
+            self.assertEqual(keeper.watch(None, "s", delay=0), renewed)
+        self.assertEqual(clock[0], keeper.COLD_WAIT_S)
+        self.assertEqual(touch.call_count, 6)
+
+    def test_malformed_tail_and_timezone_offsets_use_one_reading(self):
+        import tempfile
+        from sampo import keeper
+        with tempfile.TemporaryDirectory() as d:
+            snap = {"transcript_path": os.path.join(d, "session.jsonl"), "context_size": 100}
+            with open(snap["transcript_path"], "w") as f:
+                f.write(json.dumps({"type": "assistant", "timestamp": "2026-12-14T11:00:00+01:00",
+                                    "message": {"usage": {"input_tokens": 78}}}) + "\n")
+                f.write('[]\nnull\n{"type":"assistant","message":{"usage":true}}\n{')
+            row = keeper._usage_row("s", snap)
+            self.assertEqual(keeper._usage_pct(row, snap), 78)
+            now = datetime.datetime(2026, 12, 14, 10, 1, tzinfo=datetime.timezone.utc).timestamp()
+            self.assertEqual(keeper._cache_age(row, now), (60.0, 300))
+
+    def test_watch_stops_waiting_at_its_cold_deadline(self):
+        from unittest import mock
+        from sampo import keeper
+        warm = [{"action": "skipped", "why": "cache warm: the last turn ended 60 s ago"}]
+        with mock.patch.object(keeper, "tick", return_value=warm), mock.patch.object(keeper, "COLD_WAIT_S", 0), \
+                mock.patch.object(keeper.time, "sleep"):
+            self.assertEqual(keeper.watch(None, "s", delay=0, poll=5, tries=1), warm)
+
+
 class KeeperCodeAdapter(unittest.TestCase):
     """`sampo code` reads its own conversation's size against its context room; its sink is the run's own context trim
     (Run.sight cuts old results past 70% of the room, trim() always for a priced profile): the keeper adds a journal row."""
@@ -438,6 +695,10 @@ class KeeperSpawn(KeeperRig, HookCase):
 class KeeperPhase(CodeCase):
     """T-5794: Run.phase calls keeper.code_tick in a try that swallows any error, so a broken call left no trace; this one
     drives a whole `fm code` run on an unpriced profile with a small context and reads the keeper row off its journal."""
+    repo_seed = (CodeCase.repo_seed[0], (*CodeCase.repo_seed[1], ("notes.txt", "a line of notes that fills a small context\n" * 180)))
+    # the plan and 256 tokens of output fit in 6000 (T-12842); the file it reads takes the conversation past 60%
+    SCRIPT = (call("read", path="notes.txt"), {**call("edit", file="calc.py", old="a - b", new="a + b"), "in": 2600},
+              {**call("done", summary="fixed"), "in": 2700})  # what the server says it read: fewer reads as a cut prompt
 
     def run_small(self, context, *script, price=None):
         self.serve("anthropic", plan(), *script, name="small")
@@ -455,16 +716,15 @@ class KeeperPhase(CodeCase):
         return [r for r in (json.loads(x) for x in journal_text(self).splitlines()) if r.get("kind") == "keeper"]
 
     def test_phase_drives_code_tick_and_its_keeper_row_is_in_the_journal(self):
-        r = self.run_small(1200, call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="fixed"))
+        r = self.run_small(6000, *self.SCRIPT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rows = self.keeper_rows()
-        self.assertEqual(len(rows), 1, "once per 30 minutes: one row for the run (a 1200-token context: the plan is over 60%)")
+        self.assertEqual(len(rows), 1, "once per 30 minutes: one row for the run")
         self.assertEqual((rows[0]["how"], rows[0]["action"]), ("code", "trim"))
         self.assertGreaterEqual(rows[0]["pct"], 60)
 
     def test_phase_drives_code_tick_and_a_priced_profile_has_no_row(self):
-        r = self.run_small(1200, call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="fixed"),
-                           price={"in": 3.0, "out": 15.0})
+        r = self.run_small(6000, *self.SCRIPT, price={"in": 3.0, "out": 15.0})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.keeper_rows(), [], "trimmed on every send: no room to fill, no row")
 

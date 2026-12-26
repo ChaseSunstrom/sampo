@@ -152,7 +152,6 @@ Reading 1: do T-4450, T-4549, T-4622, T-4697, T-4886, T-5392, T-5394, T-5418 as 
 ## Approach (options → choice → why)
 1. use what exists: the hook stdin read at plugin/hooks/hook line 159 and the handler catch in hooks.py _run. Fails if: the crash happens before _run catches anything, so one wrapper must handle the top-level read. 2. do less: patch each crashing read with errors replaced. Likely outcome: the same unguarded reads stay in the other hooks. 3. drop hook handlers that fail on bad input. Fails if: valid hooks lose behavior. Choice 1 (70%): decode with replace at the one read point, keep handler exceptions caught in _run, and make the pop in user_prompt_submit take a default instead of raising KeyError.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-4450: Spar:fcdc7907ff90 UserPromptSubmit: UnicodeDecodeError: 'utf-8' codec can't decode byte…

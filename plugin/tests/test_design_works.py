@@ -8,9 +8,10 @@ import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from helpers import ForemanTestCase, cpu_scale, headless_chrome
+from helpers import ForemanTestCase, cpu_scale, render_chrome
 from sampo import works
 
 NS = 'xmlns="http://www.w3.org/2000/svg"'
@@ -61,6 +62,18 @@ class TextRatio(unittest.TestCase):
         self.assertGreater(works._text_ratio(with_text, without), 20)
         faint = [works._word("#f4f4f4")] * 40  # faint text is still read
         self.assertLess(works._text_ratio(faint, Shot([white] * 40)), 1.2)
+
+    def test_a_small_low_contrast_label_beside_large_good_text_is_judged(self):  # T-14199: it was dropped
+        class Shot:
+            def __init__(self, words):
+                self.rgba = b"".join(w.to_bytes(4, sys.byteorder) for w in words)
+        white, black = works._word("#ffffff"), works._word("#000000")
+        panel, label = works._word("#1d3557"), works._word("#243650")  # a 6-pixel label, barely off its panel
+        with_words = [black] * 60 + [white] * 20 + [label] * 6
+        without = Shot([white] * 80 + [panel] * 6)
+        ratio = works._text_ratio(with_words, without)
+        self.assertLess(ratio, 1.5, ratio)  # the good text alone reads 21:1
+        self.assertGreater(works._text_ratio([black] * 60 + [white] * 20, Shot([white] * 80)), 20)
 
 
 class StaticGates(unittest.TestCase):
@@ -349,7 +362,7 @@ class Contained(unittest.TestCase):
                 pass
 
         todo = [{"path": "n", "svg": "<svg/>", "type": "icon", "animated": False, "gates": []}]
-        with mock.patch.object(shot, "Browser", Fake), mock.patch.object(works, "_render", lambda b, w, n: {}), \
+        with mock.patch.object(shot, "shared", Fake), mock.patch.object(works, "_render", lambda b, w, n: {}), \
                 mock.patch.object(works, "_judge", lambda w, m, kept: seen.append(list(kept))), \
                 mock.patch.object(works, "_save", lambda *a: None):
             works._render_all("chrome", todo, "renders", prior=[("W-000001", b"\x00" * 4)])
@@ -378,7 +391,7 @@ class Contained(unittest.TestCase):
 
         todo = [{"path": p, "svg": "<svg/>", "type": "icon", "animated": False, "gates": []}
                 for p in ("ok1", "hang1", "ok2", "hang2", "hang3", "hang4", "ok3")]
-        with mock.patch.object(shot, "Browser", Fake), mock.patch.object(works, "_render", render), \
+        with mock.patch.object(shot, "shared", Fake), mock.patch.object(works, "_render", render), \
                 mock.patch.object(works, "_judge", lambda w, m, kept: None), mock.patch.object(works, "_save", save):
             works._render_all("chrome", todo, "renders")
         got = {w["path"]: w for w in todo}
@@ -433,7 +446,7 @@ class Contained(unittest.TestCase):
         self.assertIn("--host-resolver-rules=MAP * ~NOTFOUND", seen["argv"])
 
 
-@unittest.skipUnless(headless_chrome(), "no headless Chromium here")
+@unittest.skipUnless(render_chrome(), "no headless Chromium here")
 class Rendered(ForemanTestCase):
     """Criterion 1 end to end: sampo works check renders each file and prints each gate's verdict with its number."""
 
@@ -593,9 +606,9 @@ class Picks(ForemanTestCase):
         out = os.path.join(self.tmp, "gallery")
         r = self.fm("works", "export", out, "--json")
         self.assertEqual(json.loads(r.stdout)["works"], 4)
-        index = json.load(open(os.path.join(out, "index.json"), encoding="utf-8"))
+        index = json.loads(Path(out, "index.json").read_text(encoding="utf-8"))
         self.assertEqual({t: v["count"] for t, v in index["types"].items()}, {"icon": 3, "card": 1})
-        icons = json.load(open(os.path.join(out, "icon.json"), encoding="utf-8"))["works"]
+        icons = json.loads(Path(out, "icon.json").read_text(encoding="utf-8"))["works"]
         self.assertEqual([w["id"] for w in icons], [c, b, a])
         self.assertTrue(all(w["svg"].startswith("<svg") for w in icons))
         self.assertEqual([w["picks"] for w in icons], [1, 0, 0])
@@ -605,14 +618,14 @@ class Picks(ForemanTestCase):
         self.assertEqual({f: os.stat(os.path.join(out, f)).st_mtime_ns for f in os.listdir(out)}, before)
         self.fm("works", "pick", a, c)  # a pick after an export moves the next export
         self.fm("works", "export", out)
-        again = json.load(open(os.path.join(out, "icon.json"), encoding="utf-8"))["works"]
+        again = json.loads(Path(out, "icon.json").read_text(encoding="utf-8"))["works"]
         self.assertEqual([w["id"] for w in again], [a, b, c], "the second pick put a back on top")
 
     def test_export_keeps_only_the_top_of_each_type_and_says_how_many_it_holds(self):
         out = os.path.join(self.tmp, "gallery")
         r = json.loads(self.fm("works", "export", out, "--top", "2", "--json").stdout)
         self.assertEqual(r["works"], 4)
-        icons = json.load(open(os.path.join(out, "icon.json"), encoding="utf-8"))
+        icons = json.loads(Path(out, "icon.json").read_text(encoding="utf-8"))
         self.assertEqual((icons["count"], len(icons["works"])), (3, 2))
 
     def test_a_row_with_a_foreign_type_neither_ranks_nor_writes_outside_the_export_dir(self):
@@ -625,6 +638,59 @@ class Picks(ForemanTestCase):
         self.assertEqual(sorted(os.listdir(out)), ["card.json", "icon.json", "index.json"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "deep"))), ["gallery"])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "escaped.json")))
+
+    def test_the_export_carries_no_home_folder_of_this_machine(self):  # T-10812: the gallery is the site's, not this machine's
+        cell = {"type": "icon", "subject": "/home/zed/secret-proj stopwatch", "style": "crafted", "technique": "flat"}
+        self.g.add(self.p, cell, {"svg": ICON, "type": "icon", "gates": [], "viewbox": [0, 0, 24, 24], "thumb": "0a" * 4},
+                   writer="opus", rounds=1, rank={"place": 1, "of": 1, "points": 0}, drafts=1)
+        out = os.path.join(self.tmp, "gallery")
+        self.g.export(self.p, out)
+        text = Path(out, "icon.json").read_text(encoding="utf-8")
+        self.assertNotIn("/home/zed", text)
+        self.assertIn("~/secret-proj stopwatch", text)
+        json.loads(text)  # still one JSON document
+
+    def public_icon(self, terms, subject, svg=ICON):
+        from sampo import core as c
+        c.write_atomic(os.path.join(c.state_dir(), c.PRIVATE_TERMS), json.dumps(terms))
+        cell = {"type": "icon", "subject": subject, "style": "crafted", "technique": "flat"}
+        self.g.add(self.p, cell, {"svg": svg, "type": "icon", "gates": [], "viewbox": [0, 0, 24, 24], "thumb": "0a" * 4},
+                   writer="opus", rounds=1, rank={"place": 1, "of": 1, "points": 0}, drafts=1)
+        out = os.path.join(self.tmp, "gallery")
+        self.assertEqual(self.g.export(self.p, out), (5, 3))
+        self.assertEqual(self.g.export(self.p, out), (5, 0))
+        source = self.g.ranked(self.p)["icon"][-1]
+        self.assertEqual((source["cell"]["subject"], source["svg"]), (subject, svg))
+        with open(os.path.join(out, "icon.json"), encoding="utf-8") as f:
+            return json.load(f)["works"][-1]
+
+    def test_private_terms_redact_json_values_before_quoting_and_leave_the_schema_and_scores_intact(self):
+        row = self.public_icon(["subject", "1000", 'Spool"Name'], 'Subject 1000 Spool"Name')
+        self.assertEqual(row["cell"]["subject"], "<private> <private> <private>")
+        self.assertEqual((row["elo"], row["svg"]), (1000.0, ICON))
+
+    def test_public_svg_escapes_replacements_in_decoded_text_and_attributes(self):
+        from xml.etree import ElementTree as xml
+        svg = ICON.replace("</svg>", '<title data-label="Spool&quot;Name">Spool&#78;ame &amp; 10.1.2.3</title>SpoolName</svg>')
+        public = self.public_icon(["SpoolName", 'Spool"Name'], "clock", svg)["svg"]
+        self.assertNotIn("Spool", public)
+        title = xml.fromstring(public)[-1]
+        self.assertEqual((title.get("data-label"), title.text, title.tail), ("<private>", "<private> & <host>", "<private>"))
+
+    def test_encoded_terms_alone_require_a_public_copy_but_clean_entities_keep_their_original_bytes(self):
+        from xml.etree import ElementTree as xml
+        svg = ICON.replace("</svg>", "<title>Spool&#78;ame &amp; clock</title></svg>")
+        self.assertEqual(self.g._public_svg(svg, []), svg)
+        public = self.public_icon(["SpoolName"], "clock", svg)["svg"]
+        self.assertEqual(xml.fromstring(public)[-1].text, "<private> & clock")
+
+    def test_unreadable_terms_hold_the_export_before_writing_or_removing_a_file(self):
+        from sampo import core as c
+        c.write_atomic(os.path.join(c.state_dir(), c.PRIVATE_TERMS), "{")
+        out = os.path.join(self.tmp, "gallery")
+        with self.assertRaises(c.PrivateTermsUnreadable):
+            self.g.export(self.p, out)
+        self.assertFalse(os.path.exists(out))
 
     def test_an_empty_store_exports_nothing_and_removes_nothing(self):
         out = os.path.join(self.tmp, "gallery")

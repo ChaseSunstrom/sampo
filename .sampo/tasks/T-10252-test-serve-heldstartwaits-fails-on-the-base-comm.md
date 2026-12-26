@@ -28,5 +28,4 @@ group: same test_serve HeldStartWaits red
 ## Verification evidence
 ## Log
 - 2026-12-02T23:01:45Z created
-- 2026-12-03T17:48:50Z dropped: duplicate of T-10008: HeldStartWaits red on trunk (active, urgent; still red now: lane not removed after refused start)
 ## Follow-ups captured

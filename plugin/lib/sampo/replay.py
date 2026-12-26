@@ -20,8 +20,15 @@ def _logs(days):
     from sampo import claude  # review (T-1187): CLAUDE_CONFIG_DIR like the rest of fm, not a hardcoded ~/.claude
     root = os.path.join(claude.config_dir(), "projects")
     since = time.time() - days * 86400
-    files = [f for f in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True) if os.path.getmtime(f) >= since]
-    return sorted(files, key=os.path.getmtime, reverse=True)
+    stamped = []
+    for f in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+        try:
+            m = os.path.getmtime(f)
+        except OSError:  # removed after the glob (T-6343): no longer a transcript to read, not an error
+            continue
+        if m >= since:
+            stamped.append((m, f))
+    return [f for _, f in sorted(stamped, key=lambda t: t[0], reverse=True)]
 
 
 def corpus(days=DAYS, cap=MAX):
@@ -52,9 +59,10 @@ def corpus(days=DAYS, cap=MAX):
     return out
 
 
-def events(days=DAYS):
+def events(days=DAYS, *, hand_match=None):
     """T-1058: every tool call in recent session logs as {session, tool (its name), text (what it did), command (a
-    Bash call's command line, else ""), result (its output), errored}."""
+    Bash call's command line, else ""), result (its output), errored}. Calling card backtests provide hand_match
+    to keep one compact record per tool ID, with a match flag and byte count instead of command and result text."""
     for path in _logs(days):
         calls, order = {}, []
         try:
@@ -69,35 +77,56 @@ def events(days=DAYS):
                         if not isinstance(b, dict):
                             continue
                         if b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
-                            text = " ".join(str(v) for v in b["input"].values())
                             cmd = b["input"].get("command")  # T-5612: a description or other input is not the command
+                            if hand_match is not None:
+                                key = b.get("id")
+                                if not isinstance(key, str) or not key or key in calls:
+                                    continue
+                                matched = b.get("name") == "Bash" and isinstance(cmd, str) and hand_match(cmd)
+                                calls[key] = {"session": path, "matched": matched, "result_bytes": 0, "errored": False}
+                                continue
+                            text = " ".join(str(v) for v in b["input"].values())
                             calls[b.get("id")] = {"session": path, "tool": b.get("name"), "text": text,
                                                   "command": cmd if isinstance(cmd, str) else "", "result": "",
                                                   "errored": False}
                             order.append(b.get("id"))
-                        elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                        elif b.get("type") == "tool_result":
+                            key = b.get("tool_use_id")
+                            if hand_match is not None and not isinstance(key, str):
+                                continue
+                            if key not in calls or (hand_match is not None and not calls[key]["matched"]):
+                                continue
                             r = b.get("content")
-                            calls[b["tool_use_id"]].update(
-                                result=r if isinstance(r, str) else json.dumps(r), errored=bool(b.get("is_error")))
+                            result = r if isinstance(r, str) else json.dumps(r)
+                            calls[key]["errored"] = bool(b.get("is_error"))
+                            if hand_match is None:
+                                calls[key]["result"] = result
+                            else:
+                                calls[key]["result_bytes"] = len(result.encode("utf-8", "replace"))
         except OSError:
             continue
-        for i in order:
-            yield calls[i]
+        if hand_match is not None:
+            yield from calls.values()
+        else:
+            for i in order:
+                yield calls[i]
 
 
 # a refusal as Claude Code records it: the hook error prefix ("PreToolUse:Bash hook error: "), then the guard's text
 _REFUSAL = re.compile(r"(?:[\w:]+ hook error: )?(?:Ward|Foreman guard): blocked ([\w-]+): ([^.]*)")
 MINE_CAP = 500  # refusals read, newest files first
 MINE_SHOW = 5  # examples per rule in the text report
+UNJUDGED = "not judged yet"  # today's verdict of a refusal that sampo guard mine had no time left for
+MINE_JUDGE_S = 12.0  # what one sampo guard mine spends on verdicts
 
 
 def _result_text(r):
     if isinstance(r, list):
-        r = " ".join(b.get("text", "") for b in r if isinstance(b, dict))
+        r = " ".join(b["text"] for b in r if isinstance(b, dict) and isinstance(b.get("text"), str))
     return r if isinstance(r, str) else ""
 
 
-def mine(days=7, root=None):
+def mine(days=7, root=None, judge=None):
     """T-1187: [{command, cwd, rule, message, label, session}] for each guard refusal in this project's transcripts
     (T-4742: the project at `root`, which sampo guard mine -p names; else the one the folder it runs in belongs to)
     (a Bash call whose error result opens with the guard's wording; text that merely quotes it is ignored). label,
@@ -115,56 +144,129 @@ def mine(days=7, root=None):
     files = sorted((f for pat in (folder, folder + "-*") for f in glob.glob(os.path.join(pat, "*.jsonl"))
                     if os.path.getmtime(f) >= since), key=os.path.getmtime, reverse=True)
     cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
-    found = []
+    found, emitted = [], set()
     for path in files:
-        calls, order, seen = {}, [], 0
+        calls = {}  # insertion order is the order of distinct calls, not copies of tool-use messages
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
+            with open(path, "rb") as f:
                 for line in f:
-                    if '"Bash"' not in line and "is_error" not in line:  # as corpus() does: most lines are neither
-                        continue
-                    if seen >= MINE_CAP - len(found):
+                    if len(emitted) >= MINE_CAP:
                         break
+                    if b'"Bash"' not in line and b"is_error" not in line:
+                        continue
                     try:
                         entry = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
-                    content = (entry.get("message") or {}).get("content") if isinstance(entry, dict) else None
+                    message = entry.get("message") if isinstance(entry, dict) else None
+                    content = message.get("content") if isinstance(message, dict) else None
                     for b in content if isinstance(content, list) else []:
                         if not isinstance(b, dict):
                             continue
-                        if b.get("type") == "tool_use" and b.get("name") == "Bash" and isinstance(b.get("input"), dict) \
-                                and isinstance(b["input"].get("command"), str):
-                            calls[b.get("id")] = {"command": b["input"]["command"], "cwd": entry.get("cwd") or "",
-                                                  "ts": str(entry.get("timestamp") or ""), "msg": None,
-                                                  "grp": (entry.get("message") or {}).get("id") or b.get("id")}
-                            order.append(b.get("id"))
-                        elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls and b.get("is_error"):
-                            calls[b["tool_use_id"]]["msg"] = _result_text(b.get("content"))[:600]
-                            seen += bool(_REFUSAL.match(calls[b["tool_use_id"]]["msg"].lstrip()))
+                        if b.get("type") == "tool_use" and b.get("name") == "Bash":
+                            tid, inp, cwd = b.get("id"), b.get("input"), entry.get("cwd") or ""
+                            if (not isinstance(tid, str) or not tid or tid in calls or not isinstance(cwd, str) or "\0" in cwd
+                                    or not isinstance(inp, dict) or not isinstance(inp.get("command"), str)):
+                                continue
+                            ts = str(entry.get("timestamp") or "")
+                            if ts and ts[:19] < cutoff:
+                                continue
+                            sid = entry.get("sessionId")
+                            calls[tid] = {"command": inp["command"], "cwd": cwd, "grp": message.get("id") or tid,
+                                          "session": sid if isinstance(sid, str) and sid else path}
+                        elif b.get("type") == "tool_result" and b.get("is_error"):
+                            tid = b.get("tool_use_id")
+                            call = calls.get(tid) if isinstance(tid, str) else None
+                            if not call or "rule" in call:
+                                continue
+                            result = _result_text(b.get("content"))
+                            match = _REFUSAL.match(result[:600].lstrip())
+                            if not match:
+                                continue
+                            call["rule"] = g.rule_id(match[1], match[2])
+                            cwd = os.path.realpath(call["cwd"]) if call["cwd"] else root
+                            if cwd != root and not cwd.startswith(root + os.sep):
+                                continue
+                            # T-12932: a fork can contain another copy of a call. A new tool ID is a real retry.
+                            key = (call["session"], tid, cwd, call["command"])
+                            if key in emitted or len(emitted) >= MINE_CAP:
+                                continue
+                            emitted.add(key)
+                            call["msg"] = c.redact_output(result)[:600]
         except OSError:
             continue
-        seq = [calls[i] for i in order]
+        seq = list(calls.values())
+        next_group = 0
         for i, call in enumerate(seq):
-            m = _REFUSAL.match((call["msg"] or "").lstrip())
-            cwd = call["cwd"]
-            if not m or (call["ts"] and call["ts"][:19] < cutoff) or \
-                    (cwd and os.path.realpath(cwd) != root and not os.path.realpath(cwd).startswith(root + os.sep)):
-                continue  # too old, or another project whose folder name merely starts like this one's
-            nxt = next((n for n in seq[i + 1:] if n["grp"] != call["grp"]), None)  # parallel siblings aren't a reaction
+            if "msg" not in call:
+                continue
+            # Skip parallel siblings once per group, without copying the whole transcript suffix per row.
+            next_group = max(next_group, i + 1)
+            while next_group < len(seq) and seq[next_group]["grp"] == call["grp"]:
+                next_group += 1
+            nxt = seq[next_group] if next_group < len(seq) else None
             label = "abandoned" if nxt is None else "retried-unchanged" if nxt["command"] == call["command"] else \
-                "rewritten-refused" if _REFUSAL.match((nxt["msg"] or "").lstrip()) else "rewritten-not-refused"
-            found.append({"command": c.redact(call["command"]), "cwd": call["cwd"], "rule": g.rule_id(m[1], m[2]),
-                          "message": c.redact(call["msg"]), "label": label, "session": os.path.basename(path)[:-6],
+                "rewritten-refused" if "rule" in nxt else "rewritten-not-refused"
+            found.append({"command": c.redact_output(call["command"], command=True), "cwd": call["cwd"],
+                          "rule": call["rule"], "message": call["msg"], "label": label,
+                          "session": c.redact_output(os.path.basename(path)[:-6]),
                           "_raw": call["command"]})
-            if len(found) >= MINE_CAP:
-                break
         if len(found) >= MINE_CAP:
             break
-    today = verdicts([(r["_raw"], r["cwd"]) for r in found])
+    today = (judge or verdicts)(list(dict.fromkeys((r["_raw"], r["cwd"] or home) for r in found)))
     for r in found:
-        r["today"] = today[_key(r.pop("_raw"), r["cwd"] or home)]
+        r["today"] = today.get(_key(r.pop("_raw"), r["cwd"] or home), UNJUDGED)
+        r["cwd"] = c.redact_output(r["cwd"])  # only after the diagnostic used the original working directory
     return found
+
+
+def _code_stamp():
+    """One id for the plugin code and data a verdict comes from: every file's name, size and time."""
+    h = hashlib.sha256()
+    for sub in ("lib", "data"):
+        for folder, dirs, names in os.walk(os.path.join(c.PLUGIN_ROOT, sub)):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            for n in sorted(names):
+                try:
+                    st = os.stat(os.path.join(folder, n))
+                except OSError:
+                    continue
+                h.update(f"{folder}/{n}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8", "replace"))
+    return h.hexdigest()[:20]
+
+
+def judge_within(seconds, path=None):
+    """T-12932: verdicts() for sampo guard mine, kept in `path` for the day and this plugin code, so a command is judged
+    once; what the time does not allow is left out, and the next run goes on there. Judging took nearly all of the verb's
+    time (142 refusals: 90 s of its 92 s CPU), reading the transcripts about a second. The file holds hashes and
+    categories, never a command. An error is not kept."""
+    path = path or os.path.join(c.state_dir(), "guard-mine.json")
+
+    def judge(cmds):
+        key, kept = f"{time.strftime('%Y-%m-%d', time.gmtime())} {_code_stamp()}", {}
+        try:
+            with c.open_regular(path) as f:
+                doc = json.loads(f.read(1 << 20))
+            if isinstance(doc, dict) and doc.get("key") == key and isinstance(doc.get("verdicts"), dict):
+                kept = {k: v for k, v in doc["verdicts"].items() if isinstance(v, str)}
+        except (OSError, ValueError):
+            pass
+        out, new, end = {}, False, time.monotonic() + seconds
+        for cmd, cwd in cmds:
+            k = _key(cmd, cwd)
+            if k in kept:
+                out[k] = kept[k]
+            elif time.monotonic() < end:
+                out.update(verdicts([(cmd, cwd)]))
+                if not out[k].startswith("error"):
+                    kept[k], new = out[k], True
+        if new:
+            try:
+                c.write_atomic(path, json.dumps({"key": key, "verdicts": kept}), durable=False, mode=0o600)
+            except OSError:
+                pass  # judged again next time
+        return out
+    return judge
 
 
 def cmd_mine(args, cli):
@@ -172,7 +274,8 @@ def cmd_mine(args, cli):
     root = None
     if getattr(args, "project", None):  # T-4742: -p named a project: its sessions, wherever this runs
         root = cli.resolve(args).root
-    found = mine(args.days, root)
+    found = mine(args.days, root, judge_within(MINE_JUDGE_S))
+    waiting = sum(r["today"] == UNJUDGED for r in found)
     rules = {}
     for r in found:
         rules[r["rule"].split(":")[0]] = rules.get(r["rule"].split(":")[0], 0) + 1
@@ -180,6 +283,8 @@ def cmd_mine(args, cli):
         text = f"No guard refusals in this project's transcripts in the last {args.days} days."
     else:
         lines = [f"{len(found)} guard refusals in the last {args.days} days (newest transcripts first)"]
+        if waiting:
+            lines.append(f"{waiting} not judged by today's guard yet: run it again to go on")
         by = {}
         for r in found:
             by.setdefault(r["rule"], []).append(r)
@@ -188,7 +293,7 @@ def cmd_mine(args, cli):
             for r in rs[:MINE_SHOW]:
                 lines.append(f"  {r['label']}; today {r['today']}: {c.fit(c.plain(r['command'].replace(chr(10), ' ⏎ ')), 400)}")
         text = "\n".join(lines)
-    cli.out(args, {"days": args.days, "rules": rules, "refusals": found}, text)
+    cli.out(args, {"days": args.days, "rules": rules, "refusals": found, "unjudged": waiting}, text)
 
 
 def _key(cmd, cwd):
@@ -203,6 +308,15 @@ def _ctx(cwd, g=None):
     cwd = cwd or home
     return g.Ctx(cwd=cwd, project_root=g.project_root_for(cwd, home), home=home, foreman_home=c.foreman_home(),
                  state_dir=c.state_dir(), state_fallbacks=c.state_fallbacks(), scratch=["/tmp", "/var/tmp"])
+
+
+def raised(e):
+    """An exception of the guard's on one line: its type, the innermost three frames of its traceback, and what it says. The type alone
+    said nothing of where, and the same command judged by hand, in another folder, did not raise."""
+    import traceback
+    at = " < ".join(f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_tb(e.__traceback__)[-3:]))
+    says = c.fit(c.redact(" ".join(str(e).split())), 100)
+    return type(e).__name__ + (f" at {at}" if at else "") + (f": {says}" if says else "")
 
 
 def verdicts(cmds, g=None):
@@ -225,7 +339,7 @@ def verdicts(cmds, g=None):
                 b = g.check("Bash", {"command": cmd}, _ctx(cwd, g))
                 out[_key(cmd, cwd)] = b.category if b else "allow"
             except Exception as e:  # the guard fails closed in the hook; here it is a finding of its own
-                out[_key(cmd, cwd)] = f"error: {type(e).__name__}"
+                out[_key(cmd, cwd)] = f"error: {raised(e)}"
     finally:
         tempfile.tempdir = was
         os.environ.update(py)
@@ -282,14 +396,19 @@ def _cmd_flip_module(args, cli, root):
     rel = os.path.join("plugin", os.path.relpath(module, root))
     try:
         res = mm.run(module, rel, root, "plugin", cmd, func=args.func, limit=args.max, timeout=args.timeout,
-                     log=lambda m: print(m, file=sys.stderr, flush=True))
+                     log=lambda m: print(m, file=sys.stderr, flush=True), since=getattr(args, "since", None))
     except (ValueError, OSError, SyntaxError) as e:
         raise cli.UsageError(str(e))
     s = res["survived"]
     where = f"function {args.func}" if args.func else "every function"
+    if getattr(args, "since", None):
+        scope = where if args.func else "functions and module sites"
+        where = f"{scope} changed since {args.since}"
     lines = [f"Flips in {name} ({where}): {res['tried']} of {res['total']} mutants, {res['killed']} killed, "
              f"{len(s)} survived"]
-    lines += [f"  survived: {os.path.basename(module)}:{m['line']} {c.fit(m['stmt'], 110)}" for m in s]
+    lines += [f"  survived: {os.path.basename(module)}:{m['line']} {c.fit(m['stmt'], 110)}" for m in s[:15]]
+    if len(s) > 15:  # T-5630: at most 15 survivor lines; the JSON keeps every one
+        lines.append(f"  ... +{len(s) - 15} more survived (--json lists them all)")
     cli.out(args, {**res, "survivors": len(s)}, "\n".join(lines))
     if s:
         raise SystemExit(1)
@@ -523,8 +642,13 @@ def drift(cases):
         v = now[_key(k["cmd"], resolve_cwd(k.get("cwd") or ""))]
         got = "allow" if v == "allow" else "unable" if unable(v) else "block"
         if got != k["should"]:
-            out.append({**k, "got": got})
+            out.append({**k, "got": got, **({"raised": v} if got == "unable" else {})})
     return out
+
+
+def _got(k):
+    """A drifted case's verdict as a report prints it: with where the guard raised, when it could judge nothing."""
+    return f"{k['got']} ({k['raised']})" if k.get("raised") else k["got"]
 
 
 def add_case(cmd, should, cwd="", why=""):
@@ -641,7 +765,7 @@ def report_cases(args, cli):
     lines = [f"Guard cases: {len(cases)} labelled, {len(bad)} drifted"
              + (f" ({unable} unable to judge)" if unable else "")
              + (f", {broken} broken line(s) skipped" if broken else "")] + [
-        f"  should {k['should']}, guard {k['got']}: {c.fit(c.redact(' '.join(k['cmd'].split())), 120)}" for k in bad[:SHOW]]
+        f"  should {k['should']}, guard {_got(k)}: {c.fit(c.redact(' '.join(k['cmd'].split())), 120)}" for k in bad[:SHOW]]
     cli.out(args, {"cases": len(cases), "drifted": len(bad), "unable": unable, "broken": broken, "captured": made},
               "\n".join(lines))
     if broken or bad and not args.capture:
@@ -735,7 +859,7 @@ def cmd_replay(args):
     if cases or broken:
         lines.append(f"  guard cases: {len(cases)} labelled, {len(bad)} drifted"
                      + (f", {broken} broken line(s)" if broken else ""))
-        lines += [f"    should {k['should']}, guard {k['got']}: {c.fit(c.redact(' '.join(k['cmd'].split())), 120)}"
+        lines += [f"    should {k['should']}, guard {_got(k)}: {c.fit(c.redact(' '.join(k['cmd'].split())), 120)}"
                   for k in bad[:SHOW]]
     cli.out(args, res, "\n".join(lines))
     if ((blocked or allowed) and not args.accept) or unjudged or bad or broken:

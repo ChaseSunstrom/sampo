@@ -16,7 +16,7 @@ Both use the project's own Playwright; Sampo never installs it. Without it, or w
 
 ## sampo smoke
 
-1. Start the app on the seeded fixture (next section), then record its address once per project: `sampo smoke set web http://localhost:5173`. This also adds `sampo smoke` to the project's gates, so `sampo check` runs it from then on.
+1. Start the app on the seeded fixture (next section), then record its address once per project, from the main checkout: `sampo smoke set web http://localhost:5173` (in a lane it is refused: name the address in your report, the lead sets it). This also adds `sampo smoke` to the project's gates, so `sampo check` runs it from then on.
 2. Run it: `sampo smoke` (same as `sampo smoke run`). It first shoots the start page's frame matrix (the frame script's, each frame at most 8000 px each way), then opens the page at desktop and phone width, clicks each visible tab among the first 24 `role="tab"` elements (with none, follows up to 10 same-origin nav links), and checks each view. Exit 0 means no defects; each defect prints as `✗ <viewport> <view>: <what>`. The frames' findings are notes (`· frame 360 reduce: still moving …`), so a live page keeps its gate; `--strict` (or `sampo smoke set strict on`) fails on them too.
 3. The last lines are `Screenshots: <dir>`, a PNG per view named after it (`desktop-start.png`), and `Frames: <dir>/frames`, named as the frame script names them (`home-360-light.png` … `home-360-reduce.png`). The folder is `<project state>/smoke/<commit>/default` (`<commit>-dirty-<diff hash>` with uncommitted changes); a re-run on the same tree replaces it and five such folders are kept, so a receipt for the start page can point at its frames.
 4. A UI no URL serves (a plugin's own panel, an Electron shell): `sampo smoke set off <why>` stops the gate. The frame script and the eyeball pass still apply wherever a page can be opened.
@@ -195,6 +195,10 @@ Rules:
 - Each mark is ✓ or ✗, never left blank; a ✗ has its `found:` line, and every `found:` ends in a fix commit or a task id.
 - `<n> frames read` counts the frames actually opened; under the frame count means the receipt says which views weren't looked at.
 - From `sampo smith`, the line is `eyeball .qa/frames/<commit>-<fixture>: pending` until someone looks.
+
+## Destructive demos
+
+A demo that deletes, overwrites or pushes is dry-run first: run its dry-run option, or `sampo guard try 'COMMAND'` (it decides without running), read the decision, then run the real command.
 
 ## Going further
 

@@ -47,6 +47,68 @@ class Closes(ForemanTestCase):
         leaked = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
         return result, leaked
 
+    def test_stop_during_spawn_reaps_the_cli_and_closes_its_pipe(self):
+        import signal
+        child = []
+
+        def stop(proc):
+            child.append(proc)
+            smith._ended(signal.SIGTERM, None)
+
+        try:
+            with self.assertRaises(SystemExit) as ended:
+                self.call("exec sleep 10", on_spawn=stop)
+            self.assertEqual(ended.exception.code, 128 + signal.SIGTERM)
+            proc, = child
+            self.assertIsNotNone(proc.returncode, "the interrupted worker was never reaped")
+            self.assertTrue(proc.stdout.closed)
+            self.assertFalse(os.path.exists(smith._registry(proc.pid)))
+        finally:
+            for proc in child:
+                if proc.poll() is None:
+                    smith.killsafe.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=3)
+                proc.stdout.close()
+                smith._unregister(proc.pid)
+
+    def test_stuck_reap_cannot_wait_forever_or_discard_the_recovery_record(self):
+        import subprocess
+        proc = mock.Mock(stdout=None, stdin=None)
+        waits = []
+
+        def stalled(timeout=None):
+            self.assertIsNotNone(timeout, "unbounded wait during cancellation")
+            waits.append(timeout)
+            raise subprocess.TimeoutExpired("fake", timeout)
+
+        proc.wait.side_effect = stalled
+        with (mock.patch.object(smith.subprocess, "Popen", return_value=proc),
+              mock.patch.object(smith, "_register") as register, mock.patch.object(smith, "_unregister") as clear,
+              mock.patch.object(smith, "_subreaper", return_value=True) as subreaper,
+              mock.patch.object(smith.killsafe, "killpg", return_value=False),
+              mock.patch.object(smith.core, "pump"), self.assertRaisesRegex(smith.Blocked, "reap")):
+            self.call("fake", timeout=1, reap=True)
+        register.assert_called_once_with(proc.pid)
+        clear.assert_not_called()
+        self.assertEqual(subreaper.call_args_list, [mock.call(True), mock.call(False)])
+        self.assertEqual(len(waits), 2)
+        self.assertLessEqual(waits[1], 5)
+
+    def test_interrupted_wait_keeps_the_stop_status_if_reaping_also_times_out(self):
+        import signal
+        import subprocess
+        proc = mock.Mock(stdout=None, stdin=None)
+        status = 128 + signal.SIGTERM
+        proc.wait.side_effect = [SystemExit(status), subprocess.TimeoutExpired("fake", 3)]
+        with (mock.patch.object(smith.subprocess, "Popen", return_value=proc),
+              mock.patch.object(smith, "_register"), mock.patch.object(smith, "_unregister") as clear,
+              mock.patch.object(smith.killsafe, "killpg", side_effect=PermissionError),
+              mock.patch.object(smith.core, "pump"), self.assertRaises(SystemExit) as ended):
+            self.call("fake")
+        self.assertEqual(ended.exception.code, status)
+        self.assertEqual(proc.wait.call_count, 2)
+        clear.assert_not_called()
+
     def test_the_normal_end_leaves_no_resource_warning(self):
         (code, out), leaked = self.call("echo hello")
         self.assertEqual((code, out), (0, "hello"))

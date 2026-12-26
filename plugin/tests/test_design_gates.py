@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from helpers import FM, ForemanTestCase
+from helpers import FM, ForemanTestCase, headless_chrome
 
 from sampo import design
 
@@ -102,6 +102,25 @@ class Brief(ForemanTestCase):
         self.assertEqual(p.returncode, 0)  # an unknown mode reads as advisory, and says so
         self.assertIn("unknown mode 'strict'", p.stdout)
         self.assertIn("unknown gate 'vibes'", p.stdout)
+
+
+class OverflowFinish(ForemanTestCase):  # T-13050: the finish check (design check) runs the overflow gate on each page
+    def setUp(self):
+        super().setUp()
+        if not headless_chrome():
+            self.skipTest("no headless Chromium (FOREMAN_CHROME, chrome-headless-shell or Playwright's download)")
+
+    def test_a_blocking_overflow_gate_fails_the_finish_check_on_a_page_that_overflows(self):
+        root = os.path.join(self.tmp, "site")
+        os.makedirs(root)
+        with open(os.path.join(root, "DESIGN.md"), "w") as f:
+            f.write("# DESIGN.md: Wide\n\n## Gates\n- overflow: blocking\n")
+        with open(os.path.join(root, "wide.html"), "w") as f:
+            f.write('<!doctype html><meta name="viewport" content="width=device-width">'
+                    '<div style="width: 800px">wider than a tablet</div>')
+        p = subprocess.run([sys.executable, FM, "design", "check", root], capture_output=True, text=True, cwd=root)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("overflow: wide.html", p.stdout + p.stderr)
 
 
 class Trial(ForemanTestCase):

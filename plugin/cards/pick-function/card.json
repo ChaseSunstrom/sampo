@@ -3,9 +3,11 @@
   "kind": "model",
   "kinds": ["exam:bug"],
   "read": true,
-  "purpose": "A local model names the one function, method or class of a Python file that a request in words concerns; the checker holds the answer to a definition the file really has.",
+  "purpose": "A local model maps a description or bug report to an existing Python function, method or class name and checks the definition.",
   "examples": ["which function in app.py handles the retry", "find the method that computes the total in billing.py",
-               "name the class this description concerns", "which definition does this bug report point at"],
+               "name the class this description concerns", "which definition does this bug report point at",
+               "which python function does a request in words about the cart total concern",
+               "name the method a bug report about the parser points at"],
   "inputs": {"type": "object", "required": ["path", "description"], "properties": {
     "path": {"type": "string", "format": "path", "pattern": ".*\\.pyi?", "description": "the Python file, relative to the worktree"},
     "description": {"type": "string", "maxLength": 500, "description": "what the function does, or what is wrong with it, in words"}

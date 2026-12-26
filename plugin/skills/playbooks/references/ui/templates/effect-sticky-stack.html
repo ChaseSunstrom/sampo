@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/scrollytelling.md "Sticky stack card deck".
+     Each card is position: sticky with a top that steps down by a little per card, so cards pile on one another as you scroll.
+     That is already the whole effect, in CSS. The script adds depth: a card that a later card is covering shrinks a little and
+     dims, set as one number (--b) per card from a passive scroll listener. Reduced motion keeps the pile and drops the depth. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sticky stack card deck</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#efebe1, #111419);
+    --ink: light-dark(#1b1e24, #ecebe5);
+    --muted: light-dark(#4f545e, #b0b5be);
+    --line: light-dark(#d4ccba, #2f343e);
+    --accent: light-dark(#a3391c, #ff9468);
+    --c1: light-dark(#f6dfc2, #2c2822);
+    --c2: light-dark(#d8e8e0, #1f2c29);
+    --c3: light-dark(#ead5dc, #2c222a);
+    --c4: light-dark(#dcdcf0, #23253a);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 38rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  h1 { margin: 0 0 1rem; font-size: clamp(1.4rem, 6vw, 2.2rem); line-height: 1.1; }
+  .deck { list-style: none; margin: 0; padding: 0; }
+  /* top steps by --i; each card is a little taller than the viewport slice it must cover, so the next one rides up over it */
+  .card { --i: 0; --b: 0; position: sticky; top: calc(.75rem + var(--i) * 1.6rem); margin: 0 0 1.5rem; padding: 1.1rem 1.25rem; min-height: 11rem;
+          border: 1px solid var(--line); border-radius: 22px; background: var(--c1); transform-origin: 50% 0;
+          transform: scale(calc(1 - var(--b) * .05)); filter: brightness(calc(1 - var(--b) * .12)); }
+  .card:nth-child(1) { --i: 0; }
+  .card:nth-child(2) { --i: 1; background: var(--c2); border-radius: 8px 30px 8px 30px; box-shadow: 0 -12px 28px -20px rgb(0 0 0 / .6); }
+  .card:nth-child(3) { --i: 2; background: var(--c3); box-shadow: 0 -16px 30px -20px rgb(0 0 0 / .7); }
+  .card:nth-child(4) { --i: 3; background: var(--c4); border-radius: 30px 10px 30px 10px; }
+  .card h2 { margin: 0 0 .3rem; font-size: 1.15rem; }
+  .card p { margin: 0; color: var(--muted); }
+  .num { display: inline-block; margin-bottom: .5rem; padding: .1rem .55rem; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: .8rem; font-weight: 700; }
+  .end { margin-top: 2.5rem; color: var(--muted); }
+  /* No depth without script or under reduced motion: the cards still pile, they just stay full size. */
+  @media (prefers-reduced-motion: reduce) { .card { transform: none; filter: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sticky stack card deck</h1>
+  <ol class="deck" id="deck">
+    <li class="card"><span class="num">01</span><h2>Brief</h2><p>One sentence about what is being made and for whom.</p></li>
+    <li class="card"><span class="num">02</span><h2>Sketch</h2><p>Each card sticks a little lower, so the one before it stays in view.</p></li>
+    <li class="card"><span class="num">03</span><h2>Build</h2><p>Covered cards shrink a few percent and dim, so depth reads without a shadow stack.</p></li>
+    <li class="card"><span class="num">04</span><h2>Ship</h2><p>The last card has nothing to cover it and stays at full size.</p></li>
+  </ol>
+  <p class="end">The deck ends and the page goes on.</p>
+</main>
+<script>
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const cards = [...document.querySelectorAll(".card")];
+// How far the next card has risen over this one: 0 while it is far below, 1 once it has settled at its own sticky top.
+const rects = cards.map(() => null), tops = cards.map(() => 0);  // made once; the scroll handler only overwrites them
+function measure() { cards.forEach((c, i) => { tops[i] = parseFloat(getComputedStyle(c).top); }); depth(); }  // sticky tops only change with the width
+function depth() {
+  cards.forEach((c, i) => { rects[i] = c.getBoundingClientRect(); });  // all reads first, then the writes
+  cards.forEach((c, i) => {
+    let b = 0;
+    if (!reduce.matches && i < cards.length - 1) {
+      const rest = tops[i + 1] - tops[i], gap = rects[i + 1].top - rects[i].top;
+      b = Math.min(1, Math.max(0, 1 - (gap - rest) / Math.max(rects[i].height - rest, 1)));
+    }
+    c.style.setProperty("--b", b.toFixed(3));
+  });
+}
+addEventListener("scroll", depth, { passive: true });
+addEventListener("resize", measure);
+reduce.addEventListener("change", depth);
+measure();
+</script>
+</body>
+</html>

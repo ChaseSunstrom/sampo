@@ -34,7 +34,7 @@ def row(t, tid, width):
 
 def main():
     try:
-        data = json.loads(sys.stdin.read())
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))  # T-6758: bytes, never strict text
         tasks = data.get("tasks") or []
     except (ValueError, AttributeError):
         return 0
@@ -46,4 +46,11 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    try:
+        if int.from_bytes(os.urandom(4), "little") % 10 == 0:
+            from sampo import proccpu
+            proccpu.append(dict(kind="line_cpu", line="subagent-statusline", n=10, cpu=proccpu.own_cpu_ms()))
+    except Exception:
+        pass  # the line and exit status always survive a broken sampler
+    sys.exit(code)

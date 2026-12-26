@@ -14,7 +14,7 @@ import time
 
 from sampo import core as c
 
-AGENT_RE = r"(?:^|:)fm-(?:builder|reviewer)$"
+AGENTS = ("builder", "reviewer")
 FEATURE = "tripwire"
 MAX_MSG = 12000  # chars of a return sent to the model: the head and the tail, where the claims and the proof sit
 MAX_FLAGS = 5
@@ -268,7 +268,7 @@ def ab(p, fates=None):
         d = e.get("data") or {}
         if e.get("event") == "finding" and d.get("kind") == "tripwire":
             (flagged_agents.add(d["agent_id"]) if d.get("agent_id") else flagged_tasks.add(e.get("task")))
-        elif e.get("event") == "subagent" and e.get("task") and re.search(AGENT_RE, str(d.get("agent_type") or "")):
+        elif e.get("event") == "subagent" and e.get("task") and c.agent_kind(str(d.get("agent_type") or "")) in AGENTS:
             rows.append((e["task"], d.get("agent_id")))
     out = {"flagged": [0, 0], "unflagged": [0, 0], "open": 0}
     for tid, aid in rows:

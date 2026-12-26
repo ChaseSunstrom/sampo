@@ -114,5 +114,100 @@ class CorrectionClusters(ForemanTestCase):
         self.assertEqual([(x["words"], x["count"]) for x in self.corrections()], [(["mock"], 2)])
 
 
+class RuleFromCorrection(ForemanTestCase):
+    """T-13051: a user correction recorded with fm looks learn becomes one named rule line under DESIGN.md's ## Rules."""
+    DESIGN = "# DESIGN.md: Demo\n\n## Direction\n\naudacity: bold\n\n## Gates\n\nnone\n"
+
+    def setUp(self):
+        super().setUp()
+        from sampo import taste
+        self.taste = taste
+        self.path = os.path.join(self.tmp, "DESIGN.md")
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(self.DESIGN)
+
+    def read(self):
+        with open(self.path, encoding="utf-8", newline="") as f:
+            return f.read()
+
+    def test_a_correction_lands_once_as_a_named_line_under_rules_and_nothing_else_moves(self):
+        got = self.taste.rule_from_correction("no mocks in db tests, use the real database", self.path)
+        self.assertTrue(got["added"])
+        self.assertEqual(got["rule"], "no-mocks-in-db")
+        text = self.read()
+        line = "- **no-mocks-in-db**: no mocks in db tests, use the real database"
+        self.assertEqual(text.count(line), 1)
+        self.assertTrue(text.startswith(self.DESIGN), "every other section is kept byte for byte")
+        self.assertGreater(text.index(line), text.index("## Rules"))
+
+    def test_a_repeat_of_the_same_correction_does_not_duplicate_the_rule(self):
+        self.taste.rule_from_correction("keep the mono font in tables", self.path)
+        again = self.taste.rule_from_correction("keep   the mono font  in tables", self.path)
+        self.assertFalse(again["added"], "the same words, spaced differently, are the same rule")
+        self.assertEqual(self.read().count("- **keep-the-mono-font**"), 1)
+
+    def test_the_line_goes_into_an_existing_rules_section_not_the_next_one(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(self.DESIGN + "\n## Rules\n\n- **old-rule**: keep it\n\n## Notes\n\nhello\n")
+        self.taste.rule_from_correction("no gradients on buttons", self.path)
+        text = self.read()
+        self.assertLess(text.index("- **old-rule**"), text.index("- **no-gradients-on-buttons**"))
+        self.assertLess(text.index("- **no-gradients-on-buttons**"), text.index("## Notes"))
+        self.assertTrue(text.endswith("## Notes\n\nhello\n"))
+
+    def test_fm_looks_learn_with_a_correction_writes_the_rule_into_the_repos_design_md(self):
+        path = os.path.join(self.repo, "DESIGN.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.DESIGN)
+        args = ("looks", "learn", "--correction", "no gradients on buttons")
+        self.assertIn("Rule added to DESIGN.md: no-gradients-on-buttons", self.fm(*args).stdout)
+        self.assertIn("Rule already in DESIGN.md", self.fm(*args).stdout)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read().count("- **no-gradients-on-buttons**"), 1)
+
+    def test_two_corrections_with_the_same_first_words_get_distinct_names(self):
+        self.taste.rule_from_correction("no mocks in db tests for the cache", self.path)
+        second = self.taste.rule_from_correction("no mocks in db tests for the queue", self.path)
+        self.assertEqual(second["rule"], "no-mocks-in-db-2")
+        text = self.read()
+        self.assertIn("- **no-mocks-in-db**: no mocks in db tests for the cache", text)
+        self.assertIn("- **no-mocks-in-db-2**: no mocks in db tests for the queue", text)
+
+    def test_a_crlf_design_file_keeps_its_line_ends_and_one_rules_heading(self):
+        with open(self.path, "w", encoding="utf-8", newline="") as f:
+            f.write(self.DESIGN.replace("\n", "\r\n") + "\r\n## Rules\r\n\r\n- **old**: keep\r\n")
+        self.taste.rule_from_correction("no shadows on cards", self.path)
+        text = self.read()
+        self.assertEqual(text.count("## Rules"), 1)
+        self.assertIn("- **no-shadows-on-cards**: no shadows on cards\r\n", text)
+        self.assertNotRegex(text.replace("\r\n", ""), r"\n", "every line end is CRLF")
+
+    def test_a_non_utf8_design_file_is_refused_and_not_rewritten(self):
+        with open(self.path, "wb") as f:
+            f.write(b"# DESIGN.md\n\xff\xfe broken\n")
+        with self.assertRaises(ValueError):
+            self.taste.rule_from_correction("no gradients", self.path)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), b"# DESIGN.md\n\xff\xfe broken\n")
+
+    def test_run_from_a_subfolder_the_rule_goes_to_the_projects_design_md_and_not_a_new_one(self):
+        sub = os.path.join(self.repo, "web")
+        os.makedirs(sub)
+        os.makedirs(os.path.join(self.repo, "docs"), exist_ok=True)
+        docs = os.path.join(self.repo, "docs", "DESIGN.md")
+        with open(docs, "w", encoding="utf-8") as f:
+            f.write(self.DESIGN)
+        self.fm("looks", "learn", "--correction", "no emoji in headings", cwd=sub)
+        self.assertFalse(os.path.exists(os.path.join(sub, "DESIGN.md")), "no stray DESIGN.md in the folder run from")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "DESIGN.md")), "docs/DESIGN.md is the one that exists")
+        with open(docs, encoding="utf-8") as f:
+            self.assertIn("- **no-emoji-in-headings**: no emoji in headings", f.read())
+
+    def test_an_empty_correction_is_refused_and_writes_nothing(self):
+        with self.assertRaises(ValueError):
+            self.taste.rule_from_correction("   ", self.path)
+        self.assertEqual(self.read(), self.DESIGN)
+
+
 if __name__ == "__main__":
     unittest.main()

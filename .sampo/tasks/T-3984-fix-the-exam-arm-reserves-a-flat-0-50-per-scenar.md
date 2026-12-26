@@ -11,9 +11,9 @@ created: 2026-11-08T18:54:55Z
 updated: 2026-11-28T12:13:29Z
 done_in: T-6677
 ---
-# FIX: the exam arm reserves a flat $0.50 per scenario against the daily spend cap, but…
+# FIX: the exam arm reserves a flat $N per scenario against the daily spend cap, but…
 ## Raw request
-> FIX: the exam arm reserves a flat $0.50 per scenario against the daily spend cap, but plain sessions cost $0.006 to $0.135, so the guard over-reserves 4 to 80 times and blocked T-3952's ladder A/B at the cap; reserve by model or a rolling average of recorded costs
+> FIX: the exam arm reserves a flat $N per scenario against the daily spend cap, but plain sessions cost $N to $N, so the guard over-reserves 4 to 80 times and blocked T-3952's ladder A/B at the cap; reserve by model or a rolling average of recorded costs
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

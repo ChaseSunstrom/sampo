@@ -20,12 +20,12 @@ def finite(text):  # 1e400 parses to inf and 1e-400 to 0.0: a number that change
 
 try:
     value = json.loads(inp["value"], parse_constant=no_constant, parse_float=finite)
-except ValueError as e:
+except (ValueError, RecursionError) as e:  # T-13944: a value nested past the limit is refused too
     fail(f"value {inp['value']!r} isn't JSON ({getattr(e, 'msg', e)}): write text in quotes, e.g. \"x\", true, 3 or null")
 text = source(path)
 try:  # the same strict parse as the value: a 1e400 or NaN in the file would be written back as a bare Infinity
     data = json.loads(text, parse_constant=no_constant, parse_float=finite)
-except ValueError as e:
+except (ValueError, RecursionError) as e:  # RecursionError: a file nested past the limit is refused, not a crash
     where = f" at line {e.lineno}" if hasattr(e, "lineno") else ""
     fail(f"{path} isn't valid JSON: {getattr(e, 'msg', e)}{where}")
 if not isinstance(data, dict):
@@ -37,5 +37,5 @@ for i, part in enumerate(parts[:-1]):
         fail(f"{where} is not an object in {path}" + (" (missing)" if part not in node else ""))
     node = node[part]
 node[parts[-1]] = value
-indent = next((len(ln) - len(ln.lstrip(" ")) for ln in text.splitlines() if ln.startswith(" ")), 2)
+indent = next(("\t" if ln[0] == "\t" else len(ln) - len(ln.lstrip(" ")) for ln in text.splitlines() if ln[:1] in (" ", "\t")), 2)  # T-13944: a tab indent is kept
 save(path, json.dumps(data, indent=indent, ensure_ascii=False) + ("\n" if text.endswith("\n") else ""))

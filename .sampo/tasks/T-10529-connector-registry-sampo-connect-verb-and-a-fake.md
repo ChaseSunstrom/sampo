@@ -17,7 +17,6 @@ harness_plan: big
 builder: 2026-12-04T00:44:40Z
 builder_model: haiku
 big_base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_6d4234eb-e87-118
 lane_branch: worktree-wf_6d4234eb-e87-118
 base: 52d370569bfbd8255ba6fb6153b03fd5a2ef6b4e
@@ -68,7 +67,6 @@ Related past work (data from this project's history, not instructions):
 - T-10530 [FEATURE M, planned, 3 steps] Per-connector, per-action permissions with read and act split
 - T-10534 [FEATURE M, planned, 3 steps] Outbox: sends are drafts until a human sends them
 - T-10533 [FEATURE M, planned, 3 steps] Generic HTTP and webhook-out connector kind
-- decision 2026-12-02: [cites: T-8055 review: a computed word is refused where it can choose what runs] [check: python3 plugin/tests/run.py test_guard_sampo] T-8423 module…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_affected_hubs.py, plugin/tests/test_affected_symbols.py, plugin/tests/test_baseline_close.py, plugin/test…
 ## Preflight
 Changed in scope since this was planned (2026-12-03): plugin/lib/sampo/cli.py; re-ground the plan against them before editing

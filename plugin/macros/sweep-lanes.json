@@ -1,4 +1,4 @@
 {
-  "about": "recover every lane stopped before its merge (one launch line each), then land the finished lanes",
-  "steps": [["lane", "recover", "--all"], ["lane", "land", "--bg"]]
+  "about": "recover stopped lanes, land the finished ones, then close the derivable hand closes oldest first",
+  "steps": [["lane", "recover", "--all"], ["lane", "pilot", "--all"], ["lane", "land", "--bg"], ["lane", "closes"]]
 }

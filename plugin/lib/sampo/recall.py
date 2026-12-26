@@ -12,6 +12,8 @@ import time
 
 from sampo import core as c
 from sampo.core import subprocess  # T-3577: off the edit hook's path
+from sampo.lessonscore import LESSON_MIN_VIEWS, NO_EFFECT_GAP, REWRITE_SHOWN  # noqa: F401  T-8640: the bars
+from sampo.split import holdout_manifest  # T-10448: the frozen holdout ids recall never returns
 
 _WORD = c.lazy(r"[a-z][a-z0-9_]{2,}")
 _STOP = set("""the and for with that this from into when then than are was were not but all any can its has have had
@@ -71,18 +73,36 @@ def _files(b):
     return [x.lstrip("- ").strip() for x in b.section("Files touched").splitlines() if x.strip()]
 
 
+def _use_evidence(b, lessons):
+    """T-12427. Retain the lesson positions so retiring a citation works on warm reads too."""
+    if b.status != "done" or b.meta.get("verified") != "strong":
+        return {}
+    candidates = set(_TID.findall(b.section("Related"))) - {b.id}
+    if not candidates:
+        return {}
+    # Position zero records independent evidence outside the numbered lessons.
+    evidence = {tid: [0] for head, body in b.sections if head.strip() not in ("Related", "Log", "Lessons")
+                for tid in _TID.findall(body) if tid in candidates}
+    for pos, lesson in enumerate(lessons, 1):
+        for tid in candidates.intersection(_TID.findall(lesson)):
+            evidence.setdefault(tid, []).append(pos)
+    return evidence
+
+
 def _brief_entry(b):
     """What recall needs of one brief, its words stemmed (space-joined); every lesson, retired ones too."""
     if b.status == "captured":
         return {"id": b.id, "status": b.status}
     lessons = [x.lstrip("- ").strip() for x in b.section("Lessons").splitlines() if x.strip()]
+    cited = [t for t in dict.fromkeys(_TID.findall(" ".join([b.section("Raw request"), b.section("Interpretation"),
+                                                             " ".join(lessons)]))) if t != b.id]
     return {"id": b.id, "status": b.status, "tier": b.tier, "head": f"{b.id} [{b.type} {b.tier}, {b.status}, "
             f"{len(b.steps())} steps] {b.title}", "lessons": lessons, "lw": [" ".join(_tokens(x)) for x in lessons],
             "words": " ".join(_tokens(" ".join([b.title, b.section("Raw request"), b.section("Interpretation"),
                                                 " ".join(b.meta.get("scope") or [])]))),
             "at": str(b.meta.get("updated") or b.meta.get("created") or ""), "files": _files(b), "steps": len(b.steps()),
             "late": [x[len("- added late: "):] for x in b.section("Plan gaps").splitlines()
-                     if x.startswith("- added late: ")]}
+                     if x.startswith("- added late: ")], "cites": cited, "used": _use_evidence(b, lessons)}
 
 
 def _own_stamp(*files):
@@ -110,7 +130,8 @@ def _brief_docs(p, skip=None):
         kept = got["e"] if got["src"] == src and isinstance(got["e"], dict) else {}
     except (OSError, ValueError, LookupError, TypeError):
         kept = {}
-    retired, docs, fresh, read = retired_lessons(p), [], {}, False
+    retired, docs, fresh, read, closed = retired_lessons(p), [], {}, False, []
+    used_by = {}
     for f in c.brief_paths(p, include_archive=True):
         try:
             st = os.stat(f)
@@ -129,23 +150,41 @@ def _brief_docs(p, skip=None):
             fresh[f] = e
         if doc:
             docs.append(doc)
+        if e[1].get("status") == "done":
+            closed.append(e[1]["id"])
+            if e[1].get("used") and e[1]["id"] != skip:
+                used_by[e[1]["id"]] = e[1]["used"]
     if read or len(fresh) != len(kept):  # fresh holds kept's own entries otherwise: unchanged
         try:
             c.write_atomic(path, json.dumps({"src": src, "e": fresh}, separators=(",", ":")))
         except OSError:
             pass
-    return docs
+    held = set(holdout_manifest(p, closed))  # T-10448: a holdout task is frozen out of recall, never just ranked lower
+    # Recompute from the existing cache. Reopening a task or moving it into the holdout removes its influence.
+    if used_by:
+        counts = collections.Counter()
+        for src, ids in used_by.items():
+            if src not in held and isinstance(ids, dict):
+                counts.update(tid for tid, positions in ids.items() if isinstance(positions, list)
+                              and any(i == 0 or f"{src}.{i}" not in retired for i in positions))
+        for _, _, _, tier, extra in docs:
+            if tier and counts[extra["id"]]:
+                extra["uses"] = min(4, counts[extra["id"]])
+    return [d for d in docs if d[4].get("id") not in held]
 
 
 def _brief_doc(e, skip, retired):
     """The recall document of a _brief_entry, less its retired lessons; None for the skipped or a captured one."""
     if e["id"] == skip or e["status"] == "captured":
         return None
-    keep = [i for i in range(len(e["lessons"])) if f"{e['id']}.{i + 1}" not in retired]
+    # T-14996: a drafted 'none:' placeholder keeps its number (ids are positional) but is no lesson to show
+    keep = [i for i in range(len(e["lessons"])) if f"{e['id']}.{i + 1}" not in retired
+            and not e["lessons"][i].lower().startswith("none:")]
     return ("brief", e["head"] + (f" — lesson: {e['lessons'][keep[0]]}" if keep else ""),
             e["words"].split() + [w for i in keep for w in e["lw"][i].split()],
             e["tier"] if e["status"] == "done" else None,
-            {"age": _age(e["at"]), "files": list(e["files"]), "steps": e["steps"], "id": e["id"], "late": list(e["late"])})
+            {"age": _age(e["at"]), "files": list(e["files"]), "steps": e["steps"], "id": e["id"],
+             "late": list(e["late"]), "cites": list(e.get("cites") or [])})
 
 
 def _documents(p, skip=None):
@@ -181,10 +220,22 @@ def _documents(p, skip=None):
             "at": os.path.getmtime(path), "cites": _cites(p.root, text)}
 
 
+BOOK_CARDS_ENV = "FOREMAN_NO_BOOK_CARDS"  # T-5094: the tests' default; test_focus_reads and the book tests turn it back on
+
+
+def book_cards_off():
+    """T-5094: whether the playbook notes are off under the tests' default switch (FOREMAN_NO_BOOK_CARDS=1). Honoured
+    only under the test runner's own marker (FOREMAN_SLOT, set by run.py in every class's environment): a real session
+    with the switch set still gets its playbook notes. Read first, before any playbook file is stat'ed or listed."""
+    return os.environ.get(BOOK_CARDS_ENV) == "1" and bool(os.environ.get("FOREMAN_SLOT"))
+
+
 def _books(folder=None):
     """[[label, stemmed words]] of the ported procedures, so a request about profiling surfaces the profiling playbook.
     T-3677: kept beside the bytecode while no book and not this file change: every focus re-read and re-stemmed all
-    113 (~24 ms)."""
+    113 (~24 ms). T-5094: none under the switch (book_cards_off), so a focus reads no playbook file in a test."""
+    if book_cards_off():
+        return []
     files = [os.path.join(g, n) for g, _, ns in sorted(os.walk(PLAYBOOKS))
              for n in sorted(x for x in ns if x.endswith(".md"))]
 
@@ -220,15 +271,21 @@ def _cites(root, text):
 
 
 def _stale(root, at, cites):
-    """The cited files that git shows changing after the note was written (T-0210)."""
+    """The cited files that git shows changing after the note was written (T-0210). None when git can't say, so the
+    caller reads the note as unchecked, not as fresh."""
     if not cites:
         return []
     try:
-        r = subprocess.run(["git", "-C", root, "log", f"--since=@{int(at)}", "--name-only", "--format=", "--", *cites],
-                           capture_output=True, text=True, timeout=10)
+        r = subprocess.run(c.git_argv(root, "log", f"--since=@{int(at)}", "-z", "--name-only", "--format=%x01%H",
+                            "--", *cites), capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return []
-    return sorted({x for x in r.stdout.split() if x in cites})
+        return None
+    # a repo with no commit yet has no changes (git's exit 128 says so); any other failure is unreadable
+    raw = r.stdout if r.returncode == 0 else "" if "does not have any commits" in r.stderr else None
+    log = c.git_log_names(raw)
+    if log is None:
+        return None
+    return sorted({x for _, names in log for x in names if x in cites})
 
 
 ACTIVE_BOOST = 1.5  # T-0663: a memory the work at hand has activated
@@ -238,8 +295,9 @@ def activation(p):
     """T-0663: f(kind, extra) → a multiplier: a past brief whose files the active task touched recently, or whose
     failure signatures came back in the last week, is activated — memory by what's going on, not only by words."""
     import datetime
-    act = c.active_brief(c.load_briefs(p), p.lane)
-    hot = {os.path.relpath(f, p.root) for f in c.task_touches(p, act.id)} if act else set()
+    act = c.active_brief_fast(p, p.lane)
+    # task_touches already returns project-relative paths, including edits in a lane worktree.
+    hot = set(c.task_touches(p, act.id)) if act else set()
     week = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
     recs = c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP)
     recent = {r.get("sig") for r in recs if str(r.get("at") or "") >= week}
@@ -257,18 +315,99 @@ def activation(p):
     return f
 
 
-def recall(p, query, skip=None, n=HITS, cover=0.0):
+ONE_HOP = 2  # T-12168: most cited lessons one recall adds
+
+
+def _archived_briefs(p):
+    """T-12168: {id: path} of the briefs tidy moved to archive/, which find_brief (tasks/ only) does not read."""
+    out = {}
+    for path in c.brief_paths(p, include_archive=True):
+        m = c._BRIEF_FILE.match(os.path.basename(path))
+        if m and os.path.sep + "archive" + os.path.sep in path:
+            out.setdefault(m.group(1).upper(), path)
+    return out
+
+
+def _one_hop(p, hits, skip=None):
+    """T-12168: the live lesson of each finished task that a brief hit cites, one hop deep (a cited task's own
+    citations are not followed). Once per id, never the skipped task, a holdout, an open or dropped task, or a retired
+    lesson. Each scores half its citing hit, so it ranks beneath it."""
+    have, retired, out, archive = {x[4].get("id") for x in hits if x[1] == "brief"}, retired_lessons(p), [], None
+    for score, kind, _, _, extra in hits:
+        if kind != "brief":
+            continue
+        for tid in extra.get("cites") or []:
+            if tid in have or tid == skip or len(out) >= ONE_HOP:
+                continue
+            b = c.find_brief(p, tid)
+            if b is None:  # a finished task tidy has archived still counts: its lesson is the history this serves
+                if archive is None:
+                    archive = _archived_briefs(p)
+                b = c._read_brief(archive[tid]) if tid in archive else None
+            if b is None or b.status != "done" or tid in holdout_manifest(p, [tid]):
+                continue
+            lesson = _live_lesson(p, b, retired)
+            if lesson:
+                have.add(tid)
+                out.append((score * 0.5, "cited", f"lesson from {tid}: {lesson}", None,
+                            {"age": _age(b.meta.get("updated") or b.meta.get("created")), "id": tid}))
+    return out
+
+
+BUILDER_CANDIDATES = 32
+
+
+def _builder_docs(p, q, briefs, skip):
+    """Rank index fields first. Only shortlisted tasks need to open their Lessons section."""
+    import heapq
+
+    def candidates():
+        for b in briefs:
+            if b.id == skip or b.status != "done":
+                continue
+            title = b.title
+            names = [os.path.basename(x) for x in (b.meta.get("scope") or []) if isinstance(x, str)]
+            words = _tokens(title + " " + " ".join(names))
+            overlap = len(q.intersection(words))
+            if overlap:
+                yield overlap, str(b.meta.get("updated") or ""), b.id, title, words, b
+
+    best = heapq.nlargest(BUILDER_CANDIDATES, candidates(), key=lambda row: row[:3])
+    if not best:
+        return []
+    held = set(holdout_manifest(p, [row[2] for row in best]))
+    gone = retired_lessons(p)
+    docs = []
+    for _, at, tid, title, words, b in best:
+        if tid in held:
+            continue
+        try:
+            lesson = _live_lesson(p, b, gone)
+        except (OSError, ValueError):
+            continue  # another session may have archived a shortlisted brief
+        if lesson:
+            label = f"{tid} {c.fit(title, 72)} — lesson: {lesson}"
+            docs.append(("brief", label, words + _tokens(lesson), b.tier, {"id": tid, "age": _age(at)}))
+    return docs
+
+
+def recall(p, query, skip=None, n=HITS, cover=0.0, *, briefs=None):
     """The n most related documents to query: [(score, kind, label, tier, extra)], best first; a hit shares ≥ 2
     words, and at least `cover` of the query's words (T-0206: research asks for 2/3). Older history counts less (half
     at HALF_LIFE days)."""
     q = set(_tokens(query))
     if not q:
         return []
-    act = activation(p)
-    docs = [*_brief_docs(p, skip),
-            *((kind, label, _tokens(text), tier, extra) for kind, label, text, tier, extra in _documents(p, skip)),
-            *(("playbook", label, words, None, {"age": 0.0}) for label, words in _books()),
-            *((kind, label, _tokens(text), tier, extra) for kind, label, text, tier, extra in _shared_docs(p))]
+    if briefs is not None:
+        # A builder already has the task index. Rank live lessons only, with the same term and age scoring.
+        docs = _builder_docs(p, q, briefs, skip)
+        act = None
+    else:
+        act = activation(p)
+        docs = [*_brief_docs(p, skip),
+                *((kind, label, _tokens(text), tier, extra) for kind, label, text, tier, extra in _documents(p, skip)),
+                *(("playbook", label, words, None, {"age": 0.0}) for label, words in _books()),
+                *((kind, label, _tokens(text), tier, extra) for kind, label, text, tier, extra in _shared_docs(p))]
     if not docs:
         return []
     avg = sum(len(d[2]) for d in docs) / len(docs) or 1
@@ -286,38 +425,69 @@ def recall(p, query, skip=None, n=HITS, cover=0.0):
             continue
         s = sum(math.log(1 + (len(docs) - df[w] + 0.5) / (df[w] + 0.5)) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * len(words) / avg))
                 for w, f in tf.items())
-        scored.append((s / (1 + extra.get("age", 0) / HALF_LIFE) * act(kind, extra), kind, label, tier, extra))
+        if kind == "brief":
+            s *= 1 + 0.15 * extra.get("uses", 0)
+        scored.append((s / (1 + extra.get("age", 0) / HALF_LIFE) * (act(kind, extra) if act else 1),
+                       kind, label, tier, extra))
     ranked = sorted(scored, key=lambda x: -x[0])
     book = next((x for x in ranked if x[1] == "playbook"), None)  # one procedure at most: history comes first
     hits = [x for x in ranked if x[1] != "playbook" or x is book][:n]
     dec = next((x for x in ranked if x[1] == "decision"), None)  # T-0343: a decision about this very thing (a feature
     if dec and dec not in hits:  # dropped on purpose) must not lose its place to closer-worded briefs
         hits = hits[:n - 1] + [dec]
+    if briefs is not None:
+        return hits
+    hits = hits + _one_hop(p, hits, skip)
     for i, (score, kind, label, tier, extra) in enumerate(hits):
         gone = _stale(p.root, extra["at"], extra["cites"]) if kind == "research" else []
-        if gone:  # T-0210: research about code that has changed since is a lead, not an answer
+        if gone is None:  # git could not say: the research stays a lead until its cited files can be checked
+            hits[i] = (score, kind, f"{label} [stale: git could not check its cited files]", tier, extra)
+        elif gone:  # T-0210: research about code that has changed since is a lead, not an answer
             hits[i] = (score, kind, f"{label} [stale: {', '.join(gone[:3])} changed since it was written]", tier, extra)  # not a list: text for a model, not a screen
     return hits
 
 
-def nearest_done(p, titles, briefs=None):
+def nearest_done(p, titles, briefs=None, statuses=("done",)):
     """T-0208: {title: (id, title)} of the finished brief that shares at least half a title's words (2 or more), from
     one pass over the briefs for many titles at once (fm ideas marks ideas that may already be built). T-5179: `briefs`,
-    the caller's own load (archive included), spares a second read of every brief."""
-    done = [(set(_tokens(b.title)), set(_tokens(" ".join([b.title, b.section("Raw request"), b.section("Interpretation")]))),
-             b.id, b.title)
-            for b in (c.load_briefs(p, include_archive=True) if briefs is None else briefs) if b.status == "done"]
-    seen = collections.Counter(w for _, words, _, _ in done for w in words)
-    common = {w for w, n in seen.items() if n >= max(3, len(done) / 5)}  # T-1303: in a fifth of them, 3 at least
+    the caller's own load (archive included), spares a second read of every brief. T-6004: `statuses` asks the same of
+    other briefs (core.OPEN: what is already planned)."""
+    pool = [b for b in (c.load_briefs(p, include_archive=True) if briefs is None else briefs) if b.status in statuses]
+    held = set(holdout_manifest(p, [b.id for b in pool]))  # T-10448: a holdout task is never the nearest match
+    queries = {t: set(_tokens(t)) for t in dict.fromkeys(titles)}
+    if not queries:
+        return {}
+    # Only index requested stems. The full text includes the title, so a candidate for
+    # either rule must share at least the title threshold with this index.
+    postings = {word: [] for words in queries.values() for word in words}
+    done = []
+    for b in pool:
+        if b.id in held:
+            continue
+        words = set(_tokens(" ".join([b.title, b.section("Raw request"), b.section("Interpretation")])))
+        for word in words & postings.keys():
+            postings[word].append(len(done))
+        done.append((set(_tokens(b.title)), b.id, b.title))
+    cutoff = max(3, len(done) / 5)
+    common = {word for word, ids in postings.items() if len(ids) >= cutoff}
     out = {}
-    for t in titles:
-        q = set(_tokens(t)) - common
-        # T-1303: half the idea's distinctive words in a done title, or three quarters of them in its title and
-        # request together: two words a long request happens to hold aren't a match
-        hits = [(len(q & title_w), bid, title) for title_w, words, bid, title in done
-                if len(q & title_w) >= max(2, (len(q) + 1) // 2) or len(q & words) >= max(3, -(-3 * len(q) // 4))]
-        if hits:
-            out[t] = max(hits)[1:]
+    for t, words in queries.items():
+        q = words - common
+        title_min = max(2, (len(q) + 1) // 2)
+        body_min = max(3, (3 * len(q) + 3) // 4)
+        counts = collections.Counter(i for word in q for i in postings[word])
+        best = None
+        for i, shared in counts.items():
+            if shared < title_min:
+                continue
+            title_words, bid, title = done[i]
+            score = len(q & title_words)
+            if score >= title_min or shared >= body_min:
+                hit = (score, bid, title)
+                if best is None or hit > best:
+                    best = hit
+        if best:
+            out[t] = best[1:]
     return out
 
 
@@ -339,11 +509,22 @@ def nearest_dropped(p, text, skip=None):
 NEAR = 0.6  # T-1662: the share of two titles' stems (Jaccard) at which they are one request
 
 
+def _census_subject(title):
+    # T-12849 and T-8728 were joined to an unrelated verb at 83% template overlap.
+    # Match the census filer's identity before either a rule or a model can suggest a join.
+    if (title or "").startswith("Outcome census: "):
+        from sampo import outcomes
+        return outcomes._census_key(title)
+    return None
+
+
 def _title_tokens(text):
     """T-1662 review: (tokens, names): a title's stems with its names whole, and the names alone. A name is an
     identifier (fmcodetui, run_tests, fmcli.py, src/app) or a number: cut to 5 letters, fmcode and fmcodetui are one
     stem."""
     out, names = set(), set(re.findall(r"\d+", text or ""))
+    if subject := _census_subject(text):
+        names.add(subject)  # An ordinary word like "away" is an exact identifier here, even after stemming.
     for w in re.findall(r"[\w./]+", (text or "").lower()):
         w = w.strip("./")
         if re.search(r"[_\d./]", w) or w.startswith("fm"):
@@ -383,13 +564,19 @@ def near_tasks(p, title, scope=(), type_=None, skip=()):
     return tuple(best[k][1:] if k in best else None for k in ("same", "other", "done"))
 
 
-def covered(text, docs=None):
+def verb_tokens(docs):
+    """T-6623 (T-5780): {command: the token set of its help}, built once per run for covered(..., tokens=...)."""
+    return {name: set(_tokens(help_)) for name, (help_, *_) in docs.items()}
+
+
+def covered(text, docs=None, tokens=None):
     """T-0256: [(command, help)] for the fm commands whose help the request mostly restates (≥ 3 shared words and
     ≥ 60% of the help's): the best two, so a request for what exists is noticed before it is built. T-5179: `docs`,
-    the caller's one verb_docs(), spares a cache read per text."""
+    the caller's one verb_docs(), spares a cache read per text; T-6623: `tokens`, its verb_tokens(), spares the
+    tokenising of every help per text."""
     q, hits = set(_tokens(text)), []
     for name, (help_, _) in (verb_docs() if docs is None else docs).items():  # T-1912: subcommands too ("task prove")
-        h = set(_tokens(help_))
+        h = tokens[name] if tokens is not None else set(_tokens(help_))
         shared = len(q & h)
         if shared >= 3 and shared >= 0.6 * len(h) and shared >= 0.25 * len(q):  # review: a long paste isn't a match
             hits.append((shared / len(h), name, help_))
@@ -582,7 +769,10 @@ FAILURES_KEEP = 1000  # records; the file is trimmed to this when it passes 1 MB
 # FAILED (1 classes), pytest's ==== 2 failed … ====, Ran N tests, fm quiet's ✗ exit 1 (…)): as the signature, every red
 # run was one "recurring obstacle", red-first runs included
 _TALLY_LINE = c.lazy(r"(?i)^(?:FAILED \([^)]*\)|=+ .*\b\d+ (?:failed|errors?)\b.*=+|Ran \d+ tests? in .*|"
-                     r"✗ exit \d+ \(.*\)|fm doctor: (?:OK|FAILED) \(\d+ pass, \d+ warn, \d+ fail\))$")  # T-2567
+                     r"✗ exit \d+ \(.*\)|\d+ failed(?:, \d+ [a-z ]+)* in \d+(?:\.\d+)?s(?: \([\d:]+\))?|"  # T-11789: pytest's plain summary
+                     r"fm doctor: (?:OK|FAILED) \(\d+ pass, \d+ warn, \d+ fail\)|"  # T-2567
+                     r"Fix each FAIL above: .*|"  # T-14191: doctor's advice names the FAIL lines, it isn't one
+                     r"fix: (?:sampo|fm) .*)$")  # T-7588: Sampo's fix hint under an error is not the error
 
 
 def failure_signature(text):
@@ -619,16 +809,59 @@ def generic_shape(sig):
 
 
 _LIBRARY_PATH = re.compile(r"/lib/python\d|site-packages|dist-packages")
+_FAILING_TEXT_CAP = 4000  # T-8157: the regex above is quadratic over a long run of word characters: only the text's end is read
 
 
 def failing_file(text):
     """T-3804: the file the error names (its basename, as the signature keeps it), the last one that is the caller's:
     a library frame (the stdlib's json/decoder.py, site-packages) and "<stdin>" are not; '' when it names none (a
-    traceback from an ad-hoc `python3 -` heredoc)."""
-    hits = [m.group(1) or m.group(2) for m in _PATH_IN_ERROR.finditer(text or "")]
+    traceback from an ad-hoc `python3 -` heredoc). T-8157: the last _FAILING_TEXT_CAP characters, where a traceback's
+    last frame is."""
+    hits = [m.group(1) or m.group(2) for m in _PATH_IN_ERROR.finditer((text or "")[-_FAILING_TEXT_CAP:])]
     hits = [h for h in hits if h and not h.startswith("<") and not _LIBRARY_PATH.search(h)]
     hits = [os.path.basename(h) for h in hits]
     return hits[-1] if hits else ""
+
+
+_NO_SUCH = re.compile(r"(?i)no such file|file not found")
+_LANE_COPY = "Read the lane copy in .fm-brief.md or .fm-scratch/brief.md if the repo tracks .fm-brief.md."
+_BARE_BRIEF = re.compile(r"(?<![\w/.-])brief\.md(?![\w/.-])")  # T-14465: only a Sampo checkout's own name, so gated below
+_SAMPO_PATHS = (
+    (re.compile(r"(?<![\w/.-])run\.py(?![\w/.-])"),
+     "From the Sampo repo root run python3 plugin/tests/run.py <TestClass>."),
+    (re.compile(r"(?i)(?<![\w.-])andon\.md(?![\w/.-])"),  # T-7450: a path form (docs/ANDON.md) names it too, as T-N.builder.md does
+     "Check ANDON.md at the lane root. Answered requests move to .fm-scratch/ANDON.answered.md."),
+    (re.compile(r"(?<![\w.-])T-\d+\.builder\.md(?![\w/.-])"), _LANE_COPY),
+    (_BARE_BRIEF, _LANE_COPY),  # T-14465: a non-Sampo project's own missing brief.md gets no Sampo hint
+    (re.compile(r"(?<![\w.-])\.fm-scratch(?![\w-])"),
+     "The .fm-scratch folder is made on first write: a missing one means nothing has been written to it yet."),
+)
+_ABS_RUN = re.compile(r"(/[^\s'\"]*/run\.py)(?![\w/.-])")  # T-6520: Python names a missing run.py by its full path
+
+
+def _in_sampo_checkout(path):
+    """T-6520: whether path's folder or one above it is a Sampo checkout (holds plugin/tests/run.py)."""
+    d = os.path.dirname(os.path.abspath(path))
+    while not os.path.isfile(os.path.join(d, "plugin", "tests", "run.py")):
+        if os.path.dirname(d) == d:
+            return False
+        d = os.path.dirname(d)
+    return True
+
+
+def missing_path_hint(text):
+    """T-6520, T-11594, T-7450, T-7483, T-14465. Match the missing name on its own error line."""
+    for line in (text or "").splitlines():
+        if _NO_SUCH.search(line):
+            for pat, hint in _SAMPO_PATHS:
+                if pat is _BARE_BRIEF and not _in_sampo_checkout(os.path.join(os.getcwd(), "brief.md")):  # a file in the cwd
+                    continue
+                if pat.search(line):
+                    return hint
+            m = _ABS_RUN.search(line)
+            if m and _in_sampo_checkout(m.group(1)):
+                return _SAMPO_PATHS[0][1]
+    return ""
 
 
 def note_failure(p, task, text):
@@ -667,13 +900,14 @@ def note_failure(p, task, text):
     if "No such file" in (text or "") and re.search(r"plugin/bin/fm\w*\.py", text or ""):  # T-0984
         hint = " ".join(filter(None, [hint, "Sampo: its modules are in plugin/lib/ (plugin/bin/ holds only the fm "
                                             "launcher)."]))
+    hint = " ".join(filter(None, [hint, missing_path_hint(text)]))  # T-6520, T-11594, T-7450, T-7483
     if task and same >= REPEATS and not hinted:  # R1 thrash: once per task and failure, when it becomes a pattern
         hint = " ".join(filter(None, [hint, f"Sampo: this failure has now come up {same} times in {task}; stop "
                                              f"retrying variations, diagnose the cause first "
                                              f"(skills/intake/references/debugging.md): write each suspicion down "
                                              f"(fm task hypo {task} add \"<claim>\" --probe \"<cmd>\") and test it "
                                              f"(fm task hypo {task} mark N ruled-out|confirmed --run \"<cmd>\" "
-                                             f"--why \"<reason>\"), or get fresh eyes: sampo:fm-debugger with the "
+                                             f"--why \"<reason>\"), or get fresh eyes: sampo:debugger with the "
                                              f"failure, the files and what is ruled out (fm task hypo {task} ruled "
                                              f"--write)."]))
     try:  # T-2272: a capture that can't run (a busy lock) never costs the hints above
@@ -684,13 +918,13 @@ def note_failure(p, task, text):
     if made:
         hint = " ".join(filter(None, [hint, f"Sampo: this failure has now hit several tasks; {made} is captured "
                                             f"to fix its cause once (fm task show {made})."]))
-    return hint
+    return hint or None
 
 
 RECUR = 3  # T-2272: distinct tasks one obstacle has to hit before it's the project's to fix, not each task's
 # no single cause to fix: Foreman's own messages (its refusals are rules at work), a summary of results, and a builtin
 # exception's bare message (an empty-input JSON error or an index error in three tasks are three bugs)
-_NO_CAUSE = c.lazy(r"^fm[: ]|failed \(|^[\w.]*(?:error|exception)(?::[^/]*)?$|^traceback \(most recent call last\)")  # a bare header: its cause is the line after it, not here
+_NO_CAUSE = c.lazy(r"^(?:stderr:\s*)?(?:fix: )?(?:fm|sampo)[: ]|failed \(|^[\w.]*(?:error|exception)(?::[^/]*)?$|^traceback \(most recent call last\)")  # a bare header: its cause is the line after it, not here
 
 
 def _captured(recs, sig):
@@ -698,13 +932,107 @@ def _captured(recs, sig):
     return next((r["captured"] for r in reversed(recs) if r.get("sig") == sig and r.get("captured")), None)
 
 
+# T-12263: the failure class a recurring FIX is counted by. A red test class names it (test_docs.PluginFiles); any other
+# failure is its own class (a refusal's gate and reason: the signature itself). failure_contracts names the shared
+# function whose change is the class fix ("file::function"): what the red test class itself calls (T-12351), so a new
+# class needs no row here. FAILURE_CONTRACTS holds only a class that reads files instead of calling the function that
+# must change. A class with neither needs a lesson that names why an instance fix is right.
+_TEST_CLASS = re.compile(r"\btest_\w+\.[A-Z]\w*")
+FAILURE_CONTRACTS = {
+    "test_docs.PluginFiles": "plugin/lib/sampo/train.py::_close_refusals",
+}
+
+
+def failure_contracts(root, key):
+    """T-12351: the contract functions of a failure class, as "file::function", read from the code of `root`: the
+    functions of the repository's own modules that at least half of the class's test methods call. [] when the key is no
+    test class, its module isn't there, or its tests share none (nothing is guessed)."""
+    if key in FAILURE_CONTRACTS:
+        return [FAILURE_CONTRACTS[key]]
+    if not _TEST_CLASS.fullmatch(key or ""):
+        return []
+    import ast
+    r = c._git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py", timeout=30, proc=True)
+    files = c.git_paths(r.stdout) if r.returncode == 0 else None
+
+    def tree(rel):
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
+                return ast.parse(f.read())
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return None
+
+    def files_of(dotted):  # sampo.core -> plugin/lib/sampo/core.py
+        tail = dotted.replace(".", "/") + ".py"
+        return [f for f in files or [] if f == tail or f.endswith("/" + tail)]
+
+    module, _, name = key.partition(".")
+    homes = [(body, n) for body in map(tree, files_of(module)) if body for n in body.body
+             if isinstance(n, ast.ClassDef) and n.name == name]
+    if len(homes) != 1:  # none, or two test folders with one class of this name each: which one is red is not known
+        return []
+    body, cls = homes[0]
+    modules, functions = {}, {}  # the local name of an imported module, and of a function imported from one
+    for n in ast.walk(body):
+        if isinstance(n, ast.Import):
+            modules.update({a.asname or a.name: a.name for a in n.names})
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            for a in n.names:
+                modules[a.asname or a.name] = f"{n.module}.{a.name}"
+                functions[a.asname or a.name] = (n.module, a.name)
+    calls = collections.Counter()  # (module, function): how many test methods call it
+    for m in cls.body:
+        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test"):
+            seen = set()
+            for n in ast.walk(m):
+                fn = n.func if isinstance(n, ast.Call) else None
+                if isinstance(fn, ast.Attribute) and isinstance(fn.value, (ast.Name, ast.Attribute)):
+                    if ast.unparse(fn.value) in modules:
+                        seen.add((modules[ast.unparse(fn.value)], fn.attr))
+                elif isinstance(fn, ast.Name) and fn.id in functions:
+                    seen.add(functions[fn.id])
+            calls.update(seen)
+    found, trees = {}, {}
+    for (dotted, fn), n in calls.items():
+        rel, *more = files_of(dotted) or [""]
+        if not rel or more or os.path.basename(rel).startswith("test_") or "tests" in rel.split("/")[:-1]:
+            continue  # not of this repository, two files of one name, or a test helper: no contract
+        if rel not in trees:
+            trees[rel] = tree(rel)
+        if any(isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x.name == fn
+               for x in (trees[rel].body if trees[rel] else [])):
+            found[f"{rel}::{fn}"] = n
+    tests = sum(isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test") for m in cls.body)
+    return sorted(k for k, n in found.items() if n * 2 >= tests)  # one called by few of its tests is not what they share
+
+
+def failure_key(sig):
+    """T-12263: the class of a failure signature: the red test class it names, else the signature itself."""
+    m = _TEST_CLASS.search(sig or "")
+    return m.group(0) if m else c.fit(c.plain(sig or ""), 120)
+
+
+def brief_failure_key(b):
+    """T-12263: the failure class a FIX is counted by: the red test class its title names, else the `failure key:` line a
+    recall filing wrote, else None (not a recurring class: no count). T-12352: a key line never overrides the title, and
+    one without recall's digest line above it is a person's text: neither moves a fix out of its count."""
+    t = _TEST_CLASS.search(b.title or "")
+    if t:
+        return t.group(0)
+    m = re.search(r"(?m)^(?:> ?)?(?:recurring|self)-failure [0-9a-f]{12}\n(?:> ?)?failure key: (.+)$",
+                  b.section("Raw request") or "")  # Raw request quotes its lines "> "
+    return m.group(1).strip() if m else None
+
+
 def _any_brief(p, tid):
     """The brief tid, open, closed or archived (find_brief reads the live folder only)."""
-    for path in c.brief_paths(p, include_archive=True):
-        m = c._BRIEF_FILE.match(os.path.basename(path))
-        if m and m.group(1) == tid:
-            return c._read_brief(path)
-    return None
+    if not isinstance(tid, str):
+        return None
+    b = c.find_brief(p, tid)
+    if b:
+        return b
+    path = c.archived_paths(p).get(tid)
+    return c._read_brief(path) if path else None
 
 
 def _capturable(sig, own=False):
@@ -712,6 +1040,31 @@ def _capturable(sig, own=False):
     builtin exception) never is. Sampo's own failures (`own`) are its own messages, not error words."""
     return not (_TALLY_LINE.match(sig) or (not own and (not _ERROR_LINE.search(sig) or sig.startswith("assertionerror")
                                                         or _NO_CAUSE.search(sig))))
+
+
+def _failure_digest(sig):
+    import hashlib
+    return hashlib.sha256(sig.encode()).hexdigest()[:12]
+
+
+def _matches_failure(b, digest):
+    """A budget join may have named another failure's brief in an older capture row."""
+    return re.search(r"(?m)^(?:> ?)?(?:recurring-failure|self-failure|did-not-hold T-\d+) " + digest + r"$",
+                     b.section("Raw request")) is not None
+
+
+def _charge(p, tid, digest, who):
+    """K46: raise an open FIX once per new task. Read again under lock to keep intervening edits and closes."""
+    try:
+        with c.lock(p.dir, timeout=2):
+            b = c.find_brief(p, tid)
+            if not b or b.status in c.CLOSED or not _matches_failure(b, digest):
+                return
+            b.meta["refires"] = c.refires(b) + 1
+            b.append_log(f"recurred in {c.fit(c.defang(c.plain(str(who))), 80)} (charge {c.refires(b)})")
+            c.save_brief(p, b)
+    except (OSError, ValueError, c.LockTimeout):
+        pass  # best effort on the failure path
 
 
 def _recurring(p, sig, tasks, cap=None, first=True, who=None, own=False, at=None):
@@ -724,12 +1077,15 @@ def _recurring(p, sig, tasks, cap=None, first=True, who=None, own=False, at=None
     one the fix didn't hold only if later than the fix's last update, its close."""
     if not _capturable(sig, own):
         return None
-    import hashlib
     from sampo import eco
-    h = hashlib.sha256(sig.encode()).hexdigest()[:12]
+    h = _failure_digest(sig)
     if cap:
         b = _any_brief(p, cap) if first and who != cap else None
-        if not b or b.status != "done":
+        if not b or not _matches_failure(b, h):
+            return None
+        if b.status != "done":
+            if b.status not in c.CLOSED and who:
+                _charge(p, cap, h, who)
             return None
         closed, then = c.parse_ts(b.meta.get("updated")), c.parse_ts(at) if at else None
         if at and (not then or (closed and then <= closed)):  # logged before the close (or unreadable): not after it
@@ -746,9 +1102,12 @@ def _recurring(p, sig, tasks, cap=None, first=True, who=None, own=False, at=None
         key = ("self-failure " if own else "recurring-failure ") + h
         head = (f"Sampo failing in {len(tasks)} runs: " if own else f"Recurring failure across {len(tasks)} tasks: ")
         b, new = eco.capture_once(p, f"{head}{c.fit(c.defang(c.plain(sig)), 120)}\n{key}\n"
+                                       f"failure key: {c.fit(c.defang(c.plain(failure_key(sig))), 120)}\n"
                                        f"(hit in {c.plain(named)}: find the cause and fix it once; fm recall and fm whyred help)",
                                     "FIX", "self" if own else "discovered", key=key,
                                     trigger="self-failure" if own else "recurring-failure")
+    if not new and not _matches_failure(b, h):
+        return None  # a budget join is not this signature's fix
     try:  # the next failure of this signature reads this row instead of scanning every brief again
         with c.lock(p.dir, timeout=2):
             c.append_line(os.path.join(p.dir, "failures.jsonl"), json.dumps({"sig": sig, "captured": b.id}) + "\n")
@@ -782,7 +1141,7 @@ def note_own(p, text, who, at=None):
 REPLAY_CAP = 5  # captures per replay: each one scans every brief, archive included, under the project lock
 
 
-def replay(p):
+def replay(p, *, attempted=None):
     """T-2349: a look back over failures.jsonl: a signature that crossed RECUR tasks before T-2272 shipped was never
     seen (_recurring looked at new rows only). Run from fm doctor, never from a hook (a capture holds the project lock
     while it reads every brief, and other sessions' failure notes wait only 2 s for it). At most REPLAY_CAP captures a
@@ -800,6 +1159,8 @@ def replay(p):
                   key=lambda x: -len(x[1]))
     made, raised = [], False
     for sig, tasks in todo[:REPLAY_CAP]:
+        if attempted is not None:
+            attempted.append(sig)  # spent even on a join or a refused capture
         try:
             made.append(_recurring(p, sig, tasks))
         except Exception:  # the rest still file; this one is tried again next time
@@ -809,27 +1170,193 @@ def replay(p):
     return [m for m in made if m]
 
 
+def _verified_fixes(p, now):
+    """A disposable proof index for suggestions only. Keep identifiers and times, never event text."""
+    from sampo import runway
+    kinds = tuple(k for k in runway.EVENTS if k not in ("capture", "task_new"))
+
+    def advance(state, events):
+        proof = runway.Deliveries(root=p.root)
+        proof.ready.update(state.get("ready", ()))
+        proof.clean.update(state.get("clean", ()))
+        proof.verified.update(state.get("verified", {}))
+        proof.done.update(proof.verified)
+        changed = False
+        for event in events:
+            tid = event.get("task")
+            if not isinstance(tid, str):
+                continue
+            if tid not in proof.ready and tid not in proof.verified and event.get("event") != "gate_passed":
+                continue
+            if not re.fullmatch(r"T-[0-9]{1,12}", tid):
+                continue
+            stamp = c.parse_ts(event.get("ts"))
+            if not stamp or stamp.timestamp() > now:
+                proof.revoke(tid)
+            else:
+                proof.observe(event)
+            changed = True
+        state.update(ready=sorted(proof.ready), clean=sorted(proof.clean), verified=proof.verified)
+        return changed
+
+    # The exact root determines which post-close release note is exempt from invalidation.
+    name = "fix-proof-" + c.ledger_hash(os.fsencode(p.root)) + ".json"
+    state = c.ledger_totals(p, name, kinds, advance)
+    return {tid: t.timestamp() for tid, text in state.get("verified", {}).items()
+            if (t := c.parse_ts(text)) and now - 28 * 86400 <= t.timestamp() <= now}
+
+
+def fix_files(b, *, complete=False):
+    """Concrete final paths shared by suggestion and replay. A truncated list cannot prove a miss."""
+    paths = _files(b)
+    if complete and len(paths) >= 30:
+        return None
+    return set(paths) - {"", "none", "None", "CHANGELOG.md", "-"}
+
+
+_FIX_LIMIT = 40
+
+
+def _recent_candidates(p, verified):
+    """A headless start has no snapshot of every brief. Read at most the newest proved closes."""
+    paths = c._task_paths(p)
+    for tid in sorted(verified, key=verified.get, reverse=True)[:_FIX_LIMIT]:
+        path = paths.get(tid)
+        if not path or os.path.islink(path):
+            continue
+        try:
+            old = c._read_brief(path)
+        except (OSError, ValueError):
+            continue
+        if old.id == tid:
+            yield old
+
+
+def fix_pointer(p, b, briefs, *, with_id=False):
+    """T-6864: one verified fix by failure and file overlap. No previous text or commands enter the brief."""
+    if c.read_meta(p).get("sensitive"):
+        return None
+    proof = None
+    if briefs is None:
+        proof = _verified_fixes(p, time.time())
+        if not proof:
+            return None
+        briefs = _recent_candidates(p, proof)
+    pool = {x.id: x for x in briefs if x.id != b.id and x.type == "FIX" and x.status == "done"
+            and x.meta.get("verified") == "strong" and not x.meta.get("lane") and re.fullmatch(r"T-[0-9]{1,12}", x.id)}
+    if not pool:
+        return None
+    if proof is None:
+        proof = _verified_fixes(p, time.time())
+    verified = {tid: ts for tid, ts in proof.items() if tid in pool}
+    if not verified:
+        return None
+    errors = c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP)
+    mine = next((r for r in reversed(errors) if r.get("task") == b.id and r.get("sig") and not r.get("hinted")), {})
+    sig, file = mine.get("sig"), mine.get("file")
+    specific = sig and not generic_shape(sig)
+    same = {r.get("task") for r in errors if sig and r.get("sig") == sig and not r.get("hinted")
+            and (specific or file and file == r.get("file"))}
+    # A path::symbol names the file. Never infer the initial scope from later edits.
+    scope = {x.partition("::")[0] for x in (b.meta.get("scope") or []) if isinstance(x, str)}
+    retired = retired_lessons(p)
+    held = set(holdout_manifest(p, verified))
+    best = None
+    for tid in sorted(verified, key=verified.get, reverse=True)[:_FIX_LIMIT]:
+        old = pool[tid]
+        if tid in held:
+            continue
+        shared = len(scope.intersection(fix_files(old)))
+        if not shared and tid not in same:
+            continue
+        if not _live_lesson(p, old, retired) and not any(st == "confirmed" for _, st, _ in old.hypotheses()):
+            continue
+        rank = (tid in same, shared, verified[tid], tid)
+        if not best or rank > best:
+            best = rank
+    if best:
+        matched, shared, _, tid = best
+        why = " and ".join(filter(None, ["same failure signature" if matched else "", "shared files" if shared else ""]))
+        text = f"Earlier verified fix {tid} ({why}). Review its lesson or diagnosis with sampo task show {tid} --full."
+        return (tid, text) if with_id else text
+
+
 def seen_before(p, sig, task, file=""):
-    """A finished task that met this failure before. A generic shape (T-3804) counts only with the same failing file."""
+    """A finished task that met this failure before, else the fix filed for it and how far that got (K02). A generic
+    shape (T-3804) counts only with the same failing file."""
+    cap = live = archive = None
+    tried = set()
+    generic = generic_shape(sig)
     for rec in reversed(c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP)):
-        if rec.get("sig") != sig or not rec.get("task") or rec["task"] == task:
+        if rec.get("sig") != sig:
             continue
-        if generic_shape(sig) and not (file and rec.get("file") == file):
+        cap = cap or rec.get("captured")
+        tid = rec.get("task")
+        if not isinstance(tid, str) or not tid or tid == task:
             continue
-        b = c.find_brief(p, rec["task"])
+        if generic and not (file and rec.get("file") == file):
+            continue
+        # One snapshot per hint. find_brief refreshes the whole live folder on each miss,
+        # and the same absent id may occur hundreds of times in the failure tail.
+        tid = tid.upper()
+        if tid in tried:
+            continue
+        tried.add(tid)
+        if live is None:
+            live = c._task_paths(p)
+        path = live.get(tid)
+        if not path:
+            if archive is None:
+                archive = {}
+                try:
+                    with os.scandir(os.path.join(p.dir, "archive")) as entries:
+                        if next(entries, None) is not None:
+                            archive = c.archived_paths(p)
+                except OSError:
+                    pass  # optional history, same as os.walk on an inaccessible archive
+            path = archive.get(tid)  # T-8640: tidy can move a finished lesson here
+        if not path:
+            continue
+        try:
+            b = c._read_brief(path)
+        except FileNotFoundError:  # moved since the snapshot
+            continue
         if b and b.status == "done":
             lesson = _live_lesson(p, b)
             return (f"Sampo: the same failure came up in {b.id} (done: {c.fit(c.defang(c.plain(b.title)), 100)}"
                     + (f"; lesson: {c.fit(c.defang(c.plain(lesson)), 160)}" if lesson else "")
                     + f"); see how it was fixed: fm task show {b.id}")
+    if cap and cap != task and not generic:  # aggregate capture rows carry no failing file
+        return _filed_fix(p, sig, cap)
     return None
+
+
+def _filed_fix(p, sig, cap):
+    """K02: the FIX filed when this obstacle recurred (cap, its failures.jsonl row), with its status: how far its fix
+    got (captured, planned, active, verifying, done). None when nothing was filed. A read of one brief, and only once
+    an obstacle has been filed: a failure that never recurred pays nothing here."""
+    try:
+        b = c.find_brief(p, cap) if isinstance(cap, str) else None
+        if not b or b.status == "dropped" or not _matches_failure(b, _failure_digest(sig)):
+            return None
+        return f"Sampo: known obstacle {b.id} ({b.status}: {c.fit(c.defang(c.plain(b.title)), 90)}). See sampo task show {b.id}"
+    except (OSError, ValueError):
+        return None
 
 
 def _live_lesson(p, b, gone=None):
     """The first lesson of b that is not "none…" and not retired, or "". gone: the retired ids when the caller has them."""
+    return _live_pick(p, b, gone)[1]
+
+
+def _live_pick(p, b, gone=None):
+    """T-8640: (id, text) of the first live lesson of b, id as lessons() names it (T-0123.1), or ("", "")."""
     gone = retired_lessons(p) if gone is None else gone
     texts = [x.lstrip("- ").strip() for x in b.section("Lessons").splitlines() if x.strip()]
-    return next((t for i, t in enumerate(texts, 1) if not t.lower().startswith("none") and f"{b.id}.{i}" not in gone), "")
+    for i, t in enumerate(texts, 1):
+        if not t.lower().startswith("none") and f"{b.id}.{i}" not in gone:
+            return f"{b.id}.{i}", t
+    return "", ""
 
 
 _CLAUSE_SPLIT = c.lazy(r"\n+|(?<=[.?!;])\s+|\s+(?:and also|as well as|plus)\s+", re.I)
@@ -865,8 +1392,13 @@ def bind(b):
     raw = "\n".join(x[2:] if x.startswith("> ") else x for x in b.section("Raw request").splitlines()
                     if not re.match(r"(?:> )?\s*CONTEXT:", x))
     words = {a.n: set(_tokens(c.strip_verify(a.text))) for a in b.acceptance()}
-    green = {n for n in words if any(x.startswith(f"- (ac {n}) ") and c._RAN_MARK in x and "→ exit 0" in x
-                                     for x in b.evidence())}
+    # Read evidence once. A later real failure supersedes an old success. Neither
+    # the command nor a failure message quoting a successful exit is a result.
+    latest = {}
+    for line in b.evidence():
+        if c._RAN_MARK in line and (m := re.match(r"^- \(ac (\d+)\) `[^`]*` → (.*)$", line)):
+            latest[m[1]] = m[2]
+    green = {n for n in words if c.passing_result(latest.get(str(n), ""))}
     runs = [m.group(1) for x in b.section("Log").splitlines() if (m := _VACUOUS_AC.search(x))]
     hollow = {int(n) for n in re.findall(r"\bac (\d+)", runs[-1])} if runs else set()
     out = []
@@ -958,40 +1490,190 @@ def cmd_clauses(args):
         + (f"\n{len(loose)} unaccounted: capture each, answer it, or sampo clauses --note N \"<why>\"." if loose else ""))
 
 
+_DETECTOR = c.lazy(r"(test_\w+\.\w+|plugin/tests/\S+|plugin/lib/\S+|\bsampo [a-z][\w-]*|\bfm [a-z][\w-]*)")
+
+
+def detector_of(text):
+    """K10: the detector a lesson names (a test class or file, a lib file, or the sampo or fm verb a next run calls), or
+    "" when the lesson is prose alone. Prose alone is the state a lesson recurs in: nothing fires it."""
+    m = _DETECTOR.search(text or "")
+    return m.group(0) if m else ""
+
+
+def _lesson_failure(row):
+    """T-14686: discard shell timeouts and task log acknowledgements normalized across commands."""
+    sig, file, task = row.get("sig"), row.get("file") or "", row.get("task")
+    if not sig or not task or not all(isinstance(x, str) for x in (sig, file, task)) or not c.parse_ts(row.get("at")):
+        return None
+    if re.fullmatch(r"command timed out after (?:\d+[hms] *)+|t-\d+: logged\.?", sig, re.I):
+        return None
+    if not file and generic_shape(sig):
+        return None
+    return sig, file
+
+
+def lesson_ladder(p, *, limit=REPLAY_CAP, review=False):
+    """K10: a lesson that recurred after it was shown (lessons() scores it so) and names no detector climbs a rung: one
+    FIX per lesson, keyed by its id, so a detector gets written or the cause fixed. Run from fm doctor, never from a
+    hook: lessons() reads every brief. K56: doctor uses any remaining room for one review a day of a recurring
+    lesson with a detector. Only a person or session can retire it. Returns newly filed task ids."""
+    from sampo import eco, trials
+    if limit <= 0:
+        return []
+    failures = c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP)
+    first = {}
+    for row in failures:
+        key = _lesson_failure(row)
+        if key and first.setdefault(key, row["task"]) != row["task"]:
+            break
+    else:
+        return []  # no signature hit two tasks, so no lesson could have recurred
+    # An already filed lesson must not take a slot or scan the archive again. capture_once
+    # still checks the key under lock when another writer files between this read and the call.
+    briefs = c.load_briefs(p, include_archive=True)
+    # Reuse this snapshot for both checks. Also recognize legacy filings made without a capture key.
+    prefix, filed, recent = "Reword or retire lesson ", set(), False
+    for b in briefs:
+        if isinstance(b.meta.get("capture_key"), str):
+            filed.add(b.meta["capture_key"])
+        if not review:
+            continue
+        if b.title.startswith(prefix):
+            lid = b.title[len(prefix):].partition(":")[0]
+            filed.add(trials.key_hash("capture:lesson-ladder " + lid))
+        elif b.meta.get("trigger") != "lesson-review":
+            continue
+        age = c.age_days(b.meta.get("created"))
+        if age is not None and age < 1:
+            recent = True
+    made, attempts, candidate = [], 0, None
+    for r in lessons(p, briefs=briefs, failures=failures):
+        if attempts >= limit:
+            break
+        text = r["text"].strip()
+        if (r.get("score") != "recurred" or r.get("retired") or not text
+                or text.lower().startswith("none")):
+            continue
+        key = f"lesson-ladder {r['id']}"
+        digest = trials.key_hash("capture:" + key)
+        if digest in filed:
+            continue
+        if detector_of(text):
+            if review and not recent and candidate is None and r.get("shown") and r.get("recurred"):
+                who = [t for t in r["recurred"][:3] if isinstance(t, str) and re.fullmatch(r"T-\d{1,20}", t)]
+                if who:
+                    candidate = r, key, digest, ", ".join(who)
+            continue
+        filed.add(digest)
+        attempts += 1
+        b, new = eco.capture_once(p, f"Lesson without a detector recurred: {r['id']}\n{key}\n"
+                                     f"CONTEXT: a failure from {r['id'].partition('.')[0]} recurred after its lesson "
+                                     "was shown. Check whether a detector exists and add one or fix the cause.",
+                                  "FIX", "discovered", key=key, trigger="lesson-ladder")
+        if new:
+            made.append(b.id)
+    if candidate and attempts < limit and candidate[2] not in filed:
+        r, key, _, who = candidate
+        b, new = eco.capture_once(p, f"{prefix}{r['id']}: its failure came back in {who} after it was shown\n{key}\n"
+                                     f"CONTEXT: shown {r['shown']} times. Check the detector and review the lesson "
+                                     "before changing or retiring it.",
+                                  "FIX", "discovered", key=key, trigger="lesson-review", one_per_day=True)
+        if new:
+            made.append(b.id)
+    return made
+
+
 def log_shown(p, hits, task):
-    """T-0617: a recalled brief with a lesson was put in front of task's session at focus."""
+    """T-0617: a recalled brief with a lesson was put in front of task's session at focus. T-8640: each focus that
+    recalled logs the lesson ids it showed under the viewing task, [] when it showed none (a no-lesson task)."""
+    seen = []
     for _, kind, label, _, x in hits:
-        if kind == "brief" and " — lesson: " in label and x.get("id"):
-            c.log_event(p, "lesson_shown", task=task, data={"of": x["id"], "via": "focus"})
+        if kind in ("brief", "scope") and " — lesson: " in label and x.get("id"):  # T-8917: a scope lesson is shown too
+            b = _any_brief(p, x["id"])  # T-8640: tidy archives a done brief after 14 days; its lesson is still shown
+            lid = _live_pick(p, b)[0] if b else ""
+            c.log_event(p, "lesson_shown", task=task, data={"of": x["id"], "via": "focus", "lesson": lid})
+            if lid:
+                seen.append(lid)
+    c.log_event(p, "lesson_seen", task=task, data={"lessons": seen, "via": "focus"})
 
 
 UNRECALLED_DAYS = 7
 
 
-def lessons(p):
-    """T-0617: every finished task's lessons by stable id (T-0123.1: the task, then its place in the Lessons section,
-    which only grows), how often the task's lessons were shown (focus recall, edit tripwires), and two flags: never
-    shown UNRECALLED_DAYS after it closed, or a failure its task met came back in another task after it closed."""
+def _lesson_deliveries(p, *, ledger=None, hooks=None):
+    """T-14686: a focus logs the viewer as task. A tripwire logs the source as task.
+    Keep the two formats together by source and exact lesson id. Only legacy rows lack the id field."""
+    deliveries = collections.defaultdict(list)
+
+    def add(source, data, viewer, ts):
+        if not isinstance(source, str):
+            return
+        lid = data.get("lesson")
+        if "lesson" not in data:  # a bare task id can only identify a single-lesson brief
+            lid = source
+        elif not isinstance(lid, str) or not lid.startswith(source + "."):
+            return
+        deliveries[lid].append((viewer, ts if c.parse_ts(ts) else None))
+
+    for e in c.ledger_tail(p, 50000, kinds=("lesson_shown",)) if ledger is None else ledger:
+        if e.get("event") == "lesson_shown" and isinstance(e.get("data"), dict):
+            add(e["data"].get("of"), e["data"], e.get("task"), e.get("ts"))
+    for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000) if hooks is None else hooks:
+        if e.get("kind") == "lesson_shown" and e.get("project") == p.slug:
+            add(e.get("task"), e, e.get("viewer"), e.get("ts"))
+    return deliveries
+
+
+def _lesson_repeats(source, shows, legacy, closed, keys, by_failure):
+    """T-10469: the failure must follow this viewer's first exposure to this lesson."""
+    first = {}
+    for viewer, ts in shows + legacy:
+        if viewer and isinstance(viewer, str) and ts:
+            first[viewer] = min(ts, first.get(viewer, ts))
+    # Old anonymous records support the historical single-lesson, same-file signal only.
+    # Once there is a named recipient or a modern show, never infer a different viewer.
+    anonymous = None
+    if legacy and not shows and not any(viewer for viewer, _ in legacy):
+        anonymous = min((ts for _, ts in legacy if ts), default=None)
+    again, measured = set(), False
+    for key, started in keys.items():
+        if any(started <= ts for ts in first.values()) or (anonymous and key[1] and started <= anonymous):
+            measured = True
+        for task, at in by_failure[key]:
+            since = first.get(task) or (anonymous if key[1] else None)
+            if not shows and not legacy:  # T-0617: show post-close matches for unshown lessons, without scoring
+                since = max(started, closed)
+            if task != source and since and started <= since < at:
+                again.add(task)
+    score = ("recurred" if again else "effective") if measured else None
+    return sorted(again), score
+
+
+def lessons(p, *, briefs=None, failures=None, deliveries=None):
+    """T-0617: every finished task's lessons by stable id, how often each was shown and its recurrence score."""
     from sampo import outcomes
-    shown = collections.Counter()
-    for e in c.ledger_tail(p, 50000, kinds=("lesson_shown",)):
-        if e.get("event") == "lesson_shown":
-            shown[(e.get("data") or {}).get("of")] += 1
-    for e in c.tail_jsonl(os.path.join(c.state_dir(), "events.jsonl"), 30000):
-        if e.get("kind") == "lesson_shown" and e.get("project") == p.slug:  # edit tripwires
-            shown[e.get("task")] += 1
-    fails = c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP)
+    deliveries = _lesson_deliveries(p) if deliveries is None else deliveries
+    fails = c.tail_jsonl(os.path.join(p.dir, "failures.jsonl"), FAILURES_KEEP) if failures is None else failures
+    by_task, by_failure = collections.defaultdict(dict), collections.defaultdict(list)
+    for r in fails:
+        key = _lesson_failure(r)
+        if key:
+            source = by_task[r["task"]]
+            source[key] = min(r["at"], source.get(key, r["at"]))
+            by_failure[key].append((r["task"], r["at"]))
     rows, retired = [], retired_lessons(p)
-    for b in c.load_briefs(p, include_archive=True):
+    for b in c.load_briefs(p, include_archive=True) if briefs is None else briefs:
         texts = [x.lstrip("- ").strip() for x in b.section("Lessons").splitlines() if x.strip()]
         if b.status != "done" or not texts:
             continue
         closed = outcomes.done_at(b)
-        sigs = {r.get("sig") for r in fails if r.get("task") == b.id and r.get("sig")}
-        again = sorted({r["task"] for r in fails if r.get("sig") in sigs and r.get("task") not in (None, b.id)
-                        and str(r.get("at") or "") > closed})
-        rows += [{"id": f"{b.id}.{i}", "text": t, "shown": shown[b.id], "age": _age(closed), "recurred": again,
-                  "retired": retired.get(f"{b.id}.{i}")} for i, t in enumerate(texts, 1)]
+        legacy = deliveries.get(b.id, []) if len(texts) == 1 else []
+        for i, text in enumerate(texts, 1):
+            lid = f"{b.id}.{i}"
+            shows = deliveries.get(lid, [])
+            again, score = _lesson_repeats(b.id, shows, legacy, closed, by_task.get(b.id, {}), by_failure)
+            rows.append({"id": lid, "text": text, "shown": len(shows) + len(legacy), "age": _age(closed),
+                         "available": closed, "recurred": again, "score": score, "retired": retired.get(lid)})
     return rows
 
 
@@ -1024,20 +1706,165 @@ def retired_lessons(p):
     return v if isinstance(v, dict) else {}
 
 
+def retire_lesson(p, lid, why):
+    """T-0743: leave one lesson out of recall, tripwires and the exported rules, with why kept in the retire list."""
+    rules = os.path.isdir(os.path.join(p.root, ".claude", "rules", "foreman-lessons"))
+    if rules:
+        c.private_terms()  # T-5033: the rules are rewritten below: an unreadable list refuses before any state changes
+    c.update_meta(p, retired_lessons=dict(retired_lessons(p), **{lid: c.redact(why)[:200]}))
+    write_tripwires(p)
+    if rules:
+        export_rules(p)  # a retired lesson leaves the exported rules too
+    c.log_event(p, "lesson_retired", data={"lesson": lid, "why": c.redact(why)[:200]})
+
+
+def unretire_lesson(p, lid):
+    """T-8640: the undo of retire_lesson: the lesson is recalled and tripwired again."""
+    rules = os.path.isdir(os.path.join(p.root, ".claude", "rules", "foreman-lessons"))
+    if rules:
+        c.private_terms()
+    c.update_meta(p, retired_lessons={k: v for k, v in retired_lessons(p).items() if k != lid})
+    write_tripwires(p)
+    if rules:
+        export_rules(p)
+    c.log_event(p, "lesson_unretired", data={"lesson": lid})
+
+
+def _tripwire_viewer(e):
+    """Only a tripwire's recorded viewer can identify the task that saw it."""
+    viewer = e.get("viewer")
+    return viewer if isinstance(viewer, str) and viewer.strip() else None
+
+
+def _lesson_observations(ledger, shown):
+    """Yield pre-finish viewing opportunities, including empty focus results. Ledger order breaks timestamp ties."""
+    finished = {}
+    for i, e in enumerate(ledger):
+        task, ts, data = e.get("task"), e.get("ts"), e.get("data")
+        if not isinstance(task, str) or not task or task in finished:
+            continue
+        if e.get("event") == "finish":
+            finished[task] = ts if c.parse_ts(ts) else ""
+        elif e.get("event") == "lesson_seen" and isinstance(data, dict) and c.parse_ts(ts):
+            names = data.get("lessons")
+            if isinstance(names, list) and all(isinstance(x, str) for x in names):
+                yield task, (ts, i), names
+    for e in shown:
+        task, ts, lid = _tripwire_viewer(e), e.get("ts"), e.get("lesson")
+        if not task or not isinstance(lid, str) or not lid or not c.parse_ts(ts):
+            continue
+        # Hooks have no shared sequence number. A same-second tripwire may have followed the finish.
+        if task not in finished or ts < finished[task]:
+            yield task, (ts, len(ledger)), [lid]
+
+
+def lesson_score(p, rows=None):
+    """T-8640: compare one-shot rates of measured tasks with and without a lesson while it was live.
+    Flag only active lessons judged to have no measurable effect."""
+    from sampo import lessonscore, outcomes
+    # T-15152: share the same retained observations and first finishes across the report.
+    ledger = c.ledger_events(p, ("lesson_seen", "lesson_shown", "finish", "audit_prepped", "changes_asked",
+                                 "gate_refused", "plan_gate_refused", "task_done", "lesson_retired", "lesson_unretired"))
+    skipped = collections.Counter()
+    shown = list(c.global_events("", ("lesson_shown",), skipped=skipped, project=p.slug))
+    if rows is None:
+        rows = lessons(p, deliveries=_lesson_deliveries(p, ledger=ledger, hooks=shown))
+    first = outcomes._first_finish(p, rows=ledger)
+    events, refused = collections.defaultdict(list), collections.Counter()
+    for e in ledger:
+        if not isinstance(t := e.get("task"), str) or t not in first:
+            continue
+        if e["event"] in ("audit_prepped", "changes_asked"):
+            events[t].append(e)
+        elif e["event"] in ("gate_refused", "plan_gate_refused"):
+            refused[t] += 1
+    out = []
+    observations = _lesson_observations(ledger, shown)
+    for r, got, control, without, denied in lessonscore.cohorts(rows, ledger, observations, first, refused):
+        with_rate = lessonscore.rate(first[t] for t in got)
+        gap = None if with_rate is None or without is None else round(with_rate - without, 4)
+        status = lessonscore.verdict(with_rate, without, len(got), control)
+        out.append({"id": r["id"], "text": r["text"], "views": len(got), "control": control,
+                    "with": with_rate, "without": without, "gap": gap,
+                    "rounds": _mean(outcomes.review_rounds(events[t]) for t in got),
+                    "refused_with": _mean(refused[t] for t in got), "refused_without": denied,
+                    "status": status, "recurred": r.get("recurred") or [], "retired": bool(r.get("retired"))})
+    out.sort(key=lambda x: x["id"])
+    flagged = [x["id"] for x in out if x["status"] == "no effect" and not x["retired"]]
+    rewrite = sorted((x for x in out if x["id"] in flagged), key=lambda x: x["gap"])[:REWRITE_SHOWN]
+    for x in rewrite:
+        x["proposal"] = lessonscore.proposal(x)
+    # Tripwires count raw deliveries. Eligible views count each closed task once per live lesson.
+    coverage = {"tripwires": len(shown), "tripwires_without_viewer": sum(not _tripwire_viewer(e) for e in shown),
+                "eligible_views": sum(x["views"] for x in out), "lessons_with_views": sum(x["views"] > 0 for x in out),
+                "max_eligible_views": max((x["views"] for x in out), default=0)}
+    return {"history_skipped": dict(skipped), "coverage": coverage, "lessons": out, "flagged": flagged,
+            "too_few": [x["id"] for x in out if x["status"] == "too few"],
+            "rewrite": rewrite, "judged": sum(1 for x in out if x["status"] != "too few"),
+            "min_views": LESSON_MIN_VIEWS, "no_effect_gap": NO_EFFECT_GAP}
+
+
+def _mean(xs):
+    xs = list(xs)
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+
+def _week_record(p, res):
+    """T-8640: one lesson_score ledger row per ISO week, so a trend over the weeks is readable: each lesson's row (its
+    rates, views, control, rounds, refusals and verdict); a later run that week adds none."""
+    if res.get("history_skipped"):  # leave the week open for a complete report
+        return False
+    week = time.strftime("%G-W%V")
+    if any(isinstance(e.get("data"), dict) and e["data"].get("week") == week
+           for e in c.ledger_events(p, ("lesson_score",))):
+        return False
+    keep = ("id", "views", "control", "with", "without", "gap", "rounds", "refused_with", "refused_without", "status")
+    c.log_event(p, "lesson_score", data={"week": week, "judged": res["judged"], "flagged": res["flagged"],
+                                         "too_few": len(res["too_few"]), "lessons": [
+                                             {k: x[k] for k in keep} for x in res["lessons"]]})
+    return True
+
+
+def cmd_lessons(args):
+    """T-8640: sampo lessons score [--retire-flagged] | unretire ID."""
+    from sampo import cli, lessonscore, playbooks
+    p = cli.resolve(args)
+    if args.action == "unretire":
+        if not re.fullmatch(r"T-\d{4,}\.\d+", args.id or ""):
+            raise cli.UsageError("lessons unretire takes a lesson id, e.g. T-0123.1")
+        if args.id not in retired_lessons(p):
+            raise cli.UsageError(f"{args.id} is not retired")
+        unretire_lesson(p, args.id)
+        return cli.out(args, {"unretired": args.id}, f"Unretired {args.id}: recall and tripwires show it again.")
+    res = lesson_score(p)
+    retired = []
+    if args.retire_flagged and not res["history_skipped"]:
+        for x in (x for x in res["lessons"] if x["id"] in res["flagged"]):
+            why = (f"one-shot {lessonscore.fmt_rate(x['with'])} shown vs {lessonscore.fmt_rate(x['without'])} without over {x['views']} views: "
+                   "no measurable effect (sampo lessons score)")
+            retire_lesson(p, x["id"], why)
+            retired.append(x["id"])
+        res = lesson_score(p)  # the retired ones now read as retired
+    steps = playbooks.step_score(p)
+    _week_record(p, res)
+    return cli.out(args, dict(res, steps=steps, retired=retired), lessonscore.render(res, steps) + (
+        f"\nRetired {len(retired)}: {', '.join(retired)} (undo: sampo lessons unretire ID)." if retired else ""))
+
+
 def _render_lessons(rows):
     if not rows:
         return "No lessons recorded yet (fm task finish … --lesson)."
     gone = [r for r in rows if r.get("retired")]
     rows = [r for r in rows if not r.get("retired")]
     lines = [f"Lessons: {len(rows)} ({sum(1 for r in rows if r['shown'])} shown at least once); newest:"]
-    lines += [f"- {r['id']} shown {r['shown']}×: {c.fit(r['text'], 110)}" for r in rows[-12:]]
+    lines += [f"- {r['id']} shown {r['shown']}×, {r['score'] or 'unscored'}: {c.fit(r['text'], 110)}" for r in rows[-12:]]
     lines += [f"- retired ({len(gone)}): " + "; ".join(f"{r['id']} ({c.fit(r['retired'], 60)})" for r in gone[-8:])] \
         if gone else []
     cold = [r["id"] for r in rows if not r["shown"] and r["age"] >= UNRECALLED_DAYS]
     lines += [f"- never recalled ({UNRECALLED_DAYS}+ days since it closed; reword it or retire it): "
               + ", ".join(cold[-15:])] if cold else []
     back = [f"{r['id']} in {', '.join(r['recurred'][:3])}" for r in rows if r["recurred"]]  # not a list: text for a model, not a screen
-    lines += ["- recurred (its task's failure came back after it; the lesson didn't stop it): "
+    lines += ["- recurred (matching failures after delivery or, for unshown lessons, after close): "
               + "; ".join(back[-10:])] if back else []
     return "\n".join(lines)
 
@@ -1054,7 +1881,7 @@ def _idents(text):
 
 def _grep(root, args):
     try:
-        return subprocess.run(["git", "-C", root, "grep", "-n", "-I", *args], capture_output=True, text=True,
+        return subprocess.run(c.git_argv(root, "grep", "-n", "-I", *args), capture_output=True, text=True, errors="replace",
                               timeout=20).stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return []
@@ -1158,13 +1985,7 @@ def cmd_recall(args):
             raise cli.UsageError("--retire takes a lesson id as fm recall --lessons prints it, e.g. T-0123.1")
         if not (args.why or "").strip():
             raise cli.UsageError("--retire needs --why \"<why it no longer helps>\"")
-        if os.path.isdir(os.path.join(p.root, ".claude", "rules", "foreman-lessons")):
-            c.private_terms()  # T-5033: the rules are rewritten below: an unreadable list refuses before any state changes
-        c.update_meta(p, retired_lessons=dict(retired_lessons(p), **{args.retire: c.redact(args.why)[:200]}))
-        write_tripwires(p)
-        if os.path.isdir(os.path.join(p.root, ".claude", "rules", "foreman-lessons")):
-            export_rules(p)  # a retired lesson leaves the exported rules too
-        c.log_event(p, "lesson_retired", data={"lesson": args.retire, "why": c.redact(args.why)[:200]})
+        retire_lesson(p, args.retire, args.why)
         return cli.out(args, {"retired": args.retire}, f"Retired {args.retire}: recall and tripwires leave it out.")
     if getattr(args, "export_rules", False):
         path, n, files = export_rules(p)
@@ -1208,6 +2029,8 @@ def cmd_recall(args):
                          if rows else "No FIX task has touched a file yet.")
     if args.ask:  # T-0484
         hits = ask(p, args.ask, n=args.n)
+        if not hits:  # the lexical miss ceilings.py measures (T-14173): a question no stem of it matched
+            c.log_event(p, "recall_miss", data={"words": len(args.ask.split())})
         cited = list(dict.fromkeys(t for h in hits for t in h["cites"]))[:12]
         return cli.out(args, {"question": args.ask, "hits": hits, "cited": cited},
                          render_answer(args.ask, hits, cited))
@@ -1223,7 +2046,7 @@ def cmd_recall(args):
 # ---------------------------------------------------------------- lesson tripwires (T-0071 round C)
 
 def write_tripwires(p):
-    """tripwires.json: {file: [[task id, lesson]]} from finished tasks' Files touched and Lessons, so an edit of one
+    """tripwires.json: {file: [[task id, lesson, type]]} from finished tasks' Files touched and Lessons, so an edit of one
     of those files can surface the lesson (PreToolUse reads this small index; it never scans briefs)."""
     index, retired = {}, retired_lessons(p)
     for b in c.load_briefs(p, include_archive=True):
@@ -1231,7 +2054,7 @@ def write_tripwires(p):
         if b.status != "done" or not lesson or lesson.lower().startswith("none") or f"{b.id}.1" in retired:
             continue
         for f in _files(b):
-            index.setdefault(f, []).append([b.id, c.fit(c.defang(c.plain(lesson)), 200)])
+            index.setdefault(f, []).append([b.id, c.fit(c.defang(c.plain(lesson)), 200), b.type])  # T-8917: the type ranks
     c.write_atomic(os.path.join(p.dir, "tripwires.json"), json.dumps(index))
 
 
@@ -1284,6 +2107,54 @@ def tripwire(p, rel, active=None):
     except (OSError, ValueError, AttributeError):
         return None
     return max(hits, key=lambda h: c.id_num(h[0])) if hits else None
+
+
+FILE_LESSONS = 3  # T-8917: lessons of a new task's scope files that its plan reads, at most
+
+
+def _tripwire_index(p):
+    """tripwires.json as {file: [[task id, lesson, type]]}; built from the briefs when it is missing or unreadable."""
+    path = os.path.join(p.dir, "tripwires.json")
+    if not os.path.exists(path):
+        write_tripwires(p)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}  # a hand-edited index of another shape is no index
+
+
+def file_lessons(p, scope, type_=None, skip=None):
+    """T-8917: the live lessons of finished tasks that touched a file in scope (the file itself, or one under a scope
+    directory), as recall hits (score, "scope", label, tier, {"id", "file"}) for the plan's Related section. Ranked by an
+    exact file match, then the same task type, then the newest task; at most FILE_LESSONS. Retired lessons, the task's
+    own (skip) and an empty scope are left out."""
+    scope = [s.strip().rstrip("/") for s in scope or [] if s and s.strip().rstrip("/")]
+    if not scope:
+        return []
+    retired, best = retired_lessons(p), {}
+    for f, rows in _tripwire_index(p).items():
+        rank = 0 if f in scope else 1 if any(f.startswith(s + "/") for s in scope) else None
+        if rank is None or not isinstance(rows, list):
+            continue
+        for tid, lesson, *kind in (r for r in rows if isinstance(r, list) and len(r) >= 2):
+            if tid == skip or f"{tid}.1" in retired:
+                continue
+            key = (rank, not (kind and kind[0] == type_), -c.id_num(tid))
+            if tid not in best or key < best[tid][0]:
+                best[tid] = (key, f, lesson)
+    ranked = sorted(best.items(), key=lambda kv: kv[1][0])[:FILE_LESSONS]
+    return [(0.0, "scope", f"{tid} touched {f} — lesson: {c.fit(c.defang(c.plain(lesson)), 160)}", None,
+             {"id": tid, "file": f}) for tid, (_, f, lesson) in ranked]
+
+
+def with_file_lessons(p, scope, type_, skip, found):
+    """T-8917: the file lessons of scope first, then found without the tasks they already name: one list for a plan's
+    Related section and a builder's past lessons, so both read the same."""
+    scoped = file_lessons(p, scope, type_, skip=skip)
+    seen = {x[4].get("id") for x in scoped}
+    return scoped + [x for x in found if x[4].get("id") not in seen]
 
 
 # ---------------------------------------------------------------- cross-project lessons (T-0054, opt-in)
@@ -1355,21 +2226,23 @@ _KEYS = ("step", "ac", "type", "tier", "lens", "category", "allow", "on", "level
          "result", "how", "text", "decision", "why", "reason", "lesson", "detail", "note", "offer", "running", "sha")
 
 
-def _detail(data):
+def _detail(data, keep_why=False):
     parts = []
     for k in _KEYS:
         v = data.get(k)
-        if v is None or v == "" or v == [] or v == {}:
+        if v is None or v == "" or v == [] or v == {} or (keep_why and k == "why"):
             continue
         v = (("on" if v else "off") if isinstance(v, bool) else ", ".join(f"{a}={b}" for a, b in v.items())
              if isinstance(v, dict) else ", ".join(map(str, v)) if isinstance(v, list) else v)
         parts.append(f"{k} {v}" if k in ("step", "ac") else str(v))
-    return c.fit(c.defang(c.plain(" · ".join(parts))), 160)
+    body = c.fit(c.defang(c.plain(" · ".join(parts))), 160)
+    why = data.get("why") if keep_why else None  # T-8910: a plan edit's reason is never the part the cut drops
+    return f"{body} · {c.fit(c.defang(c.plain(str(why))), 160)}" if why else body
 
 
 def _brief_event(e):
     return {"ts": str(e.get("ts") or ""), "event": str(e.get("event") or e.get("kind") or ""), "task": e.get("task"),
-            "detail": _detail(e.get("data") or {})}
+            "detail": _detail(e.get("data") or {}, keep_why=e.get("event") == "plan_edit")}
 
 
 def _line(e, when):
@@ -1383,10 +2256,11 @@ DRIVE_RULES = {  # the branch of the Stop hook behind each decision it logs (fmh
     "drive_wait": "background work was running: its notification wakes the session, so the drive waited for it",
     "drive_offer": "background work was running: the drive offered another queued task to start meanwhile",
     "drive_drained": "the queue was empty in full autonomy: check the product as its user would (once per drain)",
+    "drive_stop": "the task's completion phrase was said, or its push cap was reached: no more pushes for it",  # T-12356
     "drive_reload": "the Sampo UI changed: the turn ended so Claude Code reloads it, then the work resumes",
     "stop_gate": "the turn said a step was done with no evidence recorded for it, so the Stop hook asked for it",
 }
-GRANTS = ("approval_requested", "approval_granted", "approval_declined", "approval_used", "standing_granted",
+GRANTS = ("approval_requested", "approval_granted", "approval_declined", "approval_used", "grant_withdrawn", "standing_granted",
           "standing_off")
 SETTINGS = ("drive", "autonomy")  # what the drive reads, as the ledger last recorded it
 BEHIND = 6  # ledger events shown before a decision
@@ -1406,7 +2280,7 @@ def explain(p, what=None):
     inputs, the ledger events behind it and the hook breaker; None when there is none."""
     ledger, events = c.ledger_tail(p, c.TASK_WINDOW), _hook_events()
     ids = {b.id for b in c.load_briefs(p, include_archive=True)}
-    found = [("block", e, "guard_block") for e in ledger if e.get("event") == "guard_block"]
+    found = [("block", e, "guard_block") for e in ledger if e.get("event") == "guard_block" and not c.probe_row(e)]
     found += [("drive", e, "stop_gate") for e in ledger if e.get("event") == "stop_gate"]
     # ponytail: drive records from before T-0464 carry no project, so their task id stands in (ids repeat across projects)
     found += [("drive", e, e["kind"]) for e in events if e.get("kind") in DRIVE_RULES
@@ -1425,9 +2299,10 @@ def explain(p, what=None):
                     and x.get("category") == cat and x.get("project") in (p.slug, None)
                     and _apart(x.get("ts"), ts) <= 5), {})  # the hook's own record has the tool and the command
         b = c.find_brief(p, task) if task else None
-        try:
+        try:  # confine only words a confine block: set for any other, the lead read a lane's refusal here (no --allow)
             said = fmguard.message(fmguard.Block(cat, detail), fmguard.Ctx(
-                p.root, p.root, os.path.expanduser("~"), c.foreman_home(), task_id=task, confine=(p.root, p.root)))
+                p.root, p.root, os.path.expanduser("~"), c.foreman_home(), task_id=task,
+                confine=(p.root, p.root) if cat == "confine" else None))
         except Exception:  # an old record the current guard can't word: the rule id still says which check
             said = ""
         rec.update(rule=data.get("rule") or raw.get("rule") or fmguard.rule_id(cat, detail), category=cat,
@@ -1483,7 +2358,8 @@ def cmd_explain(args):
 
 CHAPTERS = (  # the ledger's events by chapter; anything else is the work itself (Steps)
     ("Plan", {"capture", "intake", "task_new", "task_plan", "task_set", "replan", "decision", "assumption", "relate",
-              "batch", "ac_add", "ac_edit", "approval_requested", "approval_granted", "approval_declined", "ask_queued"}),
+              "batch", "ac_add", "ac_edit", "plan_edit", "plan_approved", "approval_requested", "approval_granted",
+              "approval_declined", "grant_withdrawn", "ask_queued"}),
     ("Steps", set()),
     ("Evidence", {"evidence", "ac_check", "check_run", "checks", "prove", "stop_gate"}),
     ("Reviews", {"audit", "second_session"}),
@@ -1540,11 +2416,14 @@ def render_story(s):
 
 _ASKING = set("why how what who whom when where which did does was were is are there their about".split())
 _TID = c.lazy(r"\bT-\d{4,}\b")
-# ledger events whose text is noise, or already in a brief, decisions.md or a research note
+# ledger events whose text is noise, or already in a brief, decisions.md or a research note. T-14347: the rule is that a
+# mutate verb's event is the change and its plan_edit is the record (gatemap.CHANGE_EVENTS counts the verb, never the
+# record). So ac_edit, ac_remove and plan_approved (an approval, no change) are echoes, and plan_edit alone stays searchable:
+# it holds the old text and the reason.
 _ECHOED = {"touched", "scope_note", "session_start", "focus", "evidence", "audit", "note", "step_add", "step_current",
-           "step_reword", "step_remove",
-           "step_done", "ac_add", "ac_check", "task_set", "task_plan", "task_new", "decision", "subagent", "checks",
-           "check_run", "capture", "intake", "research", "task_done", "finish"}
+           "step_reword", "step_remove", "step_unchanged",
+           "step_done", "ac_add", "ac_edit", "ac_remove", "ac_check", "task_set", "task_plan", "plan_approved", "task_new",
+           "decision", "subagent", "checks", "check_run", "capture", "intake", "research", "task_done", "finish"}
 
 
 def _passages(p):
@@ -1606,7 +2485,7 @@ def ask(p, question, n=HITS):
     def capped():  # T-0728: redacted before indexing (snippet's [ ] inside a secret hid it from the redactor), and
         left = INDEX_MAX  # no more than INDEX_MAX characters indexed for one question
         for label, cites, text in _passages(p):
-            text = c.redact(text[:MAX_READ])
+            text = c.redact(text[:2 * MAX_READ])[:MAX_READ]  # a secret across the cut is whole when it is redacted
             left -= len(text)
             if left < 0:
                 return
@@ -1650,7 +2529,7 @@ def dream(p, day=None):
             x[1].add(r.get("task") or "-")
     for e in c.ledger_tail(p, 20000):
         d = e.get("data") or {}
-        if e.get("event") == "guard_block" and str(e.get("ts", ""))[:10] == day:
+        if e.get("event") == "guard_block" and not c.probe_row(e) and str(e.get("ts", ""))[:10] == day:  # T-10423: no probe refusal
             x = seen.setdefault(f"guard {d.get('category')}: {c.fit(str(d.get('detail') or ''), 120)}", [0, set()])
             x[0] += 1
             x[1].add(e.get("task") or "-")

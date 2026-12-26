@@ -1,5 +1,6 @@
 """The landing page's layout at phone widths (T-1683): measured in a real headless Chromium, skipped with a reason
 when there is none."""
+import datetime
 import functools
 import http.server
 import json
@@ -13,7 +14,7 @@ import threading
 import unittest
 from unittest import mock
 
-from helpers import PLUGIN, ForemanTestCase, read_doc, read_text
+from helpers import PLUGIN, ForemanTestCase, built_site, read_doc, read_text
 
 from sampo import shot
 
@@ -35,11 +36,7 @@ class Header(unittest.TestCase):
         cls.browser = shot.find_browser("test_site")[0]
         if not cls.browser:
             raise unittest.SkipTest("no headless Chromium (FOREMAN_CHROME, PATH or Playwright's)")
-        cls.out = tempfile.mkdtemp(prefix="test-site-")  # T-3996: the built pages, whose header the build writes
-        p = subprocess.run([sys.executable, os.path.join(SITE, "build.py"), cls.out], capture_output=True, text=True,
-                           timeout=300)
-        if p.returncode:
-            raise AssertionError(p.stderr)
+        cls.out = built_site()  # T-3996: the built pages, whose header the build writes; T-14897: shared, read only
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=cls.out)
         handler.log_message = lambda *a: None
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -49,7 +46,6 @@ class Header(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
-        shutil.rmtree(cls.out, ignore_errors=True)
 
     def rects(self, width, page="index.html"):
         b = shot.shared(self.browser, (width, 640))
@@ -61,7 +57,7 @@ class Header(unittest.TestCase):
             b.close()
 
     def test_nothing_in_the_header_overlaps_or_overflows_at_phone_widths(self):
-        for width, name in ((w, n) for w in (320, 360, 390) for n in ("index.html", "genesis/index.html", "features/index.html")):
+        for width, name in ((w, n) for w in (320, 360, 390) for n in ("index.html", "genesis/index.html", "features/index.html", "features/effects.html")):
             with self.subTest(width=width, page=name):  # T-2089: without Barlow the wider fallback spilled at 360
                 *items, page = self.rects(width, name)
                 self.assertGreaterEqual(len(items), 3, f"{name}: no header drawn")  # brand, menu, theme at least
@@ -98,8 +94,8 @@ class CodePageCoversFmCode(unittest.TestCase):
         text = " ".join(x for b in page["blocks"] for x in b if isinstance(x, str)) + page["lede"]
         text = re.sub(r"<[^>]+>", "", text)
         missing = sorted(f for f in flags if f not in self.SKIP and not re.search(re.escape(f) + r"(?![\w-])", text))
-        missing += sorted("sampo code " + v for v in verbs if v not in self.SKIP and not re.search(
-            r"sampo code (?:\w+ )?" + re.escape(v) + r"\b", text))
+        missing += sorted("sampo smith " + v for v in verbs if v not in self.SKIP and not re.search(
+            r"sampo smith (?:\w+ )?" + re.escape(v) + r"\b", text))
         self.assertEqual(missing, [], "on fm code's --help but not on the Foreman Code page (site/pages.py): add a "
                                       "sentence, or an entry with a reason in SKIP")
         for k in self.SKIP:  # a stale entry hides nothing
@@ -120,6 +116,38 @@ class GoalPage(unittest.TestCase):
             self.assertIn(word, text)
 
 
+class GlassPanels(unittest.TestCase):  # T-8426: a glass panel is solid by default; its blur sits only inside @supports
+    def test_every_backdrop_filter_sits_in_a_supports_block_and_the_panel_is_solid_outside_it(self):
+        for name in ("style.css", "forge.css", "sections.css"):
+            css = read_text(os.path.join(SITE, name))
+            spans = []  # (start, end) of each @supports block, by brace depth
+            for m in re.finditer(r"@supports[^{]*\{", css):
+                depth, end = 0, len(css)
+                for j in range(m.end() - 1, len(css)):
+                    if css[j] == "{":
+                        depth += 1
+                    elif css[j] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end = j
+                            break
+                spans.append((m.start(), end))
+            for m in re.finditer(r"backdrop-filter\s*:", css):
+                self.assertTrue(any(a < m.start() < b for a, b in spans), name + ": backdrop-filter outside @supports")
+            outside = "".join(c for i, c in enumerate(css) if not any(a <= i <= b for a, b in spans))
+            if name != "sections.css":  # its plates are named by what they are
+                self.assertRegex(outside, r"\.glass\s*\{[^}]*background\s*:", name + ": a solid glass panel without @supports")
+
+    def test_the_real_surfaces_are_glass_each_with_a_solid_fallback(self):
+        """The bar on every page, the landing's command panel and the section plates: a rule no page used was all there was."""
+        style, sections = (read_text(os.path.join(SITE, n)) for n in ("style.css", "sections.css"))
+        for css, solid, glass in ((style, r"\n\.bar\{[^}]*background:var\(--f-night\)", r"\.bar::before \{[^}]*backdrop-filter"),
+                                  (sections, r"\n\.forged,[^{]*\{ background: var\(--plate-face\)", r"\.chart\.forged, [^{]*\{[^}]*backdrop-filter")):
+            self.assertRegex(css, solid)
+            self.assertRegex(css, glass)
+        self.assertIn('class="install glass', read_text(os.path.join(SITE, "index.html")))
+
+
 class LacksPage(unittest.TestCase):  # T-2378: #5 on the site, its figures from the ledger (site/stats.py)
     def test_the_tools_it_lacks_page_names_every_surface_and_renders_from_state(self):
         sys.path.insert(0, SITE)
@@ -130,7 +158,7 @@ class LacksPage(unittest.TestCase):  # T-2378: #5 on the site, its figures from 
             sys.path.pop(0)
         page = next(x for x in pages.PAGES if x["slug"] == "lacks")
         text = json.dumps(page["blocks"], default=str)
-        for word in ("sampo which", "sampo new tool", "sampo ask", "--later", "never", "sampo code", "Codex", "MCP", "band"):
+        for word in ("sampo which", "sampo new tool", "sampo ask", "--later", "never", "sampo smith", "Codex", "MCP", "band"):
             self.assertIn(word, text)
         tools = {"misses": 41, "resolved": 30, "proved": 7, "searches": 55, "queued": 3, "refused": 1}
         html = build.render_page(page, {"tools": tools}, pages.PAGES)
@@ -138,7 +166,8 @@ class LacksPage(unittest.TestCase):  # T-2378: #5 on the site, its figures from 
             self.assertIn(figure, html)
         self.assertIn('class="tiles"', build.render_page(page, {}, pages.PAGES))  # no data yet: zeros, still a figure
         root = os.path.dirname(SITE)
-        for name in ("README.md", "MASTER.md", "CHANGELOG.md"):  # each surface named where a reader looks
+        # each surface named where a reader looks; T-7531: the README's depth is in the features guide
+        for name in ("docs/features.md", "MASTER.md", "CHANGELOG.md"):
             doc = read_doc(os.path.join(root, name))
             for word in ("`grants`", "PostToolUseFailure"):
                 self.assertIn(word, doc, f"{name}: {word}")
@@ -221,7 +250,7 @@ class SelfRunningPage(unittest.TestCase):  # T-2364: Mission 8 on the site, its 
             self.assertIn(figure, html)
         self.assertIn('class="tiles"', build.render_page(page, {}, pages.PAGES))
         root = os.path.dirname(SITE)
-        for name in ("README.md", "MASTER.md", "CHANGELOG.md"):
+        for name in ("docs/features.md", "MASTER.md", "CHANGELOG.md"):
             self.assertIn("Self-running", read_doc(os.path.join(root, name)), name)
 
 
@@ -236,7 +265,7 @@ class JudgmentPage(unittest.TestCase):  # T-2344: #2 and #8 on the site, its fig
         page = next(x for x in pages.PAGES if x["slug"] == "judgment")
         text = json.dumps(page["blocks"], default=str)
         for word in ("Reading", "fails if", "Choice N (NN%)", "sampo lane race", "one-way", "sampo outcomes --judgment",
-                     "Brier", "base rate", "MCP", "sampo code"):
+                     "Brier", "base rate", "MCP", "sampo smith"):
             self.assertIn(word, text)
         cal = {"scored": 30, "pending": 4, "brier": {"stated": 0.18, "base": 0.24}, "bars": {"research": 70, "race": 55},
                "races": {"run": 5, "judged": 4, "first_lost": 1}, "doors_parked": ["T-1"],
@@ -248,10 +277,6 @@ class JudgmentPage(unittest.TestCase):  # T-2344: #2 and #8 on the site, its fig
         empty = build.render_page(page, {}, pages.PAGES)
         self.assertIn("not scored yet", empty)  # no data: said, never a crash
         self.assertIn("no reliability chart", empty)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ModelLayerPage(unittest.TestCase):  # T-2489: the gen-2 model layer on the site, its figures from the exam's replay
@@ -471,11 +496,16 @@ class RecordFromData(unittest.TestCase):
         return {"day": d, "FEATURE": tasks, "FIX": 0, "CLEAN": 0, "PERFORMANCE": 0, "SECURITY": 0, "RESEARCH": 0,
                 "lanes": lanes, "evidence": ev}
 
+    # T-6798: three past days, fixed: a fixture day never moves with the clock
+    DAYS = (datetime.date(2026, 11, 25), datetime.date(2026, 11, 26), datetime.date(2026, 11, 27))
+
     def stats(self):
-        return {"generated": "2026-12-09",
+        first, mid, last = self.DAYS
+        return {"generated": last.isoformat(),
                 "totals": {"tasks_done": 30, "evidence": 90, "proofs": 15, "commits": 5, "gate_runs": 7,
                            "lanes_merged": 7, "guard_blocks": 40},
-                "daily": [self.day("2026-12-07", 10, 30, 1), self.day("2026-12-08", 15, 40), self.day("2026-12-09", 5, 20)],
+                "daily": [self.day(first.isoformat(), 10, 30, 1), self.day(mid.isoformat(), 15, 40),
+                          self.day(last.isoformat(), 5, 20)],
                 "guard": {"core": 25, "brief": 10}, "gate_seconds": {"runs": 7, "median": 61.0},
                 "bench": {"PreToolUse:Bash": {"p50": 33.3, "p95": 40.0, "budget": 150}}}
 
@@ -505,9 +535,9 @@ class RecordFromData(unittest.TestCase):
                      "<span>Edits to Sampo itself</span><b>25</b>", "<span>Edits with no task brief</span><b>10</b>",
                      "<b>3.0</b>", "evidence runs per task: 90 runs over 30 tasks", "<b>50</b>", "<b>1 min 1 s</b>",
                      "the median full check, over 7 runs", "<b>33.3 ms</b>", "red is over its 150 ms budget",
-                     "Tasks closed each day, 7 to 9 December 2026: 3 working days, 30 tasks in all, "
-                     "the most on 8 December with 15.", "Peak: 15 on 8 December",
-                     "<tr><td>8 December</td><td>15</td><td>40</td></tr>", "to 9 December 2026",
+                     "Tasks closed each day, 25 to 27 November 2026: 3 working days, 30 tasks in all, "
+                     "the most on 26 November with 15.", "Peak: 15 on 26 November",
+                     "<tr><td>26 November</td><td>15</td><td>40</td></tr>", "to 27 November 2026",
                      "wildest of 5 moonshots along the ecliptic, wildest first, each numbered",
                      "The twenty wildest of 5 moonshots along the ecliptic over the forge"):
             self.assertIn(want, page)
@@ -566,6 +596,32 @@ class RecordFromData(unittest.TestCase):
         self.assertIn(f'<span class="big">{self.build.fmt(t["guard_blocks"])}</span> commands blocked', page)
         self.assertIn(f"wildest of {len(rows)} moonshots", page)
         self.assertIn(f"{self.build.fmt(t['tasks_done'])} tasks in all", page)
+
+    def test_the_build_asks_for_the_project_once_and_model_data_gets_that_one(self):
+        # T-5556: build() called find_project twice, the second call overwriting the first before model_data read it
+        from unittest import mock
+        from sampo import core
+        asked, got, seen = [], [], {}
+        real_find, real_model = core.find_project, self.build.model_data
+
+        def find(*a, **k):
+            if a and a[0] == self.build.ROOT:
+                asked.append(a)
+            got.append(real_find(*a, **k))
+            return got[-1]
+
+        def model(rows, frozen, proj, committed):
+            seen["proj"] = proj
+            return real_model(rows, frozen, proj, committed)
+
+        out = tempfile.mkdtemp(prefix="test-site-proj-")
+        try:
+            with mock.patch.object(core, "find_project", find), mock.patch.object(self.build, "model_data", model):
+                self.build.build(out)
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+        self.assertEqual(len(asked), 1, "build() asked for the project %d times" % len(asked))
+        self.assertIs(seen["proj"], got[0] if got else None, "model_data got a project other than the one build() asked for")
 
 
 class DesignTemplateKeepsDataPlaceholders(unittest.TestCase):
@@ -731,3 +787,7 @@ class NativeBenchPage(unittest.TestCase):
         group = next(g for g in self.build.GROUPS if g[0] == "The record")
         self.assertIn("native-bench", group[2])
         self.assertIn("not been loaded", self.build.render_page(self.page, {}, self.pages.PAGES))
+
+
+if __name__ == "__main__":
+    unittest.main()

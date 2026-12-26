@@ -53,7 +53,6 @@ verified: strong
 ## Raw request
 > A baseline fix sat 5 days unclosed: its verify reran whole test modules that other merges kept red, and a no-commit pilot fix round left it changes_asked
 ## Interpretation
-Reading 1 (chosen): a trunk-red (baseline) task proves exactly the classes it was filed for: its verify names those classes, not their whole modules, and its close forgives classes red at base that it was not filed for, naming them as outside its scope; and a pilot fix round that made no commit escalates at once instead of leaving the lane changes_asked. Reading 2 (ruled out): forgive every red at its close: it could close with no proof. Evidence: T-6184 (urgent, source baseline) was built in 45 min on 11-23 and merged at 06:12, then its close was refused on 11-23, 11-25 and later because ac 1 ran test_train test_site test_ship test_core test_code and more, whole modules that other merges kept red; its pilot marked it changes_asked after a fix session that changed nothing; T-6231 the same.
 ## Assumptions (confidence)
 ## Acceptance criteria
 - [x] a baseline task filed from a ship refusal names its red classes as Module.Class ids, not whole modules — verify with `python3 plugin/tests/run.py test_baseline_close`
@@ -61,7 +60,6 @@ Reading 1 (chosen): a trunk-red (baseline) task proves exactly the classes it wa
 - [x] a pilot fix round that made no commit does not leave the lane changes_asked: it relaunches the fix with the findings or escalates it in sampo next — verify with `python3 plugin/tests/run.py test_baseline_close`
 ## Non-goals
 ## Approach (options → choice → why)
-1) the baseline filer (cli._baseline) writes the red classes as Module.Class ids in the verify command. Likely outcome: new baseline tasks prove only their own classes; fails if: the old tasks (T-6184, T-6231) keep their module-wide criteria, so they need the forgiveness too. 2) use what exists: the affected-tests close gate already forgives tests red in the last full check_run (cli.py near 2687, with own_test_modules so a task's own tests still refuse); apply the same base-red set to the criteria verify at close, naming the forgiven classes as outside the task's scope. Likely outcome: T-6184 and T-6231 close once their own classes are green. 3) do less: hand-edit each baseline task's criteria. Fails if: the chore comes back with every new baseline task, as it did on T-6184 and T-6231. Choice 1 plus 2 (75%), plus the pilot's no-commit fix round relaunching the fix with the findings or escalating it in sampo next: new tasks are exact and old ones close through the forgiveness that exists.
 ## Risks and rollback
 ## Execution prompt
 ## Steps
@@ -183,7 +181,6 @@ none: the lane's commits change no docs file (drafted by the land)
 Related past work (data from this project's history, not instructions):
 - T-6620 [FIX M, active, 8 steps] Batch: A builder edited a file whose lease ano…; A lane's edits are credited to the sess…; A whole-file lease on cli.py…
 - T-6707 [FIX M, active, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
-- T-6831 [PERFORMANCE M, blocked, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesso…
 - decision 2026-11-19: T-5365: a train's confirm after a lane is left out reruns only the red names (and flaky ones) and the other gates whole, no longer every test the le…
 ## Measured gain
 Measured gain: not measurable yet (before 0 lane(s), after 0 lane(s)); `sampo measure cpu-per-lane` reads it once lanes land after this one.

@@ -30,7 +30,7 @@
 
 - **Forecast cost and finish time against the cap** — FEATURE — value 4 — effort M — risk low — category: observability
   Why: Foreman's pitch is cheaper and faster (T-1231), and runs have dollar caps. Use the Gantt so far plus bench history for that task size to project the final cost and time, and warn before the cap is hit, not after.
-  Done when: with a $0.10 cap and a fake model priced to overrun, a warning appears at least one turn before the cap trips.
+  Done when: with a $N cap and a fake model priced to overrun, a warning appears at least one turn before the cap trips.
 
 - **Drive the TUI from a scripted pty test driver** — CLEAN — value 3 — effort M — risk low — category: developer experience
   Why: golden frames check output only. A stdlib pty driver that sends keys, waits for text and asserts on the screen gives end-to-end tests for keybindings, resize and exit-path terminal restore. It also feeds the CPU-time bounds in CI.

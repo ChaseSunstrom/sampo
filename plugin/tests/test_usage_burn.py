@@ -39,17 +39,33 @@ class UsageBurn(ForemanTestCase):
 
     def test_a_window_the_user_set_above_foremans_is_named_not_install_user(self):  # T-2537
         from unittest import mock
+        from sampo import setup
+        ours = cost.parse_tokens(setup.COMPACT_WINDOW)
         ts = self._now()
         self._write("-p/a.jsonl", [_msg(i, "a", "claude-sonnet-5-5", 300_000, ts) for i in range(30)])
         folder = os.path.join(self.tmp, "projects")
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000"}):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(2 * ours)}):
             text = "\n".join(f"{a} → {b}" for a, b in cost.burn_findings(folder, forecast={}))
-        self.assertIn("1.0M", text, "the user's own window, named")
+        self.assertIn(cost._human(2 * ours), text, "the user's own window, named")
         self.assertNotIn("fm install-user", text, "install-user leaves a set window alone: a no-op fix")
         self.assertIn("/compact", text)
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200k"}):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(ours)}):
             text = "\n".join(f"{a} → {b}" for a, b in cost.burn_findings(folder, forecast={}))
         self.assertNotIn("fm install-user", text, "Foreman's window is already set: the advice is /compact")
+
+    def test_the_run_out_fix_says_what_the_pace_setting_does(self):  # T-14860: "optional work waits" only when the pace leans
+        from unittest import mock
+        from sampo import budget
+        now = time.time()
+        forecast = {"seven_day": {"full_at": now + 3600, "resets_at": now + 4 * 3600}}
+        folder = os.path.join(self.tmp, "projects")
+        with mock.patch.object(budget, "weekly_lean", return_value=True), mock.patch.object(budget, "stop_percent", return_value=95):
+            fix = cost.burn_findings(folder, forecast=forecast)[0][1]
+        self.assertIn("optional work already waits", fix)
+        with mock.patch.object(budget, "weekly_lean", return_value=False), mock.patch.object(budget, "stop_percent", return_value=95):
+            fix = cost.burn_findings(folder, forecast=forecast)[0][1]
+        self.assertNotIn("optional work already waits", fix)
+        self.assertIn("the pace is off here, so work keeps running until the usage stop at 95%", fix)
 
     def test_only_lines_carrying_usage_are_parsed(self):
         # T-3193: a month of transcripts is ~1.3M lines; parsing each one made fm digest take 24-33 s

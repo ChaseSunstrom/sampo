@@ -17,6 +17,48 @@ from sampo import core as c
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+class DescriptionCaps(unittest.TestCase):
+    def skill(self, description):
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, "SKILL.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("---\nname: hello\ndescription:" + description + "\nother: value\n---\nBody.\n")
+        return path
+
+    def test_indented_description_counts_as_present_and_the_cap_covers_continuations(self):
+        from sampo import hooks
+        for start in ("\n  ", " >-\n  ", " |-\n  ", " "):
+            with self.subTest(start=start):
+                text = start + "x" * 80 + "\n  " + "y" * 44
+                at = self.skill(text)
+                self.assertIsNone(hooks._frontmatter_problem(at))
+                self.assertIsNone(hooks._cap_problem(at, "hello/SKILL.md"))
+                over = hooks._cap_problem(self.skill(text + "y"), "hello/SKILL.md")
+                self.assertIn("hello/SKILL.md", over or "")
+                self.assertIn("126 characters", over)
+                self.assertIn("125-character listing share by 1", over)
+
+    def test_literal_description_counts_the_blank_line_between_paragraphs(self):
+        from sampo import hooks
+        path = self.skill(" |-\n  " + "x" * 62 + "\n\n  " + "y" * 62)
+        self.assertIn("126 characters", hooks._cap_problem(path, "hello/SKILL.md") or "")
+
+    def test_other_files_do_not_enter_the_cap_reader(self):
+        from unittest import mock
+        from sampo import hooks
+        with mock.patch.object(hooks, "_written_text", side_effect=AssertionError("read unrelated file")):
+            for name in ("readme.md", "docs/map/extra/name.md", "pkg/code.py"):
+                self.assertIsNone(hooks._cap_problem(name, name))
+
+    def test_a_block_marker_alone_and_a_following_field_supply_no_description(self):
+        from sampo import hooks
+        for field in ("", " >-", " |", " # comment", "\n  # comment"):
+            with self.subTest(field=field):
+                self.assertIn("description", hooks._frontmatter_problem(self.skill(field)) or "")
+
+
 class OnWrite(HookCase):
     def setUp(self):
         super().setUp()
@@ -37,6 +79,32 @@ class OnWrite(HookCase):
         data = parse(proc) or {}
         return data.get("reason", "") if data.get("decision") == "block" else ""
 
+    def test_a_script_the_edit_left_unparsable_is_said_at_once_and_jsx_never_is(self):  # T-5700
+        good, broken = "if true; then\n  echo hi\nfi\n", "if true; then\n  echo hi\n"
+        odd = {"bin/glob.sh": "shopt -s extglob\nls !(a|b)\n", "bin/z.sh": "#!/usr/bin/env zsh\nfor f (*) { echo $f }\n"}
+        for name, text in {"bin/go.sh": good, **odd}.items():
+            self.write(name, text)
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "scripts"], check=True)
+        self.assertIn("bin/go.sh: ", self.blocked(self.post(self.write("bin/go.sh", broken))))
+        self.assertEqual(self.blocked(self.post(self.write("bin/go.sh", good + "echo more\n"))), "")
+        for name, text in odd.items():  # valid scripts that bash -n can't read: they never parsed here
+            self.assertEqual(self.blocked(self.post(self.write(name, text + "echo more\n"))), "", name)
+        self.assertEqual(self.blocked(self.post(self.write("bin/new.sh", broken))), "", "no committed version to compare with")
+        self.assertEqual(self.blocked(self.post(os.path.join(self.repo, "gone.sh"))), "", "a file that is not there")
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        self.write("web/app.js", "const a = 1;\n")
+        self.write("web/mod.mjs", "export const a = 1;\n")
+        self.write("web/view.js", "const v = () => <b>hi</b>;\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "web"], check=True)
+        self.assertIn("left it unparsable", self.blocked(self.post(self.write("web/app.js", "const a = (1;\n"))))
+        self.assertIn("left it unparsable", self.blocked(self.post(self.write("web/mod.mjs", "export const a = (1;\n"))))
+        self.assertEqual(self.blocked(self.post(self.write("web/new.mjs", "export const a = (1;\n"))), "")
+        self.assertEqual(self.blocked(self.post(self.write("web/view.js", "const v = () => <i>hi</i>;\n"))), "",
+                         "JSX never parsed here, so the edit broke nothing")
+
     def test_a_card_that_fails_the_lint_blocks_and_a_clean_one_passes(self):
         bad = self.write("skills/library/cards/python/broken-card.md", "---\nname: other\n---\nNo sections.\n")
         reason = self.blocked(self.post(bad))
@@ -49,11 +117,15 @@ class OnWrite(HookCase):
 
     def test_invalid_json_blocks_in_a_subagent_too(self):
         path = self.write("conf.json", '{"a": 1,,}')
-        reason = self.blocked(self.post(path, agent_type="sampo:fm-builder", agent_id="a1"))
+        reason = self.blocked(self.post(path, agent_type="sampo:builder", agent_id="a1"))
         self.assertIn("not valid JSON", reason)
         self.assertEqual(self.post(self.write("conf.json", '{"a": 1}')).stdout, "")
         jsonc = self.write("tsconfig.json", '{"compilerOptions": {}, // comments are fine here\n}')
         self.assertEqual(self.post(jsonc).stdout, "")
+
+    def test_a_broken_toml_file_blocks_at_once(self):  # T-14073: a .toml is parsed as a .json is, by tomllib
+        self.assertIn("not valid TOML", self.blocked(self.post(self.write("conf.toml", "[a\nb = 1\n"))))
+        self.assertEqual(self.post(self.write("conf.toml", '[a]\nb = "1"\n')).stdout, "")
 
     def test_python_that_does_not_compile_blocks(self):
         self.assertIn("SyntaxError", self.blocked(self.post(self.write("app.py", "def f(:\n"))))
@@ -72,6 +144,14 @@ class OnWrite(HookCase):
         self.assertIn("name", self.blocked(self.post(agent)))
         notes = self.write("docs/agents/notes.md", "Just prose about agents.\n")  # not an agent definition
         self.assertEqual(self.post(notes).stdout, "")
+
+    def test_a_skill_saved_with_crlf_or_a_bom_still_reads_its_frontmatter(self):
+        # T-6816 review: a Windows-saved or BOM-prefixed SKILL.md has a description; the reader must not call it missing
+        from sampo import hooks
+        for text in ("---\r\nname: thing\r\ndescription: does the thing\r\n---\r\nBody.\r\n",
+                     "﻿---\nname: thing\ndescription: does the thing\n---\nBody.\n"):
+            path = self.write("skills/thing/SKILL.md", text)
+            self.assertIsNone(hooks._frontmatter_problem(path), repr(text[:12]))
 
     def test_foremans_own_skills_agents_and_json_pass(self):
         from sampo import hooks
@@ -113,6 +193,54 @@ class OnWrite(HookCase):
         self.assertEqual(self.blocked(proc), "", "a timeout says nothing about the file: it doesn't block")
         self.assertIn("timed out", self.ctx_of(proc))
 
+    def test_map_cap_skips_links_and_special_files(self):
+        from sampo import hooks
+        target = self.write("outside/files.md", "w" * 3000)
+        parent = os.path.dirname(os.path.dirname(target))
+        linked = os.path.join(parent, "MASTER.md")
+        os.symlink(target, linked)
+        self.assertIsNone(hooks._cap_problem(linked, "MASTER.md"))
+        os.symlink(os.path.dirname(target), linked + ".d")
+        self.assertIsNone(hooks._cap_problem(linked + ".d/files.md", "docs/map/files.md"))
+        os.mkfifo(linked + ".fifo")
+        self.assertIsNone(hooks._cap_problem(linked + ".fifo", "MASTER.md"))
+
+    def test_map_and_skill_caps_block_at_the_edit(self):
+        # T-5627: the size caps doctor and the suite hold, checked at the write: a MASTER.md or docs/map shard past
+        # 90000 bytes or a line past 2000 characters, a SKILL.md description past 125 characters, names the file, the
+        # cap and the excess; a file at its cap passes
+        cap = c.MAP_FILE_BYTES
+        lines = "x" * 999 + "\n"  # 1000 bytes a line: under the line cap, so only the byte cap can answer
+        reason = self.blocked(self.post(self.write("MASTER.md", lines * 90 + "x")))
+        self.assertIn("MASTER.md", reason)
+        self.assertIn(f"{cap} bytes", reason)
+        self.assertIn("by 1", reason)
+        self.assertEqual(self.post(self.write("MASTER.md", lines * 90)).stdout, "", "exactly at the cap passes")
+        reason = self.blocked(self.post(self.write("docs/map/files-a.md", "a\n" + "y" * 2001 + "\n")))
+        self.assertIn("docs/map/files-a.md:2", reason)
+        self.assertIn("2000 characters", reason)
+        self.assertEqual(self.post(self.write("docs/map/files-a.md", "y" * 2000 + "\n")).stdout, "")
+        head = "---\nname: long-skill\ndescription: "
+        skill = self.write(".claude/skills/long-skill/SKILL.md", head + "Use whenever " + "w" * 113 + "\n---\nbody\n")
+        reason = self.blocked(self.post(skill))
+        self.assertIn("SKILL.md", reason)
+        self.assertIn("126 characters", reason)
+        self.assertIn("125", reason)
+        ok = self.write(".claude/skills/long-skill/SKILL.md", head + "Use whenever " + "w" * 111 + "\n---\nbody\n")
+        self.assertEqual(self.post(ok).stdout, "", "exactly 125 characters passes")
+        self.assertEqual(self.post(self.write("notes/big.txt", "z" * (cap + 5))).stdout, "", "other files: no cap")
+
+    def test_every_shipped_skill_passes_the_description_cap_at_its_write(self):
+        # T-6816 review: the cap runs on every SKILL.md write, so a shipped skill over the listing's share would be
+        # refused at any later edit of it (the four skills and the foreman-design copy were over; each is shortened)
+        from sampo import hooks
+        skills = glob.glob(os.path.join(PLUGIN, "skills", "*", "SKILL.md"))
+        skills += glob.glob(os.path.join(PLUGIN, "..", "plugins", "*", "skills", "*", "SKILL.md"))
+        self.assertGreater(len(skills), 10, "the shipped skills are found")
+        for path in skills:
+            with self.subTest(skill=os.path.relpath(path, PLUGIN)):
+                self.assertIsNone(hooks._cap_problem(path, os.path.basename(os.path.dirname(path))))
+
     def test_onwrite_needs_file_placeholder(self):
         p = self.fm("check", "onwrite", "*.txt", "true", check=False)
         self.assertNotEqual(p.returncode, 0)
@@ -142,6 +270,14 @@ class OnWrite(HookCase):
             f.write("#!/bin/sh\necho \"$*\" >> %s\n%s\n" % (log, fmt))
         os.chmod(stub, 0o755)
         return {"PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
+
+    def toolchain_env(self):
+        """T-11021: a hook runs under the test's own HOME (T-11019), where rustup (the rustfmt on PATH is its proxy) finds
+        no toolchain and exits 1, so the real rustfmt leaves the file alone. The toolchain's own homes are named here,
+        from the account's real home, so the real rustfmt runs as it does for a builder."""
+        home = os.path.expanduser("~")
+        return {"RUSTUP_HOME": os.environ.get("RUSTUP_HOME") or os.path.join(home, ".rustup"),
+                "CARGO_HOME": os.environ.get("CARGO_HOME") or os.path.join(home, ".cargo")}
 
     def rustfmt_log(self):
         path = os.path.join(self.tmp, "rustfmt.log")
@@ -270,14 +406,14 @@ class OnWrite(HookCase):
         # T-5600: the same with the real rustfmt: the file is formatted, its out-of-line child module is not
         lib = self.write("src/lib.rs", "mod child;\nfn main(){}\n")
         child = self.write("src/child.rs", "fn child(){}\n")
-        proc = self.write_hook(lib)
+        proc = self.write_hook(lib, env=self.toolchain_env())
         self.assertEqual(read_text(lib), "mod child;\nfn main() {}\n")
         self.assertEqual(read_text(child), "fn child(){}\n")
         self.assertEqual(self.ctx_of(proc), "Sampo: rustfmt reformatted src/lib.rs; re-read it before the next Edit")
 
     def test_builder_file_says_the_hook_formats_rust(self):
         # T-5600: the builder contract says the write hook formats .rs files, so a builder runs no cargo fmt turn
-        with open(os.path.join(PLUGIN, "agents", "fm-builder.md"), encoding="utf-8") as f:
+        with open(os.path.join(PLUGIN, "agents", "builder.md"), encoding="utf-8") as f:
             text = f.read()
         lines = [l for l in text.splitlines() if "rustfmt" in l]
         self.assertEqual(len(lines), 1, lines)

@@ -4,11 +4,13 @@ every decision is recorded, and a second identical run records nothing."""
 # map-links: plugin/lib/sampo/worksarm.py
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
 
-from helpers import SampoTestCase
+from helpers import LIB, SampoTestCase
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
 from sampo import core as c  # noqa: E402
@@ -104,6 +106,37 @@ class Decide(unittest.TestCase):
         self.assertIn("gate", d["why"])
         self.assertAlmostEqual(d["vs_gate"], 0.95)
 
+    def test_the_record_names_each_rival_beside_its_own_rate(self):
+        # claude leads the gate rate, pickfan the pick rate: each is named beside the rate it was held to
+        stats = {"claude": w(passed=95, shown=1000, picked=600), "pickfan": w(passed=50, shown=1000, picked=900),
+                 "qwen": w(passed=90, shown=1000, picked=990, local=True)}
+        d = worksarm.decide("flag", stats, "qwen")
+        self.assertEqual(d["vs"], "claude", d)
+        self.assertAlmostEqual(d["vs_gate"], 0.95)
+        self.assertEqual(d.get("vs_pick_by"), "pickfan", d)
+        self.assertAlmostEqual(d["vs_pick"], 0.9)
+
+    def test_a_single_rival_is_named_on_both_rates(self):
+        d = worksarm.decide("flag", {"claude": w(passed=50, picked=40), "qwen": w(passed=90, picked=80, local=True)}, "qwen")
+        self.assertEqual((d["vs"], d.get("vs_pick_by")), ("claude", "claude"), d)
+
+    def test_the_gate_run_floor_does_not_follow_the_pick_floor(self):
+        real = worksarm.MIN_PICKS
+        self.addCleanup(setattr, worksarm, "MIN_PICKS", real)
+        for floor in (1, 5, 100, 101):
+            worksarm.MIN_PICKS = floor
+            d = worksarm.decide("flag", {"claude": w(passed=40, picked=40),
+                                         "qwen": w(made=4, passed=4, shown=100, picked=95, local=True)}, "qwen")
+            self.assertFalse(d["joined"], (floor, d))
+            self.assertIn("gate runs (4 <", d["why"], (floor, d))
+
+    def test_a_writer_short_on_both_samples_sees_both_reasons(self):
+        stats = {"claude": w(), "qwen": w(made=4, passed=4, shown=3, picked=3, local=True)}
+        row = worksarm.decide("flag", stats, "qwen")
+        self.assertFalse(row["joined"])
+        self.assertIn("gate runs (4 < 5)", row["why"])
+        self.assertIn("picks (3 < 5)", row["why"])
+
     def test_a_tie_for_strongest_goes_to_the_higher_gate_then_the_name(self):
         stats = {"b": w(passed=70, picked=50), "a": w(passed=60, picked=50), "c": w(passed=70, picked=50),
                  "qwen": w(passed=95, picked=95, local=True)}
@@ -143,12 +176,20 @@ class Decide(unittest.TestCase):
         self.assertFalse(d["joined"])
         self.assertIn("rival stats unreadable: claude", d["why"])
 
-    def test_a_rival_with_stats_but_no_gate_runs_blocks_a_join(self):
+    def test_a_rival_with_no_gate_runs_is_named_as_such(self):
         stats = {"claude": w(made=0, passed=0, picked=80), "weak": w(passed=20, picked=20),
                  "qwen": w(passed=95, picked=95, local=True)}
         d = worksarm.decide("flag", stats, "qwen")
         self.assertFalse(d["joined"])
-        self.assertIn("rival stats unreadable: claude", d["why"])
+        self.assertIn("no gate runs: claude", d["why"])
+        self.assertNotIn("unreadable", d["why"])
+
+    def test_an_unreadable_rival_is_not_hidden_by_a_zero_run_one(self):
+        stats = {"claude": w(made=0, passed=0, picked=80), "junk": w(passed=999),
+                 "qwen": w(passed=95, picked=95, local=True)}
+        d = worksarm.decide("flag", stats, "qwen")
+        self.assertFalse(d["joined"])
+        self.assertIn("rival stats unreadable: junk", d["why"])
 
     def test_a_huge_count_is_unreadable_not_a_crash(self):
         big = 10 ** 400
@@ -250,7 +291,7 @@ class Record(SampoTestCase):
         rows = self.rows()
         self.assertEqual([(r["type"], r["writer"], r["joined"]) for r in rows], [("flag", "qwen", True), ("wave", "qwen", False)])
         for r in rows:
-            for k in ("at", "why", "gate", "pick", "bar", "vs", "vs_gate", "vs_pick"):
+            for k in ("at", "why", "gate", "pick", "bar", "vs", "vs_gate", "vs_pick", "vs_pick_by"):
                 self.assertIn(k, r)
 
     def test_a_second_identical_run_records_nothing(self):
@@ -344,6 +385,64 @@ class Record(SampoTestCase):
         self.addCleanup(os.chdir, old)
         worksarm.run(self.STATS)
         self.assertTrue(os.path.exists(os.path.join(c.state_dir(), "worksarm", "decisions.jsonl")))
+
+
+_RUN = r"""
+import json, os, sys
+lib, module, stats = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+sys.path.insert(0, lib)
+import importlib, importlib.util
+shim = importlib.util.find_spec("fmworksarm") is not None
+arm = importlib.import_module(module)
+out = arm.decide_all(stats)
+arm.run(stats)
+real = os.path.realpath(lib) + os.sep
+used = sorted(os.path.relpath(os.path.realpath(m.__file__), real) for m in list(sys.modules.values())
+              if (getattr(m, "__file__", None) or "").endswith(".py") and os.path.realpath(m.__file__).startswith(real))
+print(json.dumps({"shim": shim, "same": arm is sys.modules["sampo.worksarm"], "out": out, "used": used}))
+"""
+
+
+class ShimAbsent(SampoTestCase):
+    """a2c-45: fmworksarm stays, kept for T-2742/T-2748 rename compatibility; sampo.worksarm must not lean on it."""
+
+    STATS = {"flag": {"claude": w(passed=95, shown=1000, picked=600), "pickfan": w(passed=50, shown=1000, picked=900),
+                      "qwen": w(passed=90, shown=1000, picked=990, local=True)},
+             "wave": {"claude": w(made=0, passed=0, picked=80), "weak": w(passed=20, picked=20),
+                      "qwen": w(passed=95, picked=95, local=True)},
+             "sort": {"claude": w(made=0, passed=0, picked=80), "junk": w(passed=999),
+                      "qwen": w(passed=95, picked=95, local=True)},
+             "plan": {"claude": w(passed=50, picked=40), "qwen": w(passed=90, picked=80, local=True)}}
+
+    def run_arm(self, lib, module):
+        state = os.path.join(self.tmp, module)
+        r = subprocess.run([sys.executable, "-I", "-c", _RUN, lib, module, json.dumps(self.STATS)],
+                           env=dict(os.environ, SAMPO_STATE=state, FOREMAN_STATE=state),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        result = json.loads(r.stdout)
+        with open(os.path.join(state, worksarm.LOG), encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        for row in rows:
+            self.assertTrue(row.pop("at"))
+        self.assertEqual(rows, result["out"])
+        return result
+
+    def test_a_copy_without_the_shim_decides_exactly_as_the_old_import_path(self):
+        old = self.run_arm(LIB, "fmworksarm")
+        self.assertEqual((old["shim"], old["same"]), (True, True), "the old path is the module itself")
+        self.assertEqual(len(old["out"]), 4, old["out"])
+        # A disposable copy of just the files the run loaded, minus the shim: the module must not need it
+        copy = os.path.join(self.tmp, "lib-without-shim")
+        for rel in old["used"]:
+            if rel != "fmworksarm.py":
+                os.makedirs(os.path.dirname(os.path.join(copy, rel)), exist_ok=True)
+                shutil.copy2(os.path.join(LIB, rel), os.path.join(copy, rel))
+        self.assertFalse(os.path.exists(os.path.join(copy, "fmworksarm.py")))
+        new = self.run_arm(copy, "sampo.worksarm")
+        self.assertEqual(new["shim"], False, "the copy really has no shim")
+        self.assertEqual(new["out"], old["out"])
+        self.assertNotIn("fmworksarm.py", new["used"])
 
 
 if __name__ == "__main__":

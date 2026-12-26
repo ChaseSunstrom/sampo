@@ -5,11 +5,19 @@
   "read": true,
   "deterministic": true,
   "purpose": "Find every place a Python function, method or class is defined, called, imported or referenced across the worktree, each with its file, line, enclosing function and code, so you know what a change to it breaks.",
-  "examples": ["who calls this function", "find every call site of parse", "where is this method used", "what breaks if I change the signature of load",
-               "find the usages of a class before renaming it"],
+  "examples": ["who calls this function", "find every call site of parse", "where is this python method called or imported, its call sites", "what breaks if I change the signature of load",
+               "find every reference to a python class before renaming it",
+               "list every reference to the function across the repo with its file and line",
+               "find where this python function is called or imported",
+               "list every caller of the method load and the function each call sits in"],
   "inputs": {"type": "object", "required": ["name"], "properties": {
     "name": {"type": "string", "pattern": "[A-Za-z_][A-Za-z0-9_]*", "maxLength": 100,
              "description": "the bare name: total, not app.total or Cart.total"}
   }},
-  "files": ["**/*.py", "**/*.pyi"]
+  "files": ["**/*.py", "**/*.pyi"],
+  "prefilter": "name",
+  "instead": "sampo sym PATH:NAME",
+  "hand_patterns": ["\\b(?:grep|rg|ag)\\b[^|;&\\n]*(?<![-\\w])-[A-Za-z]{0,16}[rR][A-Za-z]{0,16}\\b[^|;&\\n]*(?:\\.pyi?\\b|--include\\b|--type[= ]py\\b)",
+           "\\b(?:grep|rg|ag)\\b[^|;&\\n]*\\*\\.pyi?\\b",
+           "\\bfind\\b[^|;&\\n]*-name\\s{0,16}\\S{0,120}\\.pyi?\\b"]
 }

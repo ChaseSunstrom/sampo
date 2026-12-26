@@ -55,7 +55,6 @@ Reading 1 (chosen): four classes are red on trunk 6cb83238f2 run alone: test_sta
 ## Approach (options → choice → why)
 Option 1: sampo bisect each class, fix forward test-first. likely outcome: four separate small culprits. Option 2: use-what-exists: LazyPatterns names its line (wrap with core.lazy like its neighbours); read the other assertions and git log -L their functions. likely outcome: fastest. Option 3: do-less: update assertions. fails if: the profile leaks into a fresh install or a withheld list, which is a privacy regression. Option 4: revert. fails if: unrelated fixes ride along. Choice 2 then 1 (80%): read first, bisect what stays unclear; Profile's two failures are privacy behaviour, so fix code, never the test.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_core.py, plugin/tests/test_evidence_quality.py, plugin/lib/sampo/lanes.py, plugin/lib/sampo/hooks.py, plugin/lib/sampo/cli.py; past FIXes T-6677, T-6745, T-6756, T-6768, T-6825.
 ## Execution prompt
 ## Steps
 1. [x] Run each class alone on trunk, read each failure, name the merge that turned it red (core.py:2212 SQUASH_LANDING is compiled at import: use core.lazy)

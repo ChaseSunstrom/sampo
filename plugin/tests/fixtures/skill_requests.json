@@ -1,0 +1,153 @@
+{
+  "intake": [
+    "FIX: the login button does nothing. FEATURE: add dark mode. Make tasks for these new requests",
+    "I have a new request in plain words, edit the footer text, make a task and start the first one",
+    "Split these FIX and FEATURE lines into ordered tasks and start the first"
+  ],
+  "library": [
+    "I am about to debug a database query, show the stack card and its verify commands",
+    "Before I test code in this framework, what does fm lib say for the language and tool?",
+    "Which stack cards cover this language and database? I need verify commands to test the code"
+  ],
+  "directions": [
+    "I am about to build a new UI and it needs a look, show me style directions",
+    "Give me six style directions for the new UI and save the pick as DESIGN.md",
+    "Build a new UI for the dashboard: which look should I pick, save it as DESIGN.md"
+  ],
+  "ui-design": [
+    "Restyle the pricing page and give the hero component some motion",
+    "Build a 3D scene for the landing page with a smooth animation",
+    "Add an animation to this component and set the colour tokens"
+  ],
+  "brainstorm": [
+    "super improve it",
+    "what next? give me scored ideas by lens and turn them into tasks",
+    "This request is open-ended, brainstorm grounded ideas and score them"
+  ],
+  "reflect": [
+    "The phase ends here, record the decisions and lessons",
+    "Do a retro: what lessons and self-improvement ideas came out of this block?",
+    "This task ends, record the decisions and the lessons we learned"
+  ],
+  "resume": [
+    "where were we? I just did /clear",
+    "A crash killed my last session, restore the saved task context",
+    "I start a new session after /compact, restore the saved context"
+  ],
+  "next": [
+    "I finished this task, close it and start the next queued one",
+    "This task is blocked, drop it and continue with the next",
+    "ok, continue with the next one"
+  ],
+  "improve": [
+    "improve Foreman itself",
+    "The queue is empty and the self-inbox has items, make eval-gated changes in a worktree",
+    "Ask Foreman to improve itself with eval-gated changes"
+  ],
+  "architect": [
+    "should we rewrite this whole system in Rust or re-architect it in place",
+    "splitting the monolith into packages: measure it, then plan the passes",
+    "plan a re-architecture in a few big passes"
+  ],
+  "playbooks": [
+    "Fix the build errors, then do TDD",
+    "Write an ADR and plan the change",
+    "Plan it, do TDD and run evals"
+  ],
+  "debug-test": [
+    "A test fails after my change, reproduce it and find the root cause",
+    "The app crashes on startup, find the bug and fix it red to green",
+    "This bug comes back every week, find the root cause",
+    "debug this"
+  ],
+  "release": [
+    "Ship it: bump the version, update the changelog and tag the release",
+    "Cut a release and publish it",
+    "We are ready to ship, gate the exact commit and publish"
+  ],
+  "research": [
+    "Find out what exists before building a CSV parser, and what we can reuse",
+    "I need cited answers on which sorting library to use; save one note",
+    "Before building the sync feature, find something to reuse"
+  ],
+  "refactor": [
+    "Refactor this module and remove the dead code",
+    "Simplify this code without changing behavior",
+    "Delete the duplicate helpers and simplify the code"
+  ],
+  "performance": [
+    "This endpoint is slow",
+    "Profile the startup and cut the latency",
+    "Profile and measure this change",
+    "improve performance",
+    "optimize this",
+    "Optimize the performance of the parser"
+  ],
+  "security-audit": [
+    "Do a security review of this endpoint that takes user input",
+    "Check the auth code and scan for leaked secrets",
+    "Is this API route safe from injection?",
+    "security review of the repo",
+    "Do a security review of the login code"
+  ],
+  "write-docs": [
+    "Write the README for this tool",
+    "Rework the how-to guide so examples run",
+    "Write the docs for this feature"
+  ],
+  "status": [
+    "I am about to report where work stands, what is left?",
+    "Give me a summary of what's left in at most 25 lines",
+    "Report where the work stands and what's left"
+  ],
+  "small-model-brief": [
+    "Write the model step of a calling card that a small local model fills",
+    "Write a prompt a 7B local model will follow: one JSON schema, two worked examples",
+    "I need to brief a small local model: the prompt, its schema and the verifier message for a retry"
+  ],
+  "readme-visuals": [
+    "Add screenshots of the app and an architecture diagram to the README",
+    "The README needs visuals: app screenshots in dark and light",
+    "Make the docs page show the real app and a flow diagram"
+  ],
+  "skill-writing": [
+    "Write a new skill for release notes and review its triggers, size and test",
+    "Review my skill: are its triggers right, is its size small, does the test check it",
+    "Change a skill so its triggers fire and write a check that it works without the old size"
+  ],
+  "problem-solving": [
+    "My fix failed twice, so rank the causes and probe the cheapest first",
+    "I ask why something happens: the fix failed twice and I need to rank causes",
+    "Why does this happen? Rank the causes and probe the cheapest first"
+  ],
+  "coverage": [
+    "Plan the task and map the whole space: all of it, every case",
+    "I asked for all of it, every edge, a ton of ideas: map the whole space first",
+    "Plan a task that covers every case, the whole space, all of it"
+  ],
+  "board-panels": [
+    "Draw a diagram of how the parts of this repo connect",
+    "Show a dashboard of this repo's real parts: services, queues, jobs",
+    "Draw an architecture overview of the real parts as panels"
+  ],
+  "train-triage": [
+    "The merge train left lane T-12 out, what do I do with its red classes",
+    "A land left a lane out and its gates are red, merge main and requeue it",
+    "Triage the merge train: classify the red classes and requeue the lane"
+  ],
+  "hand-close": [
+    "The land says a lane is left for a hand close, fill its close fields and finish it",
+    "Hand close T-40: record fresh audits and finish the task",
+    "Close out the lane the land left for a hand close"
+  ],
+  "safe-rename": [
+    "Rename the sampo command to a new name and keep the old one working",
+    "We are renaming the env var, migrate the data with backups",
+    "Rename this module and its folder without breaking users"
+  ],
+  "show-it": [
+    "The change is about to close: screenshot the page and check the output before it does",
+    "Before this change closes, show it: shoot the pane and check it, then attach the proof",
+    "A change the user sees is done: screenshot the output and check the page before the close"
+  ]
+}

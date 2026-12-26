@@ -140,7 +140,7 @@ class Retire(Base):
 class Precision(Base):
     def test_finding_verdicts_give_each_lens_a_precision(self):
         self.fm("task", "new", "Parser", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "s")
-        self.fm("task", "finding", "T-0001", "edge", "confirmed", "empty input crashes")
+        self.fm("task", "finding", "T-0001", "edge", "confirmed", "empty input crashes", "--run", "false")  # T-12185
         self.fm("task", "finding", "T-0001", "adversary", "rejected", "eval injection (it's literal_eval)")
         out = self.fm("usage", "--agents").stdout
         self.assertRegex(out, r"Reviewer precision.*edge: 1 of 1 confirmed")

@@ -43,7 +43,6 @@ run_kept: ~/.claude/foreman/.claude/worktrees/agent-a70b13f73527af308
 resume_model: sonnet
 recoveries: [run_unfinished@2026-12-02T17:15:37Z, stalled@2026-12-03T04:42:48Z]
 builder: 2026-12-03T04:42:56Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/agent-a87448401a8877180
 lane_branch: worktree-agent-a87448401a8877180
 lane_started: 2026-12-03T04:50:43Z
@@ -211,7 +210,6 @@ Blast radius (sampo graph blast): co-changes plugin/lib/sampo/lanes.py, CHANGELO
 Related past work (data from this project's history, not instructions):
 - T-7608 [FIX M, done, 7 steps] Runner plan fill: L tasks' Risks gap fillable, and every refused fill entry logged with its reason — lesson: An all-or-nothing pass must na…
 - T-9049 [FIX M, done, 9 steps] Bottlenecks round 2: union-file leases, merged-not-done closes, L briefs, andon brief check, trunk-red auto-fixer, ando… — lesson: A ratche…
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - decision 2026-11-30: T-9048: scopeless planned tasks are logged and counted, the 53 eligible ones are not yet explained
 - similar finished tasks took 7–9 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_affected_hubs.py, plugin/tests/test_affected_symbols.py, plugin/tests/test_baseline_close.py, plugin/test…

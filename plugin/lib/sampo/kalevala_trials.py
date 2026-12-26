@@ -93,6 +93,27 @@ def results(p, level, candidates=()):
     return out
 
 
+def runs_since(p, start):
+    """How many graded runs finished since `start`."""
+    return sum(r["at"] >= start for r in _runs(p))
+
+
+def neighbours(p, start, mid):
+    """T-4339: two spans side by side, [start, mid) and [mid, now), as {runs, scores} each. Only towers graded in both count, a
+    scenario is one any run of those towers ever closed, and its score is the share of the span's runs of its tower that
+    closed it. Read from the runs each time: a score stored earlier belongs to other rounds."""
+    runs = _runs(p)
+    spans = [r for r in runs if start <= r["at"] < mid], [r for r in runs if r["at"] >= mid]
+    both = {r["tower"] for r in spans[0]} & {r["tower"] for r in spans[1]}
+    known = sorted({(r["tower"], sid) for r in runs if r["tower"] in both for sid in r["closed"]})
+    out = []
+    for span in spans:
+        mine = {t: [r["closed"] for r in span if r["tower"] == t] for t in both}
+        out.append({"runs": sum(map(len, mine.values())),
+                    "scores": {sid: sum(sid in x for x in mine[t]) / len(mine[t]) for t, sid in known}})
+    return out
+
+
 def runner(p, run):
     """A grader of one pair: g(setup, scenario) is the stored result when the pair was graded (in any round or process),
     else run(setup, scenario) stored through levelcache.run. A run that raises stores nothing."""

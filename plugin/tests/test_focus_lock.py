@@ -184,3 +184,36 @@ class FocusLock(ForemanTestCase):
             os.close(fd)
         c.regen_views(self.p)
         self.assertEqual(self.active(), "T-0001")
+
+
+import test_hooks  # noqa: E402  HookCase is the hook harness; subclassed here, not re-run from its module
+
+
+class FocusHeadsChain(test_hooks.HookCase):
+    """T-3728: `sampo focus ID && writes` with no active task: the focus runs first, so the writes are allowed;
+    a chain the focus does not head (`;`, `||`) is still refused."""
+
+    def bash(self, cmd):
+        return self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+
+    def test_focus_then_a_write_is_allowed_for_an_open_task(self):
+        self.fm("init")
+        tid = self.task(focus=False)
+        self.assertEqual(self.bash(f"sampo focus {tid} && echo x > src.py").returncode, 0)
+        self.assertEqual(self.bash(f"sampo focus {tid} && rm -rf ~/t6682-probe").returncode, 2)  # the other rules still judge it
+
+    def test_a_focus_the_writes_do_not_follow_still_refuses(self):
+        self.fm("init")
+        tid = self.task(focus=False)
+        for cmd in (f"sampo focus {tid} ; echo x > src.py", f"sampo focus {tid} || echo x > src.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bash(cmd).returncode, 2)
+
+    def test_a_focus_that_does_not_run_as_a_focus_still_refuses(self):  # T-6682 review: holes in the exemption
+        self.fm("init")
+        tid = self.task(focus=False)
+        for cmd in (f"sampo task new -- --focus && echo x > src.py",  # `--` ends the options: --focus is no flag
+                    f"FOREMAN_STATE=/tmp/t6682-other sampo focus {tid} && echo x > src.py",  # another state's focus
+                    f"env FOREMAN_STATE=/tmp/t6682-other sampo focus {tid} && echo x > src.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bash(cmd).returncode, 2)

@@ -11,7 +11,7 @@ from helpers import SampoTestCase
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
 from sampo import callcards, cardgap  # noqa: E402
 
-CODE_CARDS = ("failing-frame", "locate-function", "pick-function", "py-callers", "py-none-guard", "py-outline")
+CODE_CARDS = ("failing-frame", "locate-function", "pick-function", "py-callers", "py-none-guard", "py-outline", "rename-check")
 GEN = "import json, sys\njson.load(sys.stdin)\n"
 SCHEMA = {"type": "object", "properties": {}}
 
@@ -92,3 +92,22 @@ class Kinds(SampoTestCase):
 
     def test_no_shipped_card_is_left_out(self):
         self.assertEqual(cardgap.report(None)["left_out"], {})
+
+    def test_a_card_may_name_the_exam_kinds_fm_exam_measures_and_no_other(self):
+        # T-8233: the validator's list had drifted from the exam vocabulary (docs was rejected, a real kind). The kinds
+        # are named outright, not read back from louhi.KINDS (cardgap takes that list, so a loop over it cannot fail)
+        self.card("docs-card", kinds=["exam:docs", "exam:flaky", "exam:tool-build"])
+        self.card("mystery-card", kinds=["exam:mystery"])
+        got = cardgap.report(self.repo)
+        self.assertEqual(got["left_out"].get("docs-card"), None, got["left_out"])
+        for kind in ("exam:docs", "exam:flaky", "exam:tool-build"):
+            self.assertIn("docs-card", got["by_kind"][kind], kind)
+        self.assertIn("mystery-card", got["left_out"])
+
+    def test_a_huge_kinds_entry_gives_a_short_reason_that_still_names_the_cause(self):  # T-14203
+        big = "x" * 5000
+        why = cardgap.kind_problem(big)
+        self.assertIn("is not suite:kind", why)
+        self.assertLess(len(why), 200, "the entry is cut to 60 characters in the reason")
+        self.assertEqual(cardgap.kind_problem("exam:mystery"), "'exam:mystery': exam kinds are " + ", ".join(cardgap.EXAM_KINDS))
+        self.assertEqual(cardgap.kind_problem("nope"), "'nope' is not suite:kind", "a short entry's reason is unchanged")

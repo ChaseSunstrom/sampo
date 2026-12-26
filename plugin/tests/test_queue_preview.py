@@ -16,7 +16,7 @@ class QueuePreview(ForemanTestCase):
                                 "--step", "a", "--focus", "--json").stdout)["id"]
             self.fm("task", "finish", tid, "--run", "true", "--audit", "self check")
         self.fm("task", "new", "Big one", "--type", "FEATURE", "--tier", "L", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "y",
-                "--ac", "ok :: true", "--step", "a")                              # T-0004: an L plan
+                "--ac", "ok :: true", "--step", "work in notes.md")                              # T-0004: an L plan
         self.fm("task", "new", "Small one", "--type", "FEATURE", "--tier", "S", "--ac", "ok :: true", "--step", "a")
         self.fm("capture", "Later idea", "--type", "FEATURE", "--tier", "S")      # T-0006, inbox
         data = json.loads(self.fm("queue", "--preview", "--json").stdout)
@@ -47,7 +47,7 @@ class QueueQuote(ForemanTestCase):
             self.fm("task", "set", tid, "--section", "Regression test", "--text", "none: fixture")
             self.fm("task", "finish", tid, "--run", "true", "--audit", "self check")
         self.fm("task", "new", "Next fix", "--type", "FIX", "--tier", "S", "--ac", "ok :: true", "--step", "a")
-        self.fm("task", "new", "New kind", "--type", "PERF", "--tier", "M", "--ac", "ok :: true", "--step", "a")
+        self.fm("task", "new", "New kind", "--type", "PERF", "--tier", "M", "--ac", "ok :: true", "--step", "work in notes.md")
         p = c.find_project(self.repo)
         order = c.order_queue(c.load_briefs(p))[0]
         week = collections.Counter({"T-0001": 100_000, "T-0002": 300_000})

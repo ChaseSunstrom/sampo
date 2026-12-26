@@ -1,8 +1,8 @@
 # Third-party licenses
 
-Foreman ports procedures from two MIT-licensed projects. Each ported file names its source in a header comment, and ported files keep their own licence: the rest of the repository is Apache-2.0 (see `LICENSE` and `NOTICE` at the root).
+Sampo ports procedures from two MIT-licensed projects. Each ported file names its source in a header comment, and ported files keep their own licence: the rest of the repository is under the PolyForm Noncommercial License 1.0.0 (see `LICENSE`, `NOTICE` and `COMMERCIAL.md` at the root).
 
-`fm lib source` repositories (wshobson/agents, anthropics/skills, trailofbits/skills, VoltAgent/awesome-claude-code-subagents, K-Dense-AI/claude-scientific-skills, morluto/rea) are indexed, not copied: their files stay in the user's Foreman state under their own licenses (`fm lib source list` shows each one), and Foreman ships none of their text.
+`sampo lib source` repositories (wshobson/agents, anthropics/skills, trailofbits/skills, VoltAgent/awesome-claude-code-subagents, K-Dense-AI/claude-scientific-skills, morluto/rea) are indexed, not copied: their files stay in the user's Sampo state under their own licenses (`sampo lib source list` shows each one), and Sampo ships none of their text.
 
 ## ECC (https://github.com/affaan-m/ECC) — `skills/playbooks/references/**`
 

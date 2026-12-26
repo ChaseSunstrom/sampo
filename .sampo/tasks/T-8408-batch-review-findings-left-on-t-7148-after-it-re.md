@@ -26,7 +26,6 @@ parked_tip: 68720306a6cbfeaf918b9168e67ac91dd7aad4a6
 parked_for: T-9733
 run_kept: ~/.claude/foreman.lanes/T-8408
 builder: 2026-12-03T06:33:55Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Batch: Review findings left on T-7148 after it…; Review findings left on T-7277 after it…; Review findings left on T-70…
 ## Raw request
@@ -81,8 +80,6 @@ Reading 1: do T-7274, T-7291, T-7304, T-7310, T-7311, T-7613, T-7858, T-7976 as 
 ## Approach (options → choice → why)
 1. Reuse what exists: fix each finding in the function that already owns it, with a test beside the existing one: the lane resume cause in lanes.resume_cause (plugin/lib/sampo/lanes.py:1989) with the review resume cap REVIEW_RESUMES_MAX beside RECOVERIES_MAX (lanes.py:1661); the pilot sweep start in train._start_pilot_sweep (train.py:4932) and its child reason in serve._batch and serve._held_back (serve.py:865, 1525); the unit inhibit path in serve._inhibit (serve.py:2820); the planning skip PLAN_SKIP (serve.py:982); the outside.py row and read duplication, and the fanout default in cli.py; tests in plugin/tests/test_lanes.py, test_serve.py, test_lanepilot_fix.py, test_outside.py and test_selfgate.py; fails if: the planning skip change stops records from ranking after code only in the prompt text and not in the selection, so the scope count stays wrong. 2. Do less: fix the operator and maintainer items that users see (CHANGELOG duplicate bullet and stale exit code, the run unit start blocking forever on run.lock, the fanout default pin) and mark the rest accepted lows; likely outcome: the operator-facing wrong text and the hang close, but the lane resume and the unit race stay open. 3. Behaviour first, then text: red tests for the lane resume and resume cap (T-7310), the sweep start (T-7311), the held dependent reason (T-7274), the inhibit exec path (T-7858) and the unit race (serve.py:428), then the text and doc items (CHANGELOG.md, README.md, the fanout pin) last, one commit each; fails if: the unit lock change blocks a running queue from starting, which the service tests catch only at close. Choice 3 (60%): behaviour gets proof before any wording changes, and each member is a separate test-first commit; option 2 is the fallback if the serve lock change breaks the service tests.
 ## Risks and rollback
-The run unit and the lane resume logic run unattended, so a wrong resume or a lock change can stop the queue or restart a dead lane forever; each change keeps its cap and bounded wait. The planning skip changes what files a plan sees for every task, so it must keep the code-first ranking and not hide records that are needed. CHANGELOG and README edits are docs only. Rollback: revert the lane's merge commit; each member is its own commit inside the batch.
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/hooks.py, plugin/lib/sampo/train.py, plugin/lib/sampo/core.py, plugin/tests/test_lanepilot.py, plugin/tests/test_audit.py; past FIXes T-3350, T-3364, T-3510, T-4151, T-4861.
 ## Execution prompt
 ## Steps
 1. [x] T-7274: Review findings left on T-7148 after its fix rounds

@@ -1,6 +1,7 @@
 """Visibility layer: statusline wrapper, subagent statusline, fm watch."""
 import json
 import os
+import re
 import subprocess
 import time
 import unittest
@@ -72,6 +73,16 @@ class Statusline(VisibilityCase):
         self.assertEqual(snap["version"], "2.1.312")  # T-1810: a new CC version reruns the cost math
         self.assertEqual(snap["project"], c.slug_for(self.repo))
 
+    def test_the_pane_gets_the_context_percent_the_status_line_prints(self):  # T-14206: 3% in the pane, 9% in the line
+        self.manifest(statusline_layout="default")  # the layout that prints it
+        payload = dict(self.status_payload(), context_window={"used_percentage": 9, "context_window_size": 200000})
+        printed = re.sub(r"\x1b\[[0-9;:]*m", "", self.statusline(payload).stdout)
+        self.assertRegex(printed, r"ctx \S* ?9%")
+        row = next(r for r in json.loads(self.fm("ui", "--json").stdout)["fleet"] if r["session"] == "sess-9")
+        self.assertEqual(row["context_pct"], 9)
+        # the mod takes this number over the host's own reading while it is at most five minutes old (contextPercent)
+        self.assertLess(c.age_days(row["seen"]) * 86400, 300)
+
     def test_without_manifest_or_project_prints_something_useful(self):
         elsewhere = os.path.join(self.tmp, "nowhere")
         os.makedirs(elsewhere)
@@ -84,8 +95,8 @@ class Statusline(VisibilityCase):
 class SubagentStatusline(VisibilityCase):
     def test_rows_show_task_tokens_and_elapsed(self):
         payload = {"session_id": "s", "cwd": self.repo, "columns": 100,
-                   "tasks": [{"id": "a1", "name": "fm-recon", "type": "subagent", "status": "running",
-                              "description": "map auth module", "label": "fm-recon",
+                   "tasks": [{"id": "a1", "name": "recon", "type": "subagent", "status": "running",
+                              "description": "map auth module", "label": "recon",
                               "startTime": int((time.time() - 65) * 1000), "model": "claude-sonnet",
                               "contextWindowSize": 200000, "tokenCount": 12345, "cwd": self.repo}]}
         p = subprocess.run([SUBAGENT_LINE], input=json.dumps(payload), capture_output=True, text=True, timeout=10,

@@ -1,7 +1,7 @@
 # Brainstorm — lens: lead and agent economy: turns, tokens and cost per role (lead, builder, fixer, reviewer, scout, research, cards)
 
 - **Charge each lead reply only to the lane it served** — FIX — value 5 — effort S — risk low — category: cost attribution
-  Why: `cost.py` per_lane charges every lead reply to every lane open at the time, so long-lived lanes absorb lead turns they didn't cause. Top 20 lanes hold 34% of spend, mostly lead share (T-3843 USD 487, T-2981 USD 270). The per-lane figures are wrong today, which hides where the 3.75x overrun comes from.
+  Why: `cost.py` per_lane charges every lead reply to every lane open at the time, so long-lived lanes absorb lead turns they didn't cause. Top 20 lanes hold 34% of spend, mostly lead share (T-N USD N T-N USD N). The per-lane figures are wrong today, which hides where the 3.75x overrun comes from.
   Done when: the sum of per-lane costs equals the ledger total within USD 0.01, and opening an unrelated lane leaves an existing lane's cost unchanged.
 
 - **Circuit-break a lane at 3x its class's median spend** — FEATURE — value 4 — effort S — risk low — category: cost control

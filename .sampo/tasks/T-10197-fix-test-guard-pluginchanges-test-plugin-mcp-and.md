@@ -13,7 +13,6 @@ asked: derived
 ---
 # FIX: test_guard PluginChanges.test_plugin_mcp_and_config_changes_need_the_users_yes and…
 ## Raw request
-> FIX: test_guard PluginChanges.test_plugin_mcp_and_config_changes_need_the_users_yes and DataPythonAfter.test_data_python_ignores_what_runs_after are red on the guard branch at HEAD (pre-existing, not from T-7852): 'pipe-shell' where 'system' is expected, and a curl | python3 -c after a BASH_ENV line
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

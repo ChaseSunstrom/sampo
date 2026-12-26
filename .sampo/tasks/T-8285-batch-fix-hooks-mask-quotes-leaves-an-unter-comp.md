@@ -31,7 +31,6 @@ changes_asked: a680d7037ec62d981
 changes_asked_at: 2026-12-02T17:28:17Z
 changes_asked_tree: 6a51ea0020fd
 builder: 2026-12-03T06:05:37Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 lane: ~/.claude/foreman/.claude/worktrees/wf_26d65610-899-109
 base_note: Calibration: this plan states Choice 65% where FIX M closes (506) held on the first finish 91% of the time: 26 points under the record. State what you believe; the ledger scores it (fm outcomes --judgment).
 lane_started: 2026-12-03T08:29:37Z
@@ -55,7 +54,6 @@ Reading 1: do T-4565, T-8132 as one batch: one plan read, one gate run, one revi
 ## Approach (options → choice → why)
 1. use what exists: change _mask_quotes to mask an unterminated quote to the end of the line, and have the compact hook split its file token on | & ; < >; fails if: the mask change breaks a quote that closes on a later line. 2. do less: mask unterminated quotes only (T-4565) and leave the file-token regex; likely outcome: cat a|b still counts as an explicit read. 3. write a separate parser for the hook; fails if: the second parser disagrees with the gate's, so the two can be out of step. Choice 1 (65%): both members sit in the same quote and token handling, so one change in place fixes both and avoids a second parser.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/lib/sampo/core.py, plugin/tests/test_lanes.py, plugin/tests/test_cost.py, plugin/lib/sampo/lanes.py, CHANGELOG.md; past FIXes T-6441, T-6668, T-6689, T-6705, T-6706.
 ## Execution prompt
 ## Steps
 1. [x] T-4565: FIX: hooks._mask_quotes leaves an unterminated quote unmasked, so a pipe after a stray…

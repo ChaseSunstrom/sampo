@@ -35,7 +35,7 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 def plain(text):
     """Text safe to print: a control character (an ESC sequence, a newline from history) becomes '?'."""
-    return _CONTROL.sub("?", text)
+    return _CONTROL.sub("?", c.redact_output(text))
 
 
 def _inside(root, full):

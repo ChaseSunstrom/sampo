@@ -5,8 +5,8 @@ import BUSY from './fixtures/board-busy'
 import GOLDEN_VIEW from './fixtures/pane-busy'
 
 // T-3701: what one draw of the pane and the band costs, on one busy view (every panel's facts), so a restyle is
-// measured before and after: the lower quartile of N mounts, printed as `FM-COST pane=… band=…` (ms). The bound is loose (a
-// loaded host is slow); the printed numbers are what a change compares.
+// measured before and after: the lower quartile of N mounts, printed as `FM-COST pane=… band=…` (ms). There is no time bound
+// (T-14232: a loaded host made any fixed one flaky); the printed numbers are what a change compares.
 const N = 30
 
 function world(on: On, view: unknown) {
@@ -54,6 +54,5 @@ for (const [name, view] of [['busy', BUSY], ['golden', GOLDEN_VIEW]] as const)
     const tall = await time({ title: 'Sampo', isFocused: true, bodyColumns: 104, placement: 'dock', scroll: { offset: 0, bodyRows: 120 }, view: {} }, 'Pane')
     const band = await time({ hasSurvey: false, isWorking: false, maxRows: 14, bodyColumns: 120, scroll: { offset: 0, bodyRows: 14 }, view: {} }, 'AbovePrompt')
     console.log(`FM-COST ${name} pane=${pane.toFixed(1)} band=${band.toFixed(1)} tall=${tall.toFixed(1)}`)
-    expect(pane).toBeLessThan(500)
-    expect(band).toBeLessThan(500)
+    for (const ms of [pane, band, tall]) expect(Number.isFinite(ms) && ms > 0).toBe(true) // every mount drew and was timed
   })

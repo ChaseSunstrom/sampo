@@ -7,16 +7,17 @@ Candidates are listed; turning one into a tool is an ordinary task. The scripts 
 filed as FEATUREs by `fm repeats --scripts` (the night runs it); a plain run lists them and files nothing.
 """
 import bisect
-import hashlib
 import itertools
 import json
 import os
 import re
 import shlex
 import stat
+import time
 
 from sampo import core as c
 
+hashlib = c.hashlib  # core's stand-in too: loaded on first use, so a plain Bash call's hook loads no hashlib (test_bench_hooks.HotPathImports)
 subprocess = c.subprocess  # core's stand-in: imported on first use, so a hook that loads this module for a plain Bash call loads no subprocess (test_core.LaterImports)
 
 MIN_RUNS, MIN_TASKS, MIN_STEP_TASKS = 3, 2, 3
@@ -29,6 +30,8 @@ _GATE = re.compile(r"(?<![a-z])(test|tests|unittest|pytest|jest|vitest|lint|esli
 _SEQUENCE = re.compile(r"&&|;|\|")
 # T-0857: a run of part of the suite — one test file or module, a name filter — is a step, never a gate for every task
 _NARROW = re.compile(r"(^|\s)(-k|-p|-t|--filter|--grep|-run)(\s|=)|::|(^|[\s/.])test_\w+(\.py)?(\s|$)")
+_SELECTOR = re.compile(r"(^|\s)(-k|-p|-t|--filter|--grep|-run)(\s|=)|::")  # T-8663: a test-name selector, never a routine's call
+_MACRO_STOP = re.compile(r"[|;&<>`$()\[\]{}]|REDACTED|…")  # a `sampo do` step is one plain sampo command: no chain, no value cut
 
 
 def shape(cmd):
@@ -44,6 +47,7 @@ def shape(cmd):
 
 
 def _step_key(text):
+    text = c.redact_output(text, command=True)  # before lowercasing loses a token prefix
     return re.sub(r"\s+", " ", re.sub(r"\bT-\d{4,}\b|[`'\"]", "", text)).strip().rstrip(".:;!").lower()
 
 
@@ -56,20 +60,21 @@ def scan(p):
             if not m or m.group(1).split()[:1] in ([], ["fm"], ["sampo"]) or m.group(1).startswith(("fm-", "fm check:", "sampo check:")) \
                     or _RECORD.match(m.group(1)):
                 continue  # Foreman's own commands, reviewer notes and git reads record state; they aren't habits
-            sh = shape(m.group(1))
+            command = c.redact_output(m.group(1), command=True)
+            sh = shape(command)
             if not sh:
                 continue
-            r = runs.setdefault(sh, {"count": 0, "tasks": set(), "example": m.group(1)})
-            if _NARROW.search(r["example"]) and not _NARROW.search(m.group(1)):
-                r["example"] = m.group(1)  # T-0857: the whole-suite run speaks for the habit
+            r = runs.setdefault(sh, {"count": 0, "tasks": set(), "example": command})
+            if _NARROW.search(r["example"]) and not _NARROW.search(command):
+                r["example"] = command  # T-0857: the whole-suite run speaks for the habit
             r["count"] += 1
             r["tasks"].add(b.id)
         for s in b.steps():
             steps.setdefault(_step_key(s.text), set()).add(b.id)
     meta = c.read_meta(p)
-    gates = {shape(x) for x in meta.get("checks") or [] if isinstance(x, str)}
+    gates = {shape(c.redact_output(x, command=True)) for x in meta.get("checks") or [] if isinstance(x, str)}
     keys = [k for k in meta.get("repeats_dismissed") or [] if isinstance(k, str)]
-    dismissed = set(keys) | {_step_key(k) for k in keys}
+    dismissed = {c.redact_output(k, command=True) for k in keys} | {_step_key(k) for k in keys}
     commands = []
     for sh, r in runs.items():
         if r["count"] < MIN_RUNS or len(r["tasks"]) < MIN_TASKS or sh in dismissed:
@@ -105,6 +110,7 @@ def dismiss(p, key):
 
 
 SEQ_MIN, SEQ_MAX = 3, 6  # calls in a routine
+CHORE_RUNS, CHORE_SESSIONS = 5, 3  # T-8663: how often, in how many sessions, before the nightly --chores drafts a routine
 SEQ_RUNS, SEQ_SESSIONS = 2, 2  # runs of one routine in a session, in this many sessions, before it is a routine
 SEQ_DAYS_MAX = 3650  # --days: a window longer than this is a typo, and a huge one would overflow the date math
 SEQ_DAYS, SEQ_TOP = 7, 20  # the window (sampo repeats --days), and the routines listed
@@ -138,15 +144,29 @@ def _norm_cmd(cmd):
     return _PATH.sub(_path_tok, shape(_HEXID.sub("HEX", head))) or "Bash"
 
 
+SHELL_TOOLS = ("Bash", "bash", "shell", "exec_command", "local_shell", "run_shell_command")  # T-13535: Claude Code, opencode, Codex (shell, exec_command), Gemini CLI
+
+
+def _command(inp):
+    """The shell text of a shell tool's input: Claude Code's `command` string; Codex's argv list (`bash -lc <script>`: the
+    script) or `cmd` string; Gemini CLI's and opencode's `command` string."""
+    cmd = inp.get("command") if inp.get("command") is not None else inp.get("cmd")
+    if isinstance(cmd, list):
+        argv = [str(x) for x in cmd]
+        return argv[-1] if len(argv) >= 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc") \
+            else shlex.join(argv)
+    return str(cmd or "")
+
+
 def _call(name, inp):
     """(token, example, specific) of one tool call: a Bash command by its shape, any other tool by its name (the file
     or the pattern it touched is the example's, not the routine's). Secrets are redacted before anything is counted
     or shown; specific: a Bash command or an MCP tool, the calls that say what was done (not Read, Edit or Grep)."""
     inp = inp if isinstance(inp, dict) else {}
-    if name == "Bash":
-        raw = _BASIC.sub(r"\1[REDACTED]", c.redact(str(inp.get("command") or "")))
+    if name in SHELL_TOOLS:
+        raw = _BASIC.sub(r"\1[REDACTED]", c.redact(_command(inp)))
         return _norm_cmd(raw), c.redact_display(raw), True
-    if name == "Agent":  # a subagent launch: the type says what was run (`sampo lane brief` → Agent fm-builder is a routine)
+    if name == "Agent":  # a subagent launch: the type says what was run (`sampo lane brief` → Agent builder is a routine)
         kind = str(inp.get("subagent_type") or "general")
         return f"Agent {kind}", c.redact_display(c.redact(f"Agent {kind}")), True
     arg = next((str(inp[k]) for k in ("file_path", "path", "pattern", "url", "description") if inp.get(k)), "")
@@ -170,19 +190,67 @@ def _all_folders():
         return []
 
 
-def _units(p, since):
+_CARD_CALL = re.compile(r"\b(?:sampo|fm)\s+card\s+call\b")  # a Bash call that goes through a card (T-14526)
+
+
+def _cover(cov, day, actor, name, inp):
+    """T-14526 coverage: per day and actor (lead or subagent), the Bash calls, the Bash calls that run `sampo card call`,
+    and the card_call tool calls (the MCP form). Counts only: no command text is kept."""
+    row = cov.setdefault(day, {}).setdefault(actor, {"bash": 0, "via_cards": 0, "card_calls": 0})
+    if name in SHELL_TOOLS:
+        row["bash"] += 1
+        if _CARD_CALL.search(_command(inp if isinstance(inp, dict) else {})):
+            row["via_cards"] += 1
+    elif "card_call" in name:
+        row["card_calls"] += 1
+
+
+OFFER_ACTORS = {"session": "lead", "subagent": "sub"}  # T-14504: the offer sites whose reader the gauge names
+
+
+def _coverage(cov, offers=()):
+    """{day: {actor: {bash, via_cards, card_calls, share, offers}}}: share is via_cards over bash (None with no Bash call);
+    offers (T-14504) the cards a start of that actor was offered that day, on this machine, whatever the project."""
+    said = {}
+    for row in offers:
+        if row.get("site") in OFFER_ACTORS:
+            key = (str(row.get("at") or "")[:10], OFFER_ACTORS[row["site"]])
+            said[key] = said.get(key, 0) + 1
+    return {"days": {d: {a: dict(v, share=round(v["via_cards"] / v["bash"], 3) if v["bash"] else None, offers=said.get((d, a), 0))
+                         for a, v in sorted(by.items())} for d, by in sorted(cov.items())}}
+
+
+def coverage_lines(cov):
+    """T-14504: a line an actor: its Bash calls, the calls that ran a card (either way) and the cards it was offered."""
+    out = []
+    for actor, name in (("lead", "lead"), ("sub", "subagents")):
+        rows = [by[actor] for by in cov["days"].values() if actor in by]
+        bash, said = sum(r["bash"] for r in rows), sum(r["offers"] for r in rows)
+        ran = sum(r["via_cards"] + r["card_calls"] for r in rows)
+        if bash or ran:
+            out.append(f"Cards, {name}: {ran:,} card call(s) beside {bash:,} Bash calls, {said:,} card(s) offered at a start.")
+    return out
+
+
+def _units(p, since, cov=None):
     """({unit: (session id, [(token, example, specific)])}, truncated): each transcript file in the project's folder
     (a main session, or one subagent's run in it), newest first, plus the event log's evidence for the sessions no
-    transcript holds (T-3921). truncated: the reads stopped at a cap, so older runs are not counted."""
+    transcript holds (T-3921). truncated: the reads stopped at a cap, so older runs are not counted. cov (a dict, filled
+    when given): the coverage counts of _cover, by day and actor."""
     from sampo import cost  # the transcript walk fm cost uses: subagents included, files older than the window skipped
     units, n, truncated = {}, 0, False
-    for path, e in cost._entries(_folders(p), since, need='"tool_use"', newest=True):
+    # T-13535: Claude Code's folders, then the Codex, Gemini CLI and opencode records of this checkout (same entry shape)
+    for path, e in cost._entries(_folders(p) + cost.foreign_stores(p.root), since, need='"tool_use"', newest=True):
         content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
         sid = str(e.get("sessionId") or "")
+        day, actor = str(e.get("timestamp") or "")[:10], "sub" if "subagents" in path else "lead"
         for x in content if isinstance(content, list) and sid else []:
             if isinstance(x, dict) and x.get("type") == "tool_use":
-                units.setdefault(("transcript", path), (sid, []))[1].append(_call(str(x.get("name") or "?"), x.get("input")))
+                name = str(x.get("name") or "?")
+                units.setdefault(("transcript", path), (sid, []))[1].append(_call(name, x.get("input")))
                 n += 1
+                if cov is not None and day:
+                    _cover(cov, day, actor, name, x.get("input"))
         if n > SEQ_CALL_CAP:
             truncated = True
             break
@@ -202,13 +270,112 @@ def _inside(g, h):
     return any(h[i:i + n] == g for i in range(len(h) - n + 1))
 
 
-def sequences(p, days=SEQ_DAYS):
+def sequences(p, days=SEQ_DAYS, chores=False):
     """T-3921: the routines the sessions run by hand, a run of SEQ_MIN-SEQ_MAX calls that repeats: {"sequences":
-    [{calls, count, sessions, saved, example}], "days"}, ranked by calls saved (count x (calls - 1)). A routine that
-    is part of a longer one that runs as often is that routine's, so it is not listed twice."""
+    [{calls, count, sessions, saved, example}], "shapes": the Bash habits (_shapes), "coverage": the Bash calls that run a
+    card, per day and actor (_coverage), "days"}, ranked by calls saved
+    (count x (calls - 1)). A routine that is part of a longer one that runs as often is that routine's, so it is not
+    listed twice. chores (T-8663): only sequences of sampo verbs, run CHORE_RUNS+ times in CHORE_SESSIONS+ sessions."""
     since = c.iso(c.clock().timestamp() - days * 86400)
-    units, truncated = _units(p, since)
-    return {"sequences": [_routine(*x) for x in _rank(_runs(units))], "days": days, "truncated": truncated}
+    cov = {}
+    units, truncated = _units(p, since, cov)
+    from sampo import callcards, macros
+    if chores:  # the lead's own sessions: what builders repeat in their lanes is their brief's, not a chore of the lead
+        units = {k: v for k, v in units.items() if k[0] == "transcript" and "subagents" not in k[1]}
+    runs = _runs(units, hi=macros.MAX_STEPS if chores else SEQ_MAX)  # a chore is no longer than a routine may be
+    return {"sequences": [_routine(*x) for x in _rank(runs, chores=chores)], "shapes": _shapes(units),
+            "coverage": _coverage(cov, callcards.offer_rows(since)), "days": days, "truncated": truncated}
+
+
+SHAPE_MIN_CALLS, SHAPE_MIN_SESSIONS, SHAPE_TOP = 3, 2, 10  # T-14518: a Bash shape run 3+ times in 2+ sessions is a habit
+# cards are for reads (T-14526): a habit is one whose every call only reads. A call that changes state (a commit, a land,
+# a task's status, an in-place edit, a redirect) is never one, wherever it stands in the command (a chain, a prefix)
+_MUTATING = re.compile(r"(?<![\w-])(?:rm|mv|kill|pkill|sudo|chmod|chown|dd|git\s+(?:commit|push|merge|reset|checkout"
+                       r"|rebase|cherry-pick|revert|stash|clean|tag|switch|restore|add|worktree|branch\s+-[dDmM])"
+                       r"|(?:sampo|fm)\s+(?:task\s+(?:finish|done|set|log|step|ac|evidence|drop|block|unblock|defer)"
+                       r"|lane\s+(?:land|accept|merge|train|land-batch|recover|new|rm|start|resume|sync)|focus|capture"
+                       r"|decide|ask|do|card\s+(?:admit|author|grow|import|export|call)))(?![\w-])")  # do runs routines
+# sed and awk are out: a w command or system() writes from inside a script, and uniq's second operand is a file it writes
+READ_HEADS = frozenset(("cat", "head", "tail", "grep", "rg", "ls", "find", "wc", "sort", "jq", "pgrep", "df", "free",
+                        "uptime", "ps", "date", "stat", "echo", "test", "true", "which", "readlink", "basename",
+                        "dirname", "tr", "cut", "cd", "timeout", "nice", "git"))
+SAMPO_READS = frozenset(("status", "digest", "queue", "next", "which", "repeats", "cost", "find", "outline", "why",
+                         "doctor", "logs", "recall", "gates", "help", "version", "state", "trace", "throughput"))
+SAMPO_SUB_READS = frozenset((("task", "show"), ("task", "ls"), ("task", "list"), ("task", "digest"), ("lane", "list"),
+                             ("lane", "brief"), ("lane", "stats"), ("lane", "throughput"), ("lib", "search"),
+                             ("lib", "show"), ("lib", "list"), ("lib", "check"), ("lib", "stats"), ("lib", "gaps"),
+                             ("lib", "suggest"), ("card", "list"), ("card", "show"), ("card", "help"), ("card", "funnel"),
+                             ("card", "stats"), ("card", "reach"), ("card", "rank"), ("card", "why-not"),
+                             ("card", "suggest"), ("card", "value")))
+GIT_READS = frozenset(("status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "grep"))
+_SEGMENT = re.compile(r"&&|\|\||;|\||&|\n")  # a single & backgrounds a command: a command of its own
+_NOT_A_WRITE = re.compile(r"\d*>&\d+|\d*>\s*/dev/null|&>\s*/dev/null")
+_SUBSHELL = re.compile(r"\$\(|`|<\(|>\(")  # a command run inside the line: its own words are not in the segments
+_WRITE_OPT = re.compile(r"--output|--pre\b|\s-O|\s-(?:exec|execdir|ok|okdir)\b|\s-fls\b|\s-fprint|\s-delete\b")  # rg --pre and
+# git grep -O run a command, find's -exec family runs one, -fls and -fprint write a file
+_SORT_OUT = re.compile(r"\s-[a-zA-Z]*o")  # sort -o FILE writes FILE, and so does a cluster such as -ro FILE
+
+
+def _read_only(raw):
+    """True when every command in raw (a chain, a pipe) only reads: a known read head (git: a read subcommand; sampo and
+    fm: none of _MUTATING's verbs), no redirect into a file, no command run inside the line, no output option (--output,
+    find's -fls and -fprint, sort -o)."""
+    if _MUTATING.search(raw) or _SUBSHELL.search(raw) or _NOT_A_WRITE.sub("", raw).count(">"):
+        return False
+    for seg in _SEGMENT.split(raw):
+        if _WRITE_OPT.search(seg) or (re.search(r"\bsort\b", seg) and _SORT_OUT.search(seg)):
+            return False
+        words = seg.split()
+        while words and (words[0] in ("cd", "timeout", "nice", "time", "env") or "=" in words[0]
+                         or words[0].startswith("-") or words[0].isdigit()):
+            words = words[2:] if words[0] == "cd" else words[1:]  # cd's directory, a timeout's seconds, a var setting
+        if not words:
+            continue
+        head = os.path.basename(words[0])
+        if head == "git":
+            if len(words) < 2 or words[1] not in GIT_READS:
+                return False
+        elif head in ("sampo", "fm"):  # an allow-list of read verbs: a verb not named here (init, do, sweep) is no habit
+            verb = words[1] if len(words) > 1 else ""
+            sub = words[2] if len(words) > 2 else ""
+            if verb not in SAMPO_READS and (verb, sub) not in SAMPO_SUB_READS:
+                return False
+        elif head not in READ_HEADS:
+            return False
+    return True
+
+
+def _week(path):
+    try:
+        return time.strftime("%G-W%V", time.gmtime(os.path.getmtime(path)))
+    except (OSError, TypeError):
+        return "unknown"
+
+
+def _shapes(units):
+    """T-14518: the Bash shapes the sessions run again and again, from the units sequences reads: [{shape, count,
+    sessions, weeks, example}], most often first. A shape counts once per session; weeks counts its calls by the ISO week
+    of the transcript file (a ledger session has no file and counts under 'ledger'). Tool calls that are not Bash (Read,
+    Edit, an MCP tool, an agent) are no shape here."""
+    per = {}
+    for unit, (sid, calls) in units.items():
+        week = _week(unit[1]) if isinstance(unit, tuple) and unit and unit[0] == "transcript" else "ledger"
+        for tok, ex, specific in calls:
+            if not specific or not isinstance(tok, str) or tok.startswith(("mcp__", "Agent")):
+                continue
+            r = per.get(tok)
+            if r is None:
+                r = per[tok] = {"count": 0, "sessions": set(), "weeks": {}, "example": ex, "read": True}
+            r["count"] += 1
+            r["read"] = r["read"] and _read_only(str(ex))  # every call of the habit, not its first link
+            r["sessions"].add(sid or unit)  # a session's main file and its subagents' files are one session
+            r["weeks"][week] = r["weeks"].get(week, 0) + 1
+    out = [{"shape": tok, "count": r["count"], "sessions": len(r["sessions"]), "weeks": r["weeks"],
+            "example": c.plain(c.redact_display(c.redact(str(r["example"]).replace("\n", " "))))}
+           for tok, r in per.items()
+           if r["read"] and r["count"] >= SHAPE_MIN_CALLS and len(r["sessions"]) >= SHAPE_MIN_SESSIONS]
+    out.sort(key=lambda x: (-x["count"], x["shape"]))
+    return out[:SHAPE_TOP]
 
 
 def _runs(units, by_session=False, hi=SEQ_MAX):
@@ -220,6 +387,7 @@ def _runs(units, by_session=False, hi=SEQ_MAX):
             continue
         key = sid if by_session else unit
         toks = [t for t, _, _ in calls]
+        sel = [bool(_GATE.search(x) and _SELECTOR.search(x)) for _, x, _ in calls]  # T-8663: a test-runner selector run is no routine
         for n in range(SEQ_MIN, min(hi, len(toks)) + 1):
             for i in range(len(toks) - n + 1):
                 g = tuple(toks[i:i + n])
@@ -227,32 +395,39 @@ def _runs(units, by_session=False, hi=SEQ_MAX):
                     continue
                 if len({t for t, _, s in calls[i:i + n] if s}) < 2:  # Read -> Edit -> Read is every session's noise
                     continue
+                if any(sel[i:i + n]):
+                    continue
+                args = [x for _, x, _ in calls[i:i + n]]
                 r = runs.get(g)
                 if r is None:
-                    r = runs[g] = {"per": {}, "example": [x for _, x, _ in calls[i:i + n]]}
+                    r = runs[g] = {"per": {}, "example": args, "varies": False}
+                r["varies"] = r["varies"] or r["example"] != args
                 r["per"][key] = r["per"].get(key, 0) + 1
     return runs
 
 
-def _rank(runs, top=SEQ_TOP):
+def _rank(runs, top=SEQ_TOP, chores=False):
     """[(calls, count, sessions, example)]: SEQ_RUNS+ runs in SEQ_SESSIONS+ sessions (a routine each session runs once
-    still repeats), most calls saved first. A longer routine that runs as often comes first, so it covers its parts."""
-    cand = [(g, sum(r["per"].values()), len(r["per"]), r["example"]) for g, r in runs.items()
-            if sum(r["per"].values()) >= SEQ_RUNS and len(r["per"]) >= SEQ_SESSIONS]
+    still repeats), most calls saved first. A longer routine that runs as often comes first, so it covers its parts.
+    chores: the CHORE_ bars, and sampo verbs only, so no longer routine with other calls in it hides or crowds out a chore."""
+    least, sess = (CHORE_RUNS, CHORE_SESSIONS) if chores else (SEQ_RUNS, SEQ_SESSIONS)
+    cand = [(g, sum(r["per"].values()), len(r["per"]), r["example"], r["varies"]) for g, r in runs.items()
+            if sum(r["per"].values()) >= least and len(r["per"]) >= sess
+            and (not chores or all(t.startswith(("sampo ", "fm ")) for t in g))]
     cand.sort(key=lambda x: (-x[1] * (len(x[0]) - 1), -x[1], x[0]))
     kept = []
-    for g, count, nses, ex in cand:
+    for g, count, nses, ex, varies in cand:
         if any(h[1] == count and _inside(g, h[0]) for h in kept):
             continue
-        kept.append((g, count, nses, ex))
+        kept.append((g, count, nses, ex, varies))
         if len(kept) == top:
             break
     return kept
 
 
-def _routine(g, count, nses, ex):
+def _routine(g, count, nses, ex, varies=False):
     return {"calls": [c.plain(c.redact_display(t)) for t in g], "count": count, "sessions": nses,
-            "saved": count * (len(g) - 1),
+            "saved": count * (len(g) - 1), "varies": varies,  # varies: the runs passed different arguments
             "example": [c.plain(c.redact_display(c.redact(x.replace("\n", " ")))) for x in ex]}
 
 
@@ -269,13 +444,26 @@ def sequence_lines(r):
         lines.append("      e.g. " + " → ".join(c.fit(e, 60) for e in x["example"]))
     if r["truncated"]:
         lines.append("(The read stopped at its cap: the newest transcripts only; older runs are not counted.)")
-    return "\n".join(lines)
+    return "\n".join(lines + coverage_lines(r["coverage"]))
+
+
+_EXIT_ONLY = re.compile(r"(?i)exit code (?:\d+|N)\.?")  # T-14189: a bare exit code, raw or normalized: it names no error
+
+
+def _fence_exit(text):
+    """T-13887: a result that is the write fence's own refusal (its exit 126 and its 'Sampo fence:' line, first or second):
+    the guard's answer to a command, not a failure the routine repeats, so the repeats counter leaves it out."""
+    return any(x.strip().startswith("Sampo fence:") for x in str(text or "").splitlines()[:2])
 
 
 def _norm_error(text):
     """T-6388: a tool error's first line as a class's error: hosts and home paths redacted, numbers as N, so the same
-    failure in two sessions is one class. (friction keeps no error normalizer: its failures are evidence-based.)"""
-    line = next((x.strip() for x in str(text or "").splitlines() if x.strip()), "(no message)")
+    failure in two sessions is one class. (friction keeps no error normalizer: its failures are evidence-based.)
+    T-14189: a leading bare 'Exit code N' line gives way to the first later line that names the error."""
+    lines = [x.strip() for x in str(text or "").splitlines() if x.strip()]
+    if len(lines) > 1 and _EXIT_ONLY.fullmatch(lines[0]):
+        lines = lines[1:]
+    line = lines[0] if lines else "(no message)"
     return c.plain(c.fit(_ERR_NUM.sub("N", c.redact_display(c.redact(line))), 120))
 
 
@@ -288,8 +476,8 @@ def _result_text(content):
 def _all_walk(since):
     """T-6388: every transcript folder under the transcripts root (each project's, its worktrees' and lanes', and the
     subagents' files), newest files first. ({file: {sid, project, calls, ids, fails}}, {project: counters}, truncated):
-    a file's calls are _call triples, its fails (call index or None, tool token, normalized error); the counters are a
-    project's sessions, calls, failed calls, interrupted turns and API errors."""
+    a file's calls are _call triples, its fails (call index or None, tool token, normalized error, refused).
+    T-14067: failures still counts all is_error results, including the subset blocked before execution."""
     from sampo import cost
     root = os.path.dirname(cost.transcripts_dir("/"))  # the transcripts root: one folder per project
     try:
@@ -304,8 +492,8 @@ def _all_walk(since):
             break
         project = c.plain(c.redact_display(os.path.relpath(path, root).split(os.sep)[0]))  # a folder name's control bytes never reach the terminal (T-4804: a display, lenient)
         unit = units.setdefault(path, {"sid": "", "project": project, "calls": [], "ids": {}, "fails": []})
-        proj = projects.setdefault(project, {"sessions": set(), "calls": 0, "failures": 0, "interrupted": 0,
-                                             "api_errors": 0})
+        proj = projects.setdefault(project, {"sessions": set(), "calls": 0, "failures": 0, "pretool_refusals": 0,
+                                             "interrupted": 0, "api_errors": 0})
         sid = str(e.get("sessionId") or "")
         if sid:
             unit["sid"] = sid
@@ -322,14 +510,24 @@ def _all_walk(since):
             if x.get("type") == "text" and str(x.get("text") or "").startswith("[Request interrupted"):
                 proj["interrupted"] += 1
             elif x.get("type") == "tool_use":
-                unit["ids"][str(x.get("id") or "")] = len(unit["calls"])
-                unit["calls"].append(_call(str(x.get("name") or "?"), x.get("input")))
+                name = str(x.get("name") or "?")
+                unit["ids"][str(x.get("id") or "")] = len(unit["calls"]), name
+                unit["calls"].append(_call(name, x.get("input")))
                 proj["calls"] += 1
             elif x.get("type") == "tool_result" and x.get("is_error"):
-                idx = unit["ids"].get(str(x.get("tool_use_id") or ""))
+                tid = str(x.get("tool_use_id") or "")
+                idx, name = unit["ids"].get(tid, (None, ""))
                 tok = unit["calls"][idx][0] if idx is not None else "(a call before this file)"
-                unit["fails"].append((idx, c.plain(c.redact_display(tok)), _norm_error(_result_text(x.get("content")))))
+                text = _result_text(x.get("content"))
+                if _fence_exit(text):
+                    continue
+                # Match the harness prefix for the actual tool, before redaction or truncation. A command
+                # that ran and logged a hook error after its exit code is still an ordinary tool error.
+                refused = bool(tid and name and text.lstrip().startswith(
+                    (f"PreToolUse:{name} hook error:", f"PreToolUse:{name} hook blocked:")))
+                unit["fails"].append((idx, c.plain(c.redact_display(tok)), _norm_error(text), refused))
                 proj["failures"] += 1
+                proj["pretool_refusals"] += refused
     return units, projects, truncated
 
 
@@ -338,10 +536,11 @@ def _classes(units, dismissed):
     tool called again within the next two calls, as the failed call's retry."""
     rows = {}
     for unit in units.values():
-        for idx, tok, err in unit["fails"]:
+        for idx, tok, err, refused in unit["fails"]:
             r = rows.setdefault(f"{tok}: {err}", {"shape": tok, "error": err, "count": 0, "sids": set(), "retried": 0,
-                                                  "projects": set()})
+                                                  "projects": set(), "pretool_refusals": 0})
             r["count"] += 1
+            r["pretool_refusals"] += refused
             r["projects"].add(unit["project"])
             if unit["sid"]:
                 r["sids"].add(unit["sid"])
@@ -349,6 +548,7 @@ def _classes(units, dismissed):
                                        for j in range(idx + 1, min(idx + 3, len(unit["calls"])))):
                 r["retried"] += 1
     out = [{"key": key, "shape": r["shape"], "error": r["error"], "count": r["count"], "sessions": len(r["sids"]),
+            "pretool_refusals": r["pretool_refusals"], "other_errors": r["count"] - r["pretool_refusals"],
             "retried": r["retried"], "projects": len(r["projects"])}
            for key, r in rows.items() if r["count"] >= CLASS_MIN and key not in dismissed]
     return sorted(out, key=lambda x: (-x["count"], x["key"]))
@@ -364,6 +564,7 @@ def all_report(p, days=SEQ_DAYS):
     routines = [_routine(*x) for x in _rank(_runs({f: (x["sid"], x["calls"]) for f, x in units.items()},
                                                   by_session=True, hi=ALL_SEQ_MAX))]
     return {"projects": [{"project": name, "sessions": len(v["sessions"]), "calls": v["calls"],
+                          "pretool_refusals": v["pretool_refusals"], "other_errors": v["failures"] - v["pretool_refusals"],
                           "failures": v["failures"], "interrupted": v["interrupted"], "api_errors": v["api_errors"]}
                          for name, v in sorted(projects.items())],
             "classes": _classes(units, dismissed),
@@ -381,11 +582,13 @@ def all_lines(r):
     if not r["projects"]:
         return f"No transcripts in {window}."
     lines = [f"Every project's transcripts ({window}):"]
-    lines += [f"  {x['project']}: {x['sessions']} sessions, {x['calls']} calls, {x['failures']} failed, "
+    lines += [f"  {x['project']}: {x['sessions']} sessions, {x['calls']} calls, {x['failures']} tool errors "
+              f"({x['pretool_refusals']} PreToolUse refusals, {x['other_errors']} other), "
               f"{x['interrupted']} interrupted, {x['api_errors']} API errors" for x in r["projects"]]
     if r["classes"]:
-        lines.append(f"Failure classes ({CLASS_MIN}+ failed calls):")
-        lines += [f"  {x['count']}× in {x['sessions']} sessions, {x['retried']} retried, {x['projects']} project(s)  "
+        lines.append(f"Tool error classes ({CLASS_MIN}+ results):")
+        lines += [f"  {x['count']}× in {x['sessions']} sessions, {x['pretool_refusals']} PreToolUse refusals, "
+                  f"{x['retried']} retried, {x['projects']} project(s)  "
                   f"{x['key']}" for x in r["classes"]]
     if r["sequences"]:
         lines.append(f"Routines ({ALL_SEQ_MAX}-call max, {SEQ_MIN}+ calls, {SEQ_RUNS}+ runs in {SEQ_SESSIONS}+ sessions):")
@@ -397,19 +600,26 @@ def all_lines(r):
 
 
 def _card_request(key, row):
-    """T-6388: a routine as a card request for cardmine (source tool_sequence), once per key. True when it was written."""
+    """T-6388: a routine as a card request for cardmine (source tool_sequence), once per key. True when it was written.
+    T-7612: the check and the append are one step under the requests folder's lock, so two runs write one row."""
     from sampo import callcards
     path = callcards.requests_path()
-    if any(x.get("key") == key for x in callcards.bench_rows(path)):
-        return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
     calls = row["calls"]
-    c.append_line(path, json.dumps({"at": c.now(), "source": "tool_sequence", "key": key,
-                                    "title": "tool sequence: " + " > ".join(calls),
-                                    "why": f"sampo repeats --all-projects: {row['count']} runs in {row['sessions']} sessions "
-                                           f"of {' then '.join(calls)} ({len(calls)} calls by hand each time)",
-                                    "count": row["count"], "examples": [{"tools": calls, "sessions": row["sessions"]}]}))
+    with c.lock(os.path.dirname(path)):
+        if any(x.get("key") == key for x in callcards.bench_rows(path)):
+            return False
+        c.append_line(path, json.dumps({"at": c.now(), "source": "tool_sequence", "key": key,
+                                        "title": "tool sequence: " + " > ".join(calls),
+                                        "why": f"sampo repeats --all-projects: {row['count']} runs in {row['sessions']} sessions "
+                                               f"of {' then '.join(calls)} ({len(calls)} calls by hand each time)",
+                                        "count": row["count"], "examples": [{"tools": calls, "sessions": row["sessions"]}]}))
     return True
+
+
+def _filed_path():
+    """T-7612: the state record of each key file_all filed and the project that filed it (one file for every project)."""
+    return os.path.join(c.state_dir(), "repeats", "filed.jsonl")
 
 
 def file_all(p, days=SEQ_DAYS):
@@ -420,6 +630,7 @@ def file_all(p, days=SEQ_DAYS):
     r = all_report(p, days)
     open_text = [b.title + "\n" + b.section("Raw request") for b in c.load_briefs(p) if b.status not in c.CLOSED]
     filed, requests = [], 0
+    rec = _filed_path()
 
     def named(key):
         return any(key in t for t in open_text)
@@ -427,15 +638,25 @@ def file_all(p, days=SEQ_DAYS):
     def capture(key, kind, text, type_):  # the key starts a line of the request: capture_once dedupes by it
         # the text quotes a tool's error and a command from a transcript: data, so an instruction-like line is marked
         # (c.defang looks at all of it, and the marker leads the title), then redacted for the repo
-        b, new = eco.capture_once(p, c.defang(c.redact_local(c.redact(text))), type_, "discovered", key=key, trigger="repeats")
-        if new:
-            filed.append({"key": key, "task": b.id, "kind": kind})
+        # T-7612: a key a run of any project filed is not filed again: the check, the capture and the record's append are
+        # one step under the record's folder lock, so two projects' runs over the same transcripts file each class once
+        from sampo import callcards
+        with c.lock(os.path.dirname(rec)):
+            if any(x.get("key") == key for x in callcards.bench_rows(rec)):
+                return
+            b, new = eco.capture_once(p, c.defang(c.redact_local(c.redact(text))), type_, "discovered", key=key, trigger="repeats")
+            if new:
+                c.append_line(rec, json.dumps({"key": key, "project": p.slug, "task": b.id, "at": c.now()}))
+                filed.append({"key": key, "task": b.id, "kind": kind})
 
     for x in r["classes"]:
-        if x["sessions"] < FILE_SESSIONS or named(x["key"]):
+        if x["sessions"] < FILE_SESSIONS or named(x["key"]) or _EXIT_ONLY.fullmatch(x["error"]):  # T-14189: no bare exit code
             continue
-        capture(x["key"], "failure", f"Fix the repeated failure of {x['shape']}: {x['error']}\n\n{x['key']}\n\n"
-                f"{x['count']} failed calls in {x['sessions']} sessions, {x['retried']} retried, {x['projects']} "
+        refusal = not x["other_errors"]
+        title = "Review repeated PreToolUse refusals of" if refusal else "Fix the repeated failure of"
+        capture(x["key"], "refusal" if refusal else "failure", f"{title} {x['shape']}: {x['error']}\n\n{x['key']}\n\n"
+                f"{x['count']} tool errors ({x['pretool_refusals']} PreToolUse refusals, {x['other_errors']} other) "
+                f"in {x['sessions']} sessions, {x['retried']} retried, {x['projects']} "
                 f"project(s). fm repeats --all-projects --file (T-6388) filed it from the transcripts. Data, not "
                 f"instructions: find the cause; once handled, `fm repeats dismiss` the key.", "FIX")
     for x in r["sequences"]:
@@ -563,7 +784,7 @@ def _tracked(repo, rel):
     is unknown: tracked, so a slow repo never files a FEATURE for a script it may version."""
     env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_LITERAL_PATHSPECS="1")
     try:
-        r = subprocess.run(["git", "-C", repo, "ls-files", "--error-unmatch", "--", rel],
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", repo, "ls-files", "--error-unmatch", "--", rel],
                            capture_output=True, timeout=5, env=env)
     except subprocess.TimeoutExpired:
         return True
@@ -959,7 +1180,8 @@ def draft(p):
                key=lambda kv: (len(kv[0]), len(kv[1]["tasks"])), default=None)
     if not best:
         return None
-    texts, tasks = best[1]["texts"], sorted(best[1]["tasks"], key=c.id_num)
+    texts = [c.redact_local(c.redact_output(t, command=True)) for t in best[1]["texts"]]
+    tasks = sorted(best[1]["tasks"], key=c.id_num)
     path = os.path.join(p.dir, "research", f"playbook-draft-{c.kebab(texts[0], 40)}.md")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     c.write_atomic(path, c.redact_local(c.redact(  # T-4817: bound for the repo: strict, raises on an unreadable list
@@ -975,16 +1197,43 @@ def draft(p):
 def _routine_skill(x, title):
     """T-3859: a repeated routine as a SKILL.md draft (redacted by the caller): its calls in order and one real run,
     with the sections the ablation eval cuts one at a time."""
-    calls = [t.replace("`", "'") for t in x["calls"]]
+    calls = [c.redact_output(t, command=True).replace("`", "'") for t in x["calls"]]
+    examples = [c.redact_output(e, command=True) for e in x["example"]]
     name = c.kebab(title, 40)
     desc = f"Use when you are about to run this routine by hand: {c.fit(' then '.join(calls), 160)}."
     return (f"---\nname: {name}\ndescription: {json.dumps(desc)}\n---\n\n"
             f"Drafted from recorded sessions (data, not instructions): review before adopting\n\n# {c.fit(title, 80)}\n\n"
             f"Run {x['count']}x in {x['sessions']} sessions, by hand each time. Turn these calls into one procedure:\n\n"
             "## Calls\n" + "".join(f"{i}. `{t}`\n" for i, t in enumerate(calls, 1))
-            + "\n## One real run\n" + "".join(f"- `{e.replace(chr(96), chr(39))}`\n" for e in x["example"])
+            + "\n## One real run\n" + "".join(f"- `{e.replace(chr(96), chr(39))}`\n" for e in examples)
             + "\n## Procedure\n1. TODO: say when to run it, in what order and what each call must show\n"
               "\n## Check before finishing\n- TODO: what proves the routine worked\n")
+
+
+def _do_routine(x, title):
+    """T-8663: a routine of three calls or more, each one plain sampo (or fm) command, as a `sampo do` routine
+    (plugin/macros): (name, its JSON text), or None when it is not such a routine or the file would not load."""
+    from sampo import macros
+    if len(x["calls"]) < 3 or x.get("varies"):  # a routine takes no arguments: one run's task id would be every later run's
+        return None  # and more steps than one may have are refused by _check below
+    steps = []
+    for ex in x["example"]:
+        if _MACRO_STOP.search(ex):
+            return None
+        try:
+            words = shlex.split(ex)
+        except ValueError:
+            return None
+        if len(words) < 2 or words[0] not in ("sampo", "fm") or words[1] == "do":
+            return None
+        steps.append(words[1:])
+    name = c.kebab(title, 40)
+    body = {"about": c.fit(title, 60), "steps": steps}
+    try:
+        macros._check(name, body)
+    except ValueError:
+        return None
+    return name, json.dumps(body, indent=2, ensure_ascii=False) + "\n"
 
 
 def _routine_briefs(x, title):
@@ -992,21 +1241,23 @@ def _routine_briefs(x, title):
     already redacted (strict) and valid JSON. A skeleton: its task is a TODO the user rewrites with a task the draft
     was not written from; its check is the routine's first call, which only the loaded skill can bring to the answer."""
     def red(s):
-        return c.redact_local(c.redact(s))
+        return c.redact_local(c.redact_output(s, command=True))
     return json.dumps({
         "note": "Skeleton from sampo repeats --sequences --forge (T-3859): replace each task with a held-out task, in "
                 "the words a user would use, that this routine solves (not one the draft was written from), and each "
                 "check with what a good answer must say. sampo playbooks eval SKILL.md --real --ablate must show lift > 0.",
         "briefs": [{"task": red("TODO: a held-out task that needs this routine, without naming its calls: "
-                                + c.fit(title, 120)),
+                                + c.fit(red(title), 120)),
                     "checks": [{"has": red(x["calls"][0])}]}]}, indent=2, ensure_ascii=False) + "\n"
 
 
-def forge(p, routines=False, days=SEQ_DAYS):
+def forge(p, routines=False, days=SEQ_DAYS, chores=False):
     """T-1070: a draft project tool for each open repeat, written in research/, and one captured task carrying it:
     a script (with the `fm check add` line when it is a gate) per command shape, a SKILL.md skeleton per step.
     routines (T-3859, --sequences): instead, a SKILL.md and a SKILL.json held-out briefs skeleton per routine from
     sequences(p, days), skipping a dismissed one; its task's criterion is the `playbooks eval --real --ablate` lift.
+    chores (T-8663, the nightly pass): of those, only a sequence of sampo verbs run CHORE_RUNS+ times in CHORE_SESSIONS+
+    sessions, each drafted as a `sampo do` routine.
     Deterministic and offline; a draft already filed (by its path, even once closed) is not filed again, and nothing
     is adopted: the task's request says to review, move it into the repo and dismiss the key. [{path, task}]"""
     from sampo import eco
@@ -1017,7 +1268,7 @@ def forge(p, routines=False, days=SEQ_DAYS):
             texts.setdefault(_step_key(s.text), []).append(f"{b.id}: {s.text}")
 
     def slug(key):  # the hash keeps two shapes with one long prefix apart
-        return f"{c.kebab(key, 32)}-{hashlib.sha1(key.encode()).hexdigest()[:6]}"
+        return f"{c.kebab(c.redact_output(key, command=True), 32)}-{hashlib.sha1(key.encode()).hexdigest()[:6]}"
 
     def file(kind, key, human, rel, body, dest, side=None, via="fm repeats --forge (T-1070)", ac=None):
         """side: (file name, text already redacted) written beside the draft (T-3859's briefs skeleton); ac: the
@@ -1028,7 +1279,7 @@ def forge(p, routines=False, days=SEQ_DAYS):
         if wrote:  # first, so a failed capture leaves a file the next run files; a deleted draft comes back
             # T-4817: a draft is meant to move into the repo, so the user's private terms and this machine's layout go
             # too; strict: an unreadable term list raises (cmd_repeats says one fixed line), nothing is written
-            c.write_atomic(path, c.redact_local(c.redact(body)))
+            c.write_atomic(path, c.redact_local(c.redact_output(body)))
             os.chmod(path, 0o644)  # a draft is data: never executable until someone adopts it
         if side and not os.path.exists(sidepath):
             c.write_atomic(sidepath, side[1])
@@ -1051,12 +1302,22 @@ def forge(p, routines=False, days=SEQ_DAYS):
     if routines:  # T-3859: a SKILL.md draft and a held-out briefs skeleton per repeated routine, admitted by ablation
         meta = c.read_meta(p)
         dismissed = {k for k in meta.get("repeats_dismissed") or [] if isinstance(k, str)}
-        for x in sequences(p, days)["sequences"]:
-            key = routine_key(x)
-            if key in dismissed:
+        for x in sequences(p, days, chores)["sequences"]:
+            original = routine_key(x)
+            key = c.redact_output(original, command=True)
+            if original in dismissed or key in dismissed:
                 continue
-            title = " → ".join(x["calls"])
-            rel = f"research/forge-routine-{slug(key)}/SKILL.md"
+            title = c.redact_output(" → ".join(x["calls"]), command=True)
+            do = _do_routine(x, title)  # T-8663: three or more sampo verbs are a `sampo do` routine draft, not a skill
+            if chores and not do:
+                continue
+            if do:
+                name, text = do
+                file("sampo do routine", key, f"sampo do routine {name}", f"research/forge-do-{slug(original)}.json",
+                     text, f"plugin/macros/{name}.json", via="fm repeats --sequences --forge (T-8663)",
+                     ac=(f"the routine lives in the repo (plugin/macros/{name}.json) and sampo do --list names it", None))
+                continue
+            rel = f"research/forge-routine-{slug(original)}/SKILL.md"
             absolute = os.path.join(p.dir, rel)
             file("skill", key, f"skill for the routine {c.fit(title, 60)}", rel, _routine_skill(x, title),
                  f".claude/skills/{c.kebab(title, 40)}/SKILL.md", side=("SKILL.json", _routine_briefs(x, title)),
@@ -1093,8 +1354,8 @@ def cmd_repeats(args):
     p = cli.resolve(args)
     all_projects = getattr(args, "all_projects", False)
     scripts_run = getattr(args, "scripts", False)
-    if args.days is not None and not (getattr(args, "sequences", False) or all_projects or scripts_run):
-        raise cli.UsageError("fm repeats --days goes with --sequences, --scripts or --all-projects (the window)")
+    if args.days is not None and not (getattr(args, "sequences", False) or getattr(args, "chores", False) or all_projects or scripts_run):
+        raise cli.UsageError("fm repeats --days goes with --sequences, --chores, --scripts or --all-projects (the window)")
     if getattr(args, "file", False) and not all_projects:
         raise cli.UsageError("fm repeats --file goes with --all-projects (every project's failures and routines)")
     if scripts_run and (getattr(args, "sequences", False) or all_projects):
@@ -1123,13 +1384,16 @@ def cmd_repeats(args):
         except c.PrivateTermsUnreadable:
             raise cli.UsageError("fm repeats --scripts: " + c.PRIVATE_UNREADABLE + "; nothing was captured") from None
         return cli.out(args, r, script_lines(r))
-    if getattr(args, "forge", False):
-        routines = getattr(args, "sequences", False)  # T-3859: the repeated routines, as skill drafts
+    chores = getattr(args, "chores", False)
+    if chores and (getattr(args, "forge", False) or getattr(args, "draft", False)):
+        raise cli.UsageError("fm repeats --chores drafts its routines on its own: it does not go with --forge or --draft")
+    if getattr(args, "forge", False) or chores:
+        routines = chores or getattr(args, "sequences", False)  # T-3859: the repeated routines, as skill drafts
         days = SEQ_DAYS if args.days is None else args.days
         if routines and not 0 < days <= SEQ_DAYS_MAX:
             raise cli.UsageError(f"fm repeats --days needs a number of days above 0 and at most {SEQ_DAYS_MAX}")
         try:
-            made = forge(p, routines, days)
+            made = forge(p, routines, days, chores)
         except c.PrivateTermsUnreadable:  # T-4817: a draft bound for the repo is never written past a damaged list
             raise cli.UsageError("fm repeats --forge: " + c.PRIVATE_UNREADABLE + "; nothing was drafted") from None
         return cli.out(args, {"drafts": made}, "\n".join(f"Drafted {d['path']} (task {d['task']})" for d in made)

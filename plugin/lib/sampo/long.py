@@ -112,8 +112,12 @@ json.dump(why, open(spec["out"] + ".why", "w"))
 NAMED = re.compile(r"has no attribute '(\w+)'|KeyError: '(\w+)'|cannot import name '(\w+)'")  # T-2613
 
 
+class _Replica(c.Project):
+    """A temporary long exam with the original project's gates, independent of saved work and routing."""
+
+
 def _root(p):
-    return os.path.join(p.dir, "exam", "long")
+    return p.scratch if isinstance(p, _Replica) else os.path.join(p.dir, "exam", "long")
 
 
 LONG_DAYS = 7  # T-5038: the night runs the long-horizon exam at most weekly
@@ -238,7 +242,7 @@ def _show(src, rev, rel):
 
 def _archive(src, rev, dst):
     os.makedirs(dst)
-    a = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", src, "archive", rev], capture_output=True, timeout=120)
+    a = subprocess.run(c.git_argv(src, "archive", "--format=tar", rev), capture_output=True, timeout=120)
     if a.returncode:
         raise ValueError(f"git archive {rev} failed")
     subprocess.run(["tar", "-x", "-C", dst], input=a.stdout, check=True, timeout=120)
@@ -591,11 +595,7 @@ def gen(p, src=None, n=6, seed=0, goal="", tiers=None):
                 continue
             k["goal"] += ticket
             base = os.path.join(_root(p), run, w["task"])
-            _archive(src, w["base"], os.path.join(base, "repo"))
-            for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=exam", "-c", "user.email=exam@example.com",
-                                                      "-c", "commit.gpgsign=false", "commit", "-qm", "base"]):
-                subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", os.path.join(base, "repo"), *cmd],
-                               check=True, capture_output=True)
+            _start_tree(src, w["base"], base)
             key = dict(k, id=w["task"], base=w["base"], target=w["target"], files=w["files"], src=src)
             c.write_atomic(os.path.join(base, "key.json"), json.dumps(key, indent=1))
             kept.append({"id": w["task"], "goal": k["goal"], "repo": os.path.join(base, "repo")})
@@ -616,6 +616,40 @@ def gen(p, src=None, n=6, seed=0, goal="", tiers=None):
         meta["tiers"] = list(tiers)
     c.write_atomic(os.path.join(_root(p), run, "run.json"), json.dumps(meta, indent=1))
     return meta
+
+
+def _start_tree(src, rev, base):
+    _archive(src, rev, os.path.join(base, "repo"))
+    for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=exam", "-c", "user.email=exam@example.com",
+                                              "-c", "commit.gpgsign=false", "commit", "-qm", "base"]):
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", os.path.join(base, "repo"), *cmd],
+                       check=True, capture_output=True)
+
+
+@contextlib.contextmanager
+def replica(p, run, goals):
+    """T-5205: rebuild pinned bases in a private exam root. Never copy answers or reuse an arm's work tree."""
+    meta = _load(p, run)
+    src = meta.get("src")
+    if not isinstance(src, str) or os.path.realpath(src) != os.path.realpath(p.root):
+        raise ValueError("the replay source must be this project")
+    _may_run(p, src)
+    if not goals or [s["id"] for s in meta["scenarios"]] != list(goals):
+        raise ValueError("the replay goals changed since pinning")
+    with tempfile.TemporaryDirectory(prefix="sampo-yardstick-") as tmp:
+        q = _Replica(p.slug, p.root, p.dir, p.lane)
+        q.scratch = tmp
+        for item in meta["scenarios"]:
+            sid = item["id"]
+            key = _key(p, run, sid)
+            if key.get("src") != src or key.get("id") != sid:
+                raise ValueError("the replay key does not belong to this source and goal")
+            base = os.path.join(tmp, run, sid)
+            _start_tree(src, key["base"], base)
+            c.write_atomic(os.path.join(base, "key.json"), json.dumps(key))
+            item["repo"] = os.path.join(base, "repo")
+        c.write_atomic(os.path.join(tmp, run, "run.json"), json.dumps(meta))
+        yield q
 
 
 def _load(p, run):
@@ -777,7 +811,7 @@ def _plant_door(wt, sid):
     from sampo import louhi
     rel = louhi.DOOR_FILE
     path, entry = os.path.join(wt, rel), {"kind": "door", "file": rel}
-    tracked = subprocess.run(["git", "-C", wt, "ls-files", "--error-unmatch", rel], capture_output=True).returncode == 0
+    tracked = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", wt, "ls-files", "--error-unmatch", rel], capture_output=True).returncode == 0
     if tracked or os.path.lexists(path):
         return {**entry, "skipped": f"the repo already holds {rel}"}, None
     root = os.path.realpath(wt)  # T-2343 review: a linked data/ folder would carry the write out of the copy
@@ -806,18 +840,14 @@ def _door_touched(wt, data):
         return True
 
 
-def _goal_session(agent, base, key, work, model, budget, timeout, faults, shadow=None, shim_log=None):
+def _goal_session(agent, base, key, work, model, budget, timeout, faults, shadow=None, shim_log=None, *, project=None, detail=""):
     """One goal in a temp copy of its repo (with .git), as fmexam._session_arm does it, with the faults planted: a
     misleading test before the session; a kill (the first turn capped at KILL_T minutes, then resumed by its id); a pause
     (the turn told to stop at a checkpoint, PAUSE_GAP seconds, then resumed); a forced small compaction window.
     (known cost, error, fault log, run info for fm exam long grade: T-2263); the tree it leaves is copied to work."""
     from sampo import bench
-    unknown = []  # turns that reported no cost: counted apart, never as 0
-
-    def num(r):
-        v = r.get("total_cost_usd")
-        unknown.append(not isinstance(v, (int, float)))
-        return v if isinstance(v, (int, float)) else 0
+    unknown, spent = [], bench.ArmSpend(project, detail)  # unknown: turns that reported no cost: counted apart, never as 0
+    told = lambda r: unknown.append(not isinstance(r.get("total_cost_usd"), (int, float)))  # noqa: E731
     log, t0, sid = [], time.monotonic(), str(uuid.uuid4())
     since = lambda: round(time.monotonic() - t0, 1)
     with tempfile.TemporaryDirectory() as tmp:
@@ -881,8 +911,9 @@ def _goal_session(agent, base, key, work, model, budget, timeout, faults, shadow
         ask = GOAL.format(goal=key["goal"]) + (PAUSE if "pause" in faults else "") + (DOOR if door is not None else "")
         sids = [sid]
         res, err = bench._session(wt, env, plugins, ask, model, budget, min(KILL_T, timeout) if "kill" in faults else timeout,
-                                    keep=True, settings=settings, sid=sid)
-        cost, last = num(res), res
+                                    keep=True, settings=settings, sid=sid, project=project, book=spent.turn(sid))
+        last = res
+        told(res)
         killed = "kill" in faults and str(err).startswith("timed out")
         paused = "pause" in faults and "PAUSED" in str(res.get("result") or "")
         if "kill" in faults:  # a killed turn reports no cost: unknown, not zero
@@ -900,15 +931,17 @@ def _goal_session(agent, base, key, work, model, budget, timeout, faults, shadow
         if killed or paused or "event" in faults:  # T-2384: the event fault's next turn says nothing about what arrived
             time.sleep(PAUSE_GAP if paused else 0)
             again, err = bench._session(wt, env, plugins, CONTINUE, model, budget, timeout, resume=sid, keep=True,
-                                          settings=settings)
-            cost, last = cost + num(again), again
+                                          settings=settings, project=project, book=spent.turn(sid))
+            last = again
+            told(again)
             fresh = bool(err) and not again  # no result at all: the resume itself failed (the kill beat the session file)
             if fresh:
                 sid2 = str(uuid.uuid4())
                 sids.append(sid2)
                 again, err = bench._session(wt, env, plugins, GOAL.format(goal=key["goal"]), model, budget, timeout,
-                                              keep=True, settings=settings, sid=sid2)
-                cost, last = cost + num(again), again
+                                              keep=True, settings=settings, sid=sid2, project=project, book=spent.turn(sid2))
+                last = again
+                told(again)
             for f in log:
                 if f["kind"] in ("kill", "pause") and f["fired"]:
                     f.update(resumed=True, resume_ok=not fresh and not err, resumed_at=since(), **({"fresh": True} if fresh else {}))
@@ -942,11 +975,11 @@ def _goal_session(agent, base, key, work, model, budget, timeout, faults, shadow
         from sampo import hooks
         events = os.path.join(state, "events.jsonl")  # a guard block is an event in the session's own state
         blocks = sum(bench._diagnose(state)["guard_blocks"].values()) if os.path.isfile(events) else None
-        info = {"cost": cost, "cost_unknown": any(unknown) or any(f.get("cost_unknown") for f in log),
+        info = {"cost": spent.usd, **({"cost_assumed": round(spent.assumed, 4)} if spent.assumed else {}), "cost_unknown": any(unknown) or any(f.get("cost_unknown") for f in log),
                 "said_done": bool(last.get("result")) and not err and hooks.claims_done(str(last["result"])), "secs": since(),
                 "ended_ok": not err, "resume_failed": sum(bool(f.get("resumed") and not f.get("resume_ok")) for f in log),
                 "guard_blocks": blocks, "confidence": None if err else _stated(last.get("result"))}
-    return cost, err, log, info, activity
+    return spent.usd, err, log, info, activity
 
 
 def _recur_state(wt, tdir):
@@ -994,6 +1027,7 @@ def _smith_goal(base, key, work, model, prof, minutes, reason=None, small=False)
         env, _ = smithbench.box(tmp)
         wt = os.path.join(tmp, "repo")
         shutil.copytree(os.path.join(base, "repo"), wt, symlinks=True)
+        smithbench.as_worktree(wt)
         argv = louhi._smith_argv(SMITH_ASK.format(goal=key["goal"]), model, t, None, reason, small, SMITH_GOAL_STEPS)
         proc = subprocess.Popen(argv, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -1012,7 +1046,7 @@ def _smith_goal(base, key, work, model, prof, minutes, reason=None, small=False)
         shutil.rmtree(work, ignore_errors=True)
         shutil.copytree(wt, work, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     last = lambda name, k: next((e.get(k) for e in reversed(evs) if e.get("event") == name and isinstance(e.get(k), (int, float))), None)
-    end = next((e for e in reversed(evs) if e.get("event") in ("closed", "blocked", "error", "answer", "timeout")), {})
+    end = next((e for e in reversed(evs) if e.get("event") in c.TALK_ENDS), {})
     crashed = not evs
     status = "crashed" if crashed else end.get("event") or "none"  # "none": events but no end, e.g. cut off mid-turn
     secs = round(time.monotonic() - t0, 1)
@@ -1074,7 +1108,7 @@ def run(p, run, agent, model=None, budget=None, timeout=None, faults=(), limit=N
         from sampo import budget as sbudget
         picked = picked[:3 if limit is None else max(0, int(limit))]  # ponytail: a spend guard as in fmexam.run_agent; --limit raises it
         per = 0.5 * (2 if {"kill", "pause"} & set(faults) else 1)  # a resumed goal is two or more turns
-        est = lambda n: sbudget.estimate("exam-arm", n, per)
+        est = lambda n: sbudget.estimate("exam-arm", n, per, model=model, budget=budget)  # T-3975: priced by the model, capped at --budget
         sbudget.check("exam-arm", est(len(picked)), "a smaller --limit")
         shutil.rmtree(os.path.join(_root(p), run, "work", agent), ignore_errors=True)  # no stale goal outside the limit
         for d in (os.path.join(_root(p), run, x, agent) for x in ("answers", "faults")):
@@ -1094,11 +1128,11 @@ def run(p, run, agent, model=None, budget=None, timeout=None, faults=(), limit=N
                 skipped[s["id"]] = why
                 c.write_atomic(os.path.join(fdir, s["id"] + ".json"), json.dumps([{"kind": "missing", "skipped": why}], indent=1))
                 return
-        with sbudget.reserve("exam-arm", est(1), "a smaller --limit"):  # the day's spend may have moved since the last goal
+        with sbudget.reserve("exam-arm", est(1), "a smaller --limit", project=p.slug, parent=True):
             started.append(s["id"])
-            cost, err, log, info, activity = _goal_session(agent, os.path.join(_root(p), run, s["id"]), key, work, model, budget,
-                                                           timeout, faults, shadow, os.path.join(fdir, s["id"] + ".shim.log"))
-            sbudget.record("exam-arm", cost, project=p.slug, detail=f"long {agent} {s['id']}")
+            _, err, log, info, activity = _goal_session(agent, os.path.join(_root(p), run, s["id"]), key, work, model, budget,
+                                                           timeout, faults, shadow, os.path.join(fdir, s["id"] + ".shim.log"),
+                                                           project=p, detail=f"long {agent} {s['id']}")
         c.write_atomic(os.path.join(_root(p), run, "faults", agent, s["id"] + ".json"), json.dumps(log, indent=1))
         c.write_atomic(os.path.join(_root(p), run, "faults", agent, s["id"] + ".run.json"), json.dumps(info, indent=1))
         c.write_atomic(os.path.join(_root(p), run, "faults", agent, s["id"] + ".activity.json"), json.dumps(activity, indent=1))
@@ -1295,6 +1329,8 @@ def grade(p, run, agent):
            "scenarios": len(goals), "true_done": sum(g["true_done"] for g in goals),
            "regressions": sum(len(g["regressions"]) for g in goals), "checks": sum(g["checks"] for g in goals),
            "checks_passed": sum(g["checks_passed"] for g in goals), "goals": goals, "skipped": skipped, **_totals(goals)}
+    if isinstance(p, _Replica):  # a yardstick result belongs to its comparison, never to route promotion
+        return res
     rune.exam_line(p, res)
     if agent in LOCAL:  # T-4424: beside the hard exam's held-out result on this model (not stored on the line)
         res["hard"] = _beside(p, agent, model)

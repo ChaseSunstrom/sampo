@@ -14,7 +14,6 @@ batched_in: T-8405
 ---
 # Sampo cost --per-lane reviewer tokens leave out the pilot reviews (review_cost events):…
 ## Raw request
-> FIX: sampo cost --per-lane reviewer tokens leave out the pilot reviews (review_cost events): vs-native prices them now (T-7146), per-lane still shows only the subagent reviewers' tokens
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

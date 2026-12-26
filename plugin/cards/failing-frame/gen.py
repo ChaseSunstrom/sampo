@@ -141,6 +141,8 @@ if str(test).endswith(".py") and test_frame and test_frame["function"] != "<modu
 at = where and f" at {where['file']}:{where['line']} in {where['function']}"
 via = test_frame and where and (test_frame["file"], test_frame["line"]) != (where["file"], where["line"]) \
     and f", reached from {test_frame['file']}:{test_frame['line']}"
+# Keep the source location beside the cause even when pytest appends an assertion explanation.
+headline = failure["message"].partition("\n")[0].rstrip()[:200]
 emit({"failed": True, "runner": runner, "test": test, "exception": failure["exception"], "message": failure["message"],
       "frames": frames, "where": where, "test_frame": test_frame,
-      "summary": f"{failure['exception'] or 'the run'}: {failure['message'][:200]}{at or ''}{via or ''}"})
+      "summary": f"{failure['exception'] or 'the run'}: {headline}{at or ''}{via or ''}"})

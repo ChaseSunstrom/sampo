@@ -82,7 +82,8 @@ class Parts(ForemanTestCase):
         sync.export(p)
         d = os.path.join(sync.mirror(p), "fleet")
         self.assertEqual(os.listdir(d), [eco.machine()["id"] + ".md"])  # one file per machine: pulls never conflict
-        self.assertIn(after["mandate"], open(os.path.join(d, os.listdir(d)[0])).read())
+        with open(os.path.join(d, os.listdir(d)[0]), encoding="utf-8") as f:
+            self.assertIn(after["mandate"], f.read())
 
     def test_the_root_seal_ignores_a_tower_process_and_the_mandate_ignores_the_time_zone(self):
         self.fm("init")

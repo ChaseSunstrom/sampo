@@ -201,6 +201,15 @@ class MoveModTest(unittest.TestCase):
         self.assertEqual(rep["proof"]["imported"], 3)  # __init__, b, c
         self.assertEqual(rep["proof"]["failed"], {})
         self.assertIn("test_c", rep["tests"])
+        # T-6432: this repo has no plugin/tests/run.py, so the hint names the repo's own command, never foreman's
+        self.assertNotIn("plugin/tests/run.py", rep["proof"]["run"])
+        self.assertIn("test_c", rep["proof"]["run"])
+
+    def test_the_proof_names_foreman_runner_only_where_it_exists(self):
+        os.makedirs(os.path.join(self.root, "plugin/tests"), exist_ok=True)
+        with open(os.path.join(self.root, "plugin/tests/run.py"), "w", encoding="utf-8") as f:
+            f.write("# runner\n")
+        rep = movemod.run(self.root, "a", "c", apply=True, pkg="plugin/lib/tiny")
         self.assertIn("python3 plugin/tests/run.py test_c", rep["proof"]["run"])
 
 

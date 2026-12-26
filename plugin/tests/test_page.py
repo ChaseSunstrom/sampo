@@ -28,6 +28,32 @@ class Page(ForemanTestCase):
         return json.loads(self.fm("task", "new", title, "--type", "FIX", "--tier", "S", "--step", "do it",
                                   "--ac", "works :: true", "--json").stdout)["id"]
 
+    def test_page_inbox_flow_shows_counts_and_ages_without_exposing_the_request(self):
+        import time
+        self.fm("capture", "inbox detail for the planner only", "--source", "user")
+        ask = c.load_briefs(self.p)[0]
+        ask.meta.update(created=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 4 * 86400)))
+        c.save_brief(self.p, ask)
+        self.fm("page")
+        html = read_text(os.path.join(self.p.dir, "page.html"))
+        now = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S).group(1))["now"]
+        line = now["inbox_flow"]
+        self.assertIn("/day in", line)
+        self.assertIn("/day out", line)
+        self.assertIn("net +0 over 3 days", line)
+        self.assertIn(f"oldest undecided user ask: {ask.id} 4d", line)
+        self.assertIn('el("p", "lede", now.inbox_flow', html)
+        self.assertNotIn("inbox detail for the planner only", html)
+
+    def test_page_keeps_the_inbox_count_when_its_history_cannot_be_read(self):
+        from unittest import mock
+        from sampo import backlog, page
+        self.fm("capture", "waiting request")
+        with mock.patch.object(backlog, "report", side_effect=OSError("unavailable")):
+            now = page.now_data(self.p)
+        self.assertEqual(now["inbox"], 1)
+        self.assertIsNone(now["inbox_flow"])
+
     def test_the_page_holds_the_queue_and_every_cluster_and_no_path_or_secret(self):
         active = self._task("Active work in plugin/lib/fmcore.py")
         self.fm("focus", active)

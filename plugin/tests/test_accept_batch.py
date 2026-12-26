@@ -72,6 +72,95 @@ class BatchCase(AcceptCase):
 
 
 class Grouping(BatchCase):
+    def test_a_reserved_waiter_yields_its_turn_but_keeps_its_place_for_fallback(self):
+        d = os.path.join(self.p.dir, "check")
+        q = os.path.join(d, "queue-turn")
+        os.makedirs(q, exist_ok=True)
+        old = train._take_ticket(self.p, "turn", 2)
+        with open(train._member_path(d, 2), "a") as reservation:
+            self.assertTrue(train._take_slot([reservation]))
+            with train._check_turn(self.p, member="T-0003", n=1, until=lambda: True) as slot:
+                self.assertTrue(slot, "a reserved ticket must not block the free slot")
+            with train._check_turn(self.p, member="T-0002", n=1, until=lambda: True) as slot:
+                self.assertFalse(slot, "the covered member cannot consume a second slot")
+        with train._check_turn(self.p, member="T-0003", n=1, until=lambda: True) as slot:
+            self.assertFalse(slot, "released earlier ticket has priority again")
+        self.assertEqual(os.listdir(q), [old])
+
+    def test_a_failed_batch_releases_its_reservations(self):
+        one, two = self.waiting(1, 2, queued=False)
+        three, four = self.waiting(3, 4)
+        with mock.patch.object(train, "_batch_check", side_effect=OSError("scratch full")):
+            self.turn(one, 1)
+        self.turn(two, 2)
+        self.assertEqual(len(self.ran), 2)
+        self.assertTrue({"f2.txt", "f3.txt", "f4.txt"} <= self.ran[-1][2])
+        self.assertCountEqual(self.queued(), [one, two, three, four])
+
+    def test_two_slots_do_not_repeat_each_others_batch(self):
+        one, two = self.waiting(1, 2, queued=False)
+        three, four = self.waiting(3, 4)
+        self.during = lambda: self.turn(two, 2)
+        with mock.patch.object(train, "lane_checks", return_value=2):
+            self.turn(one, 1)
+        checked = [files & {"f1.txt", "f2.txt", "f3.txt", "f4.txt"} for _, _, files in self.ran]
+        self.assertEqual(checked, [{"f1.txt", "f3.txt", "f4.txt"}, {"f2.txt"}])
+        self.assertCountEqual(self.queued(), [one, two, three, four])
+
+    def test_two_slots_fill_two_disjoint_batches(self):
+        one, two = self.waiting(1, 2, queued=False)
+        others = self.waiting(3, 4, 5, 6)
+        self.during = lambda: self.turn(two, 2)
+        with mock.patch.object(train, "lane_checks", return_value=2), mock.patch.object(train, "BATCH_MAX", 3):
+            self.turn(one, 1)
+        self.assertEqual(len(self.ran), 2)
+        names = {f"f{i}.txt" for i in range(1, 7)}
+        self.assertEqual([files & names for _, _, files in self.ran],
+                         [{"f1.txt", "f3.txt", "f4.txt"}, {"f2.txt", "f5.txt", "f6.txt"}])
+        self.assertCountEqual(self.queued(), [one, two, *others])
+
+    def test_a_superseded_solo_check_does_not_publish_or_queue(self):
+        (first,) = self.waiting(1)
+        self.during = lambda: cli.mutate(self.p, first, lambda b: b.meta.update(check_ticks=3), "check", {})
+        self.turn(first, 1)
+        self.assertEqual(self.states(first), ["running"])
+        self.assertEqual(self.queued(), [])
+
+    def test_a_replaced_leader_does_not_fall_through_to_a_second_run(self):
+        first, peer = self.waiting(1, 2)
+        self.during = lambda: cli.mutate(self.p, first, lambda b: b.meta.update(check_tries=2), "check", {})
+        self.turn(first, 1)
+        self.assertEqual(len(self.ran), 1)
+        self.assertEqual(self.states(first, peer), ["running", "green"])
+        self.assertEqual(self.queued(), [peer])
+
+    def test_a_peer_that_started_its_own_run_is_no_longer_a_waiter(self):
+        first, peer, waiting = self.waiting(1, 2, 3)
+        self.during = lambda: cli.mutate(self.p, peer, lambda x: x.meta.pop("check_queued"), "check", {})
+        self.turn(first, 1)
+        self.assertEqual(self.states(first, peer, waiting), ["green", "running", "green"])
+        self.assertEqual(self.queued(), [first, waiting])
+
+    def test_a_same_tip_replacement_does_not_inherit_the_previous_result(self):
+        first, peer, restarted = self.waiting(1, 2, 3)
+
+        def replace():
+            cli.mutate(self.p, peer, lambda x: x.meta.update(check_pid="1234567"), "check", {})
+            cli.mutate(self.p, restarted, lambda x: x.meta.update(check_ticks="987654321"), "check", {})
+        self.during = replace
+        self.turn(first, 1)
+        self.assertEqual(self.states(first, peer, restarted), ["green", "running", "running"])
+        self.assertEqual(self.meta_of(peer)["check_pid"], "1234567")
+        self.assertEqual(self.queued(), [first])
+
+    def test_a_red_batch_does_not_mark_a_replaced_peer_for_a_solo_retry(self):
+        first, peer = self.waiting(1, 2)
+        self.red_on = {"f2.txt"}
+        self.during = lambda: cli.mutate(self.p, peer, lambda x: x.meta.update(check_tries=2), "check", {})
+        self.turn(first, 1)
+        self.assertNotIn("check_solo", self.meta_of(peer))
+        self.assertEqual(self.states(first, peer), ["green", "running"])
+
     def test_three_waiting_lanes_are_checked_as_one_candidate_in_one_run(self):  # batch
         ids = self.waiting(1, 2, 3)
         self.assertEqual(self.turn(ids[0], 1), 0)
@@ -100,7 +189,14 @@ class Grouping(BatchCase):
         self.assertEqual(len(self.ran), 1, "a member's own process finds its green result and runs nothing")
         self.assertEqual(self.queued(), ids, "queued once each")
         self.assertEqual(self.states(*ids), ["green"] * 3)
-        self.assertEqual(self.land_started.call_count, 1)
+        self.land_started.assert_called_once_with(self.p, self.repo, ids, approved=False)
+
+    def test_mixed_batch_keeps_the_lead_lane_queued_for_a_later_land(self):
+        first, lead = self.waiting(1, 2)
+        cli.mutate(self.p, lead, lambda b: b.meta.update(accept_no_land=True), "check", {})
+        self.assertEqual(self.turn(first, 1), 0)
+        self.assertEqual(self.queued(), [first, lead])
+        self.land_started.assert_called_once_with(self.p, self.repo, [first], approved=False)
 
     def test_a_single_waiting_lane_behaves_as_today(self):  # batch
         (tid,) = self.waiting(1)

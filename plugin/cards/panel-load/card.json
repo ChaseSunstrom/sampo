@@ -1,0 +1,131 @@
+{
+  "name": "panel-load",
+  "kind": "py",
+  "deterministic": true,
+  "picture": true,
+  "purpose": "Draw a load panel as dark and light SVG in the Board look (or blueprint, paper): work by kind over 30 minutes as stacked bars against a dashed goal line, the cores busy now.",
+  "examples": [
+    "draw a load panel",
+    "a load diagram of my project",
+    "work by kind over 30 minutes as stacked bars against a dashed goal line, the cores busy now"
+  ],
+  "inputs": {
+    "type": "object",
+    "required": [
+      "out",
+      "title",
+      "data"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "out": {
+        "type": "string",
+        "format": "newpath",
+        "description": "the file stem: STEM-dark.svg and STEM-light.svg are written"
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 40
+      },
+      "style": {
+        "enum": [
+          "board",
+          "blueprint",
+          "paper"
+        ],
+        "default": "board"
+      },
+      "stat": {
+        "type": "string",
+        "maxLength": 24
+      },
+      "foot": {
+        "type": "string",
+        "maxLength": 70
+      },
+      "w": {
+        "type": "integer",
+        "minimum": 420,
+        "maximum": 2400,
+        "default": 640
+      },
+      "h": {
+        "type": "integer",
+        "minimum": 260,
+        "maximum": 1600,
+        "default": 400
+      },
+      "data": {
+        "type": "object",
+        "properties": {
+          "cores": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "goal": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "bars": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 8
+                },
+                "parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 12
+                      },
+                      "value": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1024
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "minItems": 0,
+                  "maxItems": 8
+                }
+              },
+              "required": [
+                "parts"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 2,
+            "maxItems": 60
+          }
+        },
+        "required": [
+          "cores",
+          "goal",
+          "bars"
+        ],
+        "additionalProperties": false,
+        "description": "the load panel's data: cores, goal, bars"
+      }
+    }
+  },
+  "creates": [
+    "$out-dark.svg",
+    "$out-light.svg"
+  ]
+}

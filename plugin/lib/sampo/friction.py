@@ -3,14 +3,15 @@ fixes for the self-inbox, and the trigger fm next uses. A pass is recursive: the
 the self items, so a fix that didn't remove its friction shows up again. Reads the global events and every project's
 ledger; writes only this project's meta (rsi_at, rsi_every), under its lock."""
 import collections
-import glob
 import json
 import os
 import re
-import statistics
+import shlex
 import time
 
 from sampo import core as c
+
+ast, glob, statistics = c._Later("ast"), c._Later("glob"), c._Later("statistics")  # T-3577: every PostToolUse imports this module
 
 WINDOW_DAYS = 7  # the first pass looks back this far
 MAX_LINES = 6  # per section
@@ -143,13 +144,52 @@ def _mine(ledger, label):
 
 
 _ANSWERS_NO = {"grep", "egrep", "rg", "test", "[", "diff", "cmp"}  # T-2733: their exit 1 is a 'no', not a failure
+_LS_NO_SUCH = "2"  # T-7929: ls exits 2 for a path that isn't there: that is the answer, as grep's 1 is no match
+
+
+def _git_answer(run):
+    """T-13951: git's exit 1 is an answer for `diff --quiet`, `merge-base --is-ancestor` and `check-ignore` ('changed', 'not
+    an ancestor', 'not ignored'), not a failure; T-3724: so it is for the look-ups of an object, a ref or a tracked file.
+    Options before the subcommand (-C DIR, -c key=value) are skipped. run: the command, or its words."""
+    words = run.split() if isinstance(run, str) else run
+    if not words or os.path.basename(words[0]) != "git":
+        return False
+    rest = iter(words[1:])
+    for w in rest:
+        if w in ("-C", "-c"):
+            next(rest, None)
+        elif not w.startswith("-"):
+            args = list(rest)
+            if w == "diff":
+                return bool({"--quiet", "-q", "--exit-code"} & set(args))
+            return (w == "merge-base" and "--is-ancestor" in args) or w in ("check-ignore", "show-ref") or (
+                w == "cat-file" and "-e" in args) or (w == "ls-files" and "--error-unmatch" in args) or (
+                w == "rev-parse" and "--verify" in args and bool({"-q", "--quiet"} & set(args)))
+    return False
+
+
+_LEAD = re.compile(r"^(?:\s*(?:cd\s+(?:\"[^\"]*\"|'[^']*'|[^\s&]+)\s*&&|\w+=\S*\s+))+")  # T-4978: a quoted DIR may hold spaces
+
+
+def _cmd(text):
+    """The command past any leading `cd DIR &&` (DIR may be quoted) and VAR=value words."""
+    return _LEAD.sub("", str(text or "")).strip()
+
+
+def _run(e):
+    """The command a failed call ran, past its cd and VAR=value words, from its target (cut to 120 characters)."""
+    return _cmd(e.get("target"))
+
+
+def _prog_of(run):
+    m = re.match(r"([\w./\[-]+)", run)
+    return os.path.basename(m.group(1)) if m else ""
 
 
 def _prog(e):
-    """The program a Bash call ran first, past any leading `cd DIR &&` and VAR=value words."""
-    cmd = re.sub(r"^(?:\s*cd\s+\S+\s*&&\s*)+", "", str(e.get("target") or ""))
-    m = re.match(r"\s*(?:\w+=\S*\s+)*([\w./\[-]+)", cmd)
-    return os.path.basename(m.group(1)) if m else ""
+    """The program a Bash call ran first: error_facts keeps it on the event (a long cd prefix pushes it past the target's
+    cut); an older event has only its target."""
+    return str(e["program"]) if "program" in e else _prog_of(_run(e))
 
 
 def _tool(e):
@@ -157,23 +197,135 @@ def _tool(e):
     return f"Bash {_prog(e)}".strip() if e.get("tool") == "Bash" else e.get("tool")
 
 
-# T-4999: a Sampo verb whose exit is the answer asked for: `task wait` 124 (still running) and 1 (ended unfinished),
-# `task evidence --run` the run's own exit (cargo's 101 is a red test). Some 190 of a day's failed tool calls.
-_SAMPO_ANSWERS = ((re.compile(r"(?:sampo|fm)\s+task\s+wait(?:\s|$)"), {"124", "1"}),
-                  (re.compile(r"(?:sampo|fm)\s+task\s+evidence\s.*--run(?:\s|=)"), {"101"}))
+# T-4999: a Sampo verb whose exit is the answer asked for: `task wait` 124 (still running) and 1 (ended unfinished);
+# `task evidence --run` passes on the run's own exit (cargo's 101 is a red test; T-4978: its 1 is a red test too).
+# T-4978: a python test runner (run.py, pytest, unittest) whose exit 1 is its red answer, with a traceback or without
+# (the request: exit 1 is the answer). Each is the command whose exit is the call's, read from the shell words: the last
+# command of a list (`a && b`, `a; b`, a line break), the producer of its pipe, past a subshell, VAR=value, a wrapper.
+_ANSWER_CODES = {"sampo_wait": ("124", "1"), "sampo_run": ("1", "101"), "red_run": ("1",), "a_no": ("1",),
+                 "sampo_wait_one": ("124",)}  # T-5593: `sampo wait` (one call): 124 still running; its 1 is a usage error
+_WRAPPERS = {"timeout", "env", "nice", "nohup", "time", "command", "exec", "stdbuf", "ionice", "xvfb-run"}
+_WRAPPER_ARGS = {"-s", "-k", "--signal", "--kill-after", "-n", "--adjustment", "-u", "--unset", "-C", "--chdir",
+                 "-c", "--class"}  # a wrapper's options that take the next word
+_PY_RUNS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye"}  # `uv run CMD`
+_RUN_PY = re.compile(r"(?:^|/)tests?/run\.py$")
+_SHELL_OPS = set("();<>|&\n")
+
+
+def _last_command(run):
+    """The words of the command whose exit is a shell line's: the last of its list, the first of that one's pipe (a
+    filter such as `| tail` exits 0 unless pipefail hands on the producer's exit). [] if the words don't parse."""
+    text = str(run or "").replace("\\\n", " ")[-16384:]  # the hook parses each failed call: ~6 ms a 16 KB tail
+    for close in ("", '"', "'"):  # an older event's target is cut to 120 characters, maybe inside a quote
+        lex = shlex.shlex(text + close, posix=True, punctuation_chars="();<>|&\n")
+        lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+        try:
+            toks = list(lex)
+            break
+        except ValueError:
+            continue
+    else:
+        return []
+    last, pipe, target, comment = [], [[]], False, False
+    for t in toks:
+        op = bool(t) and set(t) <= _SHELL_OPS
+        if comment and not (op and "\n" in t):  # a comment runs to its line's end
+            continue
+        comment = False
+        if target:  # a redirection's file
+            target = False
+        elif op and ("<" in t or ">" in t):
+            target = True
+        elif op and t.strip("()") in ("|", "|&"):
+            pipe.append([])
+        elif op and t.strip("()"):  # ; && || & or a line break ends a command
+            last, pipe = (pipe if any(pipe) else last), [[]]
+        elif not op and t.startswith("#"):
+            comment = True
+        elif not op:
+            pipe[-1].append(t)
+    return (pipe if any(pipe) else last or [[]])[0]
+
+
+def _argv(words):
+    """The command's words past VAR=value words and wrappers (timeout 600, env, nice -n 5, uv run, ...)."""
+    i = 0
+    while i < len(words):
+        w = os.path.basename(words[i])
+        if re.match(r"[A-Za-z_]\w*=", words[i]):
+            i += 1
+        elif w == "command" and words[i + 1:i + 2] in (["-v"], ["-V"]):  # a lookup: its exit 1 is a missing tool
+            break
+        elif w in _WRAPPERS or (w in _PY_RUNS and words[i + 1:i + 2] == ["run"]):
+            i += 1 + (w in _PY_RUNS)
+            while i < len(words) and words[i].startswith("-"):
+                i += 1 + (words[i] in _WRAPPER_ARGS)
+            i += w == "timeout" and i < len(words)  # its duration
+        else:
+            break
+    return words[i:]
+
+
+def _answer_of(run):
+    """T-4978: the kind of run a failed call's command is: 'sampo_run' (task evidence --run), 'sampo_wait' (task
+    wait), 'red_run' (a python test runner), 'a_no' (grep, test or a git look-up on the last line: T-3724), or ''. It is all an event keeps of the command: an argument can hold a
+    credential, and the target is cut to 120 characters."""
+    argv = _argv(_last_command(run))
+    prog = os.path.basename(argv[0]) if argv else ""
+    if prog in _ANSWERS_NO or _git_answer(argv):
+        return "a_no"
+    if prog in ("sampo", "fm"):
+        if argv[1:3] == ["task", "evidence"] and any(w == "--run" or w.startswith("--run=") for w in argv[3:]):
+            return "sampo_run"
+        if argv[1:2] == ["wait"]:  # T-5593: the one-call wait; a bad flag or an unknown job exits 1, a failure
+            return "sampo_wait_one"
+        return "sampo_wait" if argv[1:3] == ["task", "wait"] else ""
+    if re.fullmatch(r"py\.?test(?:-[\d.]+)?", prog):
+        return "red_run"
+    if not re.fullmatch(r"python[\d.]*", prog):
+        return ""
+    args = iter(argv[1:])
+    for w in args:
+        if w == "-m":
+            return "red_run" if next(args, "") in ("pytest", "unittest") else ""
+        if w == "-c":  # inline code, no runner
+            return ""
+        if w in ("-X", "-W"):
+            next(args, "")
+        elif not w.startswith("-"):  # the script
+            return "red_run" if _RUN_PY.search(w) else ""
+    return ""
+
+
+_REFUSED = re.compile(r"^sampo: (?!warning\b|running the lane)", re.M)
+
+
+def error_facts(err, cmd):
+    """T-4978: what _a_no reads from a failed Bash call, kept on its event (hooks keeps only the first line of the error and
+    a target cut to 120 characters): `program`, the program's name; `answer`, the kind of run; for a `task evidence
+    --run`, `refused`: Sampo refused it (an unknown task, a usage error) before it ran anything, so its exit 1 is no red
+    run: it printed a 'sampo: ' line and no result."""
+    run = _cmd(cmd)
+    facts = {"program": _prog_of(run), "answer": _answer_of(run)}
+    if facts["answer"] == "sampo_run":
+        facts["refused"] = bool("✗ exit" not in err and "evidence recorded" not in err and _REFUSED.search(err))
+    return facts
 
 
 def _a_no(e):
+    """T-4978: whether a failed Bash call is an answer, not a failure: grep's exit 1 is 'no match'; a python test runner's
+    exit 1 is its red answer; `task evidence --run` passes on its command's exit (1, or cargo's 101) unless Sampo
+    refused it; `task wait` 124 and 1 are the answers its caller asked for."""
     if e.get("tool") != "Bash":
         return False
     code = re.match(r"Exit code (\d+)\b", str(e.get("error") or ""))
     code = code.group(1) if code else ""
-    if _prog(e) in _ANSWERS_NO:
+    if _prog(e) == "ls":  # T-7929: ls's 2 is also permission denied: only its 'No such file' (no_such, set by the writer) answers
+        return code == _LS_NO_SUCH and bool(e.get("no_such"))
+    if _prog(e) in _ANSWERS_NO or _git_answer(_run(e)):
         return code == "1"
-    if _prog(e) in ("sampo", "fm"):
-        cmd = re.sub(r"^(?:\s*cd\s+\S+\s*&&\s*)+", "", str(e.get("target") or ""))
-        return any(rx.match(cmd.strip()) and code in codes for rx, codes in _SAMPO_ANSWERS)
-    return False
+    answer = str(e["answer"]) if "answer" in e else _answer_of(_run(e))
+    return code in _ANSWER_CODES.get(answer, ()) and not e.get("refused")
 
 
 _PLUGIN_FRAME = re.compile(r"(?:sampo/[\w/]+|fm\w+)\.py:[\w<>]+")  # hooks._where names plugin frames from its lib
@@ -182,7 +334,6 @@ _PLUGIN_FRAME = re.compile(r"(?:sampo/[\w/]+|fm\w+)\.py:[\w<>]+")  # hooks._wher
 def _slow_hooks(lines):
     """T-4932: hooks.log's timing lines as one row: how many calls went over SLOW_HOOK_MS by event, the stage most of
     them spent longest in, and the plugin function the watchdog found the main thread in most often. '' for none."""
-    from sampo import hooks as shooks
     slow, watched = collections.Counter(), collections.Counter()
     events, n = collections.Counter(), 0
     for ln in lines:
@@ -199,8 +350,12 @@ def _slow_hooks(lines):
             watched[spot.group(0) if spot else "outside the plugin"] += 1
     if not n:
         return ""
+    try:
+        from sampo.hooks import SLOW_HOOK_MS
+    except Exception:  # T-7010: even a half-edited hooks module leaves the raw latency totals available
+        return ""
     by = ", ".join(f"{c.plain(e)} {k}" for e, k in events.most_common(4))
-    out = f"{n} call{'s' if n != 1 else ''} over {shooks.SLOW_HOOK_MS} ms in the last 24 h ({by})"
+    out = f"{n} call{'s' if n != 1 else ''} over {SLOW_HOOK_MS} ms in the last 24 h ({by})"
     if slow:
         stage, k = slow.most_common(1)[0]
         out += f"; the stage most took longest in: {c.plain(stage)} ({k} of {n})"
@@ -210,29 +365,48 @@ def _slow_hooks(lines):
     return out
 
 
+# T-7010: a SyntaxError the hook logged in its repr, which has no File frame: SyntaxError('msg', ('/x/f.py', 96, 5, ...))
+# Match both complete string literals so a tuple inside the message cannot supply a filename.
+_QUOTED = r"""(?:'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*")"""
+_SYNTAX_REPR = re.compile(rf"\bSyntaxError\({_QUOTED}, \(({_QUOTED}), (\d+)\b")
+
+
 def _syntax_rechecks(errs):
     """T-4260: for each SyntaxError hooks.log swallowed, the innermost .py file it names compiled again now: healed (it
     compiles), still broken, or file gone. The newest few by file and line; compile() runs no code."""
     seen = {}
     for e in errs:
         text = "\n".join(e)
+        if "SyntaxError" not in text:
+            continue
         frames = re.findall(r'File "([^"]+\.py)", line (\d+)', text)
-        if "SyntaxError" in text and frames:
+        if frames:
             path, line = frames[-1]
-            seen.pop(path, None)
-            seen[path] = line  # one verdict per file, from its newest occurrence, last
+        else:  # T-7010: the hook logs the exception's repr, which names the file and line in its tuple
+            m = _SYNTAX_REPR.search(text)
+            if not m:
+                continue
+            try:
+                path = ast.literal_eval(m.group(1))  # only the quoted path, never the rest of the log entry
+            except (SyntaxError, ValueError):
+                continue
+            if not path.endswith(".py"):
+                continue
+            line = m.group(2)
+        seen.pop(path, None)
+        seen[path] = line  # one verdict per file, from its newest occurrence, last
     out = []
     for path, line in list(seen.items())[-MAX_LINES:]:
         try:
             if not os.path.isfile(path):  # a FIFO or device named in a traceback would block the read
                 raise OSError(path)
-            with open(path, encoding="utf-8") as f:
+            with open(path, "rb") as f:  # T-7010: bytes, so Python reads the coding cookie and any BOM as it does on import
                 compile(f.read(), path, "exec")
             verdict = "healed"
-        except OSError:
-            verdict = "file gone"
-        except Exception:  # a report line, never the digest: a SyntaxError, a ValueError (UnicodeDecodeError, null bytes),
-            verdict = "still broken"  # or a RecursionError from a pathological file all say the file does not compile
+        except OSError:  # T-13951: a FIFO or a device is there, not gone: the read above never ran
+            verdict = "not a regular file" if os.path.exists(path) else "file gone"
+        except Exception:  # a report line, never the digest: a SyntaxError (also a non-UTF-8 source with no cookie), a
+            verdict = "still broken"  # ValueError (null bytes), or a RecursionError from a pathological file: none compiles
         out.append(f"syntax errors re-checked: {c.plain(os.path.basename(path))}:{line} {verdict}")
     return out
 
@@ -255,9 +429,10 @@ def _in_lane_path(path):
 
 def _other_scratch(e):
     """T-4403: a scratchpad call the hook marked with the session its path names; another session's when that is not
-    the caller's. An unmarked path (a project's own folder named scratchpad) is no scratchpad."""
+    the caller's. An unmarked path (a project's own folder named scratchpad) is no scratchpad, and an event that names no
+    session says nothing about whose it is (T-13558): its failure is kept."""
     s = e.get("scratch")
-    return bool(s) and s != e.get("session_id")
+    return bool(s and e.get("session_id")) and s != e.get("session_id")
 
 
 def _frames(err):
@@ -273,7 +448,7 @@ def _fixed_by_retry(events):
     for i, e in enumerate(events):
         if e.get("kind") not in ("tool", "tool_fail"):
             continue
-        who = (e.get("session_id"), e.get("agent_type") or "", e.get("agent_id") or "")
+        who = tuple(str(e.get(k) or "") for k in ("session_id", "agent_type", "agent_id"))  # as text: a row is data (T-13558)
         was = pending.pop(who, None)
         passed = e.get("kind") == "tool" and e.get("ok") is not False  # a refused sampo call exits 0 but is no pass
         if was is not None and passed and _tool(events[was]) == _tool(e):
@@ -329,8 +504,9 @@ def digest(p, recheck=True):
             noise[RETRY] += 1
         elif _other_scratch(e):  # another session's scratchpad (the hook marks it by its whole path)
             noise[SCRATCH] += 1
-        elif e.get("tool") in FILE_TOOLS and _in_lane_path(str(e.get("target") or "")):
-            # a file call on a lane's own worktree: mid-edit, the lane's to fix (a Bash command or a search's pattern is no path)
+        elif e.get("tool") in FILE_TOOLS and (e["lane"] if "lane" in e else _in_lane_path(str(e.get("target") or ""))):
+            # a file call on a lane's own worktree: mid-edit, the lane's to fix (a Bash command or a search's pattern is no path).
+            # T-13951: the hook marks it from the full path; its target is cut at 120 characters, which can drop the lane
             noise[MID_EDIT] += 1
         else:
             failed.append(e)  # T-0301: grouped by why
@@ -340,21 +516,33 @@ def digest(p, recheck=True):
     out["failed tool calls"] = [f"{n}× {k[0]}: {k[1]}" + (f" — e.g. {target[k]}" if target[k] else "")
                                 for k, n in fails.most_common(MAX_LINES)]
 
-    votes = collections.Counter((c.plain(str(e.get("cmd") or "")), c.plain(str(e.get("word") or "")))
-                                for e in {(e.get("cmd"), e.get("word"), e.get("session_id")): e
-                                          for e in events if e.get("kind") == "unknown_word"}.values())  # T-2382
-    out["unknown fm verbs and flags (each a session that reached for one that isn't there)"] = [
-        f"{n} session{'s' if n != 1 else ''}: fm {' '.join(x for x in k if x)}" for k, n in votes.most_common(MAX_LINES)]
+    # T-2382: count sessions. A typo records only the nearest real verb, never a request for a missing one.
+    votes = collections.Counter()
+    seen = set()
+    for e in events:
+        kind = e.get("kind")
+        if kind not in ("unknown_word", "verb_typo"):
+            continue
+        cmd = " ".join(c.plain(str(w)) for w in (e.get("cmd"), e.get("word")) if w)
+        if kind == "verb_typo":
+            cmd += " (nearest command)"
+        key = (cmd, e.get("session_id"))
+        if key not in seen:
+            seen.add(key)
+            votes[cmd] += 1
+    out["unknown fm verbs and flags (counted once per session)"] = [
+        f"{n} session{'s' if n != 1 else ''}: fm {cmd}" for cmd, n in votes.most_common(MAX_LINES)]
     helps = collections.Counter(c.plain(str(e.get("cmd") or "")) for e in events if e.get("kind") == "help_call")  # T-4151
     out["--help calls (the verbs a session looked up; the usage example spares the call)"] = [
         f"{n}× sampo {k}" for k, n in helps.most_common(MAX_LINES)]
 
     kinds = collections.Counter(e.get("event") for _, e in ledger)
-    waits = collections.Counter(e.get("kind") for e in events if e.get("kind") == "drive_reload")  # T-0301: a wait on
+    waits = collections.Counter(e.get("kind") for e in events if e.get("kind") in ("drive_reload", "drive_stop"))  # T-0301: a wait on
     # background work is the drive working as meant (the notification resumes it), not a stop
     out["nudges and drive stops"] = [x for x in (
         f"{kinds['stop_gate']}× the Stop hook held a turn for missing evidence" if kinds["stop_gate"] else "",
         f"{waits['drive_reload']}× the drive ended a turn for a mod reload" if waits["drive_reload"] else "",
+        f"{waits['drive_stop']}× the drive stopped at a task's completion phrase or push cap" if waits["drive_stop"] else "",
         f"{kinds['task_block']}× a task was blocked" if kinds["task_block"] else "") if x]
 
     runs = collections.defaultdict(list)
@@ -374,16 +562,20 @@ def digest(p, recheck=True):
         noise[MACHINE] += len(mach)
     out["slow gates (latest vs usual)"] = lines[:MAX_LINES]
 
-    ms = sorted(e["ms"] for e in events if e.get("kind") == "hook_ms" and isinstance(e.get("ms"), (int, float)))
-    if ms:
-        out["hook latency"] = [f"p95 {ms[int(len(ms) * 0.95) - 1 if len(ms) > 1 else 0]:.0f} ms over {len(ms)} hook runs"]
-
     try:  # T-0437: hooks never fail a call, so the errors they swallow are friction only hooks.log saw
         from sampo import doctor
         errs = doctor.recent_hook_errors()  # T-4932: no timing lines, no breaker note
-        timings = doctor.recent_hook_timings()
+        timings = doctor.recent_hook_timings()  # T-4978: the latency notes, counted on the latency line below
     except Exception:
         errs, timings = [], []
+    ms = sorted(e["ms"] for e in events if e.get("kind") == "hook_ms" and isinstance(e.get("ms"), (int, float)))
+    if ms or timings:
+        parts = [f"p95 {ms[int(len(ms) * 0.95) - 1 if len(ms) > 1 else 0]:.0f} ms over {len(ms)} hook runs"] if ms else []
+        if timings:  # T-4978: a slow call's line and the watchdog's 'still running' note are both timing lines, not errors
+            slow = sum(" slow hook (ms): " in t for t in timings)
+            parts.append(f"{slow} slow call{'s' if slow != 1 else ''} and {len(timings) - slow} watchdog note"
+                         f"{'s' if len(timings) - slow != 1 else ''} in the last 24 h")
+        out["hook latency"] = ["; ".join(parts)]
     slow = _slow_hooks(timings)
     if slow:
         out["slow hook calls"] = [slow]
@@ -456,26 +648,34 @@ def digest(p, recheck=True):
         [f"done since: {b.id} {c.fit(b.title, 90)}" for b in closed][:MAX_LINES] +
         [f"open: {b.id} {c.fit(b.title, 90)}" for b in open_][:MAX_LINES])
     budget = collections.defaultdict(lambda: [0, 0])  # T-0499: what the hooks put into the model's context
+    token_estimate = collections.Counter()
     same = collections.Counter()  # T-0860: the same note, word for word (h), not one kind of note about many things
     for e in events:
         if e.get("kind") == "inject":
             b = budget[(e.get("event"), e.get("key"))]
             b[0], b[1] = b[0] + 1, b[1] + int(e.get("chars") or 0) - int(e.get("addon") or 0)  # T-2589
+            estimate = e.get("tokens")
+            if type(estimate) is not int or estimate < 0:
+                estimate = int(e.get("chars") or 0) // 4  # older events
+            token_estimate[(e.get("event"), e.get("key"))] += estimate
             same[(e.get("event"), e.get("key"), e.get("h"))] += 1
     most = collections.Counter()
     for (ev, k, _), n in same.items():
         most[(ev, k)] = max(most[(ev, k)], n)
     out["injected notes (event: kind — times, characters)"] = [
-        f"{ev}: {k} — {n}×, {ch:,} chars" for (ev, k), (n, ch) in sorted(budget.items(), key=lambda x: -x[1][1])
+        f"{ev}: {k} — {n}×, {ch:,} chars, ~{token_estimate[(ev, k)]:,} input tokens including add-ons"
+        for (ev, k), (n, ch) in sorted(budget.items(), key=lambda x: -x[1][1])
     ][:MAX_LINES]
     try:  # T-4261: a note that repeats by design is declared by its hook event, not listed here
         from sampo import hooks as shooks
         by_design = set(shooks.REPEATS_BY_DESIGN)
-    except Exception:
-        by_design = set()
-    out["notes repeated 3+ times (a candidate for a hard check instead of prose: T-0470)"] = [
-        f"{k} ({most[(ev, k)]}× from {ev})" for (ev, k), (n, _) in budget.items()
-        if most[(ev, k)] >= 3 and ev not in by_design][:MAX_LINES]
+    except Exception as ex:  # T-7010: without the hook declarations, omit the repeat diagnosis for this digest
+        # T-13951: and say why in one line, so the omission is not silent
+        out["repeat diagnosis omitted"] = [f"{type(ex).__name__}: {c.fit(c.plain(str(ex)), 120)}"]
+    else:
+        out["notes repeated 3+ times (a candidate for a hard check instead of prose: T-0470)"] = [
+            f"{k} ({most[(ev, k)]}× from {ev})" for ev, k in budget
+            if most[(ev, k)] >= 3 and ev not in by_design][:MAX_LINES]
     out["notes averaging over 1,500 characters per injection (trim them: T-2109)"] = [
         f"{ev}: {k} — {ch // n:,} chars avg × {n}" for (ev, k), (n, ch) in sorted(budget.items(), key=lambda x: -x[1][1])
         if n and ch / n > 1500][:MAX_LINES]
@@ -502,7 +702,7 @@ def digest(p, recheck=True):
     kinds_ev = collections.Counter(e.get("kind") for e in events)
     counts = {"tool calls": kinds_ev["tool"], "guard blocks": kinds_ev["guard_block"],
               "failed tool calls": len(failed),  # T-4999: an answer (grep's no match, a wait still running) isn't one
-              "drive stops": kinds_ev["drive_reload"] + kinds["stop_gate"], "steers": len(said)}
+              "drive stops": kinds_ev["drive_reload"] + kinds_ev["drive_stop"] + kinds["stop_gate"], "steers": len(said)}
     last = meta.get("rsi_counts") or {}
     if last.get("tool calls") and counts["tool calls"]:  # T-0187: did the last pass's fixes make it better
         out["trend: the last pass's window → this one, per 100 tool calls"] = [" · ".join(
@@ -558,7 +758,7 @@ def due(p):
     return done >= every
 
 
-ACTION = ("self-improvement pass due: fm friction --brief, then one sampo:fm-recon subagent on that brief; capture "
+ACTION = ("self-improvement pass due: fm friction --brief, then one sampo:recon subagent on that brief; capture "
           "its grounded findings with fm capture --source self, then fm friction --mark")
 
 
@@ -569,13 +769,18 @@ def minutes(days=7):
     """T-0959: {kind: minutes} lost to friction in the last `days`, from the global events: each guard block and failed
     tool call costs a retry, a failed call also the time it ran, and every hook its run time."""
     since = c.iso(time.time() - days * 86400)
-    ev = list(c.global_events(since))  # rotated logs too
-    ms = lambda kind: sum(e["ms"] for e in ev if e.get("kind") == kind and isinstance(e.get("ms"), (int, float)))
-    n = lambda kind: sum(e.get("kind") == kind for e in ev)
-    retried = sum(e.get("kind") == "tool_fail" and not _a_no(e) for e in ev)  # T-4999: an answer costs no retry
-    return {"guard blocks": round(n("guard_block") * RETRY_S / 60, 1),
-            "failed tool calls": round((ms("tool_fail") / 1000 + retried * RETRY_S) / 60, 1),
-            "hook time": round(ms("hook_ms") / 60000, 1)}
+    failed, blocks, hook_ms = [], 0, 0
+    for e in c.global_events(since, ("guard_block", "tool_fail", "hook_ms")):  # rotated logs too; T-15116: counted as they pass
+        if e["kind"] == "guard_block":
+            blocks += 1
+        elif e["kind"] == "hook_ms":
+            hook_ms += e["ms"] if isinstance(e.get("ms"), (int, float)) else 0
+        elif not _a_no(e):  # T-4999: an answer costs no retry or time
+            failed.append(e)
+    failed_ms = sum(e["ms"] for e in failed if isinstance(e.get("ms"), (int, float)))
+    return {"guard blocks": round(blocks * RETRY_S / 60, 1),
+            "failed tool calls": round((failed_ms / 1000 + len(failed) * RETRY_S) / 60, 1),
+            "hook time": round(hook_ms / 60000, 1)}
 
 
 def classes(p, day=None):
@@ -600,7 +805,9 @@ def classes(p, day=None):
 # T-6109: every failure line the land, ship and local logs write becomes a class. A row names a line; only a line no row
 # matches goes to the local model, and only for its name. A class seen twice files one self task naming its instances,
 # and each later instance appends to that open task.
-FAILURE = re.compile(r"refused|\berror\b|\bfailed\b|\bfailure\b|\btimed out\b|Traceback|✗", re.I)
+# T-4115. Accept Git's own wording or a sync diagnostic. A type error about an object is a different failure.
+_MISSING_OBJECT = r"(?:\b(?:fatal|sync|git)\b.{0,160}\bnot a valid object\b|\bnot a valid object (?:name\b|[a-f0-9]{7,64}\b))"
+FAILURE = re.compile(r"refused|\berror\b|\bfailed\b|\bfailure\b|\btimed out\b|Traceback|✗|" + _MISSING_OBJECT, re.I)
 ROWS = (  # (class, pattern): the first row that matches names the line; the specific rows come before the general ones
     ("parked", re.compile(r"refused: parked\b")),
     ("another land running", re.compile(r"another sampo lane land is running")),
@@ -611,6 +818,7 @@ ROWS = (  # (class, pattern): the first row that matches names the line; the spe
     ("ship timed out", re.compile(r"timed out after [\d.]+ seconds")),  # ship.log's TimeoutExpired shape
     ("timed out", re.compile(r"\btimed out\b", re.I)),
     ("stopped", re.compile(r"\bstopped\b", re.I)),
+    ("sync object missing", re.compile(_MISSING_OBJECT, re.I)),  # T-4115
     ("red", re.compile(r"\bred\b", re.I)),
     ("refused", re.compile(r"\brefused\b", re.I)),
 )
@@ -660,17 +868,20 @@ def _new_lines(path, offset):
     return data[:end].decode("utf-8", "replace").splitlines(), offset + end + 1
 
 
-def _instance(p, cls, inst, seen, out):
-    """One instance of class cls: appended to its open task, or counted until a second one files the task."""
-    with c.lock(p.dir):
-        open_ = [b for b in c.load_briefs(p) if b.meta.get("failure_class") == cls and b.status not in c.CLOSED]
-        if open_:
-            b = open_[0]
-            b.append_log(f"instance: {inst}")
-            c.save_brief(p, b)
-            out["joined"] += 1
-            return
-    insts = (seen.pop(cls, []) + [inst])[-MAX_SEEN:]
+def _instances(p, cls, items, seen, out, owners):
+    """T-6722: one log append per open class per input file. Never throw away repeated instances."""
+    if target := owners.get(cls):
+        with c.lock(p.dir):
+            b = c.find_brief(p, target)
+            if b and b.status not in c.CLOSED and b.meta.get("failure_class") == cls:
+                b.append_logs(f"instance: {inst}" for inst in items)
+                c.save_brief(p, b)
+                out["joined"] += len(items)
+                return
+        owners.pop(cls, None)  # a closed or reassigned ticket cannot receive this instance
+    previous = seen.pop(cls, [])
+    needed = max(1, FILE_AT - len(previous))
+    insts = (previous + items[:needed])[-MAX_SEEN:]
     if len(insts) < FILE_AT:
         if len(seen) < MAX_CLASSES:
             seen[cls] = insts
@@ -681,18 +892,39 @@ def _instance(p, cls, inst, seen, out):
             + "\n\nNext: name the change that removes this class; its later instances are appended to this task.")
     b, new = eco.capture_once(p, text, "FIX", "self", trigger="failure classes")  # takes the project lock itself
     with c.lock(p.dir):
-        if not new:  # the title was already an open task's: its Log takes the instances
-            for i in insts:
-                b.append_log(f"instance: {i}")
-        b.meta["failure_class"] = cls
-        c.save_brief(p, b)
+        # Re-read after capture_once released the lock. A planner may already have changed the brief.
+        current = c.find_brief(p, b.id)
+        if not current or current.status in c.CLOSED:
+            return
+        remaining = items[needed:]
+        if not new:
+            remaining = insts + remaining
+        # The inflow cap can redirect a capture to another open ticket.
+        owner = current.meta.get("failure_class")
+        if owner == cls or (not owner and current.meta.get("source") == "self"
+                            and current.title == f"Repeated failure: {cls}"):
+            current.append_logs(f"instance: {i}" for i in remaining)
+            current.meta["failure_class"] = cls
+            owners[cls] = current.id
+        else:
+            current.append_logs(f"instance ({cls}): {i}" for i in remaining)
+        c.save_brief(p, current)
     out["filed" if new else "joined"] += 1
+    out["joined"] += len(items) - needed
+
+
+def _expected_wait(line):
+    """T-7232: an expected wait, the list problems.py keeps (a land another run holds, a review a pilot is on), files
+    nothing here either: one list, so the two counters cannot disagree."""
+    from sampo import problems
+    return problems.expected(line)
 
 
 def _scan_locked(p, out):
     meta = c.read_meta(p)
     offsets = dict(meta.get("failure_offsets") or {})
     seen = {k: list(v) for k, v in (meta.get("failure_seen") or {}).items()}
+    owners = None
     asks, end = 0, time.monotonic() + ASK_BUDGET_S
     for path in _logs(p):
         name = os.path.basename(path)
@@ -703,12 +935,14 @@ def _scan_locked(p, out):
             lines, offsets[name] = _new_lines(path, offsets.get(name, 0))
         except OSError:
             continue
+        groups = collections.defaultdict(list)
         for line in lines:
-            if not FAILURE.search(line):
+            if not FAILURE.search(line) or _expected_wait(line):
                 continue
             out["lines"] += 1
             inst = c.fit(c.redact_local(c.redact(c.plain(line.strip()))), 240)  # secrets and the home folder, first
-            cls = _row(inst)
+            # Classification returns a fixed label. A long command can put the timeout past the stored excerpt.
+            cls = _row(line)
             if cls is None:
                 if asks >= MAX_ASKS or time.monotonic() > end:
                     out["unnamed"] += 1
@@ -721,7 +955,17 @@ def _scan_locked(p, out):
                 if not cls:
                     out["unnamed"] += 1
                     continue
-            _instance(p, cls, inst, seen, out)
+            groups[cls].append(inst)
+        # T-9569: the scan owns its own lock. Index only once across logs, outside
+        # the shared project lock. Re-read only the target under that lock before saving.
+        if groups and owners is None:
+            owners = {}
+            for b in c.load_briefs(p):
+                label = b.meta.get("failure_class")
+                if isinstance(label, str) and label and b.status not in c.CLOSED:
+                    owners.setdefault(label, b.id)
+        for cls, items in groups.items():
+            _instances(p, cls, items, seen, out, owners)
         c.update_meta(p, failure_offsets=offsets, failure_seen=seen)  # per log: a crash re-reads at most one
 
 
@@ -740,11 +984,15 @@ def scan(p):
 
 def _mark(p):
     """Record a finished friction pass: the next digest starts here, and due clears (what the lead's pass did by hand)."""
+    # Start before reading the logs. A concurrent event can appear twice but is never skipped.
+    at = c.now()
+    counts = digest(p, recheck=False)["counts"]
     with c.lock(p.dir):
         meta = c.read_meta(p)
-        meta["rsi_counts"] = digest(p, recheck=False)["counts"]
-        meta["rsi_at"] = c.now()
-        c.write_meta(p, meta)
+        if str(meta.get("rsi_at") or "") <= at:
+            meta["rsi_counts"] = counts
+            meta["rsi_at"] = at
+            c.write_meta(p, meta)
     c.log_event(p, "rsi_pass")
 
 
@@ -755,7 +1003,8 @@ def cmd_friction(args):
         res = scan(p)
         _mark(p)
         return cli.out(args, res, f"Failure classes: {res['lines']} failure lines read, {res['filed']} class filed, "
-                                  f"{res['joined']} joined an open one, {res['unnamed']} unnamed.")
+                                  f"{res['joined']} joined an open one, {res['unnamed']} unnamed.\n"
+                                  f"did: {res['filed'] + res['joined']} failures filed or joined")  # for night.last_results
     if getattr(args, "classes", False):
         rows = classes(p)
         return cli.out(args, {"classes": rows}, "Today's refusals by class:\n" + "\n".join(

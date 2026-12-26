@@ -21,7 +21,7 @@ class ConflictHistory(ForemanTestCase):
 
     def task(self, title, scope="x.py"):
         return json.loads(self.fm("task", "new", title, "--type", "FEATURE", "--tier", "M", "--ac", "ok :: true",
-                                  "--step", "s", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--scope", scope,
+                                  "--step", f"work in {scope}", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--scope", scope,
                                   "--json").stdout)["id"]
 
     def conflicting_lane(self, tid, text):
@@ -64,6 +64,32 @@ class ConflictHistory(ForemanTestCase):
         self.assertEqual(self.brief(self.task("B", "hot.py")).get("warnings") or [], [], "one lane, twice")
         c.log_event(p, "lane_conflict", task="T-9002", data={"files": ["hot.py"]})
         self.assertEqual(len(self.brief(self.task("C", "hot.py"))["warnings"]), 1, "two lanes")
+
+    def test_a_conflict_stop_counts_its_files_once_per_lane(self):
+        """T-8268 step 7 (T-6302): hot_files reads a conflict's lane_stop files as well as lane_conflict events; one lane
+        with both is one lane, and two lanes whose stops name the file warn."""
+        p = c.find_project(self.repo)
+        self.fm("lane", "max", "6")
+        c.log_event(p, "lane_stop", task="T-9002", data={"kind": "conflict", "arg": "", "files": ["hot.py"]})
+        c.log_event(p, "lane_conflict", task="T-9002", data={"files": ["hot.py"]})
+        self.assertEqual(self.brief(self.task("B", "hot.py")).get("warnings") or [], [], "one lane, two events")
+        c.log_event(p, "lane_stop", task="T-9003", data={"kind": "conflict", "arg": "", "files": ["hot.py"]})
+        got = self.brief(self.task("C", "hot.py"))["warnings"]
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("conflicted 2 times", got[0])
+
+    def test_an_open_lane_on_the_scope_files_warns_the_brief(self):
+        """T-8268 step 8 (T-6302): the brief names an open lane of another task that changed a file this task's scope
+        names: the check --ready applies before it picks a task."""
+        with open(os.path.join(self.repo, "hot.py"), "w") as f:  # the base has the file: a brief refuses a scope it lacks
+            f.write("base\n")
+        self.git("add", "hot.py", cwd=self.repo)
+        self.git("commit", "-qm", "add hot.py", cwd=self.repo)
+        a = self.task("A", "hot.py")
+        self.conflicting_lane(a, "lane text\n")
+        got = self.brief(self.task("B", "hot.py")).get("warnings") or []
+        self.assertTrue(any(a in w and "hot.py" in w for w in got), got)
+        self.assertEqual(self.brief(self.task("D", "calm.py")).get("warnings") or [], [], "no shared file")
 
     def test_one_conflict_or_old_ones_do_not_warn(self):
         p = c.find_project(self.repo)

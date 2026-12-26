@@ -1,0 +1,23 @@
+{
+  "name": "conflict-resolve",
+  "kind": "py",
+  "kinds": ["cases:git"],
+  "deterministic": true,
+  "read": false,
+  "purpose": "Resolve the merge-conflict hunks of one file (column-0 <<<<<<< / ======= / >>>>>>> markers, diff3 ||||||| base dropped): each hunk named in hunks keeps ours, theirs, both, both_reversed or replacement text, and take sets one side for every other hunk; a hunk neither names stays with its markers. Unpaired markers, a replacement that holds a marker, and a file with no hunk are refused before anything is written.",
+  "examples": ["resolve the merge conflict in CHANGELOG.md keeping ours", "take theirs for the conflict in the lane file", "keep both sides of the first conflict hunk", "replace the second conflict hunk with new text", "resolve the conflict hunk by hunk"],
+  "inputs": {"type": "object", "required": ["path", "version"], "properties": {
+    "path": {"type": "string", "format": "path", "pattern": ".*", "description": "the file with the conflict markers, relative to the worktree"},
+    "version": {"type": "string", "pattern": "[0-9a-f]{64}", "maxLength": 64, "description": "versions[path] from conflict-hunks in this lane. Stops a stale edit if the file has changed."},
+    "take": {"type": "string", "enum": ["ours", "theirs", "both", "both_reversed"], "description": "the side kept for every hunk that hunks does not name; leave it out to resolve only the named hunks"},
+    "hunks": {"type": "array", "maxItems": 50, "description": "per-hunk choices, hunk 1 is the first conflict in the file", "items": {"type": "object", "required": ["n", "take"], "properties": {
+      "n": {"type": "integer", "minimum": 1, "maximum": 200, "description": "file_n from conflict-hunks, 1 for the first conflict in this file"},
+      "take": {"type": "string", "enum": ["ours", "theirs", "both", "both_reversed", "replacement"], "description": "the side to keep, or replacement for the text below"},
+      "text": {"type": "string", "maxLength": 4000, "description": "the replacement lines, for take replacement only; an empty text deletes the hunk"}
+    }}}
+  }},
+  "files": ["$path"],
+  "suggest": false,
+  "hand": {"calls": 3, "tokens": 1500},
+  "hand_patterns": ["L\\.index\\(\\s*['\"](?:<{7}|={7}|>{7})"]
+}

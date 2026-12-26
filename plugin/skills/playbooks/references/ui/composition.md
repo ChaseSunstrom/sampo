@@ -561,6 +561,16 @@ Each line is pass or fail on the built screens.
 - [ ] The overflow fixture renders in every component that shows user or translated text without spills, overlap
       or unrecoverable truncation.
 
+## Effect cards
+
+A runnable file written for Sampo; the site's Effects page runs it.
+
+### Effect: Noise and mesh-gradient background
+Technique: four radial-gradient blobs drift on transform over a base colour, a fixed `feTurbulence` grain layer in soft-light blend stops the gradients banding, and a seeded mulberry32 draw turns four hues into a light and a dark colour each.
+Template: `references/ui/templates/effect-mesh-gradient.html`
+Budget: transform only on four composited layers, grain painted once, no script in the animation; the one script call re-draws four numbers on a click.
+Fallback: reduced motion holds the blobs still; a translucent panel with a blur keeps text contrast in both schemes, and without backdrop-filter it is simply a tint.
+
 ## Library cards
 
 The code side lives in the stack library: `sampo lib show css-layout` (grid, flexbox, logical properties),

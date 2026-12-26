@@ -1,8 +1,9 @@
 """T-3662: sampo panels: a typed JSON spec of panels drawn as SVG pictures of mechanisms (a funnel through a gate, an
-orbit, tanks filling; T-3736's eight move, in SMIL loops: a state machine, swimlanes, a conveyor, a network, a chord ring,
+orbit, tanks filling, a load chart of work by kind (T-5147); T-3736's eight move, in SMIL loops: a state machine, swimlanes, a conveyor, a network, a chord ring,
 a protocol stack, a circuit board, a constellation of modules; T-3737's eight more: a git metro map, a trace waterfall, a
-treemap, log rain, a health radar, hourglass budgets, a decision tree, a circle pack) in the Board look, as dark and light
-pairs. The drawing lives in plugin/cards/_lib/panelkit.py, stdlib only, so the 29 calling cards
+treemap, log rain, a health radar, hourglass budgets, a decision tree, a circle pack, a tile grid, a brief flow, a waterfall
+bridge, a heatmap, a load chart) in the Board look, as dark and light
+pairs. The drawing lives in plugin/cards/_lib/panelkit.py, stdlib only, so the 34 calling cards
 (plugin/cards/panel-KIND) run the same code confined; this module is the project
 side: it loads the kit, applies a repo's own colours, checks the gates and writes the files.
 
@@ -11,6 +12,8 @@ side: it loads the kit, applies a repo's own colours, checks the gates and write
                                                                                (refuses a spec holding private text, as render does)
   sampo panels sample [--style S]                                              a spec with one panel of every kind
   sampo panels plan [ROOT] [--out FILE]                                        a spec of a repo's real parts (T-3733)
+  sampo panels live [queue,lanes,cost] [--stats] [--out FILE]                  a spec of this machine's live numbers, or with
+                                                                               --stats the feed that keeps them fresh (T-6411)
   sampo panels kinds                                                           the kinds and what each draws"""
 import importlib.util
 import json
@@ -34,6 +37,7 @@ def kit():
         if not _kit:
             spec = importlib.util.spec_from_file_location("panelkit", KIT)
             mod = importlib.util.module_from_spec(spec)
+            sys.modules["sampo_panelkit"] = mod  # where an exposed Factory hub's pin looks for what was loaded (T-11325)
             spec.loader.exec_module(mod)
             _kit.append(mod)
     return _kit[0]
@@ -41,11 +45,14 @@ def kit():
 
 def load(path):
     """The spec, checked against the kit's types: ValueError lists what is wrong, each naming its field path."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            spec = json.load(f)
-    except (OSError, ValueError) as e:
-        raise ValueError(f"can't read {path}: {e}") from None
+    if isinstance(path, dict):  # live hands the renderers its spec in memory, subject to the same checks
+        spec = path
+    else:
+        try:
+            with open(path, encoding="utf-8") as f:
+                spec = json.load(f)
+        except (OSError, ValueError) as e:
+            raise ValueError(f"can't read {path}: {e}") from None
     if isinstance(spec, dict) and spec.get("panels") == []:
         raise ValueError(f"{path} has no panels: nothing to draw (sampo panels plan prints why a repo has none)")
     errs = kit().check_spec(spec)
@@ -78,11 +85,25 @@ _VIEW = re.compile(r'viewBox="0 0 ([\d.]+) ([\d.]+)"')
 _LABELS = re.compile(r'\s*(<title\b[^>]*>[^<]*</title>)?\s*(<desc\b[^>]*>[^<]*</desc>)?\s*')
 
 
-def _under_labels(inner, overlay):
+_RECT = re.compile(r"<rect\b[^>]*/>\s*$")
+
+
+def _under_labels(inner, overlay, W=None):
     """The overlay over the drawing's shapes but under its labels: a hatch, grid or band laid over text dims the text it
-    frames and fails the works contrast gate (T-8417). A drawing with no text takes it at the end."""
+    frames and fails the works contrast gate (T-8417). A drawing with no text takes it at the end. T-14199: a label's
+    small plate (a badge drawn just before its text) is under the overlay too, or the grid lightened the badge under the
+    title and read 4.3:1 on the light blueprint; a wide rect (the panel's ground) is not a plate."""
     m = re.search(r"<text[\s>]", inner)
-    return inner + overlay if m is None else inner[:m.start()] + overlay + inner[m.start():]
+    if m is None:
+        return inner + overlay
+    at = m.start()
+    plate = _RECT.search(inner[:at])
+    if plate and W is not None:
+        tag = plate.group(0)
+        w, h = re.search(r'\swidth="([\d.]+)"', tag), re.search(r'\sheight="([\d.]+)"', tag)
+        if w and h and float(w.group(1)) < W - 2 and float(h.group(1)) <= 24:
+            at = plate.start()
+    return inner[:at] + overlay + inner[at:]
 
 
 def _sketch(W, H, T, ident, inner):
@@ -94,7 +115,7 @@ def _sketch(W, H, T, ident, inner):
         lo, hi = max(0.0, H + x0 - W), min(H, H + x0)  # the y span where the stroke is inside the frame
         if lo < hi:
             d.append(f"M{kit().N(x0 + H - hi)} {kit().N(hi)}L{kit().N(x0 + H - lo)} {kit().N(lo)}")
-    return _under_labels(inner, f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".6" opacity=".28"/>')
+    return _under_labels(inner, f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".6" opacity=".28"/>', W)
 
 
 def _isometric(W, H, T, ident, inner):
@@ -109,11 +130,14 @@ def _isometric(W, H, T, ident, inner):
 def _blueprint(W, H, T, ident, inner):
     """A technical grid over the drawing: a fine line every 16 units, faint, as on squared paper."""
     d = [f"M0 {y}H{int(W)}" for y in range(16, int(H), 16)] + [f"M{x} 0V{int(H)}" for x in range(16, int(W), 16)]
-    return _under_labels(inner, f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".5" opacity=".22"/>')
+    return _under_labels(inner, f'<path d="{"".join(d)}" fill="none" stroke="{T.line}" stroke-width=".5" opacity=".22"/>', W)
 
 
 def _editorial(W, H, T, ident, inner):
-    """A magazine's furniture: an accent rule along the top and a hairline along the foot."""
+    """A magazine's furniture: an accent rule along the top and a hairline along the foot.
+    It is the treatment the editorial diagram rules (skills/readme-visuals/references/procedure.md) name for a
+    prose-led page, and their only chrome. Opt-in only: nothing applies it by default, a caller asks with
+    --treatment editorial, and sampo readme diagram draws flat (T-12170)."""
     return inner + (f'<rect x="0" y="0" width="{kit().N(W)}" height="3" fill="{T.a(0)}"/>'
                     f'<rect x="0" y="{kit().N(H - 1)}" width="{kit().N(W)}" height="1" fill="{T.line}"/>')
 
@@ -126,7 +150,7 @@ def _shaded(W, H, T, ident, inner):
     bands = [f'<rect x="0" y="{kit().N(edge[k])}" width="{kit().N(W)}" height="{kit().N(round(edge[k + 1] - edge[k], 1))}" '
              f'fill="{T.ink}" opacity="{format(round(0.02 * (k + 1), 2), "g")}"/>'
              for k in range(6)]
-    return _under_labels(inner, "".join(bands))
+    return _under_labels(inner, "".join(bands), W)
 
 
 _LAYERS = {"sketch": _sketch, "isometric": _isometric, "blueprint": _blueprint, "editorial": _editorial,
@@ -149,12 +173,20 @@ def treat(text, treatment, T, ident=""):
     return text[:start] + labels + _LAYERS[treatment](W, H, T, ident, text[start + len(labels):end]) + text[end:]
 
 
-def render(root, spec_path, out=None, style=None, treatment=None):
+def _stilled(made, k):
+    """T-13892: each drawing as it reads at the start of its loop, with no animation left in it. An svg shown as an image
+    can't read the reader's reduced-motion setting (SMIL has no media query), so the still file is asked for by name."""
+    from sampo import panelmotion
+    return [(path, panelmotion.frame(text, 0, k.LOOP_S)) for path, text in made]
+
+
+def render(root, spec_path, out=None, style=None, treatment=None, still=False):
     """{files, snippets, source, failed}: NN-KIND-dark.svg and -light.svg per panel, written only after every one is drawn
-    and the whole spec (and its words) passed. treatment (T-6516) lays one drawing treatment over every panel."""
+    and the whole spec (and its words) passed. treatment (T-6516) lays one drawing treatment over every panel; still:
+    no panel moves."""
     from sampo import readme
     k, spec = kit(), load(spec_path)
-    hits = readme.private_hits(json.dumps(spec, ensure_ascii=False))
+    hits = readme.private_hits(readme.drawing_text(spec))
     if hits:
         raise ValueError(f"the spec holds private text: {readme._said(hits)}")
     th, source = themes(root, style or spec.get("style") or "board")
@@ -165,6 +197,7 @@ def render(root, spec_path, out=None, style=None, treatment=None):
         for s in ("dark", "light"):
             text = treat(k.panel_svg(p, th[s], i, f"p{i}"), treatment, th[s], f"p{i}")
             made.append((os.path.join(out, f"{stem}-{s}.svg"), text))
+    made = _stilled(made, k) if still else made
     failed = _check(made) + [f"{os.path.basename(a)}: {b}" for a, t in made for b in k.check_svg(t)]
     if not failed:
         os.makedirs(out, exist_ok=True)
@@ -176,19 +209,20 @@ def render(root, spec_path, out=None, style=None, treatment=None):
     return {"files": [p for p, _ in made], "snippets": snippets, "source": source, "failed": failed}
 
 
-def sheet(root, spec_path, stem, style=None, treatment=None):
+def sheet(root, spec_path, stem, style=None, treatment=None, still=False):
     """{files, source, failed}: every panel in one grid svg, STEM-dark.svg and STEM-light.svg; treatment lays one over the
     sheet. Refused, as render refuses, when the spec holds private text. Gated as render is (T-7406): the works gates
     (a 200 KB size bar among them) and the structure check run on both svgs, and a sheet that fails any of them is not
     written; its failures come back in failed."""
     from sampo import readme
     k, spec = kit(), load(spec_path)
-    hits = readme.private_hits(json.dumps(spec, ensure_ascii=False))
+    hits = readme.private_hits(readme.drawing_text(spec))
     if hits:
         raise ValueError(f"the spec holds private text: {readme._said(hits)}")
     th, source = themes(root, style or spec.get("style") or "board")
     made = [(os.path.abspath(f"{stem}-{s}.svg"), treat(k.sheet_svg(spec["panels"], th[s]), treatment, th[s], "sheet"))
             for s in ("dark", "light")]
+    made = _stilled(made, k) if still else made
     failed = _check(made) + [f"{os.path.basename(a)}: {b}" for a, t in made for b in k.check_svg(t)]
     if failed:
         return {"files": [], "source": source, "failed": failed}
@@ -371,16 +405,19 @@ def _empty(name, reason, parts=(), skipped=()):
             "skipped": list(skipped), "reason": reason}
 
 
-def plan(root):
+def plan(root, *, local_only=False):
     """{spec, parts, skipped, reason}: a panel spec (what sampo panels render takes) of a repo's real parts, one kind of
     panel per kind of part (PART_KINDS). parts name the file each box or row was read from, skipped what was found and
     not drawn, and why. A repo with nothing to draw is an empty-panels spec with a reason: no part is ever invented."""
     from sampo import readme
     root = os.path.abspath(root)
     name = os.path.basename(root.rstrip("/")) or "project"
+    # The name becomes a heading even when there are no panels. Screen before clipping and JSON quoting.
+    if readme.private_hits(name):
+        name = "<private>"
     if not os.path.isdir(root):
         return _empty(name, f"{root} is not a folder")
-    found = readme.scan(root, parts=True)
+    found = readme.scan(root, parts=True, local_only=local_only)
     built, skipped = [], []
     arch, aparts, lone = _arch(found)
     if arch:
@@ -399,7 +436,7 @@ def plan(root):
     spec, parts, kept = {"name": _fit(name, 40), "title": _fit(f"{name}: its real parts", 80), "panels": []}, [], []
     for panel, got in built:  # the net: a panel the kit refuses, or one that holds private text, is left out and said
         errs = kit().check_spec({"panels": [panel]})
-        hits = readme.private_hits(json.dumps([panel, got], ensure_ascii=False))
+        hits = readme.private_hits(readme.drawing_text([panel, got]))
         if errs or hits:
             skipped.append({"part": panel["title"], "file": got[0]["file"] if got and not hits else "", "kind": panel["kind"],
                             "why": errs[0] if errs else f"holds private text: {readme._said(hits)}"})
@@ -421,13 +458,14 @@ def plan(root):
 def cmd_plan(args, root):
     """sampo panels plan [ROOT] [--out FILE] [--json]: the spec on stdout (or in FILE), what was left out on stderr."""
     from sampo import cli
-    res = plan(root)
-    text = json.dumps(res["spec"], indent=2, ensure_ascii=False)
-    if args.out:
-        try:  # T-5033: the file is for the repo: a private term in it is redacted, unreadable refuses the write
+    try:  # The heading and panel values are checked before the final document.
+        res = plan(root)
+        text = json.dumps(res["spec"], indent=2, ensure_ascii=False)
+        if args.out:
             body = c.redact_local(text + "\n")
-        except c.PrivateTermsUnreadable as e:
-            raise c.PolicyError(c.PRIVATE_UNREADABLE) from e
+    except c.PrivateTermsUnreadable:
+        raise c.PolicyError(c.PRIVATE_UNREADABLE) from None
+    if args.out:
         c.write_atomic(os.path.abspath(args.out), body)
     notes = [f"sampo panels plan: {len(res['spec']['panels'])} panels from {len(res['parts'])} parts in {root}"]
     notes += [f"  left out: {s['part']} ({s['file']}): {s['why']}" for s in res["skipped"]]
@@ -444,6 +482,187 @@ def cmd_plan(args, root):
     return None
 
 
+# ---------------------------------------------------------------- specs from live data (T-6411)
+# sampo panels live queue,lanes,cost: a spec drawn from this machine's live report (live.report(): the same snapshot the
+# Factory hub gets, a sensitive project already left out); --stats prints the matching feed ({"panels": [{"stat": ...}]},
+# one entry per panel in spec order) that `render --html --feed URL` polls to keep each panel's number fresh.
+
+LIVE_SOURCES = ("queue", "lanes", "cost")
+LIVE_STAGES = ("ready", "executing", "verifying", "docs", "auditing", "closing")  # a lane's stages as the kit's rails (10 characters each)
+LIVE_AT_WORK = {"executing": 1, "verifying": 2, "documenting": 3, "auditing": 4, "closing": 5}  # live.AT_WORK, on those rails
+LIVE_LANES = 6  # the kit draws at most six lanes
+
+
+def _share(counts):
+    """[{label, value}]: each count as a whole percent of their sum (the kit's tanks hold 0 to 100)."""
+    total = sum(n for _, n in counts)
+    return [{"label": name, "value": round(100 * n / total)} for name, n in counts]
+
+
+def _live_queue(rep):
+    t = rep.get("tasks") or {}
+    counts = [("active", t.get("active", 0)), ("queued", t.get("queued", 0)), ("blocked", t.get("blocked", 0)),
+              ("done today", t.get("done_today", 0))]
+    if not sum(n for _, n in counts):
+        raise ValueError("queue: no tasks counted in the report")
+    return {"kind": "tanks", "title": "task queue", "stat": f"{counts[1][1]} queued", "foot": "live: this machine's tasks",
+            "data": {"tanks": _share(counts)}}
+
+
+def _live_lanes(rep):
+    at_work = [lane for lane in rep.get("lanes") or [] if lane.get("stage") in LIVE_AT_WORK]
+    if not at_work:
+        raise ValueError("lanes: no lane in flight in the report")
+    shown = [{"label": str(lane.get("task") or "?")[:16], "at": LIVE_AT_WORK[lane["stage"]]} for lane in at_work[:LIVE_LANES]]
+    return {"kind": "lanes", "title": "lanes in flight", "stat": f"{len(at_work)} in flight", "foot": "live: this machine's lanes",
+            "data": {"stages": list(LIVE_STAGES), "lanes": shown}}
+
+
+def _live_cost(rep):
+    today = str(rep.get("at") or "")[:10]
+    by = {}
+    for row in rep.get("usage") or []:
+        if str(row.get("at") or "")[:10] == today:
+            by[row.get("project") or "unknown"] = by.get(row.get("project") or "unknown", 0) + float(row.get("cost_usd") or 0)
+    ranked = sorted(((p[:12], usd) for p, usd in by.items() if usd > 0), key=lambda x: -x[1])
+    if not ranked:
+        raise ValueError("cost: no spend today in the report")
+    if len(ranked) < 2:
+        raise ValueError("cost: today's spend is one project, and a share needs two")
+    if len(ranked) > 6:  # the kit draws at most six tanks: the tail is one tank
+        ranked = ranked[:5] + [("other", sum(usd for _, usd in ranked[5:]))]
+    return {"kind": "tanks", "title": "spend today", "stat": f"${sum(by.values()):.0f} today",
+            "foot": "live: share of today's spend", "data": {"tanks": _share(ranked)}}
+
+
+def live_spec(sources, rep):
+    """The spec of the named sources (queue, lanes, cost), drawn from rep (live.report()'s shape): one panel per source, in
+    the order given. ValueError names a source with nothing to draw, or one that is not a source."""
+    drawn = {"queue": _live_queue, "lanes": _live_lanes, "cost": _live_cost}
+    bad = [s for s in sources if s not in drawn]
+    if bad or not sources:
+        raise ValueError(f"live sources are {', '.join(LIVE_SOURCES)}" + (f" (not {', '.join(map(repr, bad))})" if bad else ""))
+    return {"name": "live", "title": "Sampo, live", "style": "board", "panels": [drawn[s](rep) for s in sources]}
+
+
+def live_feed(spec):
+    """The feed that goes with spec: each panel's stat, in order, the shape the animated page's --feed polls."""
+    return {"panels": [{"stat": p.get("stat", "")} for p in spec["panels"]]}
+
+
+def cmd_live(args):
+    """sampo panels live [SOURCES] [--stats] [--out FILE]: the spec (or, with --stats, its feed) on stdout or in FILE."""
+    from sampo import cli, live
+    names = (args.target or ",".join(LIVE_SOURCES)).replace(" ", "").split(",")
+    names = list(LIVE_SOURCES) if names == ["all"] else [n for n in names if n]
+    try:
+        spec = live_spec(names, live.report())
+    except ValueError as e:
+        raise cli.UsageError(f"sampo panels live: {e}") from None
+    res = live_feed(spec) if getattr(args, "stats", False) else spec
+    text = json.dumps(res, indent=2, ensure_ascii=False)
+    if args.out:
+        try:  # a project name in the file is private text the repo must not hold (as plan does)
+            body = c.redact_local(text + "\n")
+        except c.PrivateTermsUnreadable as e:
+            raise c.PolicyError(c.PRIVATE_UNREADABLE) from e
+        c.write_atomic(os.path.abspath(args.out), body)
+        print(f"sampo panels live: {len(spec['panels'])} panels written to {args.out}")
+        return None
+    cli.out(args, res, text)
+    return None
+
+
+def _qa_project(args):
+    from sampo import cli
+    if getattr(args, "project", None) or os.environ.get("FOREMAN_PROJECT"):
+        return cli.resolve(args, create=False)
+    return c.find_project(args.root or os.getcwd(), create=False)
+
+
+def _board_spec(args):
+    """Collect only the fields used here. Never initialize a checkout just to display it."""
+    from sampo import live, panelfeed
+    p = _qa_project(args)
+    snapshot = {}
+    if p:
+        snapshot = {"project": {"slug": p.slug}, "board": live.board(p)}
+        if not os.environ.get("FOREMAN_NO_NET"):
+            try:
+                snapshot["models"] = live.models(p)
+            except Exception:  # like live.snapshot, an unavailable collector leaves its own panel empty
+                snapshot["models"] = []
+    try:
+        return load(panelfeed.spec(snapshot))
+    except c.PrivateTermsUnreadable as e:
+        raise c.PolicyError(c.PRIVATE_UNREADABLE) from e
+
+
+def _cells(args, root):
+    from sampo import panelcells, panelterm
+    width = 80 if args.width is None else args.width
+    if not panelterm.MIN_W <= width <= panelterm.MAX_W:
+        raise ValueError(f"--width must be {panelterm.MIN_W} to {panelterm.MAX_W}")
+    spec = load(args.target)
+    th, _ = themes(root, args.style or spec.get("style") or "board")
+    per, pane = panelcells.layout(width)
+    n = 1 if args.frames is None else args.frames
+    frames = panelcells.frames(spec, width, n, theme=th["dark"])
+    print(json.dumps({"width": width, "per": per, "pane": pane, "frames": frames}, ensure_ascii=False))
+
+
+PINS = os.path.join(ROOT, "plugin", "tests", "fixtures", "panel_pins.json")
+
+
+def drawing_pins():
+    """Each digest covers the three styles. Pin SVG including motion and a terminal still including text weight."""
+    import hashlib
+    from sampo import panelcells, panelqa
+    k = kit()
+    pins = {}
+    for panel in k.sample_spec()["panels"]:
+        drawings = pins[panel["kind"]] = {}
+        for size, (w, h) in panelqa.sizes(panel).items():
+            p = dict(panel, w=w, h=h)
+            for scheme in panelqa.SCHEMES:
+                svg, cells = [], []
+                for style in k.STYLES_NAMES:
+                    theme = k.theme(style, scheme)
+                    svg.append(k.panel_svg(p, theme, 1, "pin"))
+                    for cols in (80, 160):
+                        rows, = panelcells.grid({"panels": [p]}, cols, theme=theme)
+                        cells.append([[[*r, r.bold] for r in row] for row in rows])
+                for key, data in (("svg", svg), ("cells", cells)):
+                    raw = json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()
+                    drawings[f"{size}/{scheme}/{key}"] = hashlib.sha256(raw).hexdigest()
+    return {"version": k.KIT_VERSION, "kinds": pins}
+
+
+def pin():
+    """Require an explicit version advance before replacing a baseline in this source checkout."""
+    from sampo import cli
+    try:
+        with open(PINS, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError) as e:
+        raise cli.UsageError(f"cannot read panel pins: {e}") from None
+    if not isinstance(old, dict) or type(old.get("version")) is not int or not isinstance(old.get("kinds"), dict):
+        raise cli.UsageError("invalid panel pins")
+    if old["version"] > kit().KIT_VERSION:
+        raise cli.UsageError("the pins are newer than KIT_VERSION")
+    fresh = drawing_pins()
+    if old["version"] == kit().KIT_VERSION:
+        a, b = old["kinds"], fresh["kinds"]
+        changed = [k for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+        if changed:
+            raise cli.UsageError("changed or missing panel pins for " + ", ".join(changed) + ". Bump KIT_VERSION first")
+        return "current"
+    if os.path.realpath(PINS) != PINS or os.path.realpath(os.getcwd()) != os.path.realpath(ROOT):
+        raise cli.UsageError("refresh panel pins at the root of this kit's source checkout")
+    c.write_atomic(PINS, json.dumps(fresh, sort_keys=True, indent=2) + "\n")
+    return "updated"
+
+
 def cmd_panels(args):
     from sampo import cli, readme
     if getattr(args, "treatment", None) and (args.action in ("plan", "kinds", "sample") or getattr(args, "html", False)
@@ -451,6 +670,62 @@ def cmd_panels(args):
         raise cli.UsageError("--treatment lays over the SVG files of render and sheet: it does nothing with "
                              f"{args.action}, --html or --term")  # T-6855: refused rather than silently dropped
     k, root = kit(), os.path.abspath(args.root) if args.root else readme.repo_root()
+    cells = getattr(args, "cells", False)
+    if getattr(args, "still", False) and (args.action not in ("render", "sheet", "live") or cells or args.html or args.term
+                                          or args.action == "live" and not args.out):
+        raise cli.UsageError("--still draws the SVG files of render and sheet without motion: a page (--html) follows the "
+                             "reader's own reduced-motion setting")
+    if getattr(args, "frames", None) is not None and not cells:
+        raise cli.UsageError("--frames requires --cells")
+    if cells and (args.action not in ("render", "live") or args.html or args.term or args.feed is not None
+                  or args.out or args.stats or args.treatment):
+        raise cli.UsageError("--cells prints JSON for render or live and takes only --frames, --width and --style")
+    if getattr(args, "live", False) and args.action != "qa":
+        raise cli.UsageError("--live selects the Board for panels qa")
+    if args.action == "pin":
+        if (args.target or args.out or args.stats or args.term or args.html or args.feed is not None
+                or args.width is not None or args.treatment or args.style or args.root):
+            raise cli.UsageError("sampo panels pin uses the kit's own samples and fixture")
+        state = pin()
+        cli.out(args, {"version": k.KIT_VERSION, "pins": state}, f"Kit {k.KIT_VERSION} pins {state}")
+        return None
+    if args.action == "qa":
+        from sampo import panelqa
+        if (args.live and args.target or args.out or args.stats or args.term or args.html or args.feed is not None
+                or args.width is not None or args.treatment or args.style):
+            raise cli.UsageError("sampo panels qa [SPEC.json|--live] checks all sizes, styles and themes")
+        try:
+            spec = _board_spec(args) if args.live else load(args.target) if args.target else k.sample_spec()
+            res = panelqa.check(spec)
+        except ValueError as e:
+            raise cli.UsageError(f"sampo panels qa: {e}") from None
+        project = _qa_project(args)
+        if project:
+            c.log_event(project, "panel_qa", data={"checks": res["checks"], "faults": res["count"]})
+        text = [f"{res['checks']} panel checks, {res['count']} faults"]
+        for f in res["faults"]:
+            text.append(" ".join(f"{name}={val}" for name, val in f.items()))
+        cli.out(args, res, "\n".join(text))
+        if res["count"]:
+            raise SystemExit(1)
+        return None
+    if args.action == "live":
+        # Preserve T-6411 source lists, feed polling and file exports.
+        if args.target or args.stats or (args.out and args.out.lower().endswith(".json") and not args.html):
+            if cells or args.html or args.term or args.width is not None or args.feed is not None or args.treatment:
+                raise cli.UsageError("draw the Board with panels live without a source list, --stats or .json file")
+            return cmd_live(args)
+        try:
+            spec = _board_spec(args)
+        except ValueError as e:
+            raise cli.UsageError(f"sampo panels live: {e}") from None
+        if not (cells or args.out or args.html or args.term):
+            if args.width is not None or args.feed is not None or args.treatment:
+                raise cli.UsageError("choose --cells, --html, --term or --out DIR for drawing options")
+            cli.out(args, spec, json.dumps(spec, indent=2, ensure_ascii=False))
+            return None
+        from argparse import Namespace
+        args = Namespace(**{**vars(args), "action": "render", "target": spec})
     if args.action == "plan":
         return cmd_plan(args, os.path.abspath(args.target) if args.target else root)
     if args.action == "kinds":
@@ -467,7 +742,8 @@ def cmd_panels(args):
                              "data}]}}; sampo panels sample prints one")
     try:
         if args.action == "sheet":
-            res = sheet(root, os.path.abspath(args.target), args.out or "panels-sheet", args.style, args.treatment)
+            res = sheet(root, os.path.abspath(args.target), args.out or "panels-sheet", args.style, args.treatment,
+                        still=getattr(args, "still", False))
             if res["failed"]:  # T-7406: as render does, nothing is written and the failing gates are named
                 text = "\n".join([f"sampo panels sheet: nothing written, drawn in {res['source']} fails the works gates:"]
                                  + [f"  ✗ {x}" for x in res["failed"]]
@@ -476,10 +752,12 @@ def cmd_panels(args):
                 raise SystemExit(1)
             cli.out(args, res, f"sampo panels sheet: drawn in {res['source']}:\n" + "\n".join(f"  {p}" for p in res["files"]))
             return None
+        if cells:
+            return _cells(args, root)
         from sampo import panelhtml
         if panelhtml.dispatch(args, root):  # T-3734: --html (an animated page) and --term (drawn in the terminal)
             return None
-        res = render(root, os.path.abspath(args.target), args.out, args.style, args.treatment)
+        res = render(root, args.target, args.out, args.style, args.treatment, still=getattr(args, "still", False))
     except ValueError as e:
         raise cli.UsageError(f"sampo panels {args.action}: {e}") from None
     text = "\n".join([f"sampo panels render: {len(res['files'])} files, drawn in {res['source']}:"]

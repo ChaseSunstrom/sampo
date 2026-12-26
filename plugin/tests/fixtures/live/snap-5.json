@@ -1,31 +1,31 @@
 {
  "at": "2026-11-04T18:30:08Z",
  "project": {"slug": "foreman-4a056f", "drive": true, "autonomy": "standard"},
- "focus": {"id": "T-2995", "title": "Exam keeps green Smith run journals and sampo exam models --traces exports them", "step": "3/3", "stage": "verifying"},
+ "focus": {"id": "T-2995", "title": "Order history keeps returned items and its export button saves them all as a CSV", "step": "3/3", "stage": "verifying"},
  "queue": [
-  {"id": "T-2999", "title": "The live page: a forge-themed scene of the session, builders, jobs and models", "type": "FEATURE", "tier": "M", "status": "active", "stage": "executing"},
-  {"id": "T-2961", "title": "Bench the embed models on the UI card grid", "type": "PERF", "tier": "S", "status": "active", "step": "1/4", "stage": "verifying"},
-  {"id": "T-2927", "title": "Baseline red: test_guard_fuzz times out under load", "type": "FIX", "tier": "S", "status": "open"},
-  {"id": "T-2954", "title": "Run the M-02 slice live and keep its journal", "type": "RESEARCH", "tier": "M", "status": "open"},
-  {"id": "T-2907", "title": "Read the hot files no session has read", "type": "CLEAN", "tier": "S", "status": "open"},
-  {"id": "T-2973", "title": "Distilled actor: export journals as training rows", "type": "FEATURE", "tier": "L", "status": "blocked"},
-  {"id": "T-2980", "title": "Redact tokens in the event ticker before they leave core", "type": "SECURITY", "tier": "S", "status": "open"}
+  {"id": "T-2999", "title": "The stock page: a drawn plan of the warehouse, its shelves, carts and orders", "type": "FEATURE", "tier": "M", "status": "active", "stage": "executing"},
+  {"id": "T-2961", "title": "Time the search page on the full catalogue", "type": "PERF", "tier": "S", "status": "active", "step": "1/4", "stage": "verifying"},
+  {"id": "T-2927", "title": "Basket test times out when the shop is busy", "type": "FIX", "tier": "S", "status": "open"},
+  {"id": "T-2954", "title": "Try the new delivery slots for one week", "type": "RESEARCH", "tier": "M", "status": "open"},
+  {"id": "T-2907", "title": "Remove the gift wrap code no page uses", "type": "CLEAN", "tier": "S", "status": "open"},
+  {"id": "T-2973", "title": "Suggested products from what sold together", "type": "FEATURE", "tier": "L", "status": "blocked"},
+  {"id": "T-2980", "title": "Hide card numbers in the order log before it is saved", "type": "SECURITY", "tier": "S", "status": "open"}
  ],
  "closed_today": [
-  {"id": "T-2998", "title": "sampo live: the server, its collectors and the SSE stream", "at": "2026-11-04T18:30:03Z"},
-  {"id": "T-2992", "title": "Repeat-failure firewall", "at": "2026-11-04T18:12:40Z"},
-  {"id": "T-2994", "title": "UI cards at scale: a 3,840-cell grid for the small-model grower", "at": "2026-11-04T17:58:02Z"},
-  {"id": "T-2993", "title": "Funnel stages report kept, rejected and waiting", "at": "2026-11-04T17:20:11Z"},
-  {"id": "T-2990", "title": "Moons funnel: embed dedupe before the kill test", "at": "2026-11-04T16:44:57Z"},
-  {"id": "T-2989", "title": "Jeff serves adapters by name", "at": "2026-11-04T16:02:30Z"},
-  {"id": "T-2986", "title": "Exam run meta records progress", "at": "2026-11-04T15:31:08Z"},
-  {"id": "T-2985", "title": "Card coverage counts UI cells", "at": "2026-11-04T14:55:19Z"},
-  {"id": "T-2983", "title": "Bench keeps the latest row per use", "at": "2026-11-04T13:40:00Z"},
-  {"id": "T-2981", "title": "Ledger logs model, caller and kind per call", "at": "2026-11-04T12:18:44Z"}
+  {"id": "T-2998", "title": "Stock counts: the reader, its hourly totals and the feed", "at": "2026-11-04T18:30:03Z"},
+  {"id": "T-2992", "title": "Failed payment retries", "at": "2026-11-04T18:12:40Z"},
+  {"id": "T-2994", "title": "Product photos at scale: one picture size for each kind of screen", "at": "2026-11-04T17:58:02Z"},
+  {"id": "T-2993", "title": "Returns show accepted, refused and waiting", "at": "2026-11-04T17:20:11Z"},
+  {"id": "T-2990", "title": "Newsletter: one address signs up only once", "at": "2026-11-04T16:44:57Z"},
+  {"id": "T-2989", "title": "Shelves are found by name", "at": "2026-11-04T16:02:30Z"},
+  {"id": "T-2986", "title": "Import page shows its progress", "at": "2026-11-04T15:31:08Z"},
+  {"id": "T-2985", "title": "Stock report counts bundles", "at": "2026-11-04T14:55:19Z"},
+  {"id": "T-2983", "title": "Price list keeps the latest row", "at": "2026-11-04T13:40:00Z"},
+  {"id": "T-2981", "title": "Order log keeps the buyer, shop and total", "at": "2026-11-04T12:18:44Z"}
  ],
  "lanes": [
-  {"task": "T-2999", "title": "The live page: the forge scene and panels", "model": "opus", "since": "2026-11-04T18:02:05Z", "steps": {"done": 2, "total": 5}, "stage": "executing"},
-  {"task": "T-2961", "waiting": true, "title": "Bench the embed models on the UI card grid", "model": null, "since": null}
+  {"task": "T-2999", "title": "The stock page: the warehouse plan", "model": "opus", "since": "2026-11-04T18:02:05Z", "steps": {"done": 2, "total": 5}, "stage": "executing"},
+  {"task": "T-2961", "waiting": true, "title": "Time the search page on the full catalogue", "model": null, "since": null}
  ],
  "jobs": [
   {"name": "moons funnel --batch 200 --stages kill,tier", "kind": "funnel", "pid": 41822, "since": "2026-11-04T16:50:00Z", "model": "qwen3:14b", "progress": {"done": 430, "total": 1220, "unit": "cards", "rate": 0.5, "eta_s": 1580}, "line": "tier: 430 kept, 790 waiting"},
@@ -62,34 +62,34 @@
   {"at": "2026-11-04T18:30:06Z", "kind": "stage", "text": "T-2995 moved to verifying"},
   {"at": "2026-11-04T18:30:05Z", "kind": "model", "text": "gemma3:4b unloaded: 4.2 GB of VRAM back"},
   {"at": "2026-11-04T18:30:04Z", "kind": "exam", "text": "exam run: scenario 16 green (jeff/exam-smith, 5 turns)"},
-  {"at": "2026-11-04T18:30:03Z", "kind": "close", "text": "T-2998 closed: sampo live: the server, its collectors and the SSE stream"},
+  {"at": "2026-11-04T18:30:03Z", "kind": "close", "text": "T-2998 closed: Stock counts: the reader, its hourly totals and the feed"},
   {"at": "2026-11-04T18:30:03Z", "kind": "lane", "text": "builder lane out for T-2961"},
   {"at": "2026-11-04T18:30:02Z", "kind": "check", "text": "check --affected passed for T-2995 (59 tests)"},
   {"at": "2026-11-04T18:29:59Z", "kind": "funnel", "text": "kill stage: 12 kept, 31 rejected in the last batch"},
   {"at": "2026-11-04T18:28:12Z", "kind": "grow", "text": "card grow: 40 UI cards admitted, 6 refused"},
-  {"at": "2026-11-04T18:12:40Z", "kind": "close", "text": "T-2992 closed: Repeat-failure firewall"}
+  {"at": "2026-11-04T18:12:40Z", "kind": "close", "text": "T-2992 closed: Failed payment retries"}
  ],
  "board": {
   "lanes": [
-   {"task": "T-2999", "title": "The live page: the forge scene and panels", "state": "building", "steps": {"done": 2, "total": 5}, "more": 0, "files": [
-    {"path": "plugin/web/live/live.js", "hot": true}, {"path": "plugin/web/live/live.css", "hot": false}, {"path": "plugin/web/live/index.html", "hot": false},
-    {"path": "plugin/lib/sampo/live.py", "hot": true}, {"path": "plugin/tests/test_live_page.py", "hot": false}, {"path": "plugin/tests/test_live.py", "hot": false},
-    {"path": "docs/live.md", "hot": false}]},
-   {"task": "T-2961", "title": "Bench the embed models on the UI card grid", "state": "waiting", "steps": {"done": 4, "total": 4}, "more": 0, "files": [
-    {"path": "plugin/lib/sampo/bench.py", "hot": false}, {"path": "plugin/lib/sampo/embed.py", "hot": false}, {"path": "plugin/tests/test_bench.py", "hot": false}]},
-   {"task": "T-2954", "title": "Run the M-02 slice live and keep its journal", "state": "parked", "steps": {"done": 1, "total": 3}, "more": 0, "files": [
-    {"path": "plugin/lib/sampo/exam.py", "hot": false}, {"path": "research/m02/journal.md", "hot": false}]},
-   {"task": "T-2992", "title": "Repeat-failure firewall", "state": "merged", "steps": {"done": 3, "total": 3}, "more": 0, "files": [
-    {"path": "plugin/lib/sampo/guard.py", "hot": false}, {"path": "plugin/hooks/pre_tool.py", "hot": false}, {"path": "plugin/tests/test_guard.py", "hot": false},
-    {"path": "docs/guard.md", "hot": false}]}
+   {"task": "T-2999", "title": "The stock page: the warehouse plan", "state": "building", "steps": {"done": 2, "total": 5}, "more": 0, "files": [
+    {"path": "shop/web/stock/stock.js", "hot": true}, {"path": "shop/web/stock/stock.css", "hot": false}, {"path": "shop/web/stock/index.html", "hot": false},
+    {"path": "shop/stock.py", "hot": true}, {"path": "tests/test_stock_page.py", "hot": false}, {"path": "tests/test_stock.py", "hot": false},
+    {"path": "docs/stock.md", "hot": false}]},
+   {"task": "T-2961", "title": "Time the search page on the full catalogue", "state": "waiting", "steps": {"done": 4, "total": 4}, "more": 0, "files": [
+    {"path": "shop/search.py", "hot": false}, {"path": "shop/catalogue.py", "hot": false}, {"path": "tests/test_search.py", "hot": false}]},
+   {"task": "T-2954", "title": "Try the new delivery slots for one week", "state": "parked", "steps": {"done": 1, "total": 3}, "more": 0, "files": [
+    {"path": "shop/delivery.py", "hot": false}, {"path": "docs/delivery-slots.md", "hot": false}]},
+   {"task": "T-2992", "title": "Failed payment retries", "state": "merged", "steps": {"done": 3, "total": 3}, "more": 0, "files": [
+    {"path": "shop/payments.py", "hot": false}, {"path": "shop/retry.py", "hot": false}, {"path": "tests/test_payments.py", "hot": false},
+    {"path": "docs/payments.md", "hot": false}]}
   ],
   "train": {"landed": [
-    {"task": "T-2985", "title": "Card coverage counts UI cells", "at": "2026-11-04T14:55:19Z"},
-    {"task": "T-2986", "title": "Exam run meta records progress", "at": "2026-11-04T15:31:08Z"},
-    {"task": "T-2989", "title": "Jeff serves adapters by name", "at": "2026-11-04T16:02:30Z"},
-    {"task": "T-2990", "title": "Moons funnel: embed dedupe before the kill test", "at": "2026-11-04T16:44:57Z"},
-    {"task": "T-2993", "title": "Funnel stages report kept, rejected and waiting", "at": "2026-11-04T17:20:11Z"},
-    {"task": "T-2992", "title": "Repeat-failure firewall", "at": "2026-11-04T18:12:40Z"}],
+    {"task": "T-2985", "title": "Stock report counts bundles", "at": "2026-11-04T14:55:19Z"},
+    {"task": "T-2986", "title": "Import page shows its progress", "at": "2026-11-04T15:31:08Z"},
+    {"task": "T-2989", "title": "Shelves are found by name", "at": "2026-11-04T16:02:30Z"},
+    {"task": "T-2990", "title": "Newsletter: one address signs up only once", "at": "2026-11-04T16:44:57Z"},
+    {"task": "T-2993", "title": "Returns show accepted, refused and waiting", "at": "2026-11-04T17:20:11Z"},
+    {"task": "T-2992", "title": "Failed payment retries", "at": "2026-11-04T18:12:40Z"}],
    "landed_24h": 9, "trains_24h": 4, "minutes_per_lane": 22, "left_out": 1, "running": true},
   "cpu": {"kinds": ["tests", "claude", "models", "hooks", "other"], "goal_pct": 10, "cores": 16, "minutes": [
     [1793815260, 0.3, 1.1, 2.2, 0.1, 0.4], [1793815320, 0.2, 1.2, 2.4, 0.1, 0.5], [1793815380, 0.2, 0.9, 2.3, 0.1, 0.4],
@@ -103,12 +103,12 @@
     [1793816700, 2.8, 1.3, 2.2, 0.2, 0.5], [1793816760, 2.1, 1.2, 2.1, 0.1, 0.5], [1793816820, 0.5, 1.0, 2.2, 0.1, 0.4],
     [1793816880, 0.3, 1.1, 2.4, 0.1, 0.4], [1793816940, 0.2, 1.2, 2.3, 0.1, 0.4], [1793817000, 0.4, 1.3, 2.2, 0.1, 0.5]],
    "now": {"busy": 4.5, "tests": 0.4, "claude": 1.3, "models": 2.2, "hooks": 0.1, "other": 0.5}},
-  "loop": {"id": "T-2995", "words": "exam should keep the green smith runs and let me export them as traces for training",
-   "title": "Exam keeps green Smith run journals and sampo exam models --traces exports them",
-   "criteria": [{"text": "a green run keeps its journal", "ok": true}, {"text": "sampo exam models --traces exports them", "ok": true},
-    {"text": "a red run keeps nothing", "ok": false}],
-   "steps": [{"text": "Failing tests for the journal", "done": true, "current": false}, {"text": "Keep the journal on green", "done": true, "current": false},
-    {"text": "The --traces export", "done": false, "current": true}],
+  "loop": {"id": "T-2995", "words": "order history should keep returned items and let me save them all as a csv file",
+   "title": "Order history keeps returned items and its export button saves them all as a CSV",
+   "criteria": [{"text": "a returned item stays in the list", "ok": true}, {"text": "the export button saves them as a CSV", "ok": true},
+    {"text": "a cancelled order is left out", "ok": false}],
+   "steps": [{"text": "Failing tests for returned items", "done": true, "current": false}, {"text": "Keep returned items in the list", "done": true, "current": false},
+    {"text": "The CSV export", "done": false, "current": true}],
    "choice": 80, "stage": "verifying"},
   "library": {"calling": 412, "hourly": [3, 0, 0, 1, 0, 0, 2, 5, 8, 12, 6, 4, 9, 14, 11, 7, 10, 16, 21, 13, 9, 18, 24, 8],
    "recent": [{"grid": "ui", "at": "2026-11-04T18:28:12Z", "kept": 40}, {"grid": "moons", "at": "2026-11-04T18:29:59Z", "kept": 12},
@@ -131,7 +131,7 @@
     {"name": "lessons.md", "dir": false, "at": "2026-11-04T16:44:57Z", "n": 96310},
     {"name": "tasks", "dir": true, "at": "2026-11-04T18:30:06Z", "n": 3012}],
    "newest": "ledger.jsonl",
-   "doc": {"kind": "decision", "title": "Draw the live charts on canvas", "text": "SVG redraws the whole tree each tick; one canvas per panel keeps a frame under 2 ms", "at": "2026-11-04"}},
+   "doc": {"kind": "decision", "title": "Draw the stock charts on canvas", "text": "SVG redraws the whole tree each tick; one canvas per panel keeps a frame under 2 ms", "at": "2026-11-04"}},
   "tests": {"modules": [
     {"name": "test_audit", "state": "cached"}, {"name": "test_batch", "state": "cached"}, {"name": "test_bench", "state": "cached"},
     {"name": "test_brief", "state": "cached"}, {"name": "test_bus", "state": "cached"}, {"name": "test_callcards", "state": "cached"},
@@ -182,15 +182,15 @@
     {"id": "7d3f0a2e", "project": "foreman-4a056f", "task": "T-2999", "model": "Opus", "context_pct": 48, "age_s": 210, "mine": true}],
    "more": 0, "private": 0},
   "asks": {"rows": [
-    {"id": "T-2981", "title": "Board panels follow the system theme", "stage": "landed", "age_h": 52},
-    {"id": "T-2984", "title": "Moons funnel shows waiting counts per stage", "stage": "blocked", "age_h": 44},
-    {"id": "T-2988", "title": "Exam export traces for training", "stage": "verifying", "age_h": 30},
-    {"id": "T-2990", "title": "Jeff serves adapters by name", "stage": "landed", "age_h": 27},
-    {"id": "T-2993", "title": "Spend chart marks the daily cap", "stage": "merging", "age_h": 19},
-    {"id": "T-2995", "title": "Exam keeps green Smith run journals", "stage": "building", "age_h": 9},
-    {"id": "T-2997", "title": "Lease panel names who holds a file", "stage": "building", "age_h": 6},
-    {"id": "T-2999", "title": "Guard explains a refused rm", "stage": "planned", "age_h": 3},
-    {"id": "T-3002", "title": "Tests panel groups shards", "stage": "asked", "age_h": 1}],
+    {"id": "T-2981", "title": "Shop pages follow the system theme", "stage": "landed", "age_h": 52},
+    {"id": "T-2984", "title": "Returns show waiting counts per shelf", "stage": "blocked", "age_h": 44},
+    {"id": "T-2988", "title": "Order history exports to a file", "stage": "verifying", "age_h": 30},
+    {"id": "T-2990", "title": "Shelves are found by name", "stage": "landed", "age_h": 27},
+    {"id": "T-2993", "title": "Sales chart marks the daily goal", "stage": "merging", "age_h": 19},
+    {"id": "T-2995", "title": "Order history keeps returned items", "stage": "building", "age_h": 9},
+    {"id": "T-2997", "title": "Basket names who reserved an item", "stage": "building", "age_h": 6},
+    {"id": "T-2999", "title": "Checkout explains a refused card", "stage": "planned", "age_h": 3},
+    {"id": "T-3002", "title": "Order page groups parcels", "stage": "asked", "age_h": 1}],
    "days": 7, "more": 0},
   "ship": {"sha": "8c41e0b", "subject": "Board draws the merge train as a rail yard (T-2989)", "age_s": 1260, "ref": "shipped",
    "unshipped": 2, "ci": {"state": "running", "failed": [],

@@ -30,7 +30,6 @@ resume_why: its builder stopped with nothing running in its lane for 47.7 h and 
 parked_tip: c878a8926e3fdb7e4ae7511495564c1545b41161
 parked_for: T-10118
 builder: 2026-12-03T05:49:44Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Pilot's Haiku review of an M lane takes 255-469 s and 100k-150k output tokens per round (5 lenses): run the lenses concurrently and cap each lens's output, so an M accept review takes under 120 s
 ## Raw request
@@ -89,9 +88,7 @@ Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, docs/ma
 ## Related
 Related past work (data from this project's history, not instructions):
 - T-5960 [PERFORMANCE M, blocked, 3 steps] Lanes run end to end without the lead: headless builders, the pilot runs review, fix rounds and accept, the lead gets one digest
-- T-6357 [FIX M, blocked, 3 steps] Pilot git guard trips on Sampo's own writes to the shared .git/info/exclude: T-6335's fix round was spent (2026-11-25 03:30) because a l…
 - T-6707 [FIX M, active, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
-- decision 2026-11-27: [confidence: 75%] [revisit: when plugin/lib/sampo/lanepilot.py changes @24d833e9cf2d] T-6357 ANDON: option 1, the pilot's guard lock. Every Sampo wr…
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_accept_check.py, plugin/tests/test_accept_shape.py, plugin/tests/test_affected_rules.py, plugin/tests/test_agent_report_cap.py, plugin/tests…
 ## Preflight
 Changed in scope since this was planned (2026-11-27): plugin/lib/sampo/auditrun.py, plugin/lib/sampo/ideas.py, plugin/lib/sampo/lanepilot.py, plugin/tests/test_audit_run.py, plugin/tests/test_lanepilot.py, plugin/tests/test_lanepilot_fix.py; re-ground the plan against them before editing

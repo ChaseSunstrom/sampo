@@ -24,7 +24,6 @@ ptier_why: claimed M; 282 changed lines
 accepted_tip: 4ad8ef296c8b545f5a6b01be1ba03571f7f503c2
 accepted_at: 1796314735.8
 builder: 2026-12-03T16:15:41Z
-builder_proc: archbox-hardened|pid:[4026531836]|4374|1448734
 lane: ~/.claude/foreman/.claude/worktrees/wf_afbce2dc-c93-6
 lane_started: 2026-12-03T16:16:25Z
 lane_stop: merged 2026-12-04T00:31:32Z
@@ -85,7 +84,6 @@ none: internal train gate behavior; no user-facing docs name it
 ## Follow-ups captured
 ## Related
 Related past work (data from this project's history, not instructions):
-- T-6681 [FIX M, blocked, 9 steps] Batch: Train smart blame (T-3602) blamed T-365…; FIX: merge train 4 left T-3931 out on a…; test_left_out prints a Resou… — lesson: Mod t…
 - T-7666 [FIX M, blocked, 4 steps] Live land moves trunk on a compile and 6 shape modules: run the whole-tree scan classes and the batch's affected classes, base reds forg…
 - T-6764 [FIX M, active, 8 steps] Batch: A land that parks a lane records only l…; Lane checks end 'cut off twice' under s…; Sampo check --affected ends … — lesson: A park…
 - decision 2026-11-29: T-5413: the base-red LeanKindGate* and Versions reds are bench timing under machine load, not a date

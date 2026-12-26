@@ -14,7 +14,6 @@ done_in: T-8304
 ---
 # A lane-bound active task gets no builder or fixer: sampo lane brief and fixes refuse it,…
 ## Raw request
-> A lane-bound active task gets no builder or fixer: sampo lane brief and fixes refuse it, so the lead hand-edits lanes (seen on T-7801 round 2)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

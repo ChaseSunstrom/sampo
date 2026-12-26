@@ -137,12 +137,17 @@ def snapshot(c, data, p):
     if not sid or os.environ.get("FOREMAN_ONEOFF") == "1":  # T-1001: a one-off (the UI harness) isn't in the fleet
         return
     cw, cost = data.get("context_window") or {}, data.get("cost") or {}
+    use = cw.get("current_usage")  # T-14170: what the last request sent. used_percentage is of the compaction window (from
+    used = [use.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")] \
+        if isinstance(use, dict) else []  # 2.1.336), so its product with context_window_size is not the tokens
     snap = {"ts": c.now(), "session_id": sid, "project": p.slug if p else None, "cwd": data.get("cwd"),
             "model": (data.get("model") or {}).get("display_name"), "context_pct": cw.get("used_percentage"),
             "context_size": cw.get("context_window_size"), "cost_usd": cost.get("total_cost_usd"),
+            "context_tokens": sum(n for n in used if type(n) is int and n > 0) or None,
             "version": data.get("version"),  # T-1810: a new CC version reruns the cost math
             "lines_added": cost.get("total_lines_added"), "lines_removed": cost.get("total_lines_removed"),
             "rate_limits": data.get("rate_limits"), "cache_hit_ratio": (data.get("prompt_cache") or {}).get("hit_ratio"),
+            "effort_level": ((data.get("effort") or {}).get("level") if isinstance(data.get("effort"), dict) else None),  # T-5454: fm watch reads it
             "tmux_pane": os.environ.get("TMUX_PANE")}  # T-0708: fm bus send --wake types into it
     try:  # T-1003: live() drops the snapshot once this process is gone, whatever happened to the by-pid records
         from sampo import bus
@@ -158,15 +163,29 @@ def snapshot(c, data, p):
         budget.note_snapshot(data.get("rate_limits"))
     except Exception:  # never fail the line
         pass
+    try:  # T-6403: with an account pool, this session's reading is kept for its account (nothing without a pool)
+        from sampo import accounts
+        accounts.record_here(data.get("rate_limits"))
+    except Exception:  # never fail the line
+        pass
 
 
 # ---------------------------------------------------------------- the default layout
 
+def terminal_is_light():
+    """T-3032: an explicit theme wins over COLORFGBG's background (ANSI white or bright white)."""
+    theme = (os.environ.get("SAMPO_TERMINAL") or os.environ.get("FOREMAN_TERMINAL") or "").strip().lower()  # T-14385
+    if theme in ("light", "dark"):
+        return theme == "light"
+    return os.environ.get("COLORFGBG", "").rsplit(";", 1)[-1].strip() in ("7", "15")
+
+
 RESET, BOLD = "\x1b[0m", "\x1b[1m"
-# T-2876: the forge (design/sampo/tokens.json's night, as the pane's kit.ts): gold for Sampo's own line, the blue flame,
-# success, warning, error, muted text, the anvil's iron for the track, the violet flame for the branch
-ACCENT, ACCENT2, OK, WARN, ERR, DIM, TRACK, BRANCH = (0xffc24d, 0x6e9bff, 0x6fd8a0, 0xc8dc5a, 0xff85bc, 0x8088a8,
-                                                      0x6c7398, 0xbc8bff)  # DIM, TRACK: read on dark and light terminals
+# T-2876: the forge colours from design/sampo/tokens.json by default. On white the same roles
+# use darker colours for at least 4.5:1 text contrast and 3:1 on the unfilled track.
+DARK_PALETTE = (0xffc24d, 0x6e9bff, 0x6fd8a0, 0xc8dc5a, 0xff85bc, 0x8088a8, 0x6c7398, 0xbc8bff)
+LIGHT_PALETTE = (0x8f5a00, 0x2556c8, 0x1d7a4b, 0x8a6a00, 0xb3203f, 0x5b6275, 0x7d8499, 0x6a3fb8)
+ACCENT, ACCENT2, OK, WARN, ERR, DIM, TRACK, BRANCH = LIGHT_PALETTE if terminal_is_light() else DARK_PALETTE
 MARK = "⊖ "  # T-2876: the anvil-stone (design/sampo/logo/pane-glyph.txt: the pane and the statusline), one cell
 
 
@@ -245,19 +264,27 @@ def session_segs(data, cwd):
     ws = data.get("workspace") or {}
     segs.append((os.path.basename((ws.get("project_dir") or cwd).rstrip("/")) or "/", BOLD))
     branch = git_branch(cwd)
-    if branch:
-        segs += [(" ⎇ ", fg(DIM)), (branch, fg(BRANCH))]
+    if branch:  # T-12891: '⎇' drew over the space before it in some fonts; a dim dot reads the same
+        segs += [(" · ", fg(DIM)), (branch, fg(BRANCH))]
     ctx = (data.get("context_window") or {}).get("used_percentage")
     if isinstance(ctx, (int, float)):
-        segs += [sep, ("ctx ", fg(DIM))] + bar(ctx / 100, 8) + [(f" {round(ctx)}%", fg(heat(ctx / 100)))]
+        segs += [sep, ("ctx ", fg(DIM))] + bar(ctx / 100, 6) + [(f" {round(ctx)}%", fg(heat(ctx / 100)))]
+    # T-6803: the effort level and the prompt-cache hit ratio, when the payload carries them (a fraction, as watch reads it)
+    effort = data.get("effort")
+    level = effort.get("level") if isinstance(effort, dict) else None
+    if isinstance(level, str) and level.strip():
+        segs += [sep, (level.strip()[:20], fg(DIM))]
+    cache = data.get("prompt_cache")
+    hit = cache.get("hit_ratio") if isinstance(cache, dict) else None
+    if isinstance(hit, (int, float)) and not isinstance(hit, bool) and 0 <= hit <= 1:
+        segs += [sep, (f"cache {round(hit * 100)}%", fg(DIM))]
     limits = data.get("rate_limits") or {}
-    for key, name in (("five_hour", "5h"), ("seven_day", "7d")):
-        lim = limits.get(key) or {}
-        pct = lim.get("used_percentage")
+    for key, name in (("seven_day", "7d"),):  # T-3848: Claude Code's 5-hour window is not shown
+        lim = limits.get(key)
+        pct = lim.get("used_percentage") if isinstance(lim, dict) else None
         if isinstance(pct, (int, float)):
-            segs += [sep, (f"{name} ", fg(DIM))] + bar(pct / 100, 5) + [(f" {round(pct)}%", fg(heat(pct / 100)))]
-            if key == "five_hour" and lim.get("resets_at"):
-                segs.append((f" {until(lim['resets_at'])}", fg(DIM)))
+            # T-12891: one gauge (ctx) is a bar; the windows are a number, dim until half used, then in the heat colours
+            segs += [sep, (f"{name} ", fg(DIM)), (f"{round(pct)}%", fg(heat(pct / 100)) if pct >= 50 else fg(DIM))]
     cost = data.get("cost") or {}
     if isinstance(cost.get("total_cost_usd"), (int, float)):
         segs += [sep, (f"${cost['total_cost_usd']:.2f}", fg(DIM))]
@@ -298,16 +325,14 @@ def foreman_segs(st, mode):
     if asks:
         segs += [sep, ("⚠ reply yes = " + "; ".join(f"{'+'.join(x.get('allow') or [])} for {x.get('task')}"
                                                      for x in asks), fg(WARN))]
+    # T-13613: keep safety notices first. The complete sorted list is in sampo status.
+    root = st.get("gating")
+    if isinstance(root, dict):
+        tid, count, more = root.get("id"), root.get("gates"), root.get("more")
+        if (isinstance(tid, str) and re.fullmatch(r"T-[0-9]{1,12}", tid)
+                and type(count) is int and count > 0 and type(more) is int and more >= 0):
+            segs += [sep, (f"Gating: {tid} gates {count} open" + (f" +{more}" if more else ""), fg(WARN))]
     return segs
-
-
-def chip_segs(st):
-    a = st.get("active") if st else None
-    if not st:
-        return [("  ", ""), (MARK + "sampo", fg(ACCENT))]
-    if not a:
-        return [("  ", ""), (MARK + "sampo idle", fg(ACCENT))]
-    return [("  ", ""), (f"{MARK}{a['id']} {a['done']}/{a['total']}", BOLD + fg(ACCENT))]
 
 
 def user_settings():
@@ -330,18 +355,29 @@ def default_layout(c, data):
         ((settings.get("permissions") or {}).get("defaultMode") or "default")
     mode = {"bypassPermissions": "bypass"}.get(mode, mode)
     line1 = session_segs(data, cwd)
+    try:
+        from sampo import session
+        if p and (activity := session.runner_line(p)):
+            line1 += [(" · ", fg(DIM)), (activity, fg(ACCENT2))]
+    except Exception:
+        pass  # Optional activity must never displace the normal status.
     if any((settings.get("enabledPlugins") or {}).get(i) for i in c.plugin_ids("ui")):  # the band shows the rest above the prompt
-        return [render(line1 + chip_segs(st), width)], p
+        # T-12891: the band and the pane already name the task and its steps; a chip here said it a third time
+        return [render(line1, width)], p
     line2 = foreman_segs(st, mode) if st else [(MARK + "sampo", fg(ACCENT)), (" · no project here · guard on", fg(DIM))]
     return [render(line1, width), render(line2, width)], p
 
 
 def main():
-    raw = sys.stdin.read()
+    raw = sys.stdin.buffer.read().decode("utf-8", "replace")  # T-6758: bytes, never strict text
     try:
         data = json.loads(raw) if raw.strip() else {}
     except ValueError:
         data = {}
+    data = data if isinstance(data, dict) else {}
+    for k in ("model", "workspace", "cost", "context_window", "rate_limits", "prompt_cache", "effort"):
+        if not isinstance(data.get(k), dict):  # T-6803: every reader takes these as objects; an odd one reads as absent
+            data.pop(k, None)
     lines, tail, extra, procs = [], "sampo", [], None
     try:
         manifest = quick_manifest()
@@ -374,4 +410,11 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    try:
+        if int.from_bytes(os.urandom(4), "little") % 10 == 0:
+            from sampo import proccpu
+            proccpu.append(dict(kind="line_cpu", line="statusline", n=10, cpu=proccpu.own_cpu_ms()))
+    except Exception:
+        pass  # the line and exit status always survive a broken sampler
+    sys.exit(code)

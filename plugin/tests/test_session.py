@@ -4,7 +4,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 from unittest import mock
 
 from helpers import FM, ForemanTestCase
@@ -15,6 +17,7 @@ from sampo import session as s
 # turn open (for stop); the prompt and --resume come back in the text so the test can see what the runner passed.
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys, time
+assert os.environ.get("CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES") == "1"
 a = sys.argv[1:]
 prompt = a[a.index("-p") + 1]
 resume = a[a.index("--resume") + 1] if "--resume" in a else None
@@ -34,6 +37,14 @@ if os.environ.get("STUB_END") == "kill":
     os.kill(os.getpid(), 9)
 if os.environ.get("STUB_END") == "max_turns":
     out({"type": "result", "subtype": "error_max_turns", "is_error": True, "result": "", "session_id": "sess-1"})
+    sys.exit(1)
+# T-10932: STUB_END=unchecked fails like claude when auto mode could not check an action; STUB_END=generic is a plain exit 1
+if os.environ.get("STUB_END") == "unchecked":
+    out({"type": "result", "subtype": "error_unchecked_actions", "is_error": True,
+         "result": "auto mode could not check an action", "session_id": "sess-1"})
+    sys.exit(1)
+if os.environ.get("STUB_END") == "generic":
+    out({"type": "result", "subtype": "error", "is_error": True, "result": "boom", "session_id": "sess-1"})
     sys.exit(1)
 out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.01,
      "session_id": "sess-1"})
@@ -81,6 +92,24 @@ class Session(ForemanTestCase):
         return next(r for r in json.loads(self.fm("session", "list", "--json", env=self.env).stdout)["sessions"]
                     if r["id"] == sid)
 
+    def test_summary_override_stays_in_claude_turns(self):
+        key = "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"
+        with mock.patch.dict(os.environ, {key: "0"}):
+            self.assertEqual(s._child_env("claude")[key], "1")
+            self.assertEqual(s._child_env("codex")[key], "0")
+            self.assertEqual(s._child_env()[key], "0")
+            self.assertEqual(os.environ[key], "0")
+
+    def test_queued_messages_give_one_exit_after_the_last_result(self):  # T-14146
+        sid = self.start("hello", STUB_SLEEP="1")  # the first turn is slow: the second message is queued while it runs
+        self.fm("session", "send", sid, "again", env=self.env)
+        self.wait(lambda: sum(e["kind"] == "result" for e in self.events(sid)) == 2
+                  and any(e["kind"] == "exit" for e in self.events(sid)))
+        ev = self.events(sid)
+        self.assertEqual([e["kind"] for e in ev].count("exit"), 1)
+        self.assertEqual(ev[-1]["kind"], "exit")
+        self.assertEqual(ev[-1]["turn"], 2)
+
     def test_a_session_runs_detached_and_resumes_on_send(self):
         sid = self.start("hello")
         self.wait(lambda: sum(e["kind"] == "exit" for e in self.events(sid)) == 1)
@@ -126,6 +155,33 @@ class Session(ForemanTestCase):
         self.assertEqual(s.run_cause("error_during_execution", 1), "api_error")
         self.assertEqual(s.run_cause(None, 1), None, "an exit with no subtype reads as no cause: no_report")
         self.assertEqual(s.run_cause(None, 0), None)
+
+    def test_unchecked_action_cause(self):  # T-10932: named by its subtype or its wording, only on exit 1; a generic exit 1 is not
+        self.assertEqual(s.run_cause("error_unchecked_actions", 1), "unchecked_action")
+        self.assertEqual(s.run_cause("error", 1, "Auto mode could not check an action"), "unchecked_action")
+        self.assertIsNone(s.run_cause("error", 1, "boom"))
+        self.assertIsNone(s.run_cause("error_unchecked_actions", 0), "an unchecked subtype needs exit 1")
+
+    def test_no_launcher_opts_out_of_the_unchecked_exit(self):  # T-10932: the decision per mode is written in session.py
+        lib, name = os.path.dirname(s.__file__), "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR"
+        told, code = [], []
+        for top, _dirs, files in os.walk(lib):
+            for f in files:
+                if f.endswith(".py"):
+                    with open(os.path.join(top, f), encoding="utf-8") as h:
+                        for ln in h:
+                            if name in ln:
+                                (told if ln.lstrip().startswith("#") else code).append(f)
+        self.assertEqual(code, [], "no launcher sets the opt-out: it would hide an unfinished run")
+        self.assertEqual(told, ["session.py"], "the decision and its reason stand beside the matcher")
+
+    def test_unchecked_exit_event(self):  # T-10932: the exit event says unchecked_action; a plain exit 1 has no cause
+        sid = self.start("hello", STUB_END="unchecked")
+        self.wait(lambda: any(e["kind"] == "exit" for e in self.events(sid)))
+        self.assertEqual(self.events(sid)[-1]["cause"], "unchecked_action")
+        sid = self.start("hello", STUB_END="generic")
+        self.wait(lambda: any(e["kind"] == "exit" for e in self.events(sid)))
+        self.assertIsNone(self.events(sid)[-1].get("cause"))
 
     def test_stop_ends_the_whole_process_group(self):
         sid = self.start("slow", STUB_SLEEP="60")
@@ -209,10 +265,31 @@ def _alive(pid):
         return False
 
 
+class StandingDriveRead(ForemanTestCase):  # T-6662 (T-4523): a new project starts with drive on, so the standing drive reads it
+    def test_a_new_project_starts_with_drive_on(self):
+        from sampo import core as c
+        self.fm("init")
+        self.assertIs(c.read_meta(c.find_project(self.repo)).get("drive"), True)
+
+
 class Normalise(ForemanTestCase):
     def kinds(self, agent, lines):
         st = {}
         return [e for o in lines for e in s.normalise(agent, o, st)], st
+
+    def test_codex_review_requires_one_clean_complete_turn(self):
+        def line(kind, **kw):
+            return json.dumps({"type": kind, **kw}) + "\n"
+        msg = line("item.completed", item={"type": "agent_message", "text": "ok"})
+        end = line("turn.completed", usage={"input_tokens": 7, "cached_input_tokens": 2, "output_tokens": 3})
+        self.assertEqual(s.codex_review_result(msg + end), ("ok", {
+            "input_tokens": 5, "cache_read_input_tokens": 2, "output_tokens": 3}))
+        for other in ("", line("turn.failed"), line("error") + end, end + end, end + msg,
+                      line("item.completed", item={"type": "command_execution"}) + end, "{bad\n" + end):
+            self.assertFalse(s.codex_review_result(msg + other)[0])
+        args = s.codex_review_argv()
+        self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
+        self.assertEqual(args[-1], "-")
 
     def test_codex_exec_json(self):
         ev, st = self.kinds("codex", [
@@ -307,8 +384,29 @@ class Normalise(ForemanTestCase):
         self.assertEqual(s.argv("claude", "go", "sess-1", "opus", []),
                          ["claude", "-p", "go", "--output-format", "stream-json", "--verbose", "--resume", "sess-1",
                           "--model", "opus"])
-        self.assertEqual(s.argv("codex", "go", "th-1", None, []), ["codex", "exec", "--json", "--full-auto", "resume", "th-1", "go"])
+        self.assertEqual(s.argv("codex", "go", "th-1", None, []), ["codex", "exec", "--json", "--sandbox", "workspace-write", "resume", "th-1", "go"])
         self.assertEqual(s.argv("gemini", "go", None, None, ["--yolo"]),
                          ["gemini", "-p", "go", "--output-format", "stream-json", "--yolo"])
         self.assertEqual(s.argv("opencode", "go", "ses_1", None, []),
                          ["opencode", "run", "--format", "json", "--session", "ses_1", "go"])
+
+
+class FailoverGrant(unittest.TestCase):  # T-4965: a cursor failover starts with --force, the write grant its argv leaves out
+    def failover(self, agent):
+        import shutil
+        from types import SimpleNamespace
+        from sampo import serve
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "handoffs"))
+        with open(os.path.join(d, "handoffs", "T-1.md"), "w") as f:
+            f.write("packet")
+        p = SimpleNamespace(dir=d, root=d)
+        with mock.patch("sampo.cli.task_packet"), mock.patch.object(s, "start", return_value="sid") as start, \
+                mock.patch("sampo.core.log_event"):
+            serve._failover(p, SimpleNamespace(id="T-1"), agent)
+        return start.call_args.kwargs.get("extra", [])
+
+    def test_cursor_gets_no_force_without_a_sandbox(self):  # S-04 repair (T-4965): the failover session is not sandboxed
+        self.assertEqual(self.failover("cursor"), [])
+        self.assertEqual(self.failover("claude"), [])

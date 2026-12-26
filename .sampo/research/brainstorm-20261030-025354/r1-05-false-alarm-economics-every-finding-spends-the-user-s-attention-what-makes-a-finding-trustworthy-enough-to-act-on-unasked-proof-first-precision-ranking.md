@@ -14,7 +14,7 @@
 
 - **Cap unasked findings per day with a budget the user sets** — FEATURE — value 4 — effort S — risk low — category: attention budget
   Why: the premise is "every finding spends attention". Scout already has MAX_CAPTURES, so a cap exists in spirit. Overflow findings wait in a digest and are never discarded.
-  Done when: with a cap of 3 and 8 proven findings, exactly 3 are surfaced today, 5 sit in `fm find backlog`, and tomorrow's run surfaces the next top 3.
+  Done when: with a cap of N and 8 proven findings, exactly 3 are surfaced today, 5 sit in `fm find backlog`, and tomorrow's run surfaces the next top 3.
 
 - **Reject a fix that makes a test pass by hardcoding it** — SECURITY — value 4 — effort M — risk med — category: fix integrity
   Why: a find→prove→fix pipeline with unattended lanes invites a fix that satisfies its own test without fixing the bug. Mutation of the test's inputs (a second, held-out input) catches it.

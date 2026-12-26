@@ -156,6 +156,36 @@ class Regen(ForemanTestCase):
         self.assertEqual(res["advanced"], "not-yet")
         self.assertEqual([x["approaches"] for x in res["modules"] if x["module"] == "c"], [["local", "haiku"]])
 
+    def test_a_slice_reads_ran_only_when_every_module_is_in(self):  # T-14887: ran was True from the first save
+        import json
+        out = os.path.join(self.tmp, "res.json")
+
+        def interrupted(m, prof):
+            raise KeyboardInterrupt  # stops inside the first module's attempt: no leaf has run
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.r.slice_run(self.root, ["a", "b"], interrupted, out, ["local"])
+        with open(out) as f:
+            self.assertFalse(json.load(f)["ran"])
+
+        def second_interrupted(m, prof):
+            if m == "b":
+                raise KeyboardInterrupt
+            return {"module": m, "round_trip": True, "model": prof}
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.r.slice_run(self.root, ["a", "b"], second_interrupted, out, ["local"])
+        with open(out) as f:
+            saved = json.load(f)
+        self.assertFalse(saved["ran"], "one leaf is still out: a partial file passes no check that asks for ran")
+        self.assertEqual([m["module"] for m in saved["modules"]], ["a"])
+        self.r.slice_run(self.root, ["a", "b"], lambda m, prof: {"module": m, "round_trip": True, "model": prof}, out, ["local"])
+        with open(out) as f:
+            self.assertTrue(json.load(f)["ran"], "every leaf is in")
+        self.r.slice_run(self.root, [], interrupted, out, ["local"])
+        with open(out) as f:
+            self.assertFalse(json.load(f)["ran"], "a slice of nothing ran nothing")
+
     def test_a_down_model_moves_on_to_the_next_profile(self):  # audit: a ModelError aborted the whole slice
         from sampo import models
 

@@ -5,6 +5,7 @@ import fcntl
 import os
 import threading
 import time
+import types
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -107,7 +108,7 @@ class LockDefaultCase(ForemanTestCase):
         from sampo import cli
         calls = []
 
-        def flaky(p, tid, fn, _):
+        def flaky(p, tid, fn, event, data=None, wait=None):
             calls.append(tid)
             if len(calls) < 3:
                 raise c.LockTimeout("held")
@@ -116,3 +117,72 @@ class LockDefaultCase(ForemanTestCase):
         with mock.patch.object(cli, "mutate", side_effect=flaky):
             self.assertEqual(sserve._mutate_waiting(object(), "T-0001", lambda x: None), "written")
         self.assertEqual(len(calls), 3)
+
+    def test_a_resume_write_waits_out_a_long_lock_instead_of_raising(self):
+        # T-7195 review: _mark_resume wrote through a raw cli.mutate, so a LockTimeout escaped the pool loop
+        from sampo import cli
+        brief = c.Brief({"id": "T-0001", "resume_exit": "api_error exit=1"}, [], "", [])
+        events = []
+
+        def flaky(p, tid, fn, event, data=None, wait=None):
+            events.append((event, data))
+            if len(events) < 2:
+                raise c.LockTimeout("held")
+            return brief, fn(brief)
+
+        with mock.patch.object(cli, "mutate", side_effect=flaky), \
+                mock.patch.object(c, "find_brief", side_effect=lambda p, tid: brief.copy()), \
+                mock.patch.object(c, "_git", return_value="") as tip:
+            saved = sserve._mark_resume(object(), brief.id, "/lane")
+        tip.assert_called_once()  # take the snapshot once, outside the write retries
+        self.assertEqual(events, [("run_resume", {"lane": "/lane", "cause": "api_error exit=1"})] * 2)
+        self.assertEqual(saved.meta["run_kept"], "/lane")
+        self.assertEqual(len(saved.meta["recoveries"]), 1)
+        self.assertTrue(saved.meta["recoveries"][0].startswith("run_unfinished:api_error exit=1@"))
+
+    def test_a_regen_through_a_symlink_defers_to_the_land_registration(self):
+        # T-7195 review: a land registers its project by the real path; regen_views must find it through a symlink
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.dir, link)
+        key = (threading.get_ident(), os.path.realpath(self.dir))
+        pending = c._HELD[key] = []
+        self.addCleanup(c._HELD.pop, key, None)
+        p = types.SimpleNamespace(dir=link)
+        with mock.patch.object(c, "main_view", side_effect=lambda q: q):
+            self.assertIsNone(c.regen_views(p, mirror=False))
+        self.assertEqual(pending, [p])  # the view waited for the land's release, as a same-path regen does
+
+    def test_a_land_registers_its_project_by_the_real_path(self):
+        # T-7195 review: train._hold_land keys the project by its real path, the key regen_views looks up
+        from sampo import train
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.dir, link)
+        key = (threading.get_ident(), os.path.realpath(self.dir))
+        self.addCleanup(c._HELD.pop, key, None)
+        self.addCleanup(train._LAND.clear)
+        train._hold_land(types.SimpleNamespace(dir=link), None)
+        self.assertIn(key, c._HELD)
+
+    def test_a_busy_pool_has_three_tries_in_one_lock_budget_and_keeps_the_event(self):
+        from sampo import cli
+        c.LOCK_WAIT = sserve.RUN_LOCK_WAIT_S
+        with mock.patch.object(cli, "mutate", side_effect=c.LockTimeout("busy")) as write:
+            with self.assertRaises(c.LockTimeout):
+                sserve._set_resume(object(), "T-0001", "waiting on merge")
+        self.assertEqual(write.call_count, 3)
+        self.assertLessEqual(sum(call.kwargs["wait"] for call in write.call_args_list), sserve.RUN_LOCK_WAIT_S)
+        for call in write.call_args_list:
+            self.assertEqual(call.args[3:], ("resume_park", {"why": "waiting on merge"}))
+
+    def test_a_timeout_after_the_change_started_never_replays_the_mutation(self):
+        from sampo import cli
+        calls = []
+
+        def changed(p, tid, fn, *args, **kwargs):
+            fn(None)
+            raise c.LockTimeout("later view lock")
+
+        with mock.patch.object(cli, "mutate", side_effect=changed):
+            with self.assertRaises(c.LockTimeout):
+                sserve._mutate_waiting(object(), "T-0001", calls.append)
+        self.assertEqual(len(calls), 1)

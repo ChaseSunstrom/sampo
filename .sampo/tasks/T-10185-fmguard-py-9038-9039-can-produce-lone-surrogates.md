@@ -10,13 +10,10 @@ source: discovered
 created: 2026-12-02T19:52:26Z
 updated: 2026-12-02T19:52:26Z
 asked: derived
-inferred_deps: [T-7678]
-inferred_why: T-7678: named in its request
+inferred_deps: []
 ---
 # fmguard.py:9038-9039 can produce lone surrogates whose downstream encoding (block…
 ## Raw request
-> fmguard.py:9038-9039 can produce lone surrogates whose downstream encoding (block messages, `_user_calls` keys) was not traced. This is a lead, not a finding
-> (noticed by an agent; research T-7678-review)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

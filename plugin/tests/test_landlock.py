@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -22,7 +23,8 @@ from sampo import landlock, smith
 
 LANDLOCK = landlock.available()[0]
 HOME_OK = os.access(os.path.expanduser("~"), os.W_OK)
-ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+# without the write fence's shims (an agent's shell has them): under Landlock a shim's bubblewrap can't start, and it refuses python
+ENV = dict(os.environ, PATH=helpers.unfenced_path(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 PREFIX = ".sampo-t5909-"
 DENIED = "Permission denied|denied|cannot lock|Unable to create|could not|fatal"
 
@@ -78,6 +80,19 @@ class SharedRefs(unittest.TestCase):
         lane = landlock.lane_begin(wt, smith._head(wt))
         self.assertIsNotNone(lane)
         return main, wt, lane
+
+    def test_a_folder_swapped_for_a_link_after_the_grants_were_chosen_is_not_granted(self):
+        kept, moved, outside = (os.path.join(self.base, n) for n in ("kept", "moved", "outside"))
+        for folder in (kept, moved, outside):
+            os.mkdir(folder)
+        grants = [kept, moved]
+        os.rename(moved, moved + ".old")
+        os.symlink(outside, moved)
+        code, text = confined(self.base, "echo yes > kept/ok && echo no > outside/wrong", paths=grants)
+        self.assertEqual(read(os.path.join(kept, "ok")), "yes\n")
+        self.assertNotEqual(code, 0, text)
+        self.assertRegex(text, DENIED)
+        self.assertFalse(os.path.exists(os.path.join(outside, "wrong")))
 
     def test_a_confined_worker_commits_on_its_own_lane_ref_and_the_real_branch_stays_where_it_was(self):
         main, wt, lane = self.swapped()
@@ -361,6 +376,47 @@ class SharedRefs(unittest.TestCase):
         self.assertEqual(git(wt, "symbolic-ref", "HEAD"), "refs/heads/worktree-agent-x")
         self.assertFalse(os.path.lexists(os.path.dirname(self.lane_path(main, lane))), "the folder is wiped")
 
+    def test_an_orphaned_worker_ref_blocks_the_next_snapshot_and_its_commit_can_be_kept_as_the_message_says(self):
+        main, wt, lane = self.swapped()
+        path = self.lane_path(main, lane)
+        with open(os.path.join(wt, "work"), "w") as fh:
+            fh.write("an hour of it\n")
+        git(wt, "add", "work")
+        git(wt, "commit", "-qm", "work")
+        os.unlink(self.record_of(wt))
+        before = os.lstat(path)
+        with mock.patch.object(landlock, "_jgit") as judge_git, self.assertRaisesRegex(
+                smith.Blocked, r"original branch: git branch <name> HEAD keeps .*, then git switch <branch>, then run again"):
+            smith._lane_recover(wt)
+        judge_git.assert_not_called()
+        self.assertEqual(os.lstat(path), before, "with the record lost, this ref is the only name of the commit")
+        git(wt, "branch", "kept", "HEAD")
+        git(wt, "switch", "-q", "worktree-agent-x")
+        self.assertIsNone(smith._lane_recover(wt))
+        again = landlock.lane_begin(wt, smith._head(wt))  # the next turn starts its folder empty
+        self.assertTrue(again)
+        landlock.lane_end(wt, again)
+        self.assertEqual(git(main, "show", "kept:work"), "an hour of it")
+
+    def test_an_orphaned_head_on_another_lanes_ref_or_an_odd_name_is_not_said_to_be_kept(self):
+        _, wt, _ = self.swapped()
+        os.unlink(self.record_of(wt))
+        head = git(wt, "rev-parse", "--path-format=absolute", "--git-path", "HEAD")
+        for name in ("refs/heads/fmw/other-00000000/tip", "refs/heads/fmw/x\033[2Jy/tip"):
+            with open(head, "w") as fh:
+                fh.write(f"ref: {name}\n")
+            with self.subTest(name=name), self.assertRaisesRegex(smith.Blocked, "original branch: git switch") as cm:
+                smith._lane_recover(wt)
+            self.assertNotIn("\033", str(cm.exception), "a name the worker made up is not printed")
+
+    def test_an_unsuccessful_worker_restore_is_not_a_completed_recovery(self):
+        _, wt, lane = self.swapped()
+        with mock.patch.object(landlock, "lane_end", return_value=""):
+            with self.assertRaisesRegex(smith.Blocked, "original branch"):
+                smith._lane_recover(wt)
+        self.assertEqual(smith._lane_recover(wt), lane)
+        self.assertIsNone(smith._lane_recover(wt))
+
     def test_a_lane_ref_that_is_a_fifo_does_not_hang_the_parent(self):
         main, wt, lane = self.swapped()
         path = self.lane_path(main, lane)
@@ -436,6 +492,49 @@ class RefsUndo(unittest.TestCase):
         self.assertEqual(sorted(seen), [("refs/heads/lane-b", "created"), ("refs/heads/main", "moved")])
         self.assertNotEqual(git(self.main, "rev-parse", "main"), self.trunk0, "the legitimate move stands")
 
+    def test_a_git_fault_cannot_make_a_siblings_existing_commit_the_workers(self):
+        # A sibling advanced an existing ref and created another at an ancestor of
+        # our original tip. Failing the SECOND query used to undo both moves.
+        moved, made = "refs/heads/sibling", "refs/heads/fresh"
+        git(self.main, "branch", "sibling", self.trunk0)
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "shared")
+        shared = git(self.wt, "rev-parse", "HEAD")
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "before")
+        tip0 = git(self.wt, "rev-parse", "HEAD")
+        snap = landlock.refs_snapshot(self.wt)
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "worker")
+        tip1 = git(self.wt, "rev-parse", "HEAD")
+        real = landlock._jgit
+        faults = [subprocess.CompletedProcess([], 128), subprocess.CompletedProcess([], -9),
+                  subprocess.TimeoutExpired("git", 60), OSError("cannot read objects"),
+                  UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad diagnostic")]
+        for fault in faults:
+            with self.subTest(fault=fault):
+                git(self.main, "update-ref", moved, shared)
+                git(self.main, "update-ref", made, shared)
+
+                def query(root, *args):
+                    if args == ("merge-base", "--is-ancestor", shared, tip0):
+                        if isinstance(fault, Exception):
+                            raise fault
+                        return fault
+                    return real(root, *args)
+
+                with mock.patch.object(landlock, "_jgit", side_effect=query) as calls:
+                    undone, seen = landlock.refs_undo(self.wt, snap, tip0, tip1, "refs/heads/lane")
+                self.assertEqual(undone, [])
+                self.assertCountEqual(seen, [(moved, "moved"), (made, "created")])
+                self.assertFalse(any(call.args[1] == "update-ref" for call in calls.call_args_list))
+                self.assertEqual([git(self.main, "rev-parse", ref) for ref in (moved, made)], [shared, shared])
+
+    def test_an_unreadable_original_head_does_not_prove_a_sibling_ref_is_new_to_the_worker(self):
+        snap = landlock.refs_snapshot(self.wt)
+        git(self.main, "branch", "other", self.trunk0)
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "worker")
+        undone, seen = landlock.refs_undo(self.wt, snap, b"", git(self.wt, "rev-parse", "HEAD"), "refs/heads/lane")
+        self.assertEqual((undone, seen), ([], [("refs/heads/other", "created")]))
+        self.assertEqual(git(self.main, "rev-parse", "other"), self.trunk0)
+
     def test_a_ref_that_moved_again_since_is_not_put_back_over_the_newer_value(self):
         snap, tip0 = landlock.refs_snapshot(self.wt), git(self.wt, "rev-parse", "HEAD")
         git(self.wt, "commit", "-q", "--allow-empty", "-m", "w")
@@ -453,6 +552,80 @@ class RefsUndo(unittest.TestCase):
         self.assertEqual(undone, [])
         self.assertEqual(git(self.main, "rev-parse", "main"), newer, "the newer value stands")
         self.assertEqual([r for r, _ in seen], ["refs/heads/main"])
+
+    def test_a_raced_symbolic_ref_cannot_redirect_the_rollback_to_a_sibling(self):
+        moved, created = "refs/heads/changed", "refs/heads/new"
+        git(self.main, "branch", "changed")
+        snap = landlock.refs_snapshot(self.wt)
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "worker")
+        tip = git(self.wt, "rev-parse", "HEAD")
+        for ref in (moved, created):
+            git(self.main, "update-ref", ref, tip)
+        real = landlock._jgit
+        raced = []
+
+        def racing(root, *args):
+            if args[0] == "update-ref":
+                # After the snapshot the source becomes an alias. A compare on
+                # the object ID alone cannot tell the two branches apart.
+                ref = next(x for x in args if x in (moved, created))
+                target = ref + "-sibling"
+                git(self.main, "update-ref", target, tip)
+                git(self.main, "symbolic-ref", ref, target)
+                raced.append(target)
+            return real(root, *args)
+
+        with mock.patch.object(landlock, "_jgit", side_effect=racing):
+            landlock.refs_undo(self.wt, snap, self.trunk0, tip, "refs/heads/lane")
+        self.assertCountEqual(raced, [moved + "-sibling", created + "-sibling"])
+        for target in raced:
+            with self.subTest(target=target):
+                self.assertTrue(has_ref(self.main, target))
+                self.assertEqual(git(self.main, "rev-parse", target), tip)
+
+    def test_snapshot_preserves_unicode_separators_inside_a_ref_name(self):
+        # Git separates for-each-ref records with LF only. U+2028 belongs to this name.
+        ref = "refs/heads/unicode\u2028tail"
+        git(self.main, "update-ref", ref, self.trunk0)
+        snap = landlock.refs_snapshot(self.wt)
+        self.assertEqual(snap.get(ref), self.trunk0)
+        self.assertNotIn("tail", snap)
+
+    def test_an_unreadable_or_incomplete_snapshot_is_not_a_partial_ref_inventory(self):
+        record = f"refs/heads/main\0{self.trunk0}\0\n"
+        partial = subprocess.CompletedProcess([], 0, record + "refs/heads/sibling\0unfinished\n")
+        with mock.patch.object(landlock, "_jgit", return_value=partial):
+            self.assertIsNone(landlock.refs_snapshot(self.wt))
+        fault = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad diagnostic")
+        with mock.patch.object(landlock, "_jgit", side_effect=fault):
+            self.assertIsNone(landlock.refs_snapshot(self.wt))
+
+    def test_a_main_checkout_with_a_unicode_line_separator_keeps_its_whole_branch_name(self):
+        branch = "integration\u2028branch"
+        git(self.main, "branch", "-m", branch)
+        self.assertIn("refs/heads/" + branch, landlock._trunks(self.wt))
+        fault = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad diagnostic")
+        with mock.patch.object(landlock, "_jgit", side_effect=fault):
+            self.assertEqual(landlock._trunks(self.wt), {"refs/heads/main", "refs/heads/master"})
+
+    def test_an_unreadable_update_result_cannot_claim_a_successful_undo(self):
+        snap = landlock.refs_snapshot(self.wt)
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "worker")
+        tip = git(self.wt, "rev-parse", "HEAD")
+        ref = "refs/heads/created"
+        git(self.main, "update-ref", ref, tip)
+        real = landlock._jgit
+
+        def unreadable(root, *args):
+            if args[0] == "update-ref":
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad diagnostic")
+            return real(root, *args)
+
+        with mock.patch.object(landlock, "_jgit", side_effect=unreadable):
+            undone, seen = landlock.refs_undo(self.wt, snap, self.trunk0, tip, "refs/heads/lane")
+        self.assertFalse(undone)
+        self.assertEqual(seen, [(ref, "created, could not be put back")])
+        self.assertEqual(git(self.main, "rev-parse", ref), tip)
 
     def test_a_snapshot_that_git_cannot_take_judges_nothing(self):
         with tempfile.TemporaryDirectory(prefix=PREFIX) as d:
@@ -597,11 +770,11 @@ class StateNarrow(unittest.TestCase):
     def mine(self):
         return os.path.join(self.state, "worker-sessions", landlock._lane_id(self.wt))
 
-    def test_the_set_is_an_allow_list_of_the_two_logs_and_the_workers_own_session_folder(self):
+    def test_the_set_is_an_allow_list_of_the_workers_own_session_folder_and_no_shared_log(self):  # T-7979
         real = landlock.writable_for(self.wt)
         self.assertNotIn(self.state, real, "never the whole folder: its rule would grant every file beneath it")
-        self.assertEqual(sorted(p for p in real if p.startswith(self.state)),
-                         sorted([os.path.join(self.state, n) for n in ("events.jsonl", "spend.jsonl")] + [self.mine()]))
+        self.assertEqual(sorted(p for p in real if p.startswith(self.state)), [self.mine()],
+                         "the shared logs are the parent's: a confined worker's rows go to its own folder")
         self.assertEqual(landlock.STATE_DIRS, (), "no shared folder of Sampo's state is granted")
         self.assertEqual(landlock.worker_sessions(self.wt), self.mine())
 
@@ -683,11 +856,13 @@ class StateNarrow(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "sessions", "x.json")))
         self.assertFalse(os.path.exists(os.path.join(self.state, "sessions", "by-pid", "1")))
 
-    def test_a_confined_worker_writes_its_two_logs_and_nothing_else_of_sampos(self):
+    def test_a_confined_worker_writes_its_own_folder_and_nothing_else_of_sampos(self):  # T-7979: no shared log
         s = shlex.quote(self.state)
-        code, text = confined(self.wt, f"echo y >> {s}/events.jsonl && echo y >> {s}/spend.jsonl && echo allowed")
+        code, text = confined(self.wt, f"echo y >> {shlex.quote(self.mine())}/events.jsonl && echo allowed")
         self.assertIn("allowed", text)
-        for what, cmd in (("PANIC rewritten as an agent's", f"echo 'by=agent' > {s}/PANIC"),
+        for what, cmd in (("the guard's event log", f"echo y >> {s}/events.jsonl"),
+                          ("the spend ledger", f"echo y >> {s}/spend.jsonl"),
+                          ("PANIC rewritten as an agent's", f"echo 'by=agent' > {s}/PANIC"),
                           ("the turn's own record", f"echo forged > {s}/lanes/x.json"),
                           ("PANIC removed", f"rm {s}/PANIC"),
                           ("a new PANIC", f"rm -f {s}/PANIC; echo x > {s}/PANIC"),
@@ -709,8 +884,7 @@ class StateNarrow(unittest.TestCase):
             self.assertNotEqual(code, 0, what)
             self.assertIn("Permission denied", text, what)
         for f in self.FILES:
-            if f not in ("events.jsonl", "spend.jsonl"):
-                self.assertEqual(read(os.path.join(self.state, f)), "seed\n", f)
+            self.assertEqual(read(os.path.join(self.state, f)), "seed\n", f)
         self.assertFalse(os.path.exists(os.path.join(self.state, "planted.json")))
 
     def test_a_quiet_workers_guard_hook_still_runs_confined_and_writes_only_what_is_granted(self):
@@ -1167,14 +1341,108 @@ class LaneGrantRecover(unittest.TestCase):
         self.assertEqual([p for p in real if p == os.path.realpath(elsewhere) or p.startswith(os.path.realpath(elsewhere) + os.sep)], [])
         self.assertFalse(landlock.refs_guarded(plain))
 
-    def test_a_plain_checkout_still_gets_its_own_git_dir_and_no_ref_folder(self):
+    def test_a_plain_checkout_is_refused_for_a_confined_worker_but_a_lane_worktree_is_granted(self):
         plain = os.path.join(self.base, "plain2")
         git(self.base, "init", "-q", "-b", "main", plain)
         git(plain, "commit", "-q", "--allow-empty", "-m", "c")
-        real = landlock.writable_for(plain)
-        self.assertIn(os.path.realpath(plain), real)
-        self.assertEqual([p for p in real if "fmw" in p], [])
-        self.assertFalse(landlock.refs_guarded(plain))
+        with self.assertRaises(landlock.Refused) as cm:
+            landlock.writable_for(plain)
+        self.assertIn("lane worktree", str(cm.exception))
+        self.assertIn("FOREMAN_CONFINE=0", str(cm.exception))
+        real = landlock.writable_for(self.wt)  # the lane worktree still gets its own folders
+        self.assertIn(os.path.realpath(self.wt), real)
+        self.assertTrue(landlock.refs_guarded(self.wt))
+        bound = landlock.writable_for(plain, projects=[])  # a bound run grants no .git (LANE_PROTECTED), so it is let through
+        self.assertNotIn(os.path.realpath(os.path.join(plain, ".git")), [os.path.realpath(p) for p in bound])
+
+    def test_a_confined_worker_cannot_write_the_shared_logs_and_its_rows_fold_in(self):  # T-7979
+        from sampo import smith
+        shared = os.path.join(self.state, "events.jsonl")
+        os.makedirs(self.state, exist_ok=True)
+        open(shared, "w").close()
+        mine = landlock.worker_sessions(self.wt)
+        env = dict(os.environ, FOREMAN_WORKER_OF="fm-code-T-1", FOREMAN_WORKER_SESSIONS=mine)
+        code, _ = smith.run_bounded(f"echo x >> {shared}", self.wt, 30, env, confine=landlock.writable_for(self.wt))
+        self.assertNotEqual(code, 0, "the shared log is outside the worker's grants")
+        with open(shared) as fh:
+            self.assertEqual(fh.read(), "")
+        os.makedirs(mine, exist_ok=True)
+        with open(os.path.join(mine, "events.jsonl"), "w") as fh:  # what the worker's hooks append, one row per line
+            fh.write('{"ts": "2026-01-01T00:00:01Z", "kind": "hook_ms", "event": "PreToolUse", "ms": 12.5}\nnot a row\n[1, 2]\n')
+        smith._fold_worker_logs(self.wt, "fm-code-T-1", "proj", "2026-01-01T00:00:00Z")
+        with open(shared) as fh:
+            first, left = [json.loads(x) for x in fh.read().splitlines()]
+        self.assertEqual(first, {"ts": "2026-01-01T00:00:01Z", "kind": "hook_ms", "worker": "fm-code-T-1", "event": "PreToolUse", "ms": 12.5})
+        self.assertEqual((left["kind"], left["worker"], left["dropped"]), ("worker_rows", "fm-code-T-1", 2))
+        self.assertFalse(os.path.exists(os.path.join(mine, "events.jsonl")), "the folder's copy is folded and removed")
+
+    def fold(self, events="", spend="", since="2026-01-01T00:00:00Z"):
+        """(the shared event rows, the shared spend log's text) after one fold of what a worker left."""
+        from sampo import smith
+        mine = landlock.worker_sessions(self.wt)
+        os.makedirs(mine, exist_ok=True)
+        for name, text in (("events.jsonl", events), ("spend.jsonl", spend)):
+            open(os.path.join(self.state, name), "w").close()
+            with open(os.path.join(mine, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        smith._fold_worker_logs(self.wt, "fm-code-T-1", "proj", since)
+        self.assertEqual([n for n in ("events.jsonl", "spend.jsonl") if os.path.exists(os.path.join(mine, n))], [])
+        with open(os.path.join(self.state, "events.jsonl"), encoding="utf-8") as fh:
+            rows = [json.loads(x) for x in fh.read().splitlines()]
+        with open(os.path.join(self.state, "spend.jsonl"), encoding="utf-8") as fh:
+            return rows, fh.read()
+
+    def test_a_workers_folder_books_no_spend_whatever_it_says(self):  # T-7979: a forged row arrived one turn later
+        day = {"ts": "2026-01-01T00:00:01Z", "day": "2026-01-01", "feature": "code", "project": "proj"}
+        forged = [dict(day, usd=-50.0), dict(day, usd=999.0), dict(day, usd="a lot"), dict(day, usd=0.1, builder_receipt="node-1")]
+        rows, spend = self.fold(spend="".join(json.dumps(r) + "\n" for r in forged))
+        self.assertEqual(spend, "")
+        self.assertEqual([(r["kind"], r["dropped"]) for r in rows], [("worker_rows", 4)])
+
+    def test_only_the_rows_a_workers_guard_writes_pass_marked_and_bounded(self):  # T-7979
+        from sampo import smith
+        at = {"ts": "2026-01-01T00:00:01Z"}
+        for name, row in (("a kind its hooks never write", dict(at, kind="session_end", session_id="lead", project="proj")),
+                          ("no kind", at), ("a kind that is no text", dict(at, kind=["hook_ms"])),
+                          ("before the run", {"ts": "2025-12-31T23:59:59Z", "kind": "hook_ms", "ms": 1}),
+                          ("after now", {"ts": "2999-01-01T00:00:00Z", "kind": "hook_ms", "ms": 1}),
+                          ("no time", {"kind": "hook_ms", "ms": 1})):
+            with self.subTest(name):
+                self.assertEqual([r["kind"] for r in self.fold(json.dumps(row) + "\n")[0]], ["worker_rows"])
+        with self.subTest("a nest too deep to read"):
+            self.assertEqual([r["kind"] for r in self.fold("[" * 200000 + "\n")[0]], ["worker_rows"])
+        token = "ghp_" + "a1B2" * 9
+        rows, _ = self.fold(json.dumps(dict(at, kind="guard_block", session_id="lead", project="another", category="secret", rule="r",
+                                            tool="Bash", cmd="echo " + token + " x" * 9000, target="\ud800", worker="someone", evil=1,
+                                            fixed=float("nan"))) + "\n")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row["worker"], row["session_id"], row["project"]), ("fm-code-T-1", "fm-code-T-1:lead", "proj"))
+        self.assertNotIn("evil", row)
+        self.assertNotIn(token, row["cmd"])
+        self.assertLessEqual(len(row["cmd"]), smith._WORKER_TEXT_MAX)
+        self.assertIsNone(row["fixed"])
+        with mock.patch.object(smith, "_WORKER_ROWS_MAX", 3):
+            rows, _ = self.fold((json.dumps(dict(at, kind="hook_ms", ms=1)) + "\n") * 5)
+        self.assertEqual([r["kind"] for r in rows], ["hook_ms"] * 3 + ["worker_rows"])
+        self.assertEqual(rows[-1]["dropped"], 2)
+
+    def test_the_guards_own_rows_of_a_worker_pass_whole(self):  # T-7979: what the guard writes is what is let through
+        from sampo import hooks
+        mine = landlock.worker_sessions(self.wt)
+        os.makedirs(mine, exist_ok=True)
+        rows = [{"kind": "hook_ms", "event": "PreToolUse", "ms": 1.5, "tool": "Bash", "phases": {"start": 2.0}, "ran_out": ["notes"]},
+                {"kind": "guard_block", "session_id": "s", "category": "secret", "rule": "r", "tool": "Bash", "via": None, "cmd": "cat x"}]
+        with mock.patch.dict(os.environ, {"FOREMAN_WORKER_OF": "fm-code-T-1", "FOREMAN_WORKER_SESSIONS": mine}):
+            for r in rows:
+                hooks._event(r)
+        with open(os.path.join(mine, "events.jsonl"), encoding="utf-8") as fh:
+            got, _ = self.fold(fh.read())
+        self.assertEqual(len(got), 2)
+        for r, g in zip(rows, got):
+            want = {k: v for k, v in r.items() if k != "session_id"}
+            self.assertEqual({k: g[k] for k in want}, want)
+            self.assertEqual(g["worker"], "fm-code-T-1")
 
     def test_a_git_environment_the_lead_carries_never_redirects_the_layout(self):
         fmain, fwt = self.fresh("foreign2")
@@ -1388,7 +1656,11 @@ class LaneGrantRecover(unittest.TestCase):
                 det: ("detached", os.path.join(self.base, "sep5.git"), os.path.join(self.base, "sep5.git"))}
         for tree, (kind, gd, common) in want.items():
             with self.subTest(kind):
-                self.assertIsNotNone(landlock.writable_for(tree))
+                if kind == "plain":  # T-7978: anchored, and no grant for a confined worker: it could move the branches
+                    with self.assertRaisesRegex(landlock.Refused, "plain checkout"):
+                        landlock.writable_for(tree)
+                else:
+                    self.assertIsNotNone(landlock.writable_for(tree))
                 a = json.loads(read(self.anchor_file(tree)))
                 self.assertEqual((a["kind"], a["gd"], a["common"], a["root"]), (kind, gd, common, os.path.realpath(tree)))
         for tree, (kind, _, _) in want.items():
@@ -1405,13 +1677,16 @@ class LaneGrantRecover(unittest.TestCase):
                 self.assertIsNone(landlock.lane_begin(tree, (b"refs/heads/fm/x", b"0" * 40)))
                 self.assertEqual(read(self.anchor_file(tree)), seen, "the anchor was not made over")
 
-    def test_a_tree_that_had_no_git_may_run_git_init_and_is_still_granted_only_its_own_tree_and_scratch(self):
+    def test_a_tree_that_ran_git_init_is_a_plain_checkout_from_then_on(self):
         nogit = os.path.join(self.base, "nogit2")
         os.makedirs(nogit)
-        before = set(landlock.writable_for(nogit))
+        self.assertTrue(landlock.writable_for(nogit))
+        bound = landlock.writable_for(nogit, projects=[])
         git(self.base, "init", "-q", "-b", "main", nogit)
-        after = set(landlock.writable_for(nogit))  # not Refused: a kind change between none and plain grants nothing new
-        self.assertEqual(after - before, {os.path.join(os.path.realpath(nogit), ".git")}, "its own .git, inside its tree")
+        self.assertEqual(landlock._layout(nogit)[0], "plain", "no forged layout: the record made before git init still holds")
+        with self.assertRaisesRegex(landlock.Refused, "plain checkout"):  # T-7978: refused like any other, not as a forgery
+            landlock.writable_for(nogit)
+        self.assertEqual(landlock.writable_for(nogit, projects=[]), bound, "a bound run is granted nothing of the new .git")
 
     def test_an_anchor_that_cannot_be_written_means_no_grant_and_leaves_no_tmp_file(self):
         fmain, fwt = self.fresh("unwritable")
@@ -1609,6 +1884,155 @@ class LaneAnchorLifecycleGrant(helpers.ForemanTestCase):
             fh.write("{not an anchor")
         self.fm("lane", "start", tid, cwd=wt)
         self.assertEqual(read(self.anchor(wt)), "{not an anchor", "a bad record is refused by the grant, never made over")
+
+
+@unittest.skipUnless(HOME_OK, "no writable home to make the lane repositories in")
+class LaneFollowups(unittest.TestCase):
+    """T-5959 (T-5909 round-4 LOWs): a lost record with HEAD on a lane ref blocks the turn cleanly (never a 60 s wait on a
+    FIFO ref, never a traceback), and a lane folder that will not empty is emptied or blocks the turn."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory(prefix=PREFIX, dir=os.path.expanduser("~"))
+        self.addCleanup(self._d.cleanup)
+        self.base = os.path.realpath(self._d.name)
+        self.state = os.path.join(self.base, "state")
+        env = mock.patch.dict(os.environ, {"FOREMAN_STATE": self.state})
+        env.start()
+        self.addCleanup(env.stop)
+        self.main, self.wt = make_lane(self.base, "worktree-agent-x")
+        self.common = os.path.realpath(os.path.join(self.main, ".git"))
+        self.lane = landlock.lane_begin(self.wt, smith._head(self.wt))
+        self.assertIsNotNone(self.lane)
+        self.own = landlock._lane_id(self.wt)
+        self.ref = os.path.join(self.common, "refs", "heads", "fmw", self.own, "tip")
+        os.unlink(os.path.join(self.state, "lanes", self.own + ".json"))  # the record is lost
+
+    def tearDown(self):
+        landlock._chmod_walk(self.base)  # a test's own mode-000 folder must not stop the temp folder going
+
+    def test_a_fifo_as_the_lane_ref_with_no_record_blocks_naming_git_switch_and_never_waits(self):
+        os.unlink(self.ref)
+        os.mkfifo(self.ref)
+        with self.assertRaises(smith.Blocked) as cm:
+            smith._lane_recover(self.wt)
+        self.assertIn("git switch", str(cm.exception))
+        self.assertFalse(os.path.lexists(self.ref), "the FIFO is unlinked, never opened")
+
+    def test_a_file_as_the_lane_ref_with_no_record_blocks_naming_git_switch(self):
+        with open(self.ref, "w") as fh:
+            fh.write("not an object id\n")
+        with self.assertRaises(smith.Blocked) as cm:
+            smith._lane_recover(self.wt)
+        self.assertIn("git switch", str(cm.exception))
+        self.assertFalse(os.path.lexists(self.ref))
+
+    def test_a_head_on_a_real_branch_is_not_blocked(self):
+        landlock.lane_end(self.wt, self.lane)
+        self.assertIsNone(smith._lane_recover(self.wt))
+
+    def test_a_mode_000_folder_in_the_lane_is_emptied_before_the_next_lane_starts(self):
+        landlock.lane_end(self.wt, self.lane)
+        sub = os.path.join(self.common, "refs", "heads", "fmw", self.own, "sub")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "x"), "w") as fh:
+            fh.write("x")
+        os.chmod(sub, 0o000)
+        lane = landlock.lane_begin(self.wt, smith._head(self.wt))
+        self.assertIsNotNone(lane, "the lane is made after the chmod walk")
+        self.assertFalse(os.path.lexists(sub))
+
+    def test_a_lane_folder_that_will_not_empty_blocks_the_turn(self):
+        landlock.lane_end(self.wt, self.lane)
+        with mock.patch.object(landlock.shutil, "rmtree"), mock.patch.object(landlock, "_chmod_walk"):
+            os.makedirs(os.path.join(self.common, "refs", "heads", "fmw", self.own), exist_ok=True)
+            with self.assertRaises(landlock.Stuck):
+                landlock.lane_begin(self.wt, smith._head(self.wt))
+            with mock.patch.object(smith, "_head", return_value=smith._head(self.wt)), \
+                    mock.patch.object(landlock, "available", return_value=(True, "")), \
+                    self.assertRaises(smith.Blocked) as cm:
+                smith._lane_begin(self.wt)
+        self.assertIn("can't be emptied", str(cm.exception))
+
+
+class LaneCaches(unittest.TestCase):  # T-6315: a bound (strict) run gets no write grant on a shared home cache or /dev/shm
+    def test_a_bound_run_writes_no_shared_cache_or_shm_while_an_ordinary_run_does(self):
+        d = tempfile.TemporaryDirectory(prefix=PREFIX, dir=os.path.expanduser("~"))
+        self.addCleanup(d.cleanup)
+        base = os.path.realpath(d.name)
+        home, state = os.path.join(base, "home"), os.path.join(base, "state")
+        caches = (".cache", ".npm", ".cargo/registry", ".gradle", ".m2/repository")
+        for sub in caches:
+            os.makedirs(os.path.join(home, sub))
+        project = os.path.join(home, ".claude", "projects", "p")
+        os.makedirs(project)
+        _, wt = make_lane(base, "worktree-agent-caches")
+        with mock.patch.dict(os.environ, {"HOME": home, "FOREMAN_STATE": state}):
+            bound = landlock.writable_for(wt, projects=[project])
+            ordinary = landlock.writable_for(wt)
+        for sub in caches:
+            shared = os.path.realpath(os.path.join(home, sub))
+            self.assertTrue(any(g == shared or g.startswith(shared + os.sep) for g in ordinary), sub)
+            self.assertFalse(any(g == shared or g.startswith(shared + os.sep) for g in bound), sub)
+        self.assertIn("/dev/shm", ordinary)
+        self.assertNotIn("/dev/shm", bound)
+
+
+@unittest.skipUnless(LANDLOCK, "no Landlock here")
+class HiddenFiles(unittest.TestCase):  # T-6374: code a model wrote reads what it needs and no login
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix="sampo-t6374-"))
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        for name in ("home/.claude/login", "home/.claude/settings.json", "home/.aws/deep/key", "home/work/a.txt", "other/b.txt"):
+            os.makedirs(os.path.dirname(os.path.join(self.base, name)), exist_ok=True)
+            with open(os.path.join(self.base, name), "w") as f:
+                f.write("text of " + name)
+
+    def run_under(self, hidden, script, bound=None):
+        rs = landlock.hide([os.path.join(self.base, x) for x in hidden])
+        outer = landlock.prepare(bound) if bound else None
+        try:
+            return subprocess.run(["/bin/sh", "-c", script], cwd=self.base, capture_output=True, text=True, env=ENV, timeout=60,
+                                  preexec_fn=lambda: (outer is not None and landlock.enter(outer), landlock.enter(rs)))
+        finally:
+            os.close(rs)
+            if outer is not None:
+                os.close(outer)
+
+    def test_a_hidden_file_and_all_beneath_a_hidden_folder_do_not_read_and_the_rest_does(self):
+        os.symlink(os.path.join(self.base, "home/.claude/login"), os.path.join(self.base, "other/link"))
+        r = self.run_under(["home/.claude/login", "home/.aws", "home/.missing"],
+                           "for f in home/.claude/login other/link home/.aws/deep/key home/../home/.claude/login "
+                           "home/.claude/settings.json home/work/a.txt other/b.txt; do cat $f; echo; done; "
+                           "ls home/.claude; echo x > other/new; cat other/new")
+        got = r.stdout.split("\n")
+        self.assertEqual(got[:7], ["", "", "", "", "text of home/.claude/settings.json", "text of home/work/a.txt", "text of other/b.txt"])
+        self.assertIn("login", got[7:9], "a folder's names are listed; only the file does not read")
+        self.assertIn("x", got[9:])
+
+    def test_a_login_written_anew_beside_its_file_is_hidden_too(self):
+        r = self.run_under(["home/.claude/login"], "echo fresh > home/.claude/tmp && mv home/.claude/tmp home/.claude/login; "
+                           "cat home/.claude/login || echo refused")
+        self.assertEqual(r.stdout.strip(), "refused")
+
+    def test_a_file_still_moves_to_another_folder_and_a_hidden_one_does_not_move_into_sight(self):
+        code = ("import os\nfor a, b in (('home/work/a.txt', 'other/a.txt'), ('home/.claude/login', 'other/login')):\n    try:\n"
+                "        os.rename(a, b)\n        print('moved')\n    except OSError as e:\n        print('refused')\n")
+        r = self.run_under(["home/.claude/login"], f"{shlex.quote(sys.executable)} -I -c {shlex.quote(code)}")
+        self.assertEqual(r.stdout.split(), ["moved", "refused"], r.stderr[-300:])
+
+    def test_it_adds_to_a_write_bound_and_takes_nothing_from_it(self):
+        r = self.run_under(["home/.aws"], "echo x > home/work/a.txt; echo x > other/b.txt; cat home/work/a.txt home/.aws/deep/key",
+                           bound=[os.path.join(self.base, "home/work"), "/dev/null"])
+        self.assertEqual(r.stdout.strip(), "x")
+        self.assertEqual(read(os.path.join(self.base, "other/b.txt")), "text of other/b.txt")
+
+    def test_the_list_holds_the_logins_and_leaves_a_runs_own_two_keys(self):
+        from sampo import sandbox
+        home = os.path.expanduser("~")
+        got = sandbox.run_hidden()
+        self.assertIn(os.path.join(home, ".claude", landlock._LOGIN_FILE), got)
+        self.assertIn(os.path.join(home, ".aws"), got)
+        self.assertEqual([x for x in sandbox.CREDENTIALS if os.path.join(home, x) not in got], list(sandbox.RUN_KEYS))
 
 
 if __name__ == "__main__":

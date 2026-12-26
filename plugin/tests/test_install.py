@@ -1,6 +1,7 @@
 """T-4841: a clean install puts both `fm` and `sampo` on PATH (~/.local/bin), as the README says (T-3300 finding 2).
 T-3369: install.sh reads SAMPO_REPO / SAMPO_HOME / SAMPO_DESKTOP_REPO first; the FOREMAN_* names still work."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ INSTALL = os.path.join(ROOT, "install.sh")
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
 
-class InstallEnv(unittest.TestCase):
+class _InstallCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -52,6 +53,8 @@ class InstallEnv(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(home, ".git")), r.stdout + r.stderr)
         self.assertIn("Sampo is installed at " + home, r.stdout)
 
+
+class InstallEnv(_InstallCase):
     def test_sampo_names(self):
         h = self.home("a")
         self.check(self.run_install(SAMPO_REPO=self.src, SAMPO_HOME=h), h)
@@ -217,6 +220,136 @@ class InstallScript(unittest.TestCase):
         link = text.index("setup.ensure_fm_link()")
         self.assertGreater(link, wiring)
         self.assertIn("so any shell finds sampo", text)
+
+
+# The step order and labels every install.sh test below relies on. A step is a function step_<name>() whose line
+# above reads "# N. Title"; the README's "What install.sh does" list must give the same N and Title in the same order.
+STEPS = [(1, "Python", "python"), (2, "Clone or update the repo", "repo"), (3, "Home migration", "migrate"),
+         (4, "Curated plugins", "plugins"), (5, "Sampo plugin", "sampo_plugin"), (6, "Permission mode", "permission"),
+         (7, "Wiring into ~/.claude", "wiring"), (8, "Foreman Desktop", "desktop"),
+         (9, "Local embedding models", "local_models"), (10, "Native guard binary", "native")]
+
+
+class InstallSteps(unittest.TestCase):
+    def setUp(self):
+        with open(INSTALL, encoding="utf-8") as f:
+            self.text = f.read()
+        self.lines = self.text.splitlines()
+
+    def body(self, name):
+        start = self.text.index(f"step_{name}() {{")
+        return self.text[start:self.text.index("\n}\n", start)]
+
+    def test_one_function_per_step_each_numbered_once(self):
+        found = []
+        for i, line in enumerate(self.lines):
+            m = re.match(r"^step_(\w+)\(\) \{$", line)
+            if m:
+                label = re.match(r"^# (\d+)\. (.+)$", self.lines[i - 1])
+                self.assertIsNotNone(label, f"step_{m.group(1)} has no '# N. Title' line above it")
+                found.append((int(label.group(1)), label.group(2), m.group(1)))
+        self.assertEqual(found, STEPS)
+
+    def test_each_step_is_called_once_in_order(self):
+        called = [m.group(1) for line in self.lines for m in [re.match(r"^step_(\w+)$", line)] if m]
+        self.assertEqual(called, [name for _, _, name in STEPS])
+
+    def test_chmod_runs_after_the_repo_checks(self):
+        self.assertEqual(self.text.count('chmod +x "$SAMPO_HOME"/*.sh'), 1)
+        body = self.body("repo")
+        chmod = body.index('chmod +x "$SAMPO_HOME"/*.sh')
+        self.assertGreater(chmod, body.index("set SAMPO_REPO="), "the placeholder check runs first")
+        self.assertGreater(chmod, body.index("isn't a git repo"), "the not-a-git-repo check runs first")
+
+    def test_an_unreadable_clone_returns_before_the_chmod(self):  # T-3883: chmod on a clone we do not own fails under set -e
+        home = os.path.join(tempfile.mkdtemp(), "sampo")
+        self.addCleanup(shutil.rmtree, os.path.dirname(home), True)
+        os.makedirs(os.path.join(home, ".git"))  # a .git that git cannot read
+        script = os.path.join(home, "setup-plugins.sh")
+        open(script, "w").close()
+        os.chmod(script, 0o644)
+        sh = ("set -euo pipefail\nsay() { :; }\nok() { :; }\ndie() { echo died; exit 9; }\n"
+              "skip() { echo \"skip: $*\"; }\n"
+              f"SAMPO_HOME={home!r}\nSAMPO_REPO=x\n" + self.body("repo") + "\n}\nstep_repo\necho finished\n")
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("finished", r.stdout)
+        self.assertEqual(os.stat(script).st_mode & 0o111, 0, "chmod ran on a clone git could not read")
+        self.assertFalse(os.path.exists(os.path.join(home, "local")), "the mkdir ran on a clone git could not read")
+
+
+class InstallOutput(_InstallCase):
+    def test_done_skipped_and_summary_lines(self):
+        h = self.home("g")
+        r = self.run_install(SAMPO_REPO=self.src, SAMPO_HOME=h)
+        self.check(r, h)
+        out = r.stdout
+        self.assertRegex(out, r"(?m)^  ✓ cloned ")
+        self.assertRegex(out, r"(?m)^  • .*--no-plugins")
+        self.assertRegex(out, r"(?m)^  • .*--no-wiring")
+        self.assertRegex(out, r"(?m)^Summary: \d+ done, \d+ skipped, \d+ need you")
+        self.assertRegex(out, r"(?m)^Done: .*cloned ")
+        self.assertRegex(out, r"(?m)^Skipped: .*--no-plugins.*--no-wiring")
+        self.assertRegex(out, r"(?m)^Next: ")
+
+    def test_an_explicit_home_is_not_moved_by_the_installer(self):
+        log = os.path.join(self.tmp, "migrate.log")
+        bin_dir = os.path.join(self.src, "plugin", "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "sampo"), "w", encoding="utf-8") as f:
+            f.write('import os, sys\n'
+                    'with open(os.environ["SAMPO_TEST_LOG"], "a") as f:\n'
+                    '    f.write(" ".join(sys.argv[1:]) + "\\n")\n'
+                    'print("already migrated; nothing changed")\n')
+        subprocess.run(GIT + ["-C", self.src, "add", "."], check=True, capture_output=True)
+        subprocess.run(GIT + ["-C", self.src, "commit", "-q", "-m", "fake sampo"], check=True, capture_output=True)
+        h = self.home("mig")
+        r = self.run_install(SAMPO_REPO=self.src, SAMPO_HOME=h, SAMPO_TEST_LOG=log)
+        self.check(r, h)
+        self.assertFalse(os.path.exists(log), "a move belongs to sampo migrate home, never an install")
+
+    def test_update_pulls_only_on_main(self):
+        h = self.home("h")
+        self.check(self.run_install(SAMPO_REPO=self.src, SAMPO_HOME=h), h)
+        subprocess.run(GIT + ["-C", h, "checkout", "-q", "-b", "feature"], check=True, capture_output=True)
+        r = self.run_install(SAMPO_HOME=h)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^  • not pulled: .*feature, not main")
+
+    def test_unreadable_git_repo_skips_the_pull_and_still_finishes(self):  # review T-3883: set -e exited at git status
+        h = self.home("u")
+        self.check(self.run_install(SAMPO_REPO=self.src, SAMPO_HOME=h), h)
+        r = self.run_install(SAMPO_HOME=h, GIT_DIR=os.path.join(self.tmp, "no-such-git-dir"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^  • not pulled: ")
+        self.assertRegex(r.stdout, r"(?m)^Summary: ")
+
+
+class InstallDocsAgree(unittest.TestCase):
+    SENTENCE = ("To pick up an install or update, run `/reload-plugins` in Claude Code; after a plugin move "
+                "(`sampo migrate plugins`), restart Claude Code instead.")
+
+    def read(self, name):
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_readme_and_install_md_give_the_same_reload_instruction(self):
+        for name in ("README.md", "INSTALL.md"):
+            self.assertIn(self.SENTENCE, self.read(name), name)
+
+    def test_T_3880_install_step_labels_and_no_native_references_agree(self):
+        labels = re.findall(r"^# (\d+)\. ", self.read("install.sh"), re.M)
+        self.assertEqual([int(n) for n in labels], list(range(1, len(STEPS) + 1)))
+        native = next(n for n, _, step in STEPS if step == "native")
+        for name in ("install.sh", "README.md"):
+            self.assertRegex(self.read(name), rf"--no-native.*\bstep {native}\b", name)
+
+    def test_readme_install_list_matches_the_step_order(self):
+        readme = self.read("README.md")
+        start = readme.index("**What `install.sh` does:**")
+        section = readme[start:readme.index("\n## ", start)]
+        listed = [(int(n), title) for n, title in re.findall(r"^(\d+)\. \*\*([^*]+)\*\*", section, re.M)]
+        self.assertEqual(listed, [(n, title) for n, title, _ in STEPS])
 
 
 if __name__ == "__main__":

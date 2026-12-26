@@ -4,11 +4,51 @@ import json
 import os
 import re
 import subprocess
+import unittest
+from unittest import mock
 
 from helpers import ForemanTestCase, read_text
 
 from sampo import core as c
 import fmguard as g
+
+
+class LaneMirror(unittest.TestCase):
+    def test_preflight_shares_a_lookup_only_when_no_mirror_can_import(self):
+        import contextlib
+        import io
+        from sampo import cli, eco, sync
+
+        for enabled, expected in ((False, 1), (True, 2)):
+            first = c.Project("one", "/fixture/lane", "/fixture/one", lane="T-0012")
+            second = c.Project("two", "/fixture/lane", "/fixture/two", lane="T-0013")
+            with self.subTest(enabled=enabled), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(cli, "resolve", side_effect=[first, second]) as lookup, \
+                    mock.patch.object(c, "read_meta", return_value={"sync": enabled}), \
+                    mock.patch.object(sync, "incoming", return_value=False), \
+                    mock.patch.object(eco, "fold_on_run", return_value=False) as fold:
+                cli.main(["help"])
+                self.assertEqual(lookup.call_count, expected)
+                fold.assert_called_once_with(second if enabled else first, None)
+
+    def test_disabled_sync_does_not_resolve_the_main_checkout(self):
+        lane = c.Project("fixture", "/fixture/lane", "/fixture/state", lane="T-0012")
+        with mock.patch.object(c, "read_meta", return_value={"sync": False}), \
+                mock.patch.object(c, "main_worktree", return_value="/fixture/main") as lookup, \
+                mock.patch("sampo.sync.export") as export:
+            c.export_mirror(lane)
+        lookup.assert_not_called()
+        export.assert_not_called()
+
+    def test_enabled_sync_resolves_the_main_checkout_before_each_export(self):
+        lane = c.Project("fixture", "/fixture/lane", "/fixture/state", lane="T-0012")
+        with mock.patch.object(c, "read_meta", return_value={"sync": True}), \
+                mock.patch.object(c, "main_worktree", side_effect=["/fixture/one", "/fixture/two"]), \
+                mock.patch("sampo.sync.export") as export:
+            c.export_mirror(lane)
+            c.export_mirror(lane)
+        self.assertEqual([call.args[0].root for call in export.call_args_list], ["/fixture/one", "/fixture/two"])
+        self.assertTrue(all(call.args[0].dir == lane.dir and not call.args[0].lane for call in export.call_args_list))
 
 
 class Sync(ForemanTestCase):
@@ -54,6 +94,40 @@ class Sync(ForemanTestCase):
             f.write("\n- theirs\n")
         sync.export(p)
         self.assertIn("- theirs", read_text(path))
+
+    def test_sync_off_export_refuses_before_the_first_write_or_a_legacy_move(self):
+        from sampo import sync
+        p = c.find_project(self.repo)
+        old = os.path.join(self.repo, sync.OLD)
+        for mode in ("unset", "off"):
+            with self.subTest(mode=mode):
+                if mode == "off":
+                    self.fm("sync", "off")
+                    os.makedirs(old, exist_ok=True)
+                    with open(os.path.join(old, "README.md"), "w") as f:
+                        f.write("# .foreman\n")
+                result = self.fm("sync", "export", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("sync is off", result.stderr.lower())
+                self.assertIn("sampo sync on", result.stderr)
+                self.assertFalse(os.path.lexists(self.mirror))
+                self.assertFalse(os.path.exists(os.path.join(p.dir, sync.STAMPS)))
+                self.assertFalse(c.ledger_tail(p, kinds=("sync_export",)))
+        self.assertEqual(read_text(os.path.join(old, "README.md")), "# .foreman\n")
+
+    def test_sync_off_keeps_existing_mirror_files_and_blocks_direct_refresh(self):
+        from sampo import sync
+        self.fm("sync", "off")
+        p = c.find_project(self.repo)
+        os.makedirs(self.mirror)
+        note = os.path.join(self.mirror, "README.md")
+        with open(note, "w") as f:
+            f.write("# .sampo\nprivate local note\n")
+        self.assertEqual(sync.export(p), 0)
+        self.assertEqual(os.listdir(self.mirror), ["README.md"])
+        self.assertEqual(read_text(note), "# .sampo\nprivate local note\n")
+        self.assertFalse(os.path.exists(os.path.join(p.dir, sync.STAMPS)))
+        self.assertFalse(c.read_meta(p).get("sync_base"))
 
     def test_the_mirror_follows_every_change_and_stops_when_off(self):
         self.fm("sync", "on")
@@ -195,6 +269,29 @@ class Sync(ForemanTestCase):
         saved = os.path.join(p.dir, "sync-conflicts")
         self.assertTrue(any("their change" in read_text(os.path.join(saved, f)) for f in os.listdir(saved)))
 
+    def test_raw_setups_jsonl_cannot_publish_private_notes_or_select_a_new_live_setup(self):
+        # T-14010: setups include free-form reasons and the last span controls the next run.
+        from sampo import kalevala_setups as setups, sync
+        p = c.find_project(self.repo)
+        local = setups._path(p)
+        mirrored = os.path.join(self.mirror, os.path.relpath(local, p.dir))
+        here, other = setups.variants(setups.make())[:2]
+
+        def write(path, setup, day, reason):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            row = dict(level=1, setup=setup, at=f"2026-01-{day:02d}T00:00:00Z", act="a" * 16, undo=False, reason=reason)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+
+        write(local, here, 1, "local fixture note")
+        self.assertGreater(sync.export(p), 0)
+        self.assertFalse(os.path.exists(mirrored))
+        write(mirrored, other, 2, "from another machine")
+        self.assertFalse(sync.incoming(p))
+        sync.import_(p)
+        self.assertEqual(setups.live(p, 1), here)
+        self.assertEqual(len(setups.history(p, 1)), 1)
+
     def test_unresolved_merges_symlinks_and_odd_names_are_refused(self):
         self.fm("sync", "on")
         self.pulled(lambda t: t + "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> branch\n")
@@ -262,6 +359,54 @@ class Sync(ForemanTestCase):
             self.assertNotIn(k, b.meta)
         mine = c.find_brief(c.find_project(self.repo), self.tid)
         self.assertFalse(mine.meta.get("confirm"), "a task this machine already had keeps its own confirm")
+
+    def test_worker_proc_never_travels_and_a_pulled_process_cannot_replace_a_local_lease(self):
+        from sampo import sync
+        p = c.find_project(self.repo)
+        local, remote = "local|234|567", "remote|890|123"
+        b = c.find_brief(p, self.tid)
+        b.meta.update(worker_proc=local, builder_proc=local)  # serve._stamp_worker writes both
+        c.save_brief(p, b)
+        sync.export(p)
+        exported = self.exported()
+        self.assertNotIn(local, exported)
+        self.assertNotIn("worker_proc:", exported)
+        self.assertNotIn("builder_proc:", exported)
+        pulled = c.Brief.parse(exported)
+        pulled.meta.update(worker_proc=remote, builder_proc=remote)
+        self.pulled(lambda _: pulled.render() + "- change from another machine\n")
+        pulled.meta["id"] = "T-0099"
+        self.pulled(lambda _: pulled.render(), "tasks/T-0099-remote.md")
+        result = sync.import_(p)
+        self.assertEqual((result["added"], result["updated"], result["conflicts"]), (1, 1, []))
+        updated, new = c.find_brief(p, self.tid), c.find_brief(p, "T-0099")
+        self.assertIn("change from another machine", updated.render())
+        self.assertTrue(new.meta.get("confirm"))
+        for key in ("worker_proc", "builder_proc"):
+            self.assertEqual(updated.meta.get(key), local)
+            self.assertNotIn(key, new.meta)
+
+    def test_an_unchanged_legacy_worker_proc_stamp_is_scrubbed_once(self):
+        from sampo import sync
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta.update(worker_proc="local|234|567", builder_proc="local|234|567")
+        c.save_brief(p, b)
+        sync.export(p)
+        old = c.Brief.parse(self.exported())
+        old.meta.update(worker_proc=b.meta["worker_proc"], builder_proc=b.meta["builder_proc"])
+        path = self.pulled(lambda _: old.render())
+        rel = os.path.relpath(path, self.mirror)
+        meta = c.read_meta(p)
+        meta["sync_base"][rel] = sync._sha(read_text(path))
+        c.write_meta(p, meta)
+        stamps = sync._stamps(p)
+        stamps["v"], stamps[rel][1] = 2, sync._stamp(path)
+        c.write_atomic(os.path.join(p.dir, sync.STAMPS), json.dumps(stamps))
+        self.assertEqual(sync.export(p), 1)
+        self.assertNotIn("local|234|567", self.exported())
+        self.assertEqual(sync.export(p), 0)
+        self.assertEqual(c.find_brief(p, self.tid).meta.get("worker_proc"), "local|234|567")
 
     def test_pulled_titles_cannot_carry_terminal_sequences(self):
         # round-4 adversary audit: fm queue printed titles straight from disk
@@ -450,6 +595,260 @@ class Sync(ForemanTestCase):
         self.assertEqual(sync.export(p), 0, "rewritten once")
         self.assertEqual(sync.import_(p)["conflicts"], [], "the redacted copy reads as unchanged")
 
+    def test_a_repo_leaves_named_and_open_security_briefs_out_of_its_public_mirror(self):
+        # .sampo-leave-out: a public repo names what stays home (another project's brief, a transcript, an unrepaired
+        # weakness). What was mirrored before goes, the lines of decisions.md and fixes.md that name it too; the
+        # local records stay, and a security brief comes back once it is closed
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        hole = self.fm_json("task", "new", "Escape through a link", "--type", "SECURITY", "--tier", "S", "--step", "close it",
+                            "--ac", "refused")["id"]
+        other = self.fm_json("task", "new", "Somebody else's app", "--type", "FEATURE", "--tier", "S", "--step", "x", "--ac", "y")["id"]
+        self.fm("decide", f"{other}: their app keeps its old name")
+        sync.export(p)
+
+        def mirrored():
+            return " ".join(sync._walk(self.mirror)), read_text(os.path.join(self.mirror, "decisions.md"))
+        names, decisions = mirrored()
+        self.assertTrue(hole in names and other in names and "their app" in decisions, "mirrored without the list")
+        with open(os.path.join(self.repo, ".sampo-leave-out"), "w") as f:
+            f.write(f"# stays home\nopen-security\n{other}\nresearch/csv-notes.md\n")
+        theirs = os.path.join(self.mirror, next(r for r in sync._walk(self.mirror) if other in r))
+        with open(theirs, "a") as f:
+            f.write("\n## Resume here\npulled from the repo\n")
+        sync.export(p)
+        self.assertTrue(os.path.isfile(theirs), "changed in the repo: the import takes it before it goes")
+        sync.import_(p)
+        sync.export(p)
+        names, decisions = mirrored()
+        for gone in (hole, other, "csv-notes"):
+            self.assertNotIn(gone, names)
+        self.assertNotIn("their app", decisions)
+        self.assertIn(self.tid, names)
+        self.assertIn("CSV over XLSX", decisions)
+        self.assertEqual(sync.export(p), 0, "settled: nothing is written twice")
+        self.assertEqual(sync.import_(p)["conflicts"], [])
+        self.assertIn("their app", read_text(os.path.join(p.dir, "decisions.md")), "the local record stays")
+        self.assertTrue(c.find_brief(p, other) and c.find_brief(p, hole))
+        b = c.find_brief(p, hole)
+        b.meta["status"] = "done"
+        c.save_brief(p, b)
+        sync.export(p)
+        self.assertIn(hole, mirrored()[0], "closed: the repair is public, so its brief may be")
+
+    def left_out(self, *entries):
+        with open(os.path.join(self.repo, ".sampo-leave-out"), "w") as f:
+            f.write("\n".join(entries) + "\n")
+
+    def new(self, title, kind="FEATURE"):
+        return self.fm_json("task", "new", title, "--type", kind, "--tier", "S", "--step", "x", "--ac", "y")["id"]
+
+    def mirror_text(self):
+        """Every mirrored name and text, as somebody who clones the repo reads it."""
+        from sampo import sync
+        return "\n".join(rel + "\n" + read_text(os.path.join(self.mirror, rel)) for rel in sync._walk(self.mirror))
+
+    def test_an_open_security_brief_is_named_nowhere_in_the_public_mirror_until_it_closes(self):
+        # review of the leave-out list: the ids behind open-security were not withheld from decisions, fixes, research
+        # notes and other briefs, and a state change rewrote none of them
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        hole = self.new("Escape through a link", "SECURITY")
+        after = self.new(f"Leftovers of {hole}: the second path")
+        self.fm("decide", f"{hole}: the link is followed on purpose")
+        self.fm("research", "add", f"{hole}-review", input="# Review\nmkfifo opens it\n")
+        self.fm("research", "add", "weekly", input=f"# Week\nCSV went out\n- {hole} the fifo path is open\n  and mkfifo proves it\n- next\n")
+        with open(os.path.join(p.dir, "fixes.md"), "a") as f:
+            f.write(f"- `x` -> run `sampo task show {hole}`\n- `y` -> run `ls`\n")
+        b = c.find_brief(p, self.tid)
+        b.meta["depends_on"] = [hole]
+        b.set_section("Resume here", f"Before\n\nTwo ways in, both open.\nwaits for {hole}, the escape\nand a second way\n\nAfter")
+        c.save_brief(p, b)
+        sync.export(p)
+        self.assertGreater(self.mirror_text().count(hole), 6, "mirrored without the list")
+        self.left_out("open-security")
+        sync.export(p)
+        text = self.mirror_text()
+        self.assertNotIn(hole, text)
+        self.assertNotIn(after, text, "a brief titled after it tells the same story")
+        for secret in ("on purpose", "mkfifo", "fifo path", "the escape", "Two ways in", "a second way"):
+            self.assertNotIn(secret, text)
+        for kept in ("CSV went out", "- next", "run `ls`", "Before\n", "After", "CSV over XLSX"):
+            self.assertIn(kept, text)
+        self.assertEqual(sync.export(p), 0, "settled")
+        self.assertEqual(sync.import_(p), {"added": 0, "updated": 0, "conflicts": []})
+        self.assertIn(f"waits for {hole}", c.find_brief(p, self.tid).render(), "the local record is whole")
+        b = c.find_brief(p, hole)
+        b.meta["status"] = "done"
+        c.save_brief(p, b)
+        sync.export(p)
+        text = self.mirror_text()
+        for back in ("on purpose", "mkfifo", "fifo path", "the escape", after):
+            self.assertIn(back, text, "closed: every file is written again")
+        b.meta["status"] = "captured"
+        c.save_brief(p, b)
+        sync.export(p)
+        self.assertNotIn(hole, self.mirror_text(), "opened again")
+
+    def test_a_brief_archived_and_then_listed_leaves_no_older_copy(self):
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        other = self.new("Somebody else's app")
+        sync.export(p)
+        b = c.find_brief(p, other)
+        os.makedirs(os.path.join(p.dir, "archive", "2026-12"))
+        os.rename(b.path, os.path.join(p.dir, "archive", "2026-12", os.path.basename(b.path)))
+        self.left_out(other)
+        sync.export(p)
+        self.assertNotIn(other, self.mirror_text())
+        self.assertFalse([k for k in c.read_meta(p)["sync_base"] if other in k])
+        self.assertFalse([k for k in sync._stamps(p) if other in k])
+
+    def test_an_archived_open_security_brief_stays_home(self):
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        hole = self.new("Escape through a link", "SECURITY")
+        b = c.find_brief(p, hole)
+        os.makedirs(os.path.join(p.dir, "archive", "2026-12"))
+        path = os.path.join(p.dir, "archive", "2026-12", os.path.basename(b.path))
+        os.rename(b.path, path)
+        self.fm("decide", f"{hole}: the link is followed on purpose")
+        sync.export(p)
+        self.assertIn(hole, self.mirror_text())
+        self.left_out("open-security")
+        for _ in range(2):  # the second one asks the kept answer about the archive
+            sync.export(p)
+            self.assertNotIn(hole, self.mirror_text())
+        b = c.Brief.parse(read_text(path))
+        b.meta["status"] = "dropped"
+        c.write_atomic(path, b.render())
+        sync.export(p)
+        self.assertIn("on purpose", self.mirror_text(), "closed in the archive: told again")
+
+    def test_a_weakness_that_opens_or_closes_rewrites_only_the_files_that_name_it(self):
+        # an export runs at every saved change under the project's lock, over thousands of files: Sampo files SECURITY
+        # briefs by itself, and each one made the next command read and redact them all
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        self.left_out("open-security")
+        sync.export(p)
+        with mock.patch.object(sync, "_outgoing", side_effect=sync._outgoing) as made:
+            hole = self.new("Escape through a link", "SECURITY")
+            made.reset_mock()
+            sync.export(p)
+            self.assertEqual([x.args[0] for x in made.call_args_list], [], "nobody names it")
+            self.fm("research", "add", "weekly", input=f"# Week\n- {hole} is open\n- next\n")
+            sync.export(p)
+            b = c.find_brief(p, hole)
+            b.meta["status"] = "done"
+            c.save_brief(p, b)
+            made.reset_mock()
+            sync.export(p)
+            self.assertEqual(sorted(x.args[0].split("/")[0] for x in made.call_args_list), ["research", "tasks"])
+        self.assertIn(f"{hole} is open", self.mirror_text())
+
+    def test_what_belongs_to_a_line_that_names_a_withheld_brief_goes_with_it(self):
+        from sampo import sync
+        for name, text, kept in (
+                ("section", "# Notes\nkeep\n## T-0007 the fifo\nGONE\n\n- GONE\n### deeper\nGONE\n## Next\nkeep\n", "# Notes\nkeep\n## Next\nkeep\n"),
+                ("title", "# About T-0007\nGONE\n## Any\nGONE\n", ""),
+                ("list after a colon", "keep\n\nFound by T-0007:\n- GONE\n  GONE\n\n- GONE\n\nkeep\n- keep\n", "keep\n\n\n\nkeep\n- keep\n"),
+                ("table after a colon", "T-0007 says:\n\n| GONE |\n|---|\n| GONE |\n\nkeep\n", "\n\nkeep\n"),
+                ("code after a colon", "T-0007 has a hole:\n```sh\nGONE\n\n# GONE\n```\nkeep\n", "keep\n"),
+                ("code after an item", "- T-0007 has a hole:\n\n```\nGONE\n```\n- keep\n", "\n- keep\n"),
+                ("code that names it", "keep\n```\nGONE\nsampo task show T-0007\n```\nkeep\n", "keep\nkeep\n"),
+                ("no colon", "T-0007 is done.\n\n- keep\n", "\n- keep\n"),
+                ("items side by side", "- T-0007:\n- keep\n", "- keep\n"),
+                ("a heading in code ends nothing", "## T-0007\n```\n# GONE\n```\nGONE\n# Next\n", "# Next\n"),
+                ("a bold line as a heading", "keep\n\n**T-0007 the fifo**\n\nGONE\n\n- GONE\n\n**Next**\n\nkeep\n", "keep\n\n**Next**\n\nkeep\n"),
+                ("a bold line inside a paragraph", "T-0007 has a hole.\n**It is open**\nGONE\n\nkeep\n", "\nkeep\n"),
+                ("a bold line inside an item", "- T-0007 has a hole.\n**It is open**\nGONE\n- keep\n", "- keep\n"),
+                ("an underlined heading", "T-0007 the fifo\n====\nGONE\n\nGONE\n\nNext\n----\nGONE\n\nTop\n===\nkeep\n", "Top\n===\nkeep\n"),
+                ("log lines", '{"id": "T-0007"}\n{"id": "T-0008"}\n', '{"id": "T-0008"}\n')):
+            with self.subTest(name):
+                self.assertEqual(sync._without_lines({"T-0007"}, text), kept)
+
+    def test_the_owners_daily_budget_is_told_without_its_amounts(self):
+        from sampo import sync
+        for text, told in (
+                ("today $104.50 of $100.00 is spent; or raise it: sampo budget set --day 100 --because x", "today $N of $N is spent; or raise it: sampo budget set --day N --because x"),
+                ("the day cap went from 100 to 200 USD", "the day cap went from N to N USD"),
+                ("a USD 100/day cap, 16 threads and 3 lanes", "a USD N/day cap, 16 threads and 3 lanes"),
+                ("the daily budget is over its cap ($104.50/$100)", "the daily budget is over its cap ($N/$N)"),
+                ("the $200 cap needed a task: `override cap=200`", "the $N cap needed a task: `override cap=N`"),
+                ("- [x] today's cap as 100.00: `sampo budget | grep 'of .100.00'`", "- [x] today's cap as N: `sampo budget | grep 'of .N'`"),
+                ("today 3 tests of 100 ran, 12.5 s each", "today 3 tests of 100 ran, 12.5 s each"),
+                ("it may take $100 a day", "it may take $N a day"),
+                ("two caps today: $100 and $200", "two caps today: $N and $N"),
+                ("the day cap is 100", "the day cap is N"),
+                ("blocked by the 100 USD spending cap", "blocked by the N USD spending cap"),
+                ("a card costs $0.04", "a card costs $0.04")):
+            with self.subTest(text):
+                self.assertEqual(sync._without_lines({"day-budget"}, text), told)
+                self.assertEqual(sync._without_lines({"T-0007"}, text), text, "only a repo that asks for it")
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        b = c.find_brief(p, self.tid)
+        b.meta["pilot_reason"] = "budget: today $104.50 of $100.00 is spent"
+        b.set_section("Resume here", "today $104.50 of $100.00 is spent\ntoday $109.50 of $100.00 is spent")
+        c.save_brief(p, b)
+        self.left_out("day-budget")
+        sync.export(p)
+        self.assertNotIn("104.50", self.mirror_text())
+        self.assertEqual(sync.export(p), 0)
+        self.assertEqual(sync.import_(p), {"added": 0, "updated": 0, "conflicts": []})
+        self.assertEqual(c.find_brief(p, self.tid).render().count("$104.50 of $100.00"), 2, "the local record keeps them")
+        rel = next(r for r in sync._walk(self.mirror) if self.tid in r)
+        self.pulled(lambda t: re.sub(r"(?m)^updated: .*$", "updated: 2999-01-01T00:00:00Z", t) + "- 2999-01-01T00:00:00Z pulled note\n", rel)
+        self.assertEqual(sync.import_(p)["updated"], 1)
+        text = c.find_brief(p, self.tid).render()
+        self.assertEqual((text.count("$104.50 of $100.00"), "pulled note" in text), (2, True), "after a pull too")
+        self.assertIn("today $104.50 of $100.00 is spent\ntoday $109.50 of $100.00 is spent", text, "each line its own")
+
+    def test_an_entry_the_leave_out_list_does_not_know_stops_the_export(self):
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        for wrong in ("T-007", "T-0001-add-export.md", "open_security", "notes/x.md"):
+            with self.subTest(wrong=wrong):
+                self.left_out(wrong)
+                with self.assertRaisesRegex(ValueError, "leave-out"):
+                    sync.export(p)
+
+    def test_a_newer_repo_copy_gives_back_the_lines_the_mirror_withheld(self):
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        hole = self.new("Escape through a link", "SECURITY")
+        b = c.find_brief(p, self.tid)
+        b.meta["depends_on"] = [hole]
+        b.set_section("Resume here", f"- Before\n- waits for {hole}, the escape\n  through the fifo\n- After")
+        c.save_brief(p, b)
+        self.left_out("open-security")
+        sync.export(p)
+        rel = next(r for r in sync._walk(self.mirror) if self.tid in r)
+        other = self.new("Another one")
+        self.pulled(lambda t: re.sub(r"(?m)^updated: .*$", "updated: 2999-01-01T00:00:00Z", t).replace("After", "After all")
+                    .replace("depends_on: []", f"depends_on: [{other}]"), rel)
+        self.assertEqual(sync.import_(p)["updated"], 1)
+        b = c.find_brief(p, self.tid)
+        self.assertIn(f"- Before\n- waits for {hole}, the escape\n  through the fifo\n- After all", b.render())
+        self.assertEqual(sorted(b.meta["depends_on"]), sorted([hole, other]), "the repo's new entry and the withheld one")
+
+    def test_an_unreadable_leave_out_list_stops_the_export(self):
+        from sampo import sync
+        self.fm("sync", "on")
+        p = c.find_project(self.repo)
+        with open(os.path.join(self.repo, ".sampo-leave-out"), "wb") as f:
+            f.write(b"\xff\xfe T-0001\n")
+        with self.assertRaises(ValueError):
+            sync.export(p)
+
     def test_an_unreadable_private_list_stops_the_export_and_import_and_writes_nothing(self):
         # T-4804: the mirror is committed and pushed: with a list that exists and can't be read, 'no terms' would let the
         # user's domain through in a file nobody redacts again. One fixed line, no term, no path; the files stay as they were
@@ -577,6 +976,17 @@ class Sync(ForemanTestCase):
         self.assertEqual(moved[0]["data"]["sha"], self.git("rev-parse", "--short", "HEAD"))
         self.fm("sync", "export")  # a second run moves nothing
         self.assertEqual(int(self.git("rev-list", "--count", "HEAD")), int(before) + 1)
+
+    def test_the_rename_commit_waits_while_a_train_holds_trunk(self):  # T-7125: T-6500's rule for every trunk commit
+        old = self.legacy()
+        head = self.git("rev-parse", "HEAD")
+        p = c.find_project(self.repo)
+        with c.lock(os.path.join(p.dir, "train")):
+            self.fm("sync", "export")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head, "no commit moved trunk under the train")
+        self.assertTrue(os.path.isdir(old), "the folder stays put until the train is over")
+        self.fm("sync", "export")
+        self.assertFalse(os.path.exists(old))
 
     def test_an_ignored_foreman_is_renamed_without_a_commit(self):
         with open(os.path.join(self.repo, ".gitignore"), "a") as f:

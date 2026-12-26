@@ -1,0 +1,90 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "Scroll-driven animation with a fallback".
+     CSS scroll and view timelines drive a progress bar, a drifting disc and each card's entrance, all behind @supports.
+     Where the timeline is missing, a small script (one IntersectionObserver and a passive scroll read) does the same
+     jobs with a class, so the page is never blank. Reduced motion shows every card in place and hides the bar. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scroll-driven animation with a fallback</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f3eee4, #15171c);
+    --ink: light-dark(#1d2025, #ece7dd);
+    --muted: light-dark(#575c66, #a4a9b3);
+    --panel: light-dark(#fffaf0, #1e222a);
+    --line: light-dark(#d9d0bf, #333844);
+    --accent: light-dark(#b0431d, #ff9a6b);
+    --ease: cubic-bezier(.2, .7, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  main { max-width: 38rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+  h1 { font-size: clamp(1.5rem, 6vw, 2.4rem); line-height: 1.1; margin: 0 0 .5rem; }
+  .lede { color: var(--muted); margin: 0 0 2rem; }
+  .bar { position: fixed; inset: 0 0 auto 0; height: 4px; background: var(--accent); transform: scaleX(0); transform-origin: 0 50%; z-index: 2; }
+  .disc { position: fixed; right: -3rem; top: 30vh; width: 9rem; height: 9rem; border-radius: 50%; z-index: 0;
+          background: radial-gradient(circle at 35% 30%, var(--accent), transparent 70%); opacity: .35; }
+  .card { position: relative; z-index: 1; margin: 0 0 1.25rem; padding: 1.1rem 1.25rem; border: 1px solid var(--line);
+          border-radius: 14px; background: var(--panel); box-shadow: 0 8px 20px -14px rgb(0 0 0 / .5); }
+  .card:nth-of-type(even) { border-radius: 3px 22px 3px 22px; box-shadow: 0 2px 0 var(--line); }
+  .card h2 { margin: 0 0 .25rem; font-size: 1.1rem; }
+  .card p { margin: 0; color: var(--muted); }
+  .card b { color: var(--accent); font-variant-numeric: tabular-nums; }
+
+  /* The timeline path: the browser runs it on the compositor, tied to the scroll offset, with no script. */
+  @keyframes grow { to { transform: scaleX(1); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(36px) scale(.97); } to { opacity: 1; transform: none; } }
+  @keyframes drift { from { transform: translateY(-14vh) rotate(-10deg); } to { transform: translateY(14vh) rotate(10deg); } }
+  @supports (animation-timeline: view()) {
+    .bar { animation: grow linear both; animation-timeline: scroll(root); }
+    .disc { animation: drift linear both; animation-timeline: scroll(root); }
+    .card { animation: rise var(--ease) both; animation-timeline: view(); animation-range: entry 0% entry 80%; }
+  }
+  /* The fallback path: the script adds .no-timeline, then .in as each card enters. Nothing is hidden before that. */
+  .no-timeline .card { transition: opacity .6s var(--ease), transform .6s var(--ease); }
+  .no-timeline .card:not(.in) { opacity: 0; transform: translateY(36px) scale(.97); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bar, .disc { display: none; }
+    .card { animation: none; transition: none; opacity: 1; transform: none; }
+    .no-timeline .card:not(.in) { opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="bar" aria-hidden="true"></div>
+<div class="disc" aria-hidden="true"></div>
+<main>
+  <h1>Scroll-driven animation with a fallback</h1>
+  <p class="lede">Scroll this page. The bar, the disc and each card follow the scroll position.</p>
+  <section class="card"><h2><b>1</b> A timeline, not a listener</h2><p>The browser ties the keyframes to the scroll offset, off the main thread.</p></section>
+  <section class="card"><h2><b>2</b> Ranges choose the moment</h2><p>Each card finishes its entrance by the time it is four fifths in view.</p></section>
+  <section class="card"><h2><b>3</b> Two properties only</h2><p>Transform and opacity move; layout and paint stay where they were.</p></section>
+  <section class="card"><h2><b>4</b> A fallback that still works</h2><p>Without timelines a class does the same job, once per card.</p></section>
+  <section class="card"><h2><b>5</b> Reduced motion</h2><p>Every card is simply there, and the bar steps aside.</p></section>
+  <section class="card"><h2><b>6</b> Content first</h2><p>With no script and no timeline the cards are plain, readable blocks.</p></section>
+</main>
+<script>
+// Fallback only: where scroll timelines are not supported, a class and one observer do the entrances,
+// and a passive scroll read sizes the bar. No frame loop, no per-frame allocation.
+if (!CSS.supports("animation-timeline: view()")) {
+  const root = document.documentElement, bar = document.querySelector(".bar");
+  root.classList.add("no-timeline");
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
+  }, { threshold: 0.15 });
+  document.querySelectorAll(".card").forEach(c => io.observe(c));
+  const progress = () => {
+    const max = root.scrollHeight - root.clientHeight;
+    bar.style.transform = `scaleX(${max > 0 ? Math.min(1, scrollY / max) : 0})`;
+  };
+  addEventListener("scroll", progress, { passive: true });
+  progress();
+}
+</script>
+</body>
+</html>

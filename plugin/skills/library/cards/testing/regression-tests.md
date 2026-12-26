@@ -9,7 +9,7 @@ related: [tdd, characterization-tests, fuzzing, property-based-testing]
 Every bug fix ships with a test that fails on the old code for the reported reason and passes on the fix.
 
 ## Verify
-- `git stash push -- src && pytest -q tests/test_bug.py; git stash pop`: the regression test fails with the fix removed (adjust path and runner).
+- `git stash push -- src && pytest -q tests/test_bug.py; git stash pop`: the regression test fails with the fix removed (adjust path and runner). In a linked worktree (a lane) use a base copy instead: `git worktree add <scratch>/base HEAD`, since the stash is shared by every worktree of the repository (T-13250).
 - `pytest -q tests/test_bug.py`: it passes with the fix applied.
 - `go test -run TestRegression ./...` (or `npm test -- -t "regression"`): the targeted regression runs on its own.
 - `git log --oneline -1 -- tests/`: the test is committed in the same change as the fix.

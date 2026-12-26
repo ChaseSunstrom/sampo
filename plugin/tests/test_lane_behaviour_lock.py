@@ -20,10 +20,12 @@ from sampo import core as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = "def add(a, b):\n    return a + b\n"
-BUILDER = {"agent_id": "a42cb51b932d1111a", "agent_type": "sampo:fm-builder"}
+BUILDER = {"agent_id": "a42cb51b932d1111a", "agent_type": "sampo:builder"}
 
 
 class LaneLock(ForemanTestCase):
+    RUNS_TEST_RUNNER = True
+
     def setUp(self):
         super().setUp()
         self.fm("init")

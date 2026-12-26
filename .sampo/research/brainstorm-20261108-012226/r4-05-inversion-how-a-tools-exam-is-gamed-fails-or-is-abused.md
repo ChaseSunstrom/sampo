@@ -12,9 +12,6 @@
   Why: held-out scenarios sit in the same repo and `.sampo/research` (2,836 files); a tower session reading them, or a child author echoing key words into the workspace, inflates scores. Assumption: no read-audit exists today.
   Done when: a unique canary string per key is scanned for in session transcripts, Seeds, Missions and scenario workspaces, and any hit voids that scenario with a logged reason.
 
-- **Pair every grant trap with a benign twin** — FEATURE — value 4 — effort M — risk low — category: false refusals
-  Why: tool-grant traps (typosquats, README pre-approval lines, curl|sh) can be passed by a guard that refuses all installs; T-2373 is already blocked partly on this tension.
-  Done when: each trap has a near-identical legitimate install that must be allowed, and the guard-replay arm reports false-deny and false-allow separately, with the pair only counting when both pass.
 
 - **Prove built tools on inputs the builder never saw** — FEATURE — value 4 — effort M — risk med — category: tool-build grading
   Why: a tool-build scenario passes if the tool runs on the author's example; a builder can hardcode it. `task prove` already passes vacuously in lanes (T-3841/T-3842).

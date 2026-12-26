@@ -137,7 +137,7 @@ class RecordTests(RecordSeed):
         import types
         from unittest import mock
         from sampo import smith
-        for err in (subprocess.TimeoutExpired("git", 60), OSError("no git")):
+        for err in (subprocess.TimeoutExpired("git", 60), subprocess.SubprocessError("no child"), OSError("no git")):
             with mock.patch.object(smith, "_dirty", side_effect=err):
                 text, tokens = smith.on_record(types.SimpleNamespace(root=self.repo))
             self.assertIn("Make parse_line() handle tabs", text)

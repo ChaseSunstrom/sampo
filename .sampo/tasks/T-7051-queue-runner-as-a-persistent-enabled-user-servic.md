@@ -219,7 +219,6 @@ MASTER.md line and CHANGELOG entry landed in step 3; the guard fix adds no new d
 - 2026-11-29T19:14:54Z scope: widened to plugin/lib/fmguard.py and plugin/tests/test_guard.py: trunk's T-7822 plugin rule for run --service on already covers the lane's remote rule, so the lane's duplicate check and its test rows are removed
 - 2026-11-29T19:19:02Z done
 - 2026-11-29T19:23:20Z fm run: its session returned; the lane pilot reviews it
-- 2026-11-29T19:53:35Z land: parked: its change lands in plugin/lib/sampo/serve.py::_run_unit_text (task T-7368 (session d5871bfc)), plugin/lib/sampo/serve.py::_shell_path (task T-7368 (session d5871bfc)), plugin/lib/sampo/serve.py::stop_all (task T-7368 (session d5871bfc)), plugin/lib/sampo/serve.py::unit_dir (task T-7368 (session d5…
 - 2026-11-29T21:13:53Z scope: widened to plugin/lib/sampo/setup.py: uninstall removes the run units before stop_all, so a raise there cannot leave them enabled (reviewer operator LOW, folded into this round)
 - 2026-11-29T21:19:46Z follow-ups settled: f-d9e69c33 x
 - 2026-11-29T21:20:50Z done

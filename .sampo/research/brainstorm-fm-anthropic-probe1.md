@@ -6,7 +6,7 @@ Probe: `sampo ideas --lens "bold bets" --lens "unspoken needs" --rounds 2 --seen
 
 ## Marks (grounding is one grep, not a full recon)
 - Already built or near-built, skip: "sampo with no arguments" (bare `sampo` prints the status line and one Next: action today), resume after restart (T-0138), consent timeline (T-2732), promise ledger (T-1537), open the Board on the last panel (T-3662).
-- Build candidates, each needs its own brief and grounding before a build: Sampo Gateway every harness calls through; Ward conformance suite any harness can run; "what needs you" answer for bare `sampo`; preview what `sampo safe` will interrupt; print each night stop rule with its cost in the morning card; the $0 spend stop letting free local jobs run (see T-3952's andon: the daily cap blocks its ladder A/B); relays to JARVIS with delivery receipts and expiry; two-box league.
+- Build candidates, each needs its own brief and grounding before a build: Sampo Gateway every harness calls through; Ward conformance suite any harness can run; "what needs you" answer for bare `sampo`; preview what `sampo safe` will interrupt; print each night stop rule with its cost in the morning card; the $N spend stop letting free local jobs run (see T-3952's andon: the daily cap blocks its ladder A/B); relays to another project with delivery receipts and expiry; two-box league.
 - Wild, parked: git-ref lease sharding across machines, weekly "Sampo is gone" drill, trading a letter between boxes, every verdict as a git object, kNN oracle as default decider.
 
 ## Next probe

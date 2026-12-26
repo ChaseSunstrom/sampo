@@ -11,12 +11,13 @@ import re
 import time
 from collections import Counter
 
+from sampo import budget
 from sampo import core as c
 
 CI_EVERY = 1800  # GitHub's unauthenticated API allows 60 calls an hour per address: 2 an hour per project
 CHANGE_DAYS = 3  # a setup change stays in the session-start line this long
 STALE_DAYS = 14  # a blocked task untouched this long is a pile, not a wait
-SWEEP_EVERY = 600  # the Stop hook spawns the sweep at most this often per project; the burn scan's own 10 min
+SWEEP_EVERY = c.OBSERVER_INTERVAL  # the Stop hook spawns the sweep at most this often per project; the burn scan's own 10 min
 
 
 def _path():
@@ -25,7 +26,7 @@ def _path():
 
 def setup_now():
     """{model, window, cc} from the newest statusline snapshot that names a model, or None."""
-    snaps = sorted(glob.glob(os.path.join(c.state_dir(), "sessions", "*.json")), key=os.path.getmtime)
+    snaps = sorted(budget.session_snapshots(), key=os.path.getmtime)  # T-7313: never a side file
     for path in reversed(snaps[-3:]):
         try:
             with open(path, encoding="utf-8") as f:
@@ -54,16 +55,22 @@ def setup_change(old, new):
 
 def github_repo(root):
     """'owner/name' of origin when it's on github.com, else None."""
-    code, url = c.run_command(root, "git remote get-url origin", timeout=5)
-    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url.strip()) if code == 0 else None
+    # A local configuration read must not spend its timeout waiting for a verifier CPU slot.
+    # During a night tick an unread origin would defer this issue batch to the next event.
+    url = c.redact(c._git(root, "remote", "get-url", "origin", timeout=5, fresh=True))
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url.strip())
     return m.group(1) if m else None
 
 
 def default_branch(root):
-    """origin's default branch as this clone knows it (origin/HEAD), else main."""
-    code, out = c.run_command(root, "git symbolic-ref --short refs/remotes/origin/HEAD", timeout=5)
-    m = re.fullmatch(r"origin/([\w./-]{1,60})", out.strip()) if code == 0 else None
-    return m.group(1) if m else "main"
+    """origin's default branch as this clone knows it (origin/HEAD), else main, or master in a repo that has only that one
+    (T-13910: a detached main checkout of such a repo read no trunk, so the lane's base fell back to the old commit)."""
+    out = c._git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", timeout=5)
+    m = re.fullmatch(r"origin/([\w./-]{1,60})", out.strip())
+    if m:
+        return m.group(1)
+    have = c._git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/main", "refs/heads/master", timeout=5).split()
+    return "master" if have == ["master"] else "main"
 
 
 BAD = ("failure", "timed_out", "startup_failure")
@@ -176,8 +183,7 @@ def _ci(p, fetch=True, sent=None):
         b, _ = eco.capture_once(p, f"FIX: CI on {r['branch']} is red at {r['sha'][:7]} ({', '.join(r['failed'])})"
                                      f"\nCONTEXT: found by the session-start sweep (T-1810): "
                                      f"https://github.com/{repo}/commit/{r['sha']}\nCI-red: {r['sha']}",
-                                  "FIX", "discovered", key=f"CI-red: {r['sha']}", trigger="ci-red",
-                                  trial_key=f"ci:{r['branch']}:{','.join(sorted(r['failed']))}")  # T-2351
+                                  "FIX", "discovered", key=f"CI-red: {r['sha']}", trigger="ci-red")  # T-2351, T-5573: no trial
         _save(_mine(p), {k: r[k] for k in ("branch", "sha", "failed")} | {"task": b.id})
     elif r.get("sha") and not r.get("failed") and mine:
         _save(_mine(p), {})  # green again
@@ -221,11 +227,13 @@ def lines(p):
         out.append(f"Timer {c.plain(str(u))[:80]} {c.plain(str(why))[:120]}"
                    + ("" if u == "systemd" else f" → journalctl --user -u {c.plain(str(u))[:80]}.service") + ".")
     try:  # T-2607: what the tick can't watch, said in the days after that list changed
-        from sampo import night
-        import glob
-        from sampo import serve
-        timed = glob.glob(os.path.join(serve.unit_dir(), "foreman-tick-*.timer"))  # unattended ticks only
-        bs = night.blind_state(p) if timed else {}
+        # With no tick report there is nothing to display. Avoid importing the scheduler
+        # and runner just to check whether their timer was installed.
+        bs = {}
+        if os.path.isfile(os.path.join(p.dir, "tick-blind.json")):  # night.BLIND
+            from sampo import night, serve
+            if glob.glob(os.path.join(serve.unit_dir(), "foreman-tick-*.timer")):
+                bs = night.blind_state(p)
         if bs.get("blind") and time.time() - float(bs.get("changed") or 0) < CHANGE_DAYS * 86400:
             out.append(f"Tick can't watch {', '.join(sorted({c.plain(str(k))[:20] for k, _ in bs['blind']}))} → "
                        "fm doctor (night timers) says why and what opens it.")
@@ -272,6 +280,10 @@ def _next_line(p):
     paths = c.joinmore([c.plain(str(x))[:80] for x in pred.get("paths") or []], 3)
     # T-2950: the arm whose guess was shown, so shown_hit scores that arm's hit
     c.append_line(os.path.join(p.dir, PREDICTIONS), json.dumps({"kind": "shown", "id": r["id"], "arm": k["kind"]}) + "\n")
+    try:  # T-13969: one event per foresight item shown, named by its kind (the shown row above is written once)
+        c.log_event(p, "foresight_shown", data={"kind": k["kind"], "row": r["id"]})
+    except Exception:  # noqa: BLE001 — a log line never costs the line
+        pass
     return [f"You may ask next: {c.plain(str(pred.get('type')))[:20]}" + (f" on {paths}" if paths else "")
             + f" (guesses hit {k['hit']:.0%} vs {k['base_hit']:.0%} for "
             + ("the count of past asks" if k["kind"] == LOCAL_KIND else "'same as last'") + ")."]
@@ -434,12 +446,12 @@ def local_predict(p, reqs, steers, queue):
     standing steers: {type, paths, words}; None when no local model is up (a sensitive project's only on loopback);
     {} when it was asked and gave no usable answer. Costs no tokens (the user's own hardware); never on a hook path."""
     from sampo import models, moonscale
-    prof = moonscale._local(bool(c.read_meta(p).get("sensitive")))
+    prof = moonscale.local_for(bool(c.read_meta(p).get("sensitive")), "structured")
     if not prof:
         return None
     try:
         r = models.complete(prof, [{"role": "user", "content": _local_prompt(reqs, steers, queue)}], max_tokens=400,
-                            timeout=180, think=False)
+                            timeout=180, think=False, purpose="structured", project=p)
     except (models.ModelError, OSError, ValueError):
         return {}
     return _local_reply(p, reqs, (r or {}).get("text")) or {}
@@ -588,6 +600,8 @@ def prediction_kinds(p):
         mine = [r for r in ws if r.get("wkind") == w]
         kind(f"foresight-{w}", [(str(r.get("at") or ""), r.get("hit") is True, None) for r in mine if not r.get("acted")],
              {"acted": sum(bool(r.get("acted")) for r in mine)})
+        verdict = _warn_verdict(mine, since(f"foresight-{w}"))  # T-13315: muting applies to the warnings too
+        kinds[-1].update(muted=verdict == "mute", verdict=verdict)
     return kinds
 
 
@@ -600,6 +614,8 @@ WARN_STATE = "foresight-warn.json"  # {day, head, sizes: {YYYY-MM-DD: bytes}}: t
 # PAIR_MIN, PAIR_SHARE: 5 pairings and 80% of the file's commits; 3 and 60% flagged 30 of Foreman's last 20 commits
 # (fmforesight without fmeco), 5 and 80% flags 4, each a module without its test file
 DATE_DAYS, STATE_DAYS, PAIR_MIN, PAIR_SHARE, PAIR_COMMITS, WARN_MAX = 14, 30, 5, 0.8, 500, 3
+WARN_KEEP_N, WARN_KEEP_RATE = 30, 0.7  # T-13315: a warning kind hitting this rate over its last 30 scored rows keeps its
+                                       # full cap; under it the kind is muted, log-only, as a prediction kind is
 CODE_EXT = (".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".rb", ".java", ".kt", ".swift",
             ".c", ".h", ".cc", ".cpp", ".cs", ".php", ".sh", ".bash", ".toml", ".json", ".yml", ".yaml", ".ini", ".cfg",
             ".conf", ".sql")  # code, tests and config; prose (.md, .txt, changelogs) never counts
@@ -620,18 +636,47 @@ def _state_bytes(p):
     return total
 
 
+def _policy_dates(source):
+    """T-14415. Locate only the date literal in each provider retirement tuple."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    dates = set()
+    for stmt in tree.body:
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                and stmt.targets[0].id in ("_RETIRED_ROWS", "_RETIRING_ROWS") and isinstance(stmt.value, ast.List)):
+            continue
+        for row in stmt.value.elts:
+            if isinstance(row, ast.Tuple) and len(row.elts) == 4:
+                day = row.elts[1]
+                if isinstance(day, ast.Constant) and isinstance(day.value, str) and _DATE.fullmatch(day.value):
+                    dates.add((day.lineno, day.col_offset + 1, day.value))
+    return dates
+
+
+
 def _dates(p, today):
     """(path, line, date) for each literal date in tracked code, tests or config passing within DATE_DAYS.
     ponytail: reads every tracked code file once a day (20000 at most); an index if a repo outgrows that."""
     out, end = [], today + datetime.timedelta(days=DATE_DAYS)
-    for rel in [x for x in c._git(p.root, "ls-files", "-z", timeout=60).split("\0") if x.endswith(CODE_EXT)][:20000]:
+    # T-14125: site/cards/ is a generated export of the card store (rune.CARDS, a commented copy here: no import for one
+    # string). Its dates are text from past runs, not deadlines, and a refresh would bring them back, so it is never edited.
+    tracked = c.git_paths(c._git(p.root, "ls-files", "-z", timeout=60, fail=None))
+    if tracked is None:  # unreadable: refuse, so no date alarm is read as "none here" (breakage_tick retries)
+        raise c.PolicyError("breakage: git could not list the tracked files. Retry.")
+    for rel in [x for x in tracked if x.endswith(CODE_EXT) and not x.startswith("site/cards/")][:20000]:
         path = os.path.join(p.root, rel)
         try:
             if os.path.islink(path) or os.path.getsize(path) > 512 * 1024:
                 continue
             with open(path, encoding="utf-8", errors="replace") as f:
-                for n, ln in enumerate(f, 1):
+                lines = f.readlines() if rel == "plugin/lib/sampo/models.py" else f
+                policy = _policy_dates("".join(lines)) if lines is not f else set()
+                for n, ln in enumerate(lines, 1):
                     for m in _DATE.finditer(ln):
+                        if policy and (n, len(ln[:m.start()].encode("utf-8")), m[0]) in policy:
+                            continue
                         try:
                             d = datetime.date(*map(int, m.groups()))
                         except ValueError:
@@ -649,12 +694,11 @@ def _cochange(p, head):
     new = c._git(p.root, "rev-list", "--max-count=20", f"{head}..HEAD", timeout=30).split() if head else []
     if not new:
         return []
-    commits = {}
-    for chunk in c._git(p.root, "log", f"--max-count={PAIR_COMMITS}", "--name-only", "--format=%x00%H",
-                        timeout=60).split("\0")[1:]:
-        lines = chunk.strip().splitlines()
-        if lines:  # T-4680: git prints a blank line after the hash; it is no file (it paired with every busy file)
-            commits[lines[0]] = {x for x in lines[1:] if x}
+    log = c.git_log_names(c._git(p.root, "log", f"--max-count={PAIR_COMMITS}", "-z", "--name-only", "--format=%x01%H",
+                                 timeout=60, fail=None))
+    if log is None:  # unreadable: refuse, so breakage_tick saves no head and the next tick reads these commits again
+        raise c.PolicyError("cochange: git could not list the files of the last commits. Retry.")
+    commits = {sha: set(names) for sha, names in log}  # T-4680: a commit's files only; a blank line is no file
     one, two = {}, {}
     for sha, files in commits.items():
         if sha in new or len(files) > 30:
@@ -669,6 +713,61 @@ def _cochange(p, head):
         out += [(sha, x, y) for (x, y), k in two.items() if x in files and y not in files and k >= PAIR_MIN
                 and k / one[x] >= PAIR_SHARE and os.path.exists(os.path.join(p.root, y))]
     return out
+
+
+_PAIRS = {}  # (root, head) -> (one, two): the pair counts of the last PAIR_COMMITS commits; the one latest head only
+
+
+def _pair_counts(root, head=None):
+    """T-8999: ({file: commits}, {(file, file): commits together}) over the last PAIR_COMMITS commits at root's head
+    (commits of 30+ files don't count, as in _cochange), kept per head: a land asks once per train, not once per pair.
+    ({}, {}) when head is not a commit; (None, None) when git can't read the log. That answer is kept per head too, so
+    a pair doesn't re-ask, and coupled() reads it as coupled."""
+    if head is None:
+        head = c._git(root, "rev-parse", "HEAD", timeout=10).strip()
+    if not c.full_sha(head):
+        return {}, {}
+    counts = _PAIRS.get((root, head))
+    if counts is None:
+        one, two = {}, {}
+        # Stick to the same commit as the lane diffs even if another train moves HEAD.
+        log = c.git_log_names(c._git(root, "log", f"--max-count={PAIR_COMMITS}", "-z", "--name-only", "--format=%x01%H",
+                                     head, "--", timeout=60, fail=None))
+        if log is None:  # unreadable: no counts at all, so no pair is read as independent
+            one = two = None
+        else:
+            for _, names in log:
+                files = set(names)
+                if len(files) > 30:
+                    continue
+                for x in files:
+                    one[x] = one.get(x, 0) + 1
+                    for y in files - {x}:
+                        two[(x, y)] = two.get((x, y), 0) + 1
+        _PAIRS.clear()
+        counts = _PAIRS[(root, head)] = (one, two)
+    return counts
+
+
+def coupled(root, files_a, files_b, *, head=None):
+    """T-8999: True when a file of files_a and another of files_b changed together in PAIR_MIN+ of the last PAIR_COMMITS
+    commits and PAIR_SHARE+ of either one's own (the thresholds of the co-change warning). A hub file (CHANGELOG, MASTER,
+    docs/map: every lane edits them), a file in both lists (that is lane_overlap's rule, the opposite one) and a file with
+    no history never couple. Pure: it reads git history and no lane."""
+    from sampo import lane_overlap
+    a = [f for f in files_a if not lane_overlap._hub(f)]
+    b = [f for f in files_b if not lane_overlap._hub(f)]
+    if not a or not b:
+        return False
+    one, two = _pair_counts(root, head)
+    if one is None:  # the history is unreadable: coupled (train grouping then keeps the pair together), never "independent"
+        return True
+    for x in a:
+        for y in b:
+            k = two.get((x, y), 0)
+            if x != y and k >= PAIR_MIN and (k / one[x] >= PAIR_SHARE or k / one[y] >= PAIR_SHARE):
+                return True
+    return False
 
 
 # ---------------------------------------------------------------- T-4680: a warning's own probe
@@ -749,7 +848,10 @@ def _date_links(p, cands):
     when no code in the repo names it (its reader is outside, so nothing contradicts the alarm); other code by a
     clock call in its text. ponytail: reads the repo's python once a day, only when a date is about to pass."""
     root = p.root
-    files = [x for x in c._git(root, "ls-files", "-z", timeout=60).split("\0") if x][:20000]
+    listed = c.git_paths(c._git(root, "ls-files", "-z", timeout=60, fail=None))
+    if listed is None:  # unreadable: refuse, so no link is decided from a partial file list
+        raise c.PolicyError("breakage: git could not list the tracked files for a date's links. Retry.")
+    files = listed[:20000]
     py = [x for x in files if x.endswith(".py")]
     index = {}
     for f in py:  # every module path suffix names the file: sampo/core.py is core and sampo/core
@@ -871,10 +973,29 @@ def _cochange_link(p, sha, x, y, memo):
     return f"{y} refers to {hit[0]}, changed in {x}" if hit else None
 
 
-def _rate_cap(briefs, wkind, today):
+def _warn_verdict(rows, since):
+    """T-13315: None while a warning kind has fewer than WARN_KEEP_N scored rows after its unmute (`since`, an ISO time), 'keep'
+    when the last WARN_KEEP_N of them hit WARN_KEEP_RATE or better, else 'mute'. rows: one kind's warning-score rows."""
+    fresh = sorted((r for r in rows if str(r.get("at") or "") > since), key=lambda r: str(r.get("at") or ""))[-WARN_KEEP_N:]
+    if len(fresh) < WARN_KEEP_N:
+        return None
+    hits = sum(r.get("hit") is True for r in fresh)
+    return "keep" if 10 * hits >= round(10 * WARN_KEEP_RATE) * len(fresh) else "mute"  # whole tenths: no float edge at 70%
+
+
+def warn_verdict(p, wkind, book=None):
+    """T-13315: _warn_verdict for one warning kind of this project, after its unmute (predictions_unmuted)."""
+    unmuted = c.read_meta(p).get("predictions_unmuted") or {}
+    since = str(unmuted.get(f"foresight-{wkind}") or "") if isinstance(unmuted, dict) else ""
+    rows = [r for r in (_book(p) if book is None else book) if r.get("kind") == "warning-score" and r.get("wkind") == wkind]
+    return _warn_verdict(rows, since)
+
+
+def _rate_cap(briefs, wkind, today, verdict=None):
     """(warnings a kind may file today, drops behind a lowered cap): WARN_MAX less the captures of its trigger dropped
     since the last one confirmed (done); a mistaken drop doesn't count. At none left the rule is log-only, bar one
-    probation capture once PROBATION_DAYS have passed since its newest, so a confirmed one can still restore it."""
+    probation capture once PROBATION_DAYS have passed since its newest, so a confirmed one can still restore it. T-13315:
+    a verdict of 'keep' (the kind hits WARN_KEEP_RATE or better) keeps the full cap; 'mute' is log-only, its drops not counted."""
     mine = sorted((b for b in briefs if b.meta.get("trigger") == f"foresight-{wkind}"),
                   key=lambda b: (str(b.meta.get("created") or ""), b.id))
     drops = 0
@@ -882,7 +1003,9 @@ def _rate_cap(briefs, wkind, today):
         if b.status == "done":
             break
         drops += not _mistaken(b)
-    cap = max(0, WARN_MAX - drops)
+    if verdict == "keep":
+        return WARN_MAX, drops
+    cap = 0 if verdict == "mute" else max(0, WARN_MAX - drops)
     if not cap and mine:
         try:
             cap = int((today - datetime.date.fromisoformat(str(mine[-1].meta.get("created"))[:10])).days >= PROBATION_DAYS)
@@ -945,12 +1068,82 @@ def _score_warnings(p, rows, today, size, budget):
                  "acted": acted and not hit}) + "\n")
 
 
+METER_DAYS = 30  # T-13307: the window of left-outs (lane_train_red tasks) a day's foresight_meter row counts
+
+
+def _touch(a, b):
+    """Whether two file lists share a path, a scope glob or a file under a bare path (either way round)."""
+    return any(c.glob_match(x, y) or c.glob_match(y, x) for x in a for y in b)
+
+
+def meter_numbers(reds, start, end):
+    """T-13307: recall = caught / left_out over reds ({task, at, failing, files}, any order; `at` an ISO time, compared as a
+    string with the dates start and end). left_out: the distinct tasks with a red in [start, end). caught: those of them a red
+    of another task had named before, the same class on files the same as theirs (what a hazard card would have said before
+    the lane was built). recall is None when nothing was left out."""
+    seen, left, caught = {}, set(), set()  # class -> {(task, files): first observed time}
+    lo, hi = start.isoformat(), end.isoformat()
+    for r in sorted(reds, key=lambda r: str(r.get("at") or "")):
+        task, at = r.get("task"), str(r.get("at") or "")
+        if at >= hi:
+            break
+        if not at or not task:
+            continue
+        files = tuple(f for f in r.get("files") or () if isinstance(f, str))
+        failing = r.get("failing") or ()
+        if lo <= at:
+            left.add(task)
+            # History before the window can predict a red, but needs no comparisons of its own.
+            # A tie at ledger precision is not evidence that the other failure came first.
+            if task not in caught and any(t != task and first < at and _touch(files, fl)
+                                          for k in failing for (t, fl), first in seen.get(k, {}).items()):
+                caught.add(task)
+        for k in failing:
+            seen.setdefault(k, {}).setdefault((task, files), at)
+    n, k = len(left), len(caught)
+    return {"left_out": n, "caught": k, "recall": round(k / n, 4) if n else None}
+
+
+def _meter_reds(p, day):
+    """The ledger's lane_train_red events as meter_numbers reads them. A red with no files of its own takes its brief's scope
+    (the briefs are read once, and only when a red needs them). Return None for a day already recorded."""
+    scope = None
+    out = []
+    for e in c.ledger_events(p, ("lane_train_red", "foresight_meter")):
+        task, d = e.get("task"), e.get("data") or {}
+        if e.get("event") == "foresight_meter":
+            if d.get("day") == day:
+                return None
+            continue
+        if not task:
+            continue
+        files = d.get("files") or []
+        if not files:
+            if scope is None:
+                scope = {b.id: list(b.meta.get("scope") or ()) for b in c.load_briefs(p, include_archive=True)}
+            files = scope.get(task, [])
+        out.append({"task": task, "at": str(e.get("ts") or ""), "failing": list(d.get("failing") or ()), "files": files})
+    return out
+
+
+def _meter_row(p, today):
+    """The day's foresight_meter data: the window of METER_DAYS ending with `today`."""
+    end = today + datetime.timedelta(days=1)
+    start = end - datetime.timedelta(days=METER_DAYS)
+    reds = _meter_reds(p, today.isoformat())
+    if reds is None:
+        return None
+    return dict(meter_numbers(reds, start, end), day=today.isoformat(), window_days=METER_DAYS)
+
+
 def breakage_tick(p, today=None, budget=None):
     """T-2408 (#3), on the tick, once a local day: open warnings are scored, then each detector files what it sees
     through the trigger table (fmeco.capture_once, trigger foresight-KIND), WARN_MAX a kind a day, one open warning
     per target: a literal date in tracked code, tests or config passing within DATE_DAYS; a commit since the last
     look that changed a file without its usual co-change partner (a 14-day window); state whose 30-day trend reaches
-    its budget (fmdoctor.STATE_BUDGET) within STATE_DAYS. Each warning is a book row with its window. The new rows."""
+    its budget (fmdoctor.STATE_BUDGET) within STATE_DAYS. Each warning is a book row with its window.
+    The daily foresight_meter row follows the warnings and measures recall for items left out (T-13307,
+    see meter_numbers). Return the new rows."""
     from sampo import doctor
     from sampo import eco
     from sampo import models  # $FOREMAN_TODAY pins the clock (fm exam's breakage replay, T-2409)
@@ -992,7 +1185,7 @@ def breakage_tick(p, today=None, budget=None):
                       lambda: "the trend"))
     new, per, skips = [], {}, {(r.get("wkind"), r.get("target"), r.get("line"), r.get("at_key")) for r in rows
                                if r.get("kind") == "warning-skip"}
-    caps, briefs, booked = {}, None, []
+    caps, verdicts, briefs, booked = {}, {}, None, []
 
     def skip(wkind, target, line, extra, why):  # T-4680: an alarm not filed is booked once, with why (SKIP_MAX a tick)
         k = (wkind, target, line, str(extra.get("sha") or extra.get("date")))
@@ -1008,9 +1201,12 @@ def breakage_tick(p, today=None, budget=None):
             continue
         if wkind not in caps:
             briefs = c.load_briefs(p, include_archive=True) if briefs is None else briefs
-            caps[wkind] = _rate_cap(briefs, wkind, today)
+            verdicts[wkind] = warn_verdict(p, wkind)
+            caps[wkind] = _rate_cap(briefs, wkind, today, verdicts[wkind])
         if per.get(wkind, 0) >= caps[wkind][0]:  # dropped captures lowered what this rule raises: log only
-            skip(wkind, target, line, extra, f"rate: {caps[wkind][1]} of its captures dropped since one was confirmed")
+            why = (f"muted: under {WARN_KEEP_RATE:.0%} of its last {WARN_KEEP_N} scored warnings hit" if verdicts[wkind] == "mute"
+                   else f"rate: {caps[wkind][1]} of its captures dropped since one was confirmed")
+            skip(wkind, target, line, extra, why)
             continue
         why = probe()
         if not why:
@@ -1027,6 +1223,11 @@ def breakage_tick(p, today=None, budget=None):
                     "at": c.now(), "until": until, "target": target, "line": line, "head": head, "task": b.id}, **extra)
         c.append_line(os.path.join(p.dir, PREDICTIONS), json.dumps(row) + "\n")
         new.append(row)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"day": today.isoformat(), "head": head, "sizes": sizes}, f)
+    # A failed append must leave the day retryable. If the append survived but the marker did not,
+    # the same ledger scan that collects failures also finds the existing receipt.
+    with c.lock(os.path.join(p.dir, "foresight-meter")):
+        row = _meter_row(p, today)
+        if row is not None:
+            c.log_event(p, "foresight_meter", data=row)
+        c.write_atomic(path, json.dumps({"day": today.isoformat(), "head": head, "sizes": sizes}), mode=0o600)
     return new

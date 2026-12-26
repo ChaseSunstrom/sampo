@@ -26,5 +26,4 @@ updated: 2026-11-02T07:17:31Z
 ## Verification evidence
 ## Log
 - 2026-11-02T07:17:30Z created
-- 2026-11-02T07:17:31Z blocked: held for the user: guard internals under the same standing safety hold (T-1937, T-1928); the user decides whether and how
 ## Follow-ups captured

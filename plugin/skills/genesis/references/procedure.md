@@ -1,5 +1,7 @@
 # Rune: Genesis, the full procedure
 
+Paths in this file are relative to the skill folder.
+
 A tower of generations toward one goal the user wrote (gen-0). Tower files change only through `sampo rune put`,
 every choice goes through `sampo decide`, and anything that leaves the machine needs its grant.
 Under full autonomy with a standing goal or mandate the user's own words back (a user task or steer), a drained queue with 10+ done tasks starts the tower by itself, once

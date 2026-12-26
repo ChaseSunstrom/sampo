@@ -156,7 +156,7 @@ class CensusFeatures(ForemanTestCase):
             if row["built"]:
                 self.assertTrue(row["used"], f"{fid} names no census key that counts as use")
                 for key in row["used"]:
-                    self.assertRegex(key, r"^(verb|skill|playbook|night):[\w-]+$", fid)
+                    self.assertRegex(key, r"^(?:(verb|skill|playbook|night):[\w-]+|event:[\w.]+)$", fid)
         self.assertFalse(rows["organization"]["built"])
         self.assertEqual(rows["fleet"]["switch"]["name"], "FOREMAN_CLAIMS_REMOTE")
         self.assertEqual(rows["fleet"]["default"], "off")

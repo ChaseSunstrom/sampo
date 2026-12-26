@@ -70,9 +70,8 @@ def check_reply(text, allowed):
     return code, ""
 
 
-def gather_briefs(p, rel):
-    """(id, raw request, interpretation, criteria) of every brief whose scope or touched files name rel, archive
-    included, read as foresight._requests reads them."""
+def _briefs_of(p, rel):
+    """Every brief whose scope or touched files name rel, archive included, read as foresight._requests reads them."""
     touched = {}
     for e in c.ledger_events(p, ("touched",)):
         f = (e.get("data") or {}).get("file")
@@ -82,8 +81,19 @@ def gather_briefs(p, rel):
     for b in c.load_briefs(p, include_archive=True):
         scope = b.meta.get("scope") if isinstance(b.meta.get("scope"), list) else []
         if rel in {str(x) for x in scope} | touched.get(b.id, set()):
-            out.append((b.id, b.section("Raw request"), b.section("Interpretation"), b.section("Acceptance criteria")))
+            out.append(b)
     return out
+
+
+def asked(p, rel, name, sensitive, master, links):
+    """(ask, prompt) of one try: the prompt is built once, and whose text it is (eco.text_owner, T-15180) is judged on that
+    very text: the briefs' sections (each by itself too: a label before one hides how it starts), the map's paragraphs and
+    the tests, by the briefs' sources and by what they say."""
+    from sampo import eco
+    briefs = _briefs_of(p, rel)
+    said = [(b.id, b.section("Raw request"), b.section("Interpretation"), b.section("Acceptance criteria")) for b in briefs]
+    prompt = intent(p.root, rel, said, master_entry(master, rel), links)
+    return make_ask(p, name, sensitive, owner=eco.text_owner(p, [prompt, *(x for row in said for x in row)], briefs)), prompt
 
 
 def master_entry(text, rel):
@@ -167,7 +177,7 @@ def regen(root, rel, ask, intent_text, links, tries=TRIES):
     try:
         if os.path.isabs(rel):
             raise ValueError(f"{rel}: not a path inside the repo")
-        r = subprocess.run(["git", "-C", root, "worktree", "add", "--detach", "-q", wt, "HEAD"], capture_output=True,
+        r = subprocess.run(c.git_argv(root, "worktree", "add", "--detach", "-q", wt, "HEAD"), capture_output=True,
                            text=True)
         if r.returncode:
             raise OSError(f"git worktree add: {r.stderr.strip()[:200]}")
@@ -199,27 +209,30 @@ def regen(root, rel, ask, intent_text, links, tries=TRIES):
             prompt = intent_text + f"\n\n## Your last reply failed these tests\n{bad}. Fix the module."
         return out
     finally:
-        subprocess.run(["git", "-C", root, "worktree", "remove", "--force", wt], capture_output=True)
+        subprocess.run(c.git_argv(root, "worktree", "remove", "--force", wt), capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
-        subprocess.run(["git", "-C", root, "worktree", "prune"], capture_output=True)
+        subprocess.run(c.git_argv(root, "worktree", "prune"), capture_output=True)
 
 
-def make_ask(p, name, sensitive=False):
+def make_ask(p, name, sensitive=False, owner=None):
     """ask(system, prompt)->text for a profile name ('haiku' goes through the claude CLI child; a sensitive project's
-    only on loopback). Tool-less either way."""
+    only on loopback). Tool-less either way. owner: whose text the prompt is (asked)."""
     from sampo import ideas, models
     if name == "haiku":
         if sensitive:
             raise ValueError("a sensitive project's code goes to a loopback model only, never Haiku")
         return lambda system, prompt: ideas.run_child("regen", system, prompt, "haiku", TIMEOUT, project=p.slug)
     prof = models.resolve(name)
+    if not models.route("code", [prof]):
+        raise SystemExit(f"regen: {name!r} does not serve code")
     host = urllib.parse.urlsplit(prof.get("base_url") or "").hostname or ""
     if sensitive and not models.is_loopback(host):
         raise ValueError(f"a sensitive project asks loopback models only; {name!r} is at {host or 'a cloud endpoint'}")
 
     def ask(system, prompt):
         r = models.complete(prof, [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                            max_tokens=min(prof.get("max_out", 4096), prof.get("context", 4096)), timeout=TIMEOUT)
+                            max_tokens=min(prof.get("max_out", 4096), prof.get("context", 4096)), timeout=TIMEOUT, purpose="code",
+                            project=owner)
         return r.get("text") or ""
     return ask
 
@@ -230,7 +243,7 @@ def slice_run(root, sample, attempt, out, profiles, on_sample=None):
     from sampo import models
     if on_sample:
         on_sample(list(sample))
-    res = {"sample": list(sample), "profiles": list(profiles), "modules": [], "advanced": "not-yet", "ran": True}
+    res = {"sample": list(sample), "profiles": list(profiles), "modules": [], "advanced": "not-yet", "ran": False}  # T-14887
 
     def save():
         res["round_trips"] = sum(1 for m in res["modules"] if m["round_trip"])
@@ -250,6 +263,7 @@ def slice_run(root, sample, attempt, out, profiles, on_sample=None):
             if r.get("round_trip"):
                 break
         res["modules"].append({**r, "module": m, "approaches": tried, "model": tried[-1]})
+        res["ran"] = len(res["modules"]) == len(sample)  # T-14887: every leaf is in; a file cut short, or of no leaf, says False
         save()
     return res
 
@@ -264,14 +278,13 @@ def cmd_regen(args):
         return cli.out(args, {"leaves": sample}, f"{len(sample)} leaf modules (under {MAX_LINES} lines, with a test):\n"
                        + "\n".join(sample))
     from sampo import moonscale
-    local = args.model or (moonscale._local(sensitive) or {}).get("name")
+    local = args.model or (moonscale.local_for(sensitive, "code") or {}).get("name")
     if not local:
         raise SystemExit("regen: no local model answered; name one: --model PROFILE")
     master = c.master_text(p.root) or ""  # T-2915: MASTER.md and its docs/map shards
 
     def attempt(mod, prof):
-        return regen(p.root, mod, make_ask(p, prof, sensitive),
-                     intent(p.root, mod, gather_briefs(p, mod), master_entry(master, mod), links), links)
+        return regen(p.root, mod, *asked(p, mod, prof, sensitive, master, links), links)
     if args.path:
         rel = os.path.relpath(os.path.abspath(args.path), p.root)
         r = attempt(rel, local)

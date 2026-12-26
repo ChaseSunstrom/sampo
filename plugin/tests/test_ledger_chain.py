@@ -49,6 +49,70 @@ class Chain(_Chain):
         self.assertEqual([e["task"] for e in c.ledger_events(self.p, ("correction",), since="2026-02-01")], ["T-0002"])
         self.assertGreaterEqual(len(c.ledger_events(self.p)), 3)
 
+    def test_a_second_kinds_read_in_one_process_parses_nothing_and_sees_an_append(self):
+        # T-13206: fm next read the pilot's ledger events once per held lane (47 reads, 2.26M json.loads, 46 of 77 s)
+        for i in range(30):
+            c.log_event(self.p, "pilot_lens", task=f"T-{i:04d}", data={"lens": "edge", "tip": "a" * 12, "verdict": "ok"})
+        first = c.ledger_events(self.p, ("pilot_lens", "audit"))
+        real, calls = json.loads, []
+        with mock.patch.object(c.json, "loads", side_effect=lambda s, *a, **k: calls.append(1) or real(s, *a, **k)):
+            again = c.ledger_events(self.p, ["audit", "pilot_lens"])  # the same kinds in another order and type
+        self.assertEqual(again, first)
+        self.assertEqual(calls, [], "the second read comes from the memo")
+        again.append({"event": "pilot_lens", "task": "T-9999"})  # a caller's change to its list never reaches the next
+        c.log_event(self.p, "pilot_lens", task="T-0099", data={"lens": "edge", "tip": "b" * 12, "verdict": "ok"})
+        got = c.ledger_events(self.p, ("pilot_lens", "audit"))
+        self.assertEqual(len(got), len(first) + 1, "an appended line is read")
+        self.assertEqual(got[-1]["task"], "T-0099")
+
+    def test_an_append_is_read_alone_not_the_whole_ledger_again(self):
+        # T-12968: every hook appends to the ledger, so a memo kept only while it was unchanged missed on nearly every call
+        # (fm ui: 44 whole reads, 24 s); a later read takes only the lines appended past the last one's bound
+        for i in range(40):
+            c.log_event(self.p, "pilot_lens", task=f"T-{i:04d}", data={"lens": "edge", "tip": "a" * 12, "verdict": "ok"})
+        first = c.ledger_events(self.p, ("pilot_lens",))
+        c.log_event(self.p, "pilot_lens", task="T-0099", data={"lens": "edge", "tip": "b" * 12, "verdict": "ok"})
+        c.log_event(self.p, "note", task="T-0098")
+        real, calls = json.loads, []
+        with mock.patch.object(c.json, "loads", side_effect=lambda s, *a, **k: calls.append(1) or real(s, *a, **k)):
+            got = c.ledger_events(self.p, ("pilot_lens",))
+        self.assertEqual([e["task"] for e in got], [e["task"] for e in first] + ["T-0099"])
+        self.assertEqual(len(calls), 1, "only the appended pilot_lens line is parsed")
+
+    def test_a_line_still_being_written_is_read_once_when_whole(self):
+        # T-12968: the bound is the last whole line, so a half-written one is neither read torn nor read twice
+        c.log_event(self.p, "pilot_lens", task="T-0001", data={"verdict": "ok"})
+        whole = json.dumps({"ts": "2099-01-01T00:00:00Z", "event": "pilot_lens", "task": "T-0002"})
+        with open(self.ledger, "a", encoding="utf-8") as f:
+            f.write(whole[:20])
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ("pilot_lens",))], ["T-0001"])
+        with open(self.ledger, "a", encoding="utf-8") as f:
+            f.write(whole[20:] + "\n")
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ("pilot_lens",))], ["T-0001", "T-0002"])
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ("pilot_lens",))], ["T-0001", "T-0002"])
+
+    def test_a_ledger_rewritten_in_place_and_grown_past_the_bound_is_read_whole(self):
+        # T-12968: a roll that rewrites the live file in place (same inode) and is then appended past the old bound must
+        # not be read from that old offset: the line at the bound is no longer the one the memo ended on
+        for i in range(5):
+            c.log_event(self.p, "pilot_lens", task=f"T-000{i}", data={"verdict": "ok"})
+        c.ledger_events(self.p, ("pilot_lens",))
+        ino = os.stat(self.ledger).st_ino
+        rows = [json.dumps({"ts": "2099-01-01T00:00:00Z", "event": "pilot_lens", "task": f"T-9{i:03d}", "pad": "y" * 40})
+                for i in range(8)]
+        with open(self.ledger, "r+", encoding="utf-8") as f:  # in place: the same inode, longer than before
+            f.write("".join(x + "\n" for x in rows))
+            f.truncate()
+        self.assertEqual(os.stat(self.ledger).st_ino, ino)
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ("pilot_lens",))], [f"T-9{i:03d}" for i in range(8)])
+
+    def test_a_rewritten_ledger_is_read_whole_again(self):
+        # T-12968: fm tidy's roll rewrites the live file (a new inode or a shorter file): the memo's bound means nothing
+        c.log_event(self.p, "pilot_lens", task="T-0001", data={"verdict": "ok"})
+        c.ledger_events(self.p, ("pilot_lens",))
+        self.put([json.dumps({"ts": "2099-01-01T00:00:00Z", "event": "pilot_lens", "task": "T-0007"})])
+        self.assertEqual([e["task"] for e in c.ledger_events(self.p, ("pilot_lens",))], ["T-0007"])
+
     def test_ledger_events_since_reads_only_the_tail(self):
         # T-2015: the risk budget asked for today's events and parsed all 18 MB of the ledger on every hook
         old = json.dumps({"ts": "2026-01-05T00:00:00Z", "event": "note", "data": {"pad": "x" * 200}})
@@ -151,6 +215,260 @@ class Chain(_Chain):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("ledger.jsonl:3", r.stdout + r.stderr)
 
+    def test_the_link_check_reads_only_the_digest_but_still_validates_large_json_bodies(self):
+        from sampo import ledger
+        c.log_event(self.p, "audit", data={"result": "ö" * 60000})
+        c.log_event(self.p, "note")
+        with mock.patch.object(ledger, "_prev_ok", wraps=ledger._prev_ok) as check:
+            self.assertFalse(ledger.chain(self.p)["broken"])
+            self.assertTrue(all(len(a.args[0]) <= 17 for a in check.call_args_list))
+        lines = self.lines()
+        lines[-1] = lines[-1][:-1]  # truncated body, complete link
+        self.put(lines)
+        self.assertIn("cut short", ledger.chain(self.p)["broken"])
+
+    def test_an_edit_before_a_short_valid_json_tail_is_caught(self):
+        # T-14400 review: since 9396e9c439 a chained line under 28 bytes skipped the prev check. `{"prev": "74"}` is valid
+        # JSON with a whole prev that is not the expected hash, so the edit of the line before it passed unseen.
+        for i in range(3):
+            c.log_event(self.p, "note", data={"i": i})
+        lines = self.lines()
+        lines[-1] = lines[-1].replace('"event": "', '"event": "x', 1)  # an edit of the line the short tail should pin
+        lines.append('{"prev": "74"}')
+        self.put(lines)
+        r = self.verify()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"ledger.jsonl:{len(lines)}", r.stdout + r.stderr)
+        self.assertIn("doesn't follow", r.stdout + r.stderr)
+
+    def test_a_short_cut_prev_is_an_edit_without_an_anchor_and_a_non_prefix_is_always_one(self):
+        # T-14400 (coordinator): a cut prev shorter than 16 characters reads as an edit unless it is accepted against a head
+        # the chain keeps. A cut that is not a prefix of the expected hash is an edit whatever the anchor.
+        for i in range(3):
+            c.log_event(self.p, "note", data={"i": i})
+        head = c.ledger_hash(self.lines()[-1].encode())
+        self.put(self.lines() + ['{"prev": "' + head[:4]])
+        r = self.verify()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("doesn't follow", r.stdout + r.stderr)
+        self.put(self.lines()[:-1] + ['{"prev": "' + ("z" * 4)])
+        self.assertIn("doesn't follow", self.verify().stdout)
+        self.assertEqual(self.verify("--head", head).returncode, 1)
+
+    def test_a_forged_or_pre_damage_ack_does_not_accept_a_short_cut(self):
+        # T-14400 review (HIGH): a DAMAGE_ACK was trusted on any verify, so a short cut plus an ack naming it passed without a
+        # head. An ack accepts a short cut only when it names a head the chain kept at or after the cut.
+        c.log_event(self.p, "note")
+        before = self.lines()[-1]  # the line the cut one follows
+        c.log_event(self.p, "note")  # the line the cut takes
+        self.cut(keep=12)  # keeps 12 bytes of that last line
+        cut_line = self.lines()[-1]
+        key = c.ledger_hash(before.encode()) + ":" + c.ledger_hash(cut_line.encode())
+        c.log_event(self.p, "note")  # chains to the cut bytes
+        c.log_event(self.p, "ledger_damage_ack", data={"keys": [key]})  # no head at all
+        self.assertEqual(self.verify().returncode, 3, self.verify().stdout)  # unproven: exit 3, not broken
+        c.log_event(self.p, "ledger_damage_ack", data={"keys": [key], "head": c.ledger_hash(before.encode())})
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)  # the head names a line before the cut: advisory, so unproven
+        self.assertIn("unproven", r.stdout)
+
+    def test_a_forged_ack_with_a_later_head_is_unproven_without_a_trusted_head(self):
+        # T-14400 (coordinator): an ack's head is written by whoever writes the ledger, so it is advisory. Without a trusted
+        # --head an accepted short cut is named unproven, never a clean OK; a trusted head at or after the cut clears it.
+        c.log_event(self.p, "note")
+        before = self.lines()[-1]
+        c.log_event(self.p, "note")
+        self.cut(keep=12)  # keeps 12 bytes of the last note
+        cut_line = self.lines()[-1]
+        key = c.ledger_hash(before.encode()) + ":" + c.ledger_hash(cut_line.encode())
+        c.log_event(self.p, "note")  # pins the cut
+        later = c.ledger_hash(self.lines()[-1].encode())
+        c.log_event(self.p, "ledger_damage_ack", data={"keys": [key], "head": later})  # the forged ack, its head after the cut
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("unproven", r.stdout)
+        self.assertNotIn("Ledger OK", r.stdout)
+        r = self.verify("--head", later)  # a head after a short cut proves nothing about the line before it
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("unproven", r.stdout)
+        r = self.verify("--head", c.ledger_hash(before.encode()))  # the head of the line the cut follows proves it
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_a_cut_pinned_by_no_line_stays_broken_after_a_later_cut_is_pinned(self):
+        # T-14400 review (MEDIUM): each unpinned cut is tracked; the pin of a later cut does not clear an earlier one
+        c.log_event(self.p, "note")
+        base = self.lines()
+        cut1 = '{"prev": "' + c.ledger_hash(base[-1].encode()) + '", "event": "a'
+        gap = '{"event": "gap"}'
+        cut2 = '{"prev": "' + c.ledger_hash(gap.encode()) + '", "event": "c'
+        whole = '{"prev": "' + c.ledger_hash(cut2.encode()) + '", "event": "w"}'
+        self.put(base + [cut1, gap, cut2, whole])
+        self.assertEqual(self.verify().returncode, 1, self.verify().stdout)
+        # cut1 is pinned by nothing (its successor is the gap): an accept must not clear it into a clean ledger
+        self.assertEqual(self.verify("--accept-damage").returncode, 1)
+        self.assertEqual(self.verify().returncode, 1, self.verify().stdout)
+
+    def test_two_torn_lines_in_a_row_are_unproven_not_broken(self):
+        # T-14400 (adversary MEDIUM, coordinator decision): a cut that nothing can pin, because the line after it is torn
+        # too, is unproven (exit 3), never broken: both cuts are named, each with the head of the line before it
+        c.log_event(self.p, "note")
+        base = self.lines()
+        before = c.ledger_hash(base[-1].encode())
+        torn = '{"prev": "' + before + '", "event": "a'  # C: a whole prev, its JSON cut short
+        tail = '{"prev": "' + c.ledger_hash(torn.encode())[:12]  # S: its prev cut inside the hash that names C
+        self.put(base + [torn, tail])
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertNotIn("broken", r.stdout)
+        self.assertIn(f"ledger.jsonl:{len(base) + 1} ", r.stdout)  # C named
+        self.assertIn(f"ledger.jsonl:{len(base) + 2} ", r.stdout)  # S named
+        self.assertNotIn("Crash damage (accepted", r.stdout)
+        self.assertIn("independent", r.stdout)
+        self.assertIn(f"--accept-damage --head {before}", r.stdout)  # C's remedy: accept it against the line before it
+        self.assertIn(f"--head {c.ledger_hash(torn.encode())}", r.stdout)  # S's remedy: the line before it, C
+        self.assertEqual(self.verify("--accept-damage", "--head", before).returncode, 3)  # C accepted; S still unproven
+        r = self.verify("--head", before)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn(f"ledger.jsonl:{len(base) + 2} ", r.stdout)
+
+    def test_a_run_of_unchained_lines_leaves_all_but_the_last_unproven(self):
+        # T-14400 (adversary): a gap followed by another unchained line is pinned by nothing: a doubt, exit 3, cleared by a
+        # head equal to its own hash; only the last gap, which the whole line after it chains to, is proven by that line
+        c.log_event(self.p, "note")
+        base = self.lines()
+        g1 = '{"event": "g1"}'
+        g2 = '{"event": "g2"}'
+        pin = '{"prev": "' + c.ledger_hash(g2.encode()) + '", "event": "c"}'
+        self.put(base + [g1, g2, pin])
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn(f"--head {c.ledger_hash(g1.encode())}", r.stdout)  # g1's remedy: its own hash
+        self.assertEqual(self.verify("--head", c.ledger_hash(g1.encode())).returncode, 0)  # the head proves it
+
+    def test_a_cut_chained_to_an_unchained_gap_line_is_unproven_until_anchored_on_that_line(self):
+        # T-14400 (adversary): a cut whose prev names an unchained line relies on bytes nothing has proven; it is a doubt,
+        # unproven (exit 3) and cleared only by a head equal to that line's hash, never broken, never clean
+        c.log_event(self.p, "note")
+        base = self.lines()
+        gap = '{"event": "gap"}'  # unchained after the start
+        cut = '{"prev": "' + c.ledger_hash(gap.encode()) + '", "event": "x'  # a whole prev naming the gap, its JSON cut short
+        whole = '{"prev": "' + c.ledger_hash(cut.encode()) + '", "event": "w"}'  # pins the cut
+        self.put(base + [gap, cut, whole])
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertNotIn("broken", r.stdout)
+        self.assertIn(f"ledger.jsonl:{len(base) + 2} ", r.stdout)  # the cut is named
+        self.assertIn(f"--accept-damage --head {c.ledger_hash(gap.encode())}", r.stdout)  # the remedy: the gap's own hash
+        r = self.verify("--accept-damage", "--head", c.ledger_hash(gap.encode()))
+        self.assertIn("Crash damage accepted", r.stdout)
+        self.assertEqual(self.verify().returncode, 3)  # accepted but not proven without a trusted head
+        self.assertEqual(self.verify("--head", c.ledger_hash(gap.encode())).returncode, 0)  # the head proves it
+
+    def test_a_full_hash_prev_without_its_quote_pins_the_cut_before_it(self):
+        # T-14400 (adversary, edge): a prev that is the whole 16-character hash names its line as fully as a quoted one, so
+        # the cut before it is pinned: the two cuts are damage to accept, not a torn chain
+        c.log_event(self.p, "note")
+        base = self.lines()
+        p = '{"prev": "' + c.ledger_hash(base[-1].encode()) + '", "event": "p'  # a cut in its JSON
+        q = '{"prev": "' + c.ledger_hash(p.encode())  # its prev the whole hash, with no closing quote
+        w = '{"prev": "' + c.ledger_hash(q.encode()) + '", "event": "w"}'  # pins q
+        self.put(base + [p, q, w])
+        r = self.verify()
+        self.assertEqual(r.returncode, 1, r.stdout)  # damage to accept, not unproven
+        self.assertNotIn("unproven", r.stdout)
+        self.assertIn(f"ledger.jsonl:{len(base) + 1} ", r.stdout)
+
+    def test_an_unpinned_cut_is_not_pinned_by_a_line_two_past_it(self):
+        # T-14400 review (MEDIUM): the successor of an unchained line does not pin the cut before that line
+        c.log_event(self.p, "note")
+        base = self.lines()  # the ledger so far, its chain start included
+        l2 = '{"prev": "' + c.ledger_hash(base[-1].encode()) + '", "event": "b'  # a whole prev, cut in its JSON
+        l3 = '{"event": "gap"}'  # unchained after the start
+        l4 = '{"prev": "' + c.ledger_hash(l3.encode()) + '", "event": "c"}'  # pins l3, not l2
+        self.put(base + [l2, l3, l4])
+        self.assertEqual(self.verify().returncode, 1, self.verify().stdout)
+        self.assertEqual(self.verify("--accept-damage").returncode, 1)  # nothing pins l2: nothing accepted
+
+    def test_an_anchor_from_before_a_short_cut_does_not_accept_it(self):
+        # T-14400 review (MEDIUM): a short cut is proven only by the line before it; a head after it proves nothing
+        for i in range(3):
+            c.log_event(self.p, "note", data={"i": i})
+        head = c.ledger_hash(self.lines()[-2].encode())  # the line before the stub: the head that proves it
+        lines = self.lines()
+        lines[-1] = '{"prev": "'  # the last line becomes a zero-length cut
+        n1 = '{"prev": "' + c.ledger_hash(lines[-1].encode()) + '", "event": "n1"}'
+        n2 = '{"prev": "' + c.ledger_hash(n1.encode()) + '", "event": "n2"}'
+        self.put(lines + [n1, n2])
+        after = c.ledger_hash(n1.encode())  # the line after the stub: a head the chain keeps after it, proving nothing before
+        self.assertEqual(self.verify("--accept-damage", "--head", after).returncode, 1)
+        self.assertEqual(self.verify("--accept-damage", "--head", head).returncode, 0)  # the line before it proves it
+
+    def test_a_zeroed_chained_line_pins_the_cut_before_it(self):
+        # T-14400 review (LOW): a zeroed line whose prev is whole pins the line before it, as a whole line does
+        c.log_event(self.p, "note")
+        base = self.lines()
+        l2 = '{"prev": "' + c.ledger_hash(base[-1].encode()) + '", "event": "b'
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("".join(x + "\n" for x in base + [l2]) + '{"prev": "' + c.ledger_hash(l2.encode()) + '", "event": "z"'
+                    + "\0" * 20)
+        r = self.verify()
+        self.assertNotIn("is not a whole JSON line", r.stdout)  # l2 is pinned by the zeroed line after it
+
+    def test_a_head_after_a_short_cut_does_not_prove_the_line_before_it(self):
+        # T-14400 review (HIGH): a short cut's prefix binds nothing, so the line before it is proven only by a head equal to
+        # that line's hash. An accepted short cut stays unproven under a head after it.
+        c.log_event(self.p, "note")
+        before = self.lines()[-1]
+        c.log_event(self.p, "note")  # the line the cut takes
+        self.cut(keep=11)  # keeps only `{"prev": "`: a zero-length prev
+        c.log_event(self.p, "note")  # pins the cut
+        after = c.ledger_hash(self.lines()[-1].encode())
+        r = self.verify("--accept-damage", "--head", c.ledger_hash(before.encode()))  # the line before the cut proves it
+        self.assertIn("Crash damage accepted", r.stdout, r.stdout)
+        r = self.verify("--head", after)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("unproven", r.stdout)
+        self.assertEqual(self.verify("--head", c.ledger_hash(before.encode())).returncode, 0)
+
+    def test_an_unproven_cut_exits_3_names_its_remedy_and_every_caller_reads_it_as_a_warning(self):
+        # T-14400 (coordinator): unproven is exit 3, not broken. The verify names each cut and the head that clears it; the
+        # receipt, the finish JSON and the drill verdict each read it as a named warning, not as a broken ledger.
+        c.log_event(self.p, "note")
+        before = self.lines()[-1]
+        c.log_event(self.p, "note")
+        self.cut(keep=11)  # a zero-length prev: a short cut
+        c.log_event(self.p, "note")  # pins the cut
+        before_hash = c.ledger_hash(before.encode())
+        self.verify("--accept-damage", "--head", before_hash)  # the line before the cut proves it
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("independent", r.stdout)
+        self.assertIn(f"--head {before_hash}", r.stdout)  # the remedy: the head that proves the line before the cut
+        self.assertNotIn("broken", r.stdout)
+        from sampo import cli, drill, ledger
+        self.assertIn("unproven", ledger.receipt(self.p))
+        self.assertIn("unproven", str(cli._ledger_head(self.p)))
+        self.assertEqual(drill._verdict(None, {"kind": "torn ledger", "path": "x"}, [],
+                                        {"broken": None, "unproven": [{"at": "x", "before": before_hash}], "damaged": []})[0],
+                         "found")
+
+    def test_a_zeroed_line_with_a_short_prev_does_not_pin_a_cut_before_it(self):
+        # T-14400 review (MEDIUM): only a zeroed line whose prev is whole pins the cut before it
+        c.log_event(self.p, "note")
+        base = self.lines()
+        cut2 = '{"prev": "' + c.ledger_hash(base[-1].encode()) + '", "event": "b", "data": {"x"'
+        with open(self.ledger, "wb") as f:
+            f.write(("".join(x + "\n" for x in base + [cut2])).encode() + b'{"prev": "' + b"\0" * 20)
+        r = self.verify()
+        self.assertEqual(r.returncode, 3, r.stdout)  # nothing pins the cut, and its successor is torn: unproven, not broken
+        self.assertNotIn("broken", r.stdout)
+        self.assertIn(f"ledger.jsonl:{len(base) + 1} ", r.stdout)  # the cut is named
+        r = self.verify("--accept-damage", "--head", c.ledger_hash(cut2.encode()))  # the zeroed line's own head: accepted
+        self.assertIn("Crash damage accepted", r.stdout)
+        r = self.verify("--head", c.ledger_hash(cut2.encode()))
+        self.assertEqual(r.returncode, 3, r.stdout)  # the cut before it is still unproven: nothing pinned it
+        self.assertIn(f"ledger.jsonl:{len(base) + 1} ", r.stdout)
+
     def test_deletion_is_named(self):
         for i in range(5):
             c.log_event(self.p, "note", data={"i": i})
@@ -212,13 +530,21 @@ class Chain(_Chain):
         from sampo import ledger
         self.assertIn("Ledger: head", ledger.receipt(self.p))
         c.log_event(self.p, "note", data={"after": 1})
-        m = self.crash(keep=12)  # a second crash, this time mid-line: broken again until it too is accepted
+        before_head = c.ledger_hash(self.lines()[-2].encode())  # the line the crashed one follows: the head that proves it
+        m = self.crash(keep=12)  # a second crash, this time mid-line: a short cut, so it is accepted only against a head
         c.log_event(self.p, "note")
+        head = c.ledger_hash(self.lines()[-1].encode())  # a head the chain keeps after the cut
         r = self.verify()
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn(f"ledger.jsonl:{m}", r.stdout)
-        self.assertEqual(self.verify("--accept-damage").returncode, 0)
-        self.assertEqual(self.verify().returncode, 0)
+        self.assertIn(f"--accept-damage --head {before_head}", r.stdout)  # its remedy: the head of the line before it, not a bare accept
+        self.assertEqual(self.verify("--accept-damage").returncode, 1)  # no anchor: nothing accepted
+        self.assertEqual(self.verify("--accept-damage", "--head", head).returncode, 1)  # the head after the cut proves nothing
+        self.assertEqual(self.verify("--accept-damage", "--head", before_head).returncode, 0)  # the line before it does
+        self.assertEqual(self.verify("--head", before_head).returncode, 0)  # the head of the line the crashed one follows
+        r = self.verify()  # accepted, but unproven without a trusted head: named, never a clean OK (T-14400)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("unproven", r.stdout)
 
     def cut(self, keep=40):
         """T-2664: a crash that kept a line's first bytes and lost the rest (volt-89d78b, 2026-10-23), no zeros."""
@@ -247,6 +573,251 @@ class Chain(_Chain):
         r = self.verify()
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn(f"ledger.jsonl:{n}", r.stdout, "the accepted damage stays named")
+
+    def test_short_cut_chained_by_whole_next(self):
+        # T-14543: the successor carries the hash of the 12 cut bytes. It cannot prove the preceding record.
+        from sampo import ledger
+        first = json.dumps({"prev": h(""), "event": "guard_block"})
+        before = h(first)
+
+        def write(prefix):
+            cut = '{"prev": "' + prefix
+            self.assertEqual(len(cut.encode()), 12)
+            successor = json.dumps({"prev": h(cut), "event": "checkpoint"})
+            self.put([first, cut, successor])
+            return h(successor)
+
+        write(("0" if before[0] != "0" else "1") + before[1])
+        bad = ledger.chain(self.p)
+        self.assertTrue(bad["broken"])
+        self.assertFalse(bad.get("damage_only"))
+        self.assertEqual(ledger.accept_damage(self.p, before), [])
+
+        later = write(before[:2])
+        report = ledger.chain(self.p)
+        self.assertTrue(report["damage_only"])
+        self.assertIsNone(report["head"])
+        self.assertIn("ledger.jsonl:2", report["broken"])
+        self.assertIn(f"--accept-damage --head {before}", report["broken"])
+        self.assertEqual(ledger.accept_damage(self.p, later), [])
+        self.assertEqual(len(ledger.accept_damage(self.p, before)), 1)
+        after = ledger.chain(self.p)
+        self.assertIsNone(after["broken"])
+        cut, = after["unproven"]
+        self.assertEqual((cut["at"], cut["before"], cut["accepted"]), ("ledger.jsonl:2", before, True))
+
+    def test_a_line_cut_inside_its_prev_field_is_crash_damage_only_with_an_anchored_accept(self):
+        # T-14272: ledger.jsonl:857749 held 12 bytes (`{"prev": "74`) of a chained line; the next line chained to those
+        # bytes. T-14400 (coordinator): a cut prev shorter than 16 characters is damage only through an accept pinned to a
+        # head the chain keeps; without one it reads as an edit. The 12-byte fixture stays, with that accept.
+        for i in range(3):
+            c.log_event(self.p, "note", data={"i": i})
+        before_head = c.ledger_hash(self.lines()[-2].encode())  # the line the cut one follows: the head that proves it
+        n = self.cut(keep=12)
+        r = self.verify()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("doesn't follow", r.stdout)
+        self.assertIn(f"ledger.jsonl:{n}", r.stdout)
+        self.assertEqual(self.verify("--accept-damage").returncode, 1)  # no anchor: nothing accepted
+        c.log_event(self.p, "note")  # the next write chains to the 12 bytes as they were written
+        head = c.ledger_hash(self.lines()[-1].encode())  # the head the chain keeps after the cut: the accept's anchor
+        r = self.verify("--head", head)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        r = self.verify("--accept-damage", "--head", before_head)  # the line the cut follows: the only head that proves it
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.verify("--head", head).returncode, 3)  # a head after the cut proves nothing about the line before it
+        self.assertEqual(self.verify("--head", before_head).returncode, 0)  # the head of the line the cut follows: clean
+        r = self.verify()  # accepted, but unproven without a trusted head: named, never a clean OK (T-14400)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("unproven", r.stdout)
+
+    def test_a_zero_progress_write_stops_immediately(self):
+        c.log_event(self.p, "note")
+        before = self.lines()
+        with mock.patch.object(c.os, "write", side_effect=[0, AssertionError("spinning on an empty write")]) as writer:
+            with self.assertRaises(OSError):
+                c.log_event(self.p, "note")
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(self.lines(), before)
+
+    def test_a_failed_append_never_truncates_an_intervening_write(self):
+        real_write = os.write
+        other = b'\n{"event": "unlocked append"}\n'
+        calls = []
+        def write(fd, data):
+            calls.append(len(data))
+            if len(calls) == 1:
+                return real_write(fd, data[:12])
+            real_write(fd, other)
+            raise OSError("disk full")
+        with mock.patch.object(c.os, "write", side_effect=write):
+            with self.assertRaises(OSError):
+                c.log_event(self.p, "note")
+        with open(self.ledger, "rb") as f:
+            self.assertTrue(f.read().endswith(other))
+
+    def test_an_append_can_finish_after_a_short_write(self):
+        real_write = os.write
+        def write(fd, data):
+            return real_write(fd, data[:37])
+        with mock.patch.object(c.os, "write", side_effect=write) as writer:
+            c.log_event(self.p, "note", data={"label": "résumé"})
+        self.assertGreater(writer.call_count, 1)
+        self.assertEqual(json.loads(self.lines()[-1])["data"], {"label": "résumé"})
+        self.assertEqual(self.verify().returncode, 0)
+
+    def test_a_short_write_leaves_no_torn_line_for_the_next_event_to_chain_to(self):
+        # T-14272: a quota that fills part-way through an append (2026-12-13) wrote 12 bytes of the line and raised; the
+        # next event read those bytes as the last line and chained to them. The failed append is cut back, not kept.
+        import errno
+        c.log_event(self.p, "note", data={"i": 0})
+        before = os.path.getsize(self.ledger)
+        real_write = os.write
+        calls = []
+
+        def short_then_full(fd, data):
+            calls.append(len(data))
+            if len(calls) == 1:
+                return real_write(fd, bytes(data)[:12])  # the first bytes land, then the quota refuses the rest
+            raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+        with mock.patch.object(c.os, "write", side_effect=short_then_full):
+            with self.assertRaises(OSError):
+                c.log_event(self.p, "note", data={"i": 1})
+        self.assertEqual(os.path.getsize(self.ledger), before, "the torn bytes are cut back to the size before")
+        c.log_event(self.p, "note", data={"i": 2})
+        self.assertEqual(self.verify().returncode, 0, self.verify().stdout)
+
+    def test_damage_reason_is_recorded_once_and_never_substitutes_for_a_trusted_head(self):
+        c.log_event(self.p, "note")
+        head = h(self.lines()[-1])
+        c.log_event(self.p, "note")
+        self.cut(keep=12)
+        c.log_event(self.p, "note")
+        original = self.lines()
+        reason = "fixture receipt compared by owner@example.invalid\n\x1b[31mrestored storage"
+        refusal = self.verify("--reason", reason)
+        self.assertEqual(refusal.returncode, 2)
+        self.assertEqual(self.verify("--accept-damage", "--reason", reason).returncode, 1)
+        self.assertEqual(self.lines(), original)
+        for _ in range(2):
+            checked = self.verify("--accept-damage", "--reason", reason, "--head", head)
+            self.assertEqual(checked.returncode, 0, checked.stdout)
+        self.assertEqual(self.lines()[:-1], original)
+        ack = json.loads(self.lines()[-1])
+        self.assertEqual(ack["event"], "ledger_damage_ack")
+        self.assertEqual(ack["data"]["head"], head)
+        saved = ack["data"]["reason"]
+        self.assertIn("fixture receipt compared", saved)
+        self.assertIn("restored storage", saved)
+        self.assertNotIn("owner@", saved)
+        self.assertNotIn("\n", saved)
+        self.assertNotIn("\x1b", saved)
+        self.assertEqual(self.verify().returncode, 3)
+
+    def test_torn_tail_and_large_successor_use_one_append_with_the_separator(self):
+        c.log_event(self.p, "note")
+        head = h(self.lines()[-1])
+        fragment = b'{"prev": "' + head[:2].encode()
+        self.assertEqual(len(fragment), 12)
+        with open(self.ledger, "ab") as f:
+            f.write(fragment)  # no newline landed
+        with open(self.ledger, "rb") as f:
+            original = f.read()
+        # T-14574: c.os is process-wide. Count only writes to this ledger, including
+        # a second write through another descriptor. A descriptor may be reused after close.
+        target, write, writes = os.stat(self.ledger), os.write, []
+
+        def observe(fd, data):
+            if os.path.samestat(os.fstat(fd), target):
+                writes.append(bytes(data))
+            return write(fd, data)
+
+        with mock.patch.object(c.os, "write", observe):
+            c.log_event(self.p, "audit", data={"label": "q" * 9000})
+        self.assertEqual(len(writes), 1)
+        appended = writes[0]
+        self.assertGreater(len(appended), 8192)
+        self.assertTrue(appended.startswith(b"\n{") and appended.endswith(b"}\n"))
+        self.assertEqual(json.loads(appended)["prev"], c.ledger_hash(fragment))
+        with open(self.ledger, "rb") as f:
+            self.assertEqual(f.read(), original + appended)
+        self.assertEqual(self.verify("--accept-damage").returncode, 1)
+        self.assertEqual(self.verify("--accept-damage", "--head", head).returncode, 0)
+        self.assertEqual(self.verify().returncode, 3)
+        with open(self.ledger, "rb") as f:
+            self.assertTrue(f.read().startswith(original + appended))
+
+    def test_damage_ack_refuses_unlockable_or_unconfirmed_writes(self):
+        from sampo import ledger
+        c.log_event(self.p, "note")
+        self.cut(keep=40)
+        c.log_event(self.p, "note")
+        before = self.lines()
+        for method, options in (("_flock_wait", {"side_effect": OSError("no locks")}),
+                                ("_write_all", {"return_value": None})):
+            with mock.patch.object(c, method, **options):
+                with self.assertRaises(OSError):
+                    ledger.accept_damage(self.p)
+            self.assertEqual(self.lines(), before)
+            self.assertTrue(ledger.chain(self.p)["broken"])
+
+    def test_archive_listing_failure_blocks_damage_acceptance_and_proof(self):
+        from sampo import cli, ledger
+        from types import SimpleNamespace
+        c.log_event(self.p, "note")
+        self.cut(keep=40)
+        c.log_event(self.p, "note")
+        before = self.lines()
+        args = SimpleNamespace(head=None, accept_damage=True)
+        with mock.patch.object(cli, "resolve", return_value=self.p), mock.patch.object(cli, "out") as output, \
+                mock.patch.object(c.os, "listdir", side_effect=PermissionError("private archive path")):
+            self.assertEqual(ledger.cmd_verify_ledger(args), 1)
+        report, message = output.call_args.args[1:]
+        self.assertIsNone(report["head"])
+        self.assertIn("PermissionError", message)
+        self.assertNotIn("private archive path", message)
+        self.assertEqual(self.lines(), before)
+
+    def test_unconfirmed_ack_cannot_print_acceptance(self):
+        from sampo import cli, ledger
+        from types import SimpleNamespace
+        c.log_event(self.p, "note")
+        self.cut(keep=40)
+        c.log_event(self.p, "note")
+        args = SimpleNamespace(head=None, accept_damage=True)
+        with mock.patch.object(cli, "resolve", return_value=self.p), mock.patch.object(cli, "out") as output, \
+                mock.patch.object(c, "log_event", return_value=None):
+            self.assertEqual(ledger.cmd_verify_ledger(args), 1)
+        report, message = output.call_args.args[1:]
+        self.assertIsNone(report["head"])
+        self.assertNotIn("accepted", message)
+
+    def test_unchained_ack_is_not_authority_even_when_its_successor_is_chained(self):
+        from sampo import ledger
+        c.log_event(self.p, "note")
+        self.cut(keep=40)
+        c.log_event(self.p, "note")
+        key = ledger.chain(self.p)["damaged"][0]["key"]
+        self.put(self.lines() + [json.dumps({"event": ledger.DAMAGE_ACK, "data": {"keys": [key]}})])
+        c.log_event(self.p, "note")
+        got = ledger.chain(self.p)
+        self.assertTrue(got["broken"])
+        self.assertFalse(got["damaged"][0].get("accepted"))
+        self.assertEqual(len(ledger.accept_damage(self.p)), 1)
+        self.assertFalse(ledger.chain(self.p)["broken"])
+
+    def test_malformed_ack_keys_cannot_acknowledge_a_damaged_line(self):
+        from sampo import ledger
+        c.log_event(self.p, "note", data={"item": 1})
+        self.cut(keep=35)
+        c.log_event(self.p, "note")
+        key = ledger.chain(self.p)["damaged"][0]["key"]
+        for keys in ({key: True}, 7):
+            c.log_event(self.p, ledger.DAMAGE_ACK, data={"keys": keys})
+            got = ledger.chain(self.p)
+            self.assertTrue(got["broken"])
+            self.assertFalse(got["damaged"][0].get("accepted"))
 
     def test_an_ack_counts_only_for_the_damage_before_it(self):
         # the same number of zero bytes hashes the same: an ack names the line before it too, so it can't cover a
@@ -338,15 +909,49 @@ class Chain(_Chain):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("ledger.jsonl:3", r.stdout + r.stderr)
 
-    def test_unchained_line_after_the_start_is_a_reported_gap(self):
+    def test_an_unchained_line_after_the_start_is_an_edit(self):
+        # T-14400 (coordinator): after the chain's start every line carries a prev the chain compares. An unchained one has
+        # none, so a copy of a chained line without its prev passed as a reported gap; it is an edit now.
         c.log_event(self.p, "note")
-        with open(self.ledger, "a") as f:  # an older Foreman still running in another session
+        with open(self.ledger, "a") as f:
             f.write(json.dumps({"ts": c.now(), "event": "note"}) + "\n")
         n = len(self.lines())
-        c.log_event(self.p, "note")
+        r = self.verify()  # the newest line: no line has chained to its bytes yet: a doubt, unproven, not broken
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertNotIn("broken", r.stdout)
+        self.assertIn(f"ledger.jsonl:{n} ", r.stdout)
+        self.assertIn("unchained", r.stdout)
+        self.assertIn(f"--head {c.ledger_hash(self.lines()[-1].encode())}", r.stdout)  # its remedy: its own hash
+        c.log_event(self.p, "note")  # the next write chains to its bytes, so it is pinned
+        self.assertEqual(self.verify().returncode, 0)
+
+    def test_an_edit_before_a_zero_length_cut_is_not_accepted_on_the_old_head(self):
+        # T-14400 (reviewer HIGH): a zero-length cut keeps no bytes of its prev, so an edit before it passed as damage. The
+        # head a receipt named before the edit is no longer in the chain, so nothing is accepted on it.
+        for i in range(3):
+            c.log_event(self.p, "note", data={"i": i})
+        head = c.ledger_hash(self.lines()[-1].encode())  # the receipt's head, from before the edit
+        lines = self.lines()
+        lines[-1] = lines[-1].replace('"event": "', '"event": "x', 1)  # an edit of that line
+        lines.append('{"prev": "')  # a zero-length cut after it
+        self.put(lines)
+        self.assertEqual(self.verify().returncode, 1)  # no anchor: an edit
+        r = self.verify("--accept-damage", "--head", head)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertNotIn("Crash damage accepted", r.stdout)
+
+    def test_a_zeroed_line_whose_prev_is_not_hex_is_an_edit(self):
+        # T-14400 (coordinator): a zeroed line's prev is compared even when it is not clean hex; unreadable is an edit
+        for i in range(3):
+            c.log_event(self.p, "note", data={"i": i})
+        with open(self.ledger, "rb") as f:
+            body = f.read()
+        start = body.rstrip(b"\n").rfind(b"\n") + 1
+        with open(self.ledger, "wb") as f:
+            f.write(body[:start] + b'{"prev": "zzzz' + b"\0" * 20 + b"\n")
         r = self.verify()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn(f"ledger.jsonl:{n}", r.stdout)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("doesn't follow", r.stdout)
 
     def test_concurrent_writers_keep_the_chain(self):
         def burst(k):

@@ -219,7 +219,6 @@ none: the merged diff changes code and tests only, no doc file.
 - 2026-11-26T23:19:50Z predicted from its closes: 33 min, 1 attempt(s)
 - 2026-11-26T23:20:00Z focused
 - 2026-11-26T23:36:35Z lead: steps 2 (LaneEditCredit) and 6 (NoneTaskLease) wait on T-6238 (after_edit); this lane stacks T-6238's WIP 0ac7ee007, whose SameTaskLease test fails there. Resume after T-6238 lands: merge trunk, drop the WIP copy, finish steps 2 and 6
-- 2026-11-26T23:42:19Z lane pilot: LockTimeout: lock busy: ~/.claude/foreman/state/projects/foreman-4a056f (last known holder: pid 3061616, took it 0.1 s ago: pilotsig.py T-6343 resolve)
 - 2026-11-27T00:27:45Z lane pilot: reviewed at db85d76ad189, changes needed: waiting for the builder's next commit
 - 2026-11-27T01:18:46Z lane pilot: reviewed at db85d76ad189, changes needed: waiting for the builder's next commit
 - 2026-11-27T04:26:28Z lane pilot: Next: sampo next

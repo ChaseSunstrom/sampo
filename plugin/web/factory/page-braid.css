@@ -1,0 +1,146 @@
+/* page-braid.css: the braid look's Overview page (T-13761). Colours and fonts come from the look's --fx-* tokens (looks.css),
+   so both themes are designed by those tokens. Every rule is scoped to the page. */
+.page-host[data-look="braid"].pg-braid{
+  display:flex;flex-direction:column;gap:14px;width:100%;min-width:0;box-sizing:border-box;padding:10px 12px 6px;
+  /* the concept's stage hues: the lanes' stages, one hue each, in both schemes */
+  --s-blocked:#f0885c;--s-parked:#8d98ac;--s-planning:#7fb4ff;--s-building:#5cc8ff;--s-executing:#5cc8ff;--s-review:#ff86c0;
+  --s-auditing:#ff86c0;--s-verify:#a993ff;--s-verifying:#a993ff;--s-closing:#4fe3c1;--s-in-train:#f6d26b;--s-landing:#b8f06b;
+  --s-ready:#bfd187;--s-trunk:#f4efe2;--s-captured:#b9a4ff;--s-documenting:#ff86c0;--s-deferred:#8d98ac;
+  font-family:var(--fx-font-text);color:var(--fx-text);font-variant-numeric:tabular-nums;
+}
+:root[data-fx-theme="light"] .page-host[data-look="braid"].pg-braid{
+  --s-blocked:#c8552c;--s-parked:#756c5d;--s-planning:#3f6fb8;--s-building:#1f6fd6;--s-executing:#1f6fd6;--s-review:#c23d7f;
+  --s-auditing:#c23d7f;--s-verify:#6a4bd6;--s-verifying:#6a4bd6;--s-closing:#0b8a74;--s-in-train:#9a6a00;--s-landing:#4f8a10;
+  --s-ready:#6f8c44;--s-trunk:#1c1915;--s-captured:#6a4bd6;--s-documenting:#c23d7f;--s-deferred:#756c5d}
+.page-host[data-look="braid"] .pg-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 24px;flex-wrap:wrap}
+.page-host[data-look="braid"] .pg-head h2{
+  margin:0;font-family:var(--fx-font-display);font-weight:400;font-size:30px;line-height:1.1;letter-spacing:-.01em;color:var(--fx-text)
+}
+.page-host[data-look="braid"] .pg-sub{margin:6px 0 0;font-size:13px;line-height:1.4;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .pg-clock{
+  margin:0;font-family:var(--fx-font-display);font-size:28px;font-weight:400;line-height:1;letter-spacing:-.01em;color:var(--fx-text)
+}
+
+.page-host[data-look="braid"] .pg-body{display:grid;grid-template-columns:minmax(0,1fr) 268px;gap:22px;align-items:stretch;min-width:0}
+.page-host[data-look="braid"] .pg-river{
+  position:relative;min-width:0;height:clamp(520px,calc(100vh - 232px),860px);box-sizing:border-box;overflow:hidden;
+  border:1px solid var(--fx-hair);border-radius:var(--fx-radius-panel);background:var(--fx-solid-1);box-shadow:var(--fx-shadow-1)
+}
+.page-host[data-look="braid"] .pg-rv{position:absolute;inset:0;width:100%;height:100%;display:block}
+
+/* bands, axis, trunk, edge */
+.page-host[data-look="braid"] .band{fill:transparent}
+.page-host[data-look="braid"] .band.alt{fill:var(--fx-ground-2);fill-opacity:.7}
+.page-host[data-look="braid"] .sep{stroke:var(--fx-hair);stroke-width:1}
+.page-host[data-look="braid"] .axis{stroke:var(--fx-hair);stroke-width:1}
+.page-host[data-look="braid"] .edge{stroke:var(--fx-text);stroke-width:1.5;fill:none}
+.page-host[data-look="braid"] .trunk{fill:none;stroke:var(--fx-text);stroke-width:2.2;stroke-linecap:round}
+.page-host[data-look="braid"] .trunk-glow{fill:none;stroke:var(--fx-text);stroke-opacity:.14;stroke-width:9;stroke-linecap:round}
+.page-host[data-look="braid"] .junc{fill:var(--fx-text);stroke:var(--fx-solid-1);stroke-width:1.5}
+.page-host[data-look="braid"] .junc.now{fill:var(--s-in-train)}
+/* landings: a thread leaves the band under the trunk and joins it at its landing time */
+.page-host[data-look="braid"] .land{fill:none;stroke:var(--s-ready);stroke-width:1.5;stroke-linecap:round;stroke-opacity:.95}
+.page-host[data-look="braid"] .hbar{fill:var(--s-executing);fill-opacity:.42;stroke:var(--s-executing);stroke-opacity:.9;stroke-width:1}
+.page-host[data-look="braid"] .hbar.z{fill:var(--fx-hair);fill-opacity:1}
+.page-host[data-look="braid"] .ldot{fill:var(--fx-text-muted)}
+.page-host[data-look="braid"] .pill{fill:var(--fx-solid-1);stroke:var(--fx-text);stroke-width:1.2}
+.page-host[data-look="braid"] .pilltxt{font-size:12.5px;font-weight:600;fill:var(--fx-text)}
+
+/* labels: a halo (paint-order stroke) keeps every word whole where a thread crosses it */
+.page-host[data-look="braid"] text{font-family:var(--fx-font-text)}
+.page-host[data-look="braid"] .nm{font-size:12.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;fill:var(--fx-text-muted)}
+.page-host[data-look="braid"] .ct{font-family:var(--fx-font-display);font-size:23px;fill:var(--fx-text)}
+.page-host[data-look="braid"] .ct2{font-family:var(--fx-font-display);font-size:14px;font-weight:500;fill:var(--fx-text)}
+.page-host[data-look="braid"] .sb{font-size:12.5px;fill:var(--fx-text-muted)}
+.page-host[data-look="braid"] .hr{font-size:12.5px;fill:var(--fx-text-muted)}
+.page-host[data-look="braid"] .more{font-size:12.5px;fill:var(--fx-text-muted)}
+.page-host[data-look="braid"] .tr{font-size:12.5px;fill:var(--fx-text)}
+.page-host[data-look="braid"] .halo{paint-order:stroke;stroke:var(--fx-solid-1);stroke-width:3px;stroke-linejoin:round}
+
+/* threads, label dots and landings: the stage hue */
+.page-host[data-look="braid"] .th{fill:none;stroke:var(--fx-area-machines);stroke-linecap:round;stroke-linejoin:round;stroke-opacity:.9}
+.page-host[data-look="braid"] .s-blocked{--sc:var(--s-blocked)}
+.page-host[data-look="braid"] .s-parked{--sc:var(--s-parked)}
+.page-host[data-look="braid"] .s-planning{--sc:var(--s-planning)}
+.page-host[data-look="braid"] .s-building{--sc:var(--s-building)}
+.page-host[data-look="braid"] .s-executing{--sc:var(--s-executing)}
+.page-host[data-look="braid"] .s-review{--sc:var(--s-review)}
+.page-host[data-look="braid"] .s-auditing{--sc:var(--s-auditing)}
+.page-host[data-look="braid"] .s-verify{--sc:var(--s-verify)}
+.page-host[data-look="braid"] .s-verifying{--sc:var(--s-verifying)}
+.page-host[data-look="braid"] .s-closing{--sc:var(--s-closing)}
+.page-host[data-look="braid"] .s-in-train{--sc:var(--s-in-train)}
+.page-host[data-look="braid"] .s-landing{--sc:var(--s-landing)}
+.page-host[data-look="braid"] .s-ready{--sc:var(--s-ready)}
+.page-host[data-look="braid"] .s-captured{--sc:var(--s-captured)}
+.page-host[data-look="braid"] .s-documenting{--sc:var(--s-documenting)}
+.page-host[data-look="braid"] .s-deferred{--sc:var(--s-deferred)}
+.page-host[data-look="braid"] .th[class*=" s-"]{stroke:var(--sc)}
+.page-host[data-look="braid"] .ldot[class*=" s-"]{fill:var(--sc)}
+.page-host[data-look="braid"] .ldot.tk{fill:var(--fx-text)}
+.page-host[data-look="braid"] .land[class*=" s-"]{stroke:var(--sc)}
+
+/* the rail: real numbers in display type, hairline panels */
+.page-host[data-look="braid"] .pg-rail{display:flex;flex-direction:column;min-width:0}
+.page-host[data-look="braid"] .pan{padding:12px 0 12px;border-top:1px solid var(--fx-hair)}
+.page-host[data-look="braid"] .pan:first-child{border-top:0;padding-top:2px}
+.page-host[data-look="braid"] .pan h3{
+  margin:0 0 10px;font-size:14px;font-weight:600;line-height:1;letter-spacing:.08em;text-transform:uppercase;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))
+}
+.page-host[data-look="braid"] .big{font-family:var(--fx-font-display);font-size:32px;line-height:1;letter-spacing:-.02em;color:var(--fx-text)}
+.page-host[data-look="braid"] .bigline{display:flex;align-items:baseline;gap:8px}
+.page-host[data-look="braid"] .of{font-size:13px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .fid{margin:0;font-size:13px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .ftitle{margin:8px 0 0;font-size:14px;line-height:1.4;color:var(--fx-text);display:-webkit-box;-webkit-line-clamp:3;padding-bottom:.22em;
+  -webkit-box-orient:vertical;overflow:hidden}
+.page-host[data-look="braid"] .hbars{display:flex;align-items:flex-end;gap:3px;height:32px;margin-top:10px}
+.page-host[data-look="braid"] .hbars i{flex:1;min-width:0;background:var(--s-executing);border-radius:1px}
+.page-host[data-look="braid"] .meter{position:relative;height:7px;border-radius:7px;background:var(--fx-hair);margin-top:12px}
+.page-host[data-look="braid"] .meter i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:7px;background:var(--s-executing);
+  transition:width .9s cubic-bezier(.2,.7,.2,1)}
+.page-host[data-look="braid"] .meter b{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--fx-text)}
+.page-host[data-look="braid"] .meter[hidden]{display:none}
+.page-host[data-look="braid"] .sub{margin:8px 0 0;font-size:13px;line-height:1.45;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .rows,
+.page-host[data-look="braid"] .bars{list-style:none;margin:10px 0 0;padding:0}
+.page-host[data-look="braid"] .rows li,
+.page-host[data-look="braid"] .bars li{
+  display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:6px 0;border-top:1px solid var(--fx-hair);font-size:13px;color:var(--fx-text)
+}
+.page-host[data-look="braid"] .rows time{color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .rows li span{font-family:var(--fx-font-mono);font-size:12.5px}
+.page-host[data-look="braid"] .bars li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:baseline}
+.page-host[data-look="braid"] .bars li span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.page-host[data-look="braid"] .bars .track,
+.page-host[data-look="braid"] .mrows .track{grid-column:1 / -1;height:6px;border-radius:6px;background:var(--fx-hair);overflow:hidden}
+.page-host[data-look="braid"] .track i{display:block;height:100%;width:0;border-radius:6px;background:var(--fx-chart-2);transition:width .9s cubic-bezier(.2,.7,.2,1)}
+.page-host[data-look="braid"] .mrows li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:baseline}
+.page-host[data-look="braid"] .mname{min-width:0;display:flex;align-items:center;gap:6px;overflow:hidden;white-space:nowrap}
+.page-host[data-look="braid"] .dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--fx-text-muted)}
+.page-host[data-look="braid"] .dot.on{background:var(--fx-success)}
+.page-host[data-look="braid"] li.more{display:block;border-top:1px solid var(--fx-hair);padding:6px 0;font-size:13px;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .empty{margin:10px 0 0;font-size:13px;line-height:1.45;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .empty strong{color:var(--fx-text);font-weight:600}
+.page-host[data-look="braid"] .empty[hidden]{display:none}
+.page-host[data-look="braid"] .legend-missing{margin:auto 0 0;padding-top:12px;border-top:1px solid var(--fx-hair);font-size:13px;line-height:1.45;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted))}
+.page-host[data-look="braid"] .legend-missing[hidden]{display:none}
+.page-host[data-look="braid"] .pg-legend{margin:0;font-size:13px;line-height:1.5;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));max-width:none}
+.page-host[data-look="braid"] .rows li.none{display:block;color:color-mix(in srgb,var(--fx-text) 80%,var(--fx-text-muted));font-size:13px;line-height:1.45}
+
+/* narrow: the axis turns (time runs down), the rail becomes two columns beneath */
+.page-host[data-look="braid"].pg-braid.col{gap:14px}
+.page-host[data-look="braid"].pg-braid.col .pg-head h2{font-size:24px}
+.page-host[data-look="braid"].pg-braid.col .pg-clock{font-size:24px}
+.page-host[data-look="braid"].pg-braid.col .pg-body{grid-template-columns:minmax(0,1fr);gap:16px}
+.page-host[data-look="braid"].pg-braid.col .pg-river{height:640px}
+.page-host[data-look="braid"].pg-braid.col .pg-rail{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 16px}
+.page-host[data-look="braid"].pg-braid.col .pan:first-child{border-top:1px solid var(--fx-hair);padding-top:14px}
+.page-host[data-look="braid"].pg-braid.col .legend-missing{grid-column:1 / -1}
+
+@media (prefers-reduced-motion: reduce){
+  .page-host[data-look="braid"] .track i{transition:none}
+}
+/* the braid flows: each thread is a dashed line that runs along it (a stroke offset, so the motion is compositor-cheap) */
+.page-host[data-look="braid"] path.th{stroke-dasharray:4 9;animation:brFlow 1.8s linear infinite}
+@keyframes brFlow{to{stroke-dashoffset:-26}}
+@media (prefers-reduced-motion:reduce){.page-host[data-look="braid"] path.th{animation:none}}

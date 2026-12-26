@@ -1,12 +1,13 @@
-"""T-3734: sampo panels render SPEC --html: every panel of a spec on one self-contained page, set moving. Packets run
-along their flows, cluster clouds drift, the globe turns and dashed lines march, at 30 frames a second at most; under
-prefers-reduced-motion (or in a hidden tab) nothing moves and the page is the static drawing. With --feed URL the page
-polls a JSON feed, {"panels": [{"stat": "1.2k/s"}, ...]} in spec order, and writes each number in as text.
+"""T-3734, T-5155: sampo panels render SPEC --html: every panel of a spec on one self-contained page, set moving. Every mark
+moves by the kit's own SMIL (packets on their flows, drifting clouds, the turning globe, carts, buoys, tanks), which the page
+plays and pauses: under prefers-reduced-motion (or in a hidden tab) every svg is paused and sought to 0, so the page is the static
+drawing, and played again when shown. The one thing the script still moves is a dashed line marching (stroke-dashoffset, at 30
+frames a second at most). With --feed URL the page polls a JSON feed, {"panels": [{"stat": "1.2k/s"}, ...]} in spec order, and
+writes each number in as text.
 
 The page is the kit's own SVG (dark and light, the colour scheme picks) plus one inline script and one style, both
-pinned by hash in a Content-Security-Policy: it loads nothing, and reaches only the feed's origin. The motion is read
-from marks the kit leaves in the SVG: data-p and data-t on a packet (its curve and place), data-drift on a cluster,
-data-globe and data-mer on the globe, stroke-dasharray on a dashed line.
+pinned by hash in a Content-Security-Policy: it loads nothing, and reaches only the feed's origin. The kit leaves no data-p,
+data-drift, data-globe or data-mer mark for a script to move.
 
 sampo panels render SPEC --term draws in the terminal instead: sampo.panelterm. dispatch() routes both flags."""
 import base64
@@ -26,10 +27,10 @@ _REL = re.compile(r"(?!//)[A-Za-z0-9._~!$&()*+,;=@%/?-]+")  # no scheme: no colo
 SCRIPT = r"""(() => {
   "use strict";
   const FEED = %(feed)s;
-  const FPS = %(fps)d, STEP = 1000 / FPS, NS = "http://www.w3.org/2000/svg";
+  const FPS = %(fps)d, STEP = 1000 / FPS;
   const root = document.documentElement, still = matchMedia("(prefers-reduced-motion: reduce)");
   const light = matchMedia("(prefers-color-scheme: light)"), say = document.querySelector("[data-status]");
-  const base = say.textContent, nums = s => s.trim().split(/\s+/).map(Number), f1 = v => v.toFixed(1), cache = {};
+  const base = say.textContent, f1 = v => v.toFixed(1), cache = {};
   const said = { moving: "moving, " + FPS + " fps at most", still: "still: reduced motion", paused: "paused" };
   let id = 0, last = 0, t0 = null, shown = 0, frames = 0, fed = FEED ? " · feed: waiting" : "", wait = 5000;
   root.dataset.frames = "0";
@@ -38,47 +39,12 @@ SCRIPT = r"""(() => {
     const s = light.matches ? ".light" : ".dark";
     if (!cache[s]) {
       const q = sel => [...document.querySelectorAll(s + " " + sel)];
-      cache[s] = { packets: q("[data-p]").map(e => [e, nums(e.dataset.p), +e.dataset.t, +e.getAttribute("width")]),
-                   drift: q("[data-drift]"), globes: q("[data-globe]"), mers: q("[data-mer]"), dashes: q("[stroke-dasharray]") };
+      cache[s] = { dashes: q("[stroke-dasharray]") };
     }
     return cache[s];
   }
-  const bez = (p, t) => {
-    const u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-    return [a * p[0] + b * p[2] + c * p[4] + d * p[6], a * p[1] + b * p[3] + c * p[5] + d * p[7]];
-  };
-  function globe(g, ph) {  // the kit's Fibonacci sphere, every dot made once and turned
-    if (!g.dots) {
-      const [cx, cy, R, n] = nums(g.dataset.globe), cs = g.dataset.c.split(" ");
-      g.geo = [cx, cy, R]; g.dots = [];
-      g.replaceChildren();
-      for (let i = 0; i < Math.min(n, 1000); i++) {
-        const e = document.createElementNS(NS, "circle"), y = 1 - 2 * (i + .5) / n, h = Math.sin(i * 12.9898) * 43758.5453;
-        e.setAttribute("r", (1.3 + 1.2 * (h - Math.floor(h))).toFixed(2));
-        e.setAttribute("fill", cs[i %% cs.length]);
-        g.append(e);
-        g.dots.push([e, y, Math.sqrt(1 - y * y), i * 2.39996]);
-      }
-    }
-    const [cx, cy, R] = g.geo;
-    for (const [e, y, s, th] of g.dots) {
-      const z = s * Math.sin(th + ph);
-      e.setAttribute("opacity", z > 0 ? (.45 + .5 * z).toFixed(2) : "0");
-      if (z > 0) { e.setAttribute("cx", f1(cx + R * s * Math.cos(th + ph))); e.setAttribute("cy", f1(cy - R * y)); }
-    }
-  }
-  function draw(t) {
+  function draw(t) {  // T-5155: only the dashed lines march here; every other mark moves by the kit's own SMIL
     const s = scene();
-    for (const [e, p, at, w] of s.packets) {
-      const [x, y] = bez(p, (at + t * .12) %% 1);
-      e.setAttribute("x", f1(x - w / 2)); e.setAttribute("y", f1(y - w / 2));
-    }
-    for (const g of s.drift) {
-      const i = +g.dataset.drift;
-      g.setAttribute("transform", `translate(${f1(3 * Math.sin(t * .7 + i * 1.9))} ${f1(2.2 * Math.cos(t * .55 + i * 1.3))})`);
-    }
-    for (const g of s.globes) globe(g, t * .3);
-    for (const e of s.mers) e.setAttribute("rx", f1(+e.getAttribute("ry") * Math.abs(Math.cos(+e.dataset.mer * Math.PI / 6 + t * .3))));
     for (const e of s.dashes) e.setAttribute("stroke-dashoffset", f1(-t * 12));
   }
   function tick(now) {  // a frame every STEP: a 60 or 120 Hz display skips the frames between
@@ -209,7 +175,7 @@ def write(root, spec_path, out=None, style=None, feed=None):
     docs/assets/panels/panels.html) only once every panel passed the gates and the spec held nothing private."""
     from sampo import panels, readme
     k, spec = panels.kit(), panels.load(spec_path)
-    hits = readme.private_hits(json.dumps(spec, ensure_ascii=False) + "\n" + (feed or ""))
+    hits = readme.private_hits(readme.drawing_text(spec) + "\n" + (feed or ""))
     if hits:
         raise ValueError(f"the spec or feed holds private text: {readme._said(hits)}")
     th, source = panels.themes(root, style or spec.get("style") or "board")
@@ -217,13 +183,15 @@ def write(root, spec_path, out=None, style=None, feed=None):
     failed = panels._check(svgs) + [f"{a}: {b}" for a, t in svgs for b in k.check_svg(t)]
     out = os.path.abspath(out or os.path.join(root, panels.OUT))
     path = out if out.lower().endswith((".html", ".htm")) else os.path.join(out, PAGE)
-    try:  # T-5033: the page lands in the repo: a private term in a title or path is redacted, unreadable refuses the write
-        text = c.redact_local(text)
+    try:  # T-9983: replacing text in serialized markup can corrupt SVG attributes and invalidate CSP hashes.
+        checked = c.redact_local(text)
+        if checked != text:
+            failed = failed + ["private text in generated HTML: page withheld"]
     except c.PrivateTermsUnreadable:
         failed = failed + [c.PRIVATE_UNREADABLE]
     if not failed:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        c.write_atomic(path, text)
+        c.write_atomic(path, checked)
     return {"file": path, "panels": len(spec["panels"]), "source": source, "feed": feed or None, "failed": failed}
 
 
@@ -240,7 +208,7 @@ def dispatch(args, root):
     if not (want_html or want_term):
         return False
     from sampo import cli
-    spec_path = os.path.abspath(args.target)
+    spec_path = args.target
     if want_term:
         if args.out:
             raise ValueError("--term writes nothing: --out is for the files and the page")

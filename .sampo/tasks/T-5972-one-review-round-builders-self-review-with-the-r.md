@@ -77,7 +77,6 @@ plugin/skills/intake/references/audit.md (threat-model section), plugin/agents/f
 - 2026-11-22T20:24:28Z builder brief: ~/.claude/foreman/state/projects/foreman-4a056f/audits/T-5972.builder.md
 - 2026-11-22T20:24:38Z focused
 - 2026-11-22T20:24:38Z predicted from its closes: 56 min, 1 attempt(s)
-- 2026-11-22T20:27:10Z evidence: T-5909 (d21998f14) passed review and landed with a HIGH that the post-commit security review found (Landlock ref grant derived from worker-writable HEAD) -> T-5974; the security lens must run in round 1 on confinement diffs
 - 2026-11-22T20:38:28Z close fields from the sampo:fm-builder's report: changelog, title, lesson, numbers, docs, why_not_caught, lenses
 - 2026-11-22T20:51:49Z close fields kept: a later report from sampo:fm-builder left out (changelog, title, lesson, numbers, docs, why_not_caught, lenses)
 - 2026-11-22T21:01:52Z merged worktree-agent-ae304d1796fb2b28b in merge train

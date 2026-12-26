@@ -111,7 +111,9 @@ def app_schema():
     app = lambda *a, **k: _entry("app", *a, effect="next run", **k)
     out = [app("theme", "choice", D["preset"], "the app's colours (night and paper: the forge; signal: the old "
                                                "night with palette cb; riso: risograph inks on paper stock; classic: "
-                                               "the look before the forge)", "look",
+                                               "the look before the forge; classic_paper: its light sheet; mono: no "
+                                               "colours; board (the default) and board_paper: the live page's look and "
+                                               "its light sheet)", "look",
                choices=T.PRESETS),
            app("motion", "choice", D["motion"], SHARED["motion"]["help"], "look", choices=SHARED["motion"]["choices"],
                aliases=SHARED["motion"]["aliases"]),
@@ -1154,7 +1156,7 @@ def _events(path):
         raise SettingError(f"{path}: no such file")
     try:
         with open(path, encoding="utf-8", errors="replace") as f:  # its first EVENTS_MAX bytes: a huge run, cut short
-            return [e for e in map(T._json_line, f.read(EVENTS_MAX).splitlines()) if e]
+            return [e for e in map(T._event_line, f.read(EVENTS_MAX).splitlines()) if e]
     except OSError as e:
         raise SettingError(f"{path}: can't read it ({e.strerror or e})") from None
 

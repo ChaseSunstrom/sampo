@@ -37,7 +37,7 @@ class MoveError(Exception):
 
 def _git(root, *args):
     try:
-        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(c.git_argv(root, *args), capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         raise MoveError(f"git {args[0]} timed out")
     if r.returncode:
@@ -239,7 +239,11 @@ def _prove(root, pkgdir, tests):
         res = {"imported": 0, "failed": {"proof": f"timed out after {PROOF_TIMEOUT} s"}}
     except ValueError:
         res = {"imported": 0, "failed": {"proof": "unreadable output"}}
-    res["run"] = " ".join(["python3 plugin/tests/run.py", *tests])
+    # T-6432: foreman's runner is named only in a repo that has it; any other repo gets its own test command
+    if os.path.isfile(os.path.join(root, "plugin", "tests", "run.py")):
+        res["run"] = " ".join(["python3 plugin/tests/run.py", *tests])
+    else:
+        res["run"] = f"your repo's own test command for {', '.join(tests) or 'the affected tests'}"
     return res
 
 
@@ -328,3 +332,115 @@ def cmd_move(args):
     text += "".join(f"\n  {s['file']}:{s['line']}: {c.fit(s['now'], 120)}" for s in rep["sites"][:20])
     text += f"\n  … {len(rep['sites']) - 20} more" if len(rep["sites"]) > 20 else ""
     return cli.out(args, rep, text)
+
+
+# T-5662: `sampo module new NAME "summary"` scaffolds a plugin/lib module in the shape test_docs and test_left_out
+# check: the module, its fm shim, its one MASTER bullet and its line in the docs/map shard that covers its name.
+MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{1,40}")
+MAP_SHARD_HEAD = re.compile(r"^### plugin/lib modules, (fm\w+) to (fm\w+)\s*$", re.M)
+
+
+def _map_shard(root, name):
+    """The docs/map shard whose 'fmA to fmB' heading covers fm+name (the first), else the last shard with such a heading."""
+    d = os.path.join(root, "docs", "map")
+    shards = sorted((f for f in os.listdir(d) if re.fullmatch(r"files-lib-\d+\.md", f)),
+                    key=lambda f: int(re.search(r"\d+", f).group()))
+    target, covered, last = f"fm{name}", None, None
+    for f in shards:
+        with open(os.path.join(d, f), encoding="utf-8") as fh:
+            m = MAP_SHARD_HEAD.search(fh.read())
+        if m:
+            last = f
+            if covered is None and m.group(1) <= target <= m.group(2):
+                covered = f
+    chosen = covered or last
+    if not chosen:
+        raise MoveError("no docs/map shard has a 'plugin/lib modules, fmA to fmB' heading to file the module under")
+    return os.path.join("docs", "map", chosen)
+
+
+def _module_text(name, summary):
+    return (f'"""{name} (sampo module new): {summary}\n\n'
+            f"The fm shim plugin/lib/fm{name}.py keeps the fm import path working (the shape of fmcli.py).\n\"\"\"\n\n\n"
+            f"def run():\n    \"\"\"{summary}\"\"\"\n    raise NotImplementedError(\"{name}: write the behaviour\")\n")
+
+
+def _shim_text(name):
+    # T-12264: the exact text test_rename_aliases takes for a shim; another wording made every scaffolded module red there
+    return (f'"""Old import path, kept for two releases (T-2742): the module is sampo.{name}."""\n'
+            f"import sys\nimport sampo.{name}\nsys.modules[__name__] = sys.modules[\"sampo.{name}\"]\n")
+
+
+def _says_of_itself(path):
+    """The first sentence of a module's docstring, for its map line; "" when it has none or can't be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = ast.get_docstring(ast.parse(fh.read())) or ""
+    except (OSError, SyntaxError, ValueError):
+        return ""
+    return c.fit(re.split(r"\.(?:\s|$)", " ".join(doc.split()), maxsplit=1)[0], 160)
+
+
+def new_module(root, name, summary):
+    """Scaffold a module: returns what it wrote (module, shim, the MASTER bullet, the map line and the shard). T-12264: a
+    module already written by hand, with no shim yet, stays as it is and gets the other three; its docstring's first
+    sentence is the summary when none is given. Refuses before anything is written when the name or summary is unusable,
+    the shim exists, or MASTER.md has no '### plugin/lib modules' section to add the bullet to."""
+    name = str(name or "").strip()
+    kept = bool(MODULE_NAME.fullmatch(name)) and os.path.isfile(os.path.join(root, PKG, f"{name}.py"))
+    summary = " ".join(str(summary or "").split()) or (_says_of_itself(os.path.join(root, PKG, f"{name}.py")) if kept else "")
+    if not MODULE_NAME.fullmatch(name):
+        raise MoveError(f"a module name is lower case letters, digits and _ (2 to 41 characters), not {name!r}")
+    if not summary or len(summary) > 200:
+        raise MoveError("a module needs a one-line summary of 200 characters or fewer")
+    if not kept and any(ch in summary for ch in "\"\\"):
+        raise MoveError("the summary can't hold quotes or backslashes (it goes into the module's docstring)")
+    mod_rel, shim_rel = os.path.join(PKG, f"{name}.py"), os.path.join("plugin", "lib", f"fm{name}.py")
+    if os.path.exists(os.path.join(root, shim_rel)):
+        raise MoveError(f"{name} exists already: {mod_rel} or {shim_rel}")
+    master_rel = "MASTER.md"
+    if not (os.path.isdir(os.path.join(root, "docs", "map")) and os.path.isfile(os.path.join(root, master_rel))):
+        # T-5662: a project without Sampo's own map and master file gets this message, not a traceback from the reads below
+        raise MoveError("module new scaffolds Sampo's own modules: this project has no docs/map or MASTER.md")
+    shard_rel = _map_shard(root, name)
+    with open(os.path.join(root, master_rel), encoding="utf-8") as fh:
+        lines = fh.read().split("\n")
+    if "### plugin/lib modules" not in lines:
+        raise MoveError("MASTER.md has no '### plugin/lib modules' section to add the bullet to")
+    head = lines.index("### plugin/lib modules")
+    end = next((i for i in range(head + 1, len(lines)) if lines[i].startswith("#")), len(lines))
+    bullets = [i for i in range(head + 1, end) if lines[i].startswith("- ")]
+    link = f"[→ {os.path.splitext(os.path.basename(shard_rel))[0]}]({shard_rel.replace(os.sep, '/')})"
+    master = f"- `sampo/{name}.py` ({summary}) {link}"  # test_docs: a bullet names the module file, never the fm shim (T-3516)
+    lines.insert((bullets[-1] if bullets else head) + 1, master)
+    with open(os.path.join(root, shard_rel), encoding="utf-8") as fh:
+        shard = fh.read()
+    entry = f"- `fm{name}` ({summary}, `sampo/{name}.py`)"
+    cut = shard.rfind("\n</details>")
+    shard = (shard[:cut] + "\n" + entry + shard[cut:]) if cut >= 0 else shard.rstrip("\n") + "\n" + entry + "\n"
+    for rel, text in (*(() if kept else ((mod_rel, _module_text(name, summary)),)), (shim_rel, _shim_text(name)),
+                      (master_rel, "\n".join(lines)), (shard_rel, shard)):
+        c.write_atomic(os.path.join(root, rel), text)
+    return {"name": name, "module": mod_rel, "kept": kept, "shim": shim_rel, "master": master, "master_file": master_rel,
+            "shard": shard_rel, "map": entry}
+
+
+def cmd_module(args):
+    from sampo import cli
+    p = cli.resolve(args)
+    words = list(getattr(args, "words", None) or [])
+    if not words:
+        raise cli.UsageError("sampo module new NAME \"summary\" (no summary for a module you already wrote: its docstring's first sentence)")
+    try:
+        rep = new_module(p.root, words[0], " ".join(words[1:]))
+    except MoveError as e:
+        raise cli.UsageError(str(e))
+    return cli.out(args, rep, module_report(rep))
+
+
+def module_report(rep):
+    """One line per file the scaffold wrote: the module, its fm shim, the MASTER bullet and the docs/map line."""
+    return (f"{'kept' if rep['kept'] else 'wrote'} {rep['module']}\n"
+            f"  wrote {rep['shim']} (the fm shim)\n"
+            f"  {rep['master_file']}: {rep['master']}\n"
+            f"  {rep['shard']}: {rep['map']}")

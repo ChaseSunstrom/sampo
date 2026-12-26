@@ -73,6 +73,16 @@
                   "type": "number",
                   "minimum": 0,
                   "maximum": 100
+                },
+                "sub": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 14
+                },
+                "full": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
                 }
               },
               "required": [
@@ -81,7 +91,7 @@
               ],
               "additionalProperties": false
             },
-            "minItems": 2,
+            "minItems": 1,
             "maxItems": 6
           }
         },

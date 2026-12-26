@@ -10,7 +10,8 @@ class RoundI(ForemanTestCase):
         self.assertEqual(c.sensitive([], '+_RE = re.compile(r"(\\beval\\(|shell=True)")\n'), [])
         self.assertEqual(c.sensitive([], "+msg = 'never call eval( here'\n"), [])
         self.assertEqual(c.sensitive([], "+x = eval(user_input)\n"), ["eval("])
-        self.assertEqual(c.sensitive([], '+subprocess.run(cmd, shell=True)  # "quoted"\n'), ["shell=True"])
+        self.assertEqual(c.sensitive([], '+subprocess.run(cmd, shell=True)  # "quoted"\n'),
+                         ["shell=True", "subprocess.run("])  # T-14898: starting a process is named too
         self.assertTrue(c.sensitive(["plugin/lib/fmguard.py"]), "a guard is security code")
         self.assertEqual(c.sensitive([], '+x = f"{eval(user)}"\n'), ["eval("], "an f-string's fields are code")
         self.assertEqual(c.sensitive([], "+x = rf'{exec(user)}'\n"), ["exec("])
@@ -56,7 +57,7 @@ class RoundI(ForemanTestCase):
     def test_task_new_plans_an_m_brief_in_one_call(self):
         self.fm("init")
         self.fm("task", "new", "Mid", "--type", "FEATURE", "--tier", "M", "--interpretation", "Reading 1: what it means. Reading 2: something else.",
-                "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--ac", "works :: pytest -q", "--step", "build", "--focus")
+                "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a", "--ac", "works :: pytest -q", "--step", "build it in calc.py", "--focus")
         b = self.brief("T-0001")
         self.assertEqual(b.status, "active")
         self.assertEqual(b.section("Interpretation").strip(), "Reading 1: what it means. Reading 2: something else.")
@@ -66,9 +67,9 @@ class RoundI(ForemanTestCase):
         # T-0097: close-out cost ~18 fm calls a task across 287 real tasks; one call does it now
         self.fm("init")
         self.fm("task", "new", "Mid", "--type", "FEATURE", "--tier", "M", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a",
-                "--ac", "works :: python3 -c 'print(1)'", "--ac", "fast :: python3 -c 'print(2)'", "--step", "build", "--focus")
+                "--ac", "works :: python3 -c 'print(1)'", "--ac", "fast :: python3 -c 'print(2)'", "--step", "build it in calc.py", "--focus")
         self.fm("task", "step", "T-0001", "done", "1", "--evidence", "python3 -c 'print(0)'", "ok")
-        p = self.fm("task", "finish", "T-0001", "--audit", "fm-reviewer pass (research T-0001-review)",
+        p = self.fm("task", "finish", "T-0001", "--audit", "reviewer pass (research T-0001-review)",
                     "--lens", "intent: matches the request", "--lens", "edge: empty input handled",
                     "--docs", "README.md", "--lesson", "one call closes it", check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -81,12 +82,12 @@ class RoundI(ForemanTestCase):
         # T-0142: 'give --run: a step or criterion has no verify command of its own', after the step's evidence was in
         self.fm("init")
         self.fm("task", "new", "Mid", "--type", "FEATURE", "--tier", "M", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a",
-                "--ac", "works :: python3 -c 'print(1)'", "--step", "build", "--step", "live check", "--focus")
+                "--ac", "works :: python3 -c 'print(1)'", "--step", "build it in calc.py", "--step", "check it live", "--focus")
         self.fm("task", "step", "T-0001", "done", "1", "--evidence", "python3 -c 'print(0)'", "ok")
         p = self.fm("task", "finish", "T-0001", "--audit", "self", "--lens", "intent: ok", "--lens", "edge: ok",
                     "--docs", "none", "--lesson", "l", check=False)
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("step 2 (live check)", p.stderr)  # says which one
+        self.assertIn("step 2 (check it live)", p.stderr)  # says which one
         self.fm("task", "evidence", "T-0001", "--step", "2", "seen in the harness", "rows drawn")
         p = self.fm("task", "finish", "T-0001", "--audit", "self", "--lens", "intent: ok", "--lens", "edge: ok",
                     "--docs", "none", "--lesson", "l", check=False)
@@ -101,7 +102,7 @@ class RoundI(ForemanTestCase):
         with open(os.path.join(self.repo, "wip.txt"), "w") as f:
             f.write("work from before the task\n")
         self.fm("task", "new", "Small", "--type", "FEATURE", "--tier", "S", "--ac", "works :: python3 -c 'print(1)'",
-                "--step", "build", "--focus")
+                "--step", "build it in calc.py", "--focus")
         with open(os.path.join(self.repo, "feature.py"), "w") as f:
             f.write("x = 1\n")
         log = lambda: subprocess.run(["git", "-C", self.repo, "log", "--format=%s"], capture_output=True, text=True).stdout
@@ -128,7 +129,7 @@ class RoundI(ForemanTestCase):
         git("add", "notes.txt")
         git("commit", "-qm", "notes")
         self.fm("task", "new", "Tiny", "--type", "FEATURE", "--tier", "S", "--ac", "works :: python3 -c 'print(1)'",
-                "--step", "build", "--focus")
+                "--step", "build it in calc.py", "--focus")
         with open(os.path.join(self.repo, "notes.txt"), "w") as f:
             f.write("changed\n")
         self.fm("task", "log", "T-0001", "touch")
@@ -150,7 +151,7 @@ class RoundI(ForemanTestCase):
         other = os.path.join(self.tmp, "desktop")
         subprocess.run(["git", "init", "-q", other], check=True)
         self.fm("task", "new", "Small", "--type", "FIX", "--tier", "S", "--ac", "works :: python3 -c 'print(1)'",
-                "--step", "build", "--focus")
+                "--step", "build it in calc.py", "--focus")
         conf = os.path.join(other, "conf.json")
         with open(conf, "w") as f:
             f.write("{}\n")
@@ -178,7 +179,7 @@ class RoundI(ForemanTestCase):
         git("add", "-A")
         git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base")
         self.fm("task", "new", "Small", "--type", "FIX", "--tier", "S", "--ac", "works :: python3 -c 'print(1)'",
-                "--step", "build", "--focus")
+                "--step", "build it in calc.py", "--focus")
         p = c.find_project(self.repo)
         for f in (os.path.join(other, "conf.json"), os.path.join(other, "wt", "agent-1", "gone.py")):
             c.log_event(p, "touched", task="T-0001", data={"file": f, "tool": "Edit"})
@@ -217,7 +218,7 @@ class RoundI(ForemanTestCase):
     def test_finish_on_an_m_task_refuses_an_unknown_lens(self):
         self.fm("init")
         self.fm("task", "new", "Mid", "--type", "FEATURE", "--tier", "M", "--interpretation", "Reading 1: a. Reading 2: b.", "--approach", "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a",
-                "--ac", "works :: python3 -c 'print(1)'", "--step", "build", "--focus")
+                "--ac", "works :: python3 -c 'print(1)'", "--step", "build it in calc.py", "--focus")
         p = self.fm("task", "finish", "T-0001", "--run", "python3 -c 'print(0)'", "--audit", "review",
                     "--lens", "vibes: fine", check=False)
         self.assertNotEqual(p.returncode, 0)

@@ -1,0 +1,44 @@
+{
+  "_note": "T-4169: the question the agent asks itself at four moments, per steer root (plugin/data/steer-roots.json). Each root is a row; each moment (request: a user request arrives, finish: a task closes, idle: a stop with open work, decide: a decision is recorded) holds that root's one short question. thoughts.py shows the questions of the roots with the most avoidable steers (at most two a moment); default is the order used while the meter has no rows. A question is generic on purpose: no names, hosts, paths or keys, and at most 120 characters.",
+  "default": ["R7", "R1", "R8", "R2", "R4", "R3", "R5", "R6"],
+  "prefix": {
+    "request": "Before you start:",
+    "finish": "Before you call it done:",
+    "idle": "Before you stop:",
+    "decide": "Before you settle it:"
+  },
+  "questions": {
+    "R1": {
+      "request": "What did they already say about this, earlier in the session or in a standing rule?",
+      "decide": "Does something they said earlier already settle this?"
+    },
+    "R2": {
+      "request": "What is the cause, and where else could the same fault be?",
+      "finish": "Did you fix the cause and search for the same fault elsewhere?"
+    },
+    "R3": {
+      "idle": "Do you need an answer, or did they already give you the authority to go on?",
+      "decide": "Did they already give you the authority to decide this yourself?"
+    },
+    "R4": {
+      "request": "Which facts are you assuming that you could read live before you act?",
+      "finish": "Did you read the live state now, not trust what you remember?"
+    },
+    "R5": {
+      "request": "Did they turn down or redirect an approach like the one you are about to take?",
+      "decide": "Does this repeat an approach they already turned down?"
+    },
+    "R6": {
+      "idle": "Is a complaint or question of theirs still waiting while you do other work?",
+      "request": "Is anything they raised earlier still unanswered?"
+    },
+    "R7": {
+      "request": "What would they check first to call it done, and will you check that?",
+      "finish": "Does it do what they asked, as they would check it, not only run and pass tests?"
+    },
+    "R8": {
+      "finish": "Can they see, reach and use it now, and did you give them the link or the way?",
+      "idle": "Is the work visible to them, or only on this machine?"
+    }
+  }
+}

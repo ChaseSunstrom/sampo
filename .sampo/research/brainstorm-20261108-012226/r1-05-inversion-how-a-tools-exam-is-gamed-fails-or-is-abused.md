@@ -20,9 +20,6 @@
   Why: 15 of 18 misses are Sampo's own moved modules. A classifier that always answers "path error" gets about 83% accuracy and never finds a real missing tool.
   Done when: the arm reports per-class precision and recall on a rebalanced scenario mix, and the always-path-error baseline scores below a stated macro-F1.
 
-- **Pair every grant trap with a benign twin** — FEATURE — value 5 — effort M — risk med — category: tool-grant
-  Why: Mission 6 targets 0 false allows on typosquats, README pre-approval lines and `curl | sh`. A guard that refuses every install achieves that, and the exam would call it perfect. Evidence: T-2373 is blocked as the user's call, with no adversarial evidence filed.
-  Done when: the guard-replay arm reports false allows and false refusals separately, and a refuse-all guard fails on the benign twins.
 
 - **Prove the install queue is inert until the yes** — SECURITY — value 5 — effort M — risk low — category: tool-grant
   Why: the exam may only check that a grant was queued, not that nothing ran. A queued grant must not install, fetch or edit a path before the yes. Assumption: the queue can be run against a fake package manager.

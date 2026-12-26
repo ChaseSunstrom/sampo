@@ -14,8 +14,6 @@ batched_in: T-8425
 ---
 # test_lane_train reds on the parent commit too:…
 ## Raw request
-> test_lane_train reds on the parent commit too: live_shape_an_affected_class_red_only_on_the_merged_tree, live_shape_a_whole_tree_scan_class_red_only_on_the_merged_tree, map_rewrite_on_both_sides_keeps_both_lines_and_says_so, green_owner_probe_keeps_the_map_follow_up (red at 043ee04a91 before T-6681; run python3 plugin/tests/run.py test_lane_train -k live_shape)
-> (a follow-up captured on T-6681)
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

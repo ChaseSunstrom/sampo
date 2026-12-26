@@ -50,7 +50,6 @@ Reading 1: do T-6389, T-7367, T-7374, T-7701, T-7707, T-8040, T-8050 as one batc
 ## Approach (options → choice → why)
 1. use what exists: group the day's refused_command and retried_command turns by the sampo verb that caused each one, using the turn log the classifier already reads; fails if: the turn log does not record the verb on refused turns, so no mapping key exists. 2. do less: fix only the largest members, T-7701 and T-8040, and leave the rest; likely outcome: the smaller members stay open and their criteria fail. 3. one shared guard: rewrite or refuse the failing verb before a turn is spent, with one test per member; fails if: the guard blocks a verb a lane still needs, which trades lost turns for refused work. Choice 1 (60%): the classifier already holds the turn data, so the fix is a verb mapping and a per-verb rule. Option 3 is kept as the form of that rule, not as a separate change.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_hooks.py, plugin/tests/test_lanes.py, plugin/lib/sampo/core.py, plugin/lib/sampo/lanes.py, plugin/tests/test_cost.py; past FIXes T-6441, T-6689, T-6706, T-6756, T-7358.
 ## Execution prompt
 ## Steps
 1. [x] T-6389: Turns lost to refused_command behind no sampo verb: 10 in a day

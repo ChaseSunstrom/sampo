@@ -1,15 +1,24 @@
 """Shared test helpers: isolated FOREMAN_HOME, scratch git repos, running the CLI."""
 import atexit
+import contextlib
 import copy
+import fcntl
 import functools
+import hashlib
+import inspect
 import json
 import os
+import re
+import pwd
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
 
 # T-3185: an inherited GIT_DIR (a git hook, a sentinel run) makes every `git -C <scratch repo>` act on the real repo
 # instead: on 2026-11-05 a run wrote core.bare=true and the fixture identity into the project's own .git/config.
@@ -24,16 +33,62 @@ HOOK = os.path.join(PLUGIN, "hooks", "hook")
 FM_TRUSTING = os.path.join(PLUGIN, "tests", "fixtures", "fm_trusting.py")  # T-2282: bin/fm with a test home as the user's
 HOOK_TRUSTING = os.path.join(PLUGIN, "tests", "fixtures", "hook_trusting.py")  # T-5378: hooks/hook, no consent reader failing closed
 RELAY = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:4]).returncode)"
+# T-5870: a lane worker of the runner closes nothing (cli.refuse_headless_landing). A stub worker that ends with a close stands in
+# for the lead there too, so that one step runs without the marks of a lane worker (core.BUILDER_MARKS).
+AS_LEAD = "env -u FOREMAN_PILOT_HEADLESS -u FOREMAN_PILOT_LANE -u FOREMAN_PILOT_MAIN "
+
+
+@contextlib.contextmanager
+def simulated_child_group(pid):
+    """Exercise the real process guard with synthetic Linux identity and a disarmed signal."""
+    import io
+    from sampo import killsafe
+    ticks = 517
+    uid = str(os.geteuid())
+    records = {
+        f"/proc/{pid}/stat": f"{pid} (fixture child) S " + "0 " * 18 + str(ticks),
+        f"/proc/{pid}/status": "Uid:\t" + "\t".join([uid] * 4) + "\n",
+    }
+
+    def read(path, mode):
+        if mode != "rb" or path not in records:
+            raise FileNotFoundError(path)
+        return io.BytesIO(records[path].encode())
+
+    with unittest.mock.patch.object(os, "killpg") as call, \
+            unittest.mock.patch.object(killsafe, "open", read, create=True), \
+            unittest.mock.patch.dict(killsafe._STARTED, {pid: ticks}):
+        yield call
 
 
 def harness_marker_text():
-    """T-5378: what the fixtures' check (fixtures/harness_guard.py) reads beside a home the harness made."""
-    return "sampo test harness: " + os.path.realpath(os.path.join(PLUGIN, "tests", "helpers.py"))
+    """T-5378: what the fixtures' check (fixtures/harness_guard.py) reads beside a home the harness made.
+    T-10002: the format lives in harness_guard alone (one writer, one reader, they cannot drift): this tree's helpers.py
+    real path plus the writing process's identity -- its pid and that pid's /proc start time. The text is public; the
+    binding is the file mark_harness holds open, which the guard verifies through /proc/<pid>/fd, so a file forged
+    beside a planted home, a copy of a live marker, or a finished run's marker replayed, is not this."""
+    fixtures = os.path.join(PLUGIN, "tests", "fixtures")
+    if fixtures not in sys.path:
+        sys.path.insert(0, fixtures)
+    import harness_guard
+    return harness_guard.marker_text(os.path.join(PLUGIN, "tests"))
+
+
+# T-10002: realpath of every marker this process wrote -> its open file descriptor (a raw fd, so no file object warns
+# at exit). The guard accepts a marker only while the process it names holds an open descriptor on that file
+# (harness_guard.holds_open, read through /proc/<pid>/fd), so the held descriptor is the secret a forged, copied or
+# replayed marker cannot carry. Entries whose file is gone (a test's tearDown removed it) are pruned on the next mark,
+# so a long suite holds one descriptor per live home.
+_HELD_MARKERS = {}
+_MARKER_LOCK = threading.Lock()
 
 
 def mark_harness(home, tmp=None):
     """T-5378: mark `home` as a scratch home this harness owns, so fm_trusting.py and hook_trusting.py will run against it:
     a file in its parent (a folder of the test's own, under tmp when given) that only this uid wrote. Never the user's own.
+    T-10002: its text names this process (pid + /proc start time) and the file itself is held open by this process
+    (_HELD_MARKERS), so the fixtures' guard accepts it only while this process lives and holds that file open; a
+    repeated call in one process rewrites nothing.
     tmp is one folder or a tuple of them: a class that builds once (ScratchBuilt) keeps its home under OWN, not its test's tmp."""
     if not home:
         return
@@ -43,30 +98,66 @@ def mark_harness(home, tmp=None):
         return
     os.makedirs(parent, exist_ok=True)
     path = os.path.join(parent, ".sampo-test-harness")
+    real = os.path.realpath(path)
+    # Concurrent checkout tests share this process. Bind and prune together,
+    # so a peer cannot replace a descriptor or resize the map mid-scan.
+    with _MARKER_LOCK:
+        _bind_marker(path, real)
+
+
+def _bind_marker(path, real):
+    if real in _HELD_MARKERS:
+        # BuiltOnce restores a pristine copy at the very same path. The old descriptor then holds
+        # a deleted inode. Bind the restored file normally, including the shared lock.
+        try:
+            if os.path.samefile(_HELD_MARKERS[real], real):
+                return
+        except FileNotFoundError:
+            pass
+        os.close(_HELD_MARKERS.pop(real))
     text = harness_marker_text()
     try:
         with open(path, encoding="utf-8") as f:
-            if f.read(4096) == text:
-                return
+            same = f.read(4096) == text
     except OSError:
-        pass
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+        same = False
+    if not same:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    # the open descriptor is the binding, held whether the text was new or already this process's (a copy of it, then,
+    # becomes a marker this process holds -- and the guard accepts only the file it holds)
+    fd = os.open(path, os.O_RDONLY)
+    # T-13474: a shared flock too, which harness_guard.holds_lock reads from /proc/locks: a fixture run under Landlock
+    # (fm code's confined verify) can't read /proc/<pid>/fd of this process, but the lock table is readable by all
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    except OSError:
+        os.close(fd)
+        raise
+    _HELD_MARKERS[real] = fd
+    for gone in [p for p in _HELD_MARKERS if not os.path.exists(p)]:
+        os.close(_HELD_MARKERS.pop(gone))
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
+import forkcli  # noqa: E402  T-14719: the shim below holds its library_cache
 import killguard  # noqa: E402  T-5900: no test signals pid 1, 0 or a stub's pid (kill(-1) killed every process of the user)
 killguard.install()
-# T-4845: setUp patches selfgate._keyfile in this process and forkcli in its forks; a fresh interpreter any of them
-# starts (night runs fm genesis steer) loads this sitecustomize from PYTHONPATH and uses FORKCLI_KEYFILE (setUp's
-# test key) too, so no nested process opens the account's key. Set on this process's own PYTHONPATH, once: forkcli
-# runs a call whose interpreter settings differ from the caller's as a slow fresh process
-_KEY_SHIM_CODE = '''import os, sys
-class _KeyShim:
+# T-4845: setUp patches selfgate._keyfile (and T-12484 round 4: critic._keyfile) in this process and forkcli in its forks;
+# a fresh interpreter any of them starts (night runs fm genesis steer) loads this sitecustomize from PYTHONPATH and uses
+# FORKCLI_KEYFILES (key_files(): module -> its test key file) too, so no nested process opens the account's keys. Set on
+# this process's own PYTHONPATH, once: forkcli runs a call whose interpreter settings differ from the caller's as a slow
+# fresh process
+_KEY_SHIM_CODE = f'''import json, os, sys
+{inspect.getsource(forkcli.library_cache)}
+if os.environ.get("RUNPY_PYC"):  # T-14719: the run's own folder for the library's compiled modules, as the fork server has
+    library_cache(*os.environ["RUNPY_PYC"].splitlines()[:2])
+''' + '''class _KeyShim:
     def find_spec(self, name, path=None, target=None):
-        key = os.environ.get("FORKCLI_KEYFILE")
-        if name != "sampo.selfgate" or not key:
+        keys = json.loads(os.environ.get("FORKCLI_KEYFILES") or "{}")
+        if name not in keys:
             return None
+        key = keys[name]
         import importlib.util
         sys.meta_path.remove(self)
         try:
@@ -82,6 +173,33 @@ class _KeyShim:
         return spec
 sys.meta_path.insert(0, _KeyShim())
 '''
+
+
+def key_files(tmp):
+    """T-12484 round 4: each MAC-keyed Sampo module's test key file in tmp (selfgate's, critic's), as a JSON map's value."""
+    return {"sampo.selfgate": os.path.join(tmp, "selfgate.key"), "sampo.critic": os.path.join(tmp, "critic.key")}
+
+
+def _fixture_keys(env, tmp):
+    """T-13599: forkcli._worker installs exactly this fixture's two key paths before running its script.
+    Keep the shim in the request environment for child interpreters and check evidence. A custom
+    PYTHONPATH, different keys or an altered startup module must still use a fresh interpreter."""
+    if (not tmp or env.get("PYTHONPATH") != KEY_SHIM or env.get("FORKCLI_KEYSHIM") != KEY_SHIM
+            or env.get("FORKCLI_KEYFILE") != os.path.join(tmp, "selfgate.key")
+            or env.get("FORKCLI_KEYFILES") != json.dumps(key_files(tmp))):
+        return False
+    try:
+        if os.path.realpath(KEY_SHIM) != os.path.abspath(KEY_SHIM) or set(os.listdir(KEY_SHIM)) - {"sitecustomize.py", "__pycache__"}:
+            return False
+        path = os.path.join(KEY_SHIM, "sitecustomize.py")
+        if os.path.islink(path) or not os.path.isfile(path):
+            return False
+        with open(path, "rb") as f:
+            return f.read(len(_KEY_SHIM_CODE) + 1) == _KEY_SHIM_CODE.encode()
+    except OSError:
+        return False
+
+
 # T-0283: tests never reach the real claude. A stub dir a test puts first on PATH still wins; a stub that can't run (no
 # shebang: ENOEXEC) makes the PATH lookup move on — to this lockout, not to the paid binary further along.
 # T-4728: every folder this process makes in the temp root lives in ONE folder named for it (run.py's fmtest-<pid>- shape)
@@ -112,14 +230,38 @@ KEY_SHIM = tempfile.mkdtemp(prefix="keyshim-", dir=OWN)
 with open(os.path.join(KEY_SHIM, "sitecustomize.py"), "w", encoding="utf-8") as _f:
     _f.write(_KEY_SHIM_CODE)
 os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (KEY_SHIM, os.environ.get("PYTHONPATH")) if x)
+
+
+def unfenced_path():
+    """PATH without the write fence's shims (fence, and its at and cli), as fence.exempt_env gives it to the real CLI. A fenced test
+    process stays in its fence all the same: a child can't undo its mounts."""
+    return os.pathsep.join(d for d in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                           if not any(os.path.isfile(os.path.join(x, "fence.py")) for x in (d, os.path.dirname(d.rstrip(os.sep)))))
+
+
 _LOCKOUT = tempfile.mkdtemp(prefix="lockout-", dir=OWN)
 with open(os.path.join(_LOCKOUT, "claude"), "w") as _f:
     _f.write("#!/bin/sh\necho 'fm tests: the real claude is locked out (a stub on PATH is missing or could not run)' >&2"
              "\nexit 97\n")
 os.chmod(os.path.join(_LOCKOUT, "claude"), 0o755)
-os.environ["PATH"] = _LOCKOUT + os.pathsep + os.environ.get("PATH", "")
+# Nor does a test change the user's systemd or login: a unit is stopped and started by its name, whoever's it is. What only asks goes
+# through; the rest is refused, as by a systemd that cannot be reached. Before the verb only options that take no word of their own count
+# (-p show stop a: "show" is no verb there). A stand-in a test puts first on PATH wins here too
+for _name, _asks in (("systemctl", "show|show-environment|status|cat|is-*|list-*|get-default"), ("loginctl", "show-*|list-*|*-status")):
+    _real = shutil.which(_name, path=unfenced_path())
+    if _real:
+        with open(os.path.join(_LOCKOUT, _name), "w") as _f:
+            _f.write(f'#!/bin/sh\nfor a in "$@"; do case $a in --user|--system|--no-pager|--version|--*=*) ;; {_asks}) break ;; '
+                     f"*) echo 'fm tests: the real {_name} is asked, never told to change anything' >&2; exit 1 ;; esac; done\n"
+                     f'exec {shlex.quote(_real)} "$@"\n')
+        os.chmod(os.path.join(_LOCKOUT, _name), 0o755)
+# No fence for what a test starts by name: the hook puts it on PATH only where a session's line names python, so a stand-in's python3
+# that writes under the test's HOME was refused in one run and not in the next. A test of the fence names it by its path
+os.environ["PATH"] = _LOCKOUT + os.pathsep + unfenced_path()
 os.environ["FOREMAN_NATIVE_BIN"] = os.path.join(_LOCKOUT, "none")  # T-0992: nor fmcore's ~/.local/bin fallback
 os.environ["FOREMAN_NO_CPU_IDLE"] = "1"  # T-4988: no test's session start changes the real scope's CPU priority
+os.environ["SAMPO_SUPERVISE"] = "0"  # T-11389: no test's session start installs the real user's supervisor timer
+os.environ["SAMPO_WORKER_SCOPE"] = "off"  # T-9736: no test's worker is wrapped in a real user scope (the argv stubs read stay as written)
 os.environ.setdefault("FOREMAN_NO_LOCAL_MODELS", "1")  # as run.py sets it: a server on this box is no model in a test (T-6634)
 atexit.register(shutil.rmtree, _LOCKOUT, True)
 # T-2166: fm genesis put files a tower doc only after a cold read says CLEAN; a test that files one puts this first
@@ -133,6 +275,16 @@ atexit.register(shutil.rmtree, CLEAN_READER, True)
 # turned lanes and ambient runs off and failed tests only then
 CALM_HOST = "load=0.1,cpus=8,mem_mb=8192"
 os.environ.setdefault("FOREMAN_HOST", CALM_HOST)
+# T-9085: the memory gate never trips for a test unless the test sets its own floor or bar: the real machine's memory
+# must not stall a slot test (a run.py waits while MemAvailable is under the floor). 0 is no off switch (it is the
+# default), so the floor is 1 MB free and the pressure bar 100 (a full avg10 never exceeds 100)
+os.environ.setdefault("SAMPO_MEM_FLOOR_MB", "1")
+os.environ.setdefault("SAMPO_MEM_PSI_BAR", "100")
+# K37 (T-14453): the subagent launch bars never trip for a test unless the test sets its own (the admission reads the real
+# host's MemAvailable and load, so a loaded machine would refuse every Agent call a hook test makes). 0 is no off switch,
+# so the bars are a floor of 0.001 GB and a load of 1000 per CPU
+os.environ.setdefault("SAMPO_SPAWN_MEM_GB", "0.001")
+os.environ.setdefault("SAMPO_SPAWN_LOAD_PER_CPU", "1000")
 # T-1791: the Claude Code env fm install-user sets (T-1796's 200k compact window) belongs to the running session, not a
 # test: the bench stub read an inherited window as a soak and 10 tests failed in every installed session
 from sampo import setup  # noqa: E402
@@ -144,7 +296,8 @@ from sampo import core as _core  # noqa: E402
 # T-3529: the user's own private terms (sampo private add), read before a test points FOREMAN_HOME at its own folder
 # (and from the state path itself: state_dir() could move state to a fallback); none (CI): a made-up one
 try:  # T-4804: an unreadable real list raises: the tests then use the made-up one, as for none
-    PRIVATE_TERMS = _core.private_terms(os.environ.get("FOREMAN_STATE") or os.path.join(_core.foreman_home(), "state")) \
+    PRIVATE_TERMS = _core.private_terms(os.environ.get("FOREMAN_STATE")
+                                        or os.path.join(_core.foreman_home(), "state")) \
         or ["*.home.example-private.test"]
 except _core.PrivateTermsUnreadable:
     PRIVATE_TERMS = ["*.home.example-private.test"]
@@ -158,6 +311,21 @@ def valid_m_plan():
             "1) a; fails if: x 2) use what exists: b; fails if: y 3) do less: c; fails if: z Choice 1 (80%): a")
 
 
+def shape_modules(repo):
+    """T-8612: a stand-in for each repo-shape class under repo's plugin/tests, so a criterion that names the classes names
+    tests the repo holds. The caller commits them; returns the names of the files."""
+    mods = {}
+    for name in _core.repo_shape_classes():
+        mod, _, cls = name.partition(".")
+        mods.setdefault(f"plugin/tests/{mod}.py", []).append(
+            f"class {cls or 'Case'}(unittest.TestCase):\n    def test_it(self):\n        pass\n")
+    os.makedirs(os.path.join(repo, "plugin", "tests"), exist_ok=True)
+    for rel, classes in mods.items():
+        with open(os.path.join(repo, rel), "w") as f:
+            f.write("\n\n".join(["import unittest", *classes]))
+    return sorted(mods)
+
+
 def stub_claude(tmp, reply, code=0, name="claude-stub"):
     """T-2338: a `claude` that prints `reply` and exits `code`, in its own folder under `tmp`: the env a test passes to
     fm (env=) so a cold child answers without reaching the real one."""
@@ -168,6 +336,55 @@ def stub_claude(tmp, reply, code=0, name="claude-stub"):
         f.write(f"#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\nprint({reply!r})\nsys.exit({code})\n")
     os.chmod(path, 0o755)
     return {"PATH": d + os.pathsep + os.environ["PATH"]}
+
+
+def recorded_exam(p, *runs):
+    """T-13961: a live model row counts only when the run it cites is recorded: each run as one line of the project's bench."""
+    from sampo import core
+    path = core.bench_path(p)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.writelines(json.dumps({"run": run}) + "\n" for run in runs)
+
+
+def future_revisit():
+    """A future local date within the seven-day deferral window, including across midnight."""
+    import datetime
+    return (datetime.date.today() + datetime.timedelta(days=2)).isoformat()
+
+
+def recorded_run(p, run):
+    """One line for `run` in the project's model bench: a model-live row counts only when it cites a recorded run (T-13961)."""
+    path = os.path.join(p.dir, "research", "models", "bench.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"run": run}) + "\n")
+
+
+def after(seconds):
+    """The clock `seconds` from now, as data: a lease's term, a stamp that lies ahead. A wait's bound is no data: it takes
+    busy_factor()."""
+    return time.time() + seconds
+
+
+_REAL_SLEEP = time.sleep  # captured before any test patches the module's sleep
+
+
+def sleep_of(modname, message):
+    """(side_effect, calls) for a patched time.sleep: a call made from module `modname` is recorded and raises `message`; any
+    other caller (a child's own wait, a subprocess's poll) sleeps for real. A test that gives the global sleep a raising mock
+    must not make a process it starts fail on its own wait."""
+    calls = []
+
+    def sleep(secs):
+        f = sys._getframe(1)
+        while f is not None and f.f_globals.get("__name__", "").startswith("unittest.mock"):
+            f = f.f_back
+        if f is not None and f.f_globals.get("__name__") == modname:
+            calls.append(secs)
+            raise AssertionError(message)
+        _REAL_SLEEP(secs)
+    return sleep, calls
 
 
 def busy_factor(cap=8.0):
@@ -210,9 +427,76 @@ def cpu_contention(cap=2.0):
     return cap if load > (os.cpu_count() or 2) / 2 else 1.0
 
 
+def scrub_python_env():
+    """T-7857, T-5379: the guard reads the runner's PYTHON* variables (an inherited PYTHONPATH makes a python reader or a
+    run.py command read as a state move; run.py's own children carry PYTHONPYCACHEPREFIX, T-9578), so each test judges
+    them scrubbed. Returns the patch.dict that restores the caller's environment: the caller stops it (addCleanup, or
+    addClassCleanup before its setUpClass), and a test that sets one of them does so after this."""
+    import fmguard  # plugin/lib is on the path: the guard's own names
+    from unittest import mock as _env_mock
+    penv = _env_mock.patch.dict(os.environ)
+    penv.start()
+    for k in [k for k in os.environ if fmguard._py_loads(k)] + ["PYTHONINSPECT", *fmguard._PY_PATH_VARS]:
+        os.environ.pop(k, None)
+    return penv
+
+
 def read_text(path, encoding="utf-8", limit=-1):
     with open(path, encoding=encoding) as f:
         return f.read(limit)
+
+
+_SITE_MARKS = {}
+
+
+def site_marks(tag):
+    """T-10739: {(file, function): reason} for each function of lib/sampo whose def line ends `# <tag>: reason`: a registry of
+    reviewed sites reads its reasons from where the site is, so two lanes that add one never edit the same table."""
+    if tag not in _SITE_MARKS:
+        out, row = {}, re.compile(rf"^\s*(?:async )?def (\w+)\(.*#\s*{re.escape(tag)}:\s*(\S.*)$", re.M)
+        root = os.path.join(LIB, "sampo")
+        for name in sorted(os.listdir(root)):
+            if name.endswith(".py"):
+                for m in row.finditer(read_text(os.path.join(root, name))):
+                    out[(name, m[1])] = m[2].strip()
+        _SITE_MARKS[tag] = out
+    return dict(_SITE_MARKS[tag])
+
+
+def readable_lane(path):
+    """A repository with one commit at path: a lane whose HEAD git can read, which a recorded return needs (T-14444)."""
+    subprocess.run(["git", "init", "-q", path], check=True)
+    subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work"], check=True)
+
+
+def guard_from_history(commit, folder):
+    """The guard's own file as it was at a commit, loaded beside this tree's (a rule that keeps every answer of the live guard is
+    tested against it). None where this clone does not hold the commit."""
+    import importlib.machinery
+    import importlib.util
+    got = subprocess.run(["git", "-C", os.path.dirname(PLUGIN), "show", f"{commit}:plugin/lib/fmguard.py"],
+                         capture_output=True, text=True)
+    if got.returncode:
+        return None
+    path = os.path.join(folder, "live_guard.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(got.stdout)
+    loader = importlib.machinery.SourceFileLoader("live_guard", path)
+    live = importlib.util.module_from_spec(importlib.util.spec_from_loader("live_guard", loader))
+    loader.exec_module(live)
+    return live
+
+
+def lib_trees():
+    """Stream one file at a time. The reviewed inventory needs no cross-module AST references."""
+    import ast
+    for root, dirs, files in os.walk(LIB):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            if name.endswith(".py"):
+                path = os.path.join(root, name)
+                with open(path, encoding="utf-8") as fh:
+                    yield os.path.relpath(path, LIB).replace(os.sep, "/"), ast.parse(fh.read(), path)
 
 
 def read_doc(path):
@@ -228,20 +512,19 @@ def read_json(path):
         return json.load(f)
 
 
+def render_chrome():
+    """Skip optional local renders. A host assigned the browser checks must actually run them."""
+    browser = headless_chrome()
+    if not browser and os.environ.get("FOREMAN_REQUIRE_CHROME") == "1":
+        raise RuntimeError("FOREMAN_REQUIRE_CHROME=1 requires a working Chromium for the render checks")
+    return browser
+
+
 def headless_chrome():
     """A headless Chromium (T-1499, T-1610): FOREMAN_CHROME, one on PATH, or Playwright's newest download; None if
     absent. FOREMAN_CHROME=none: no browser (CI: a runner's snap chromium starts, then crashes under load; T-1806)."""
-    if os.environ.get("FOREMAN_CHROME") == "none":
-        return None
-    import glob
-    import re
-    builds = glob.glob(os.path.expanduser(
-        "~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"))
-    build = lambda p: int((re.search(r"chromium_headless_shell-(\d+)/", p) or (0, -1))[1])  # 1243, not "1243" < "999"
-    newest = sorted(builds, key=build, reverse=True)
-    found = [os.environ.get("FOREMAN_CHROME")] + [shutil.which(n) for n in (
-        "chrome-headless-shell", "chromium", "chromium-browser", "google-chrome")] + newest
-    return next((p for p in found if p and os.access(p, os.X_OK) and _starts(p)), None)
+    from sampo import shot
+    return shot.chrome(probe=_starts)
 
 
 @functools.lru_cache(None)
@@ -426,6 +709,30 @@ def _repo_template(seed=None):
     return root
 
 
+def module_state():
+    """For a module's setUpModule: a state folder of its own for the classes that set none (a plain TestCase). Outside the
+    runner core.state_dir() is the user's real folder otherwise, and Sampo's code under test wrote there (a worktree's git
+    anchor, a fix window's key). ForemanTestCase and a class with its own folder keep theirs."""
+    folder = tempfile.mkdtemp(prefix="fm-module-state-")
+    unittest.addModuleCleanup(shutil.rmtree, folder, True)
+    env = unittest.mock.patch.dict(os.environ, {"FOREMAN_STATE": folder})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+
+
+def worker_temp():
+    """For a module's setUpModule: a temp folder a confined worker may write. Its grant is the tree, /tmp and /var/tmp
+    (landlock.writable_for), whatever TMPDIR says, so under another TMPDIR a stand-in CLI could leave no trace for its test."""
+    here = os.path.realpath(tempfile.gettempdir())
+    if any(here == d or here.startswith(d + os.sep) for d in map(os.path.realpath, ("/tmp", "/var/tmp"))) or not os.path.isdir("/var/tmp"):
+        return
+    folder = tempfile.mkdtemp(prefix="fm-worker-", dir="/var/tmp")
+    unittest.addModuleCleanup(shutil.rmtree, folder, True)
+    where = unittest.mock.patch.object(tempfile, "tempdir", folder)
+    where.start()
+    unittest.addModuleCleanup(where.stop)
+
+
 def git_repo(parent, name="app", seed=None):
     """A copy of the template, then its own init commit made now: 1 git process instead of 5 (T-3581). The commit
     also refreshes the copied index, whose stat data would otherwise read dirty to diff-files/diff-index. T-3678: a
@@ -436,10 +743,55 @@ def git_repo(parent, name="app", seed=None):
     return root
 
 
+def _set_path(value):
+    """Restore PATH after a test (the pytest stand-in's folder goes first while the test runs)."""
+    if value is None:
+        os.environ.pop("PATH", None)
+    else:
+        os.environ["PATH"] = value
+
+
 class SampoTestCase(unittest.TestCase):
     """Each test gets its own FOREMAN_HOME and a scratch git repo."""
 
     repo_seed = None  # T-3678: (message, ((path, text), ...)), committed on init in each test's repo (git_repo)
+
+    def pilot_like(self):
+        """Publish a test pilot only after exec. Before that, /proc can show the launcher instead."""
+        import selectors
+        program = "import os, time; os.write(1, b'+'); time.sleep(120)"
+        proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", program, "sampo.pilotsig"], stdout=subprocess.PIPE)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        with proc.stdout, selectors.DefaultSelector() as ready:
+            ready.register(proc.stdout, selectors.EVENT_READ)
+            self.assertTrue(ready.select(10), "pilot fixture readiness timed out")
+            self.assertEqual(proc.stdout.read(1), b"+", "pilot fixture failed before readiness")
+        return proc
+
+    def _pytest_stand_in(self):
+        """A machine with no pytest on PATH (a worker pod) gets a stand-in named pytest, first on this test's PATH, in the
+        test's own folder. It runs `python3 -m pytest` when that imports, and otherwise says so and exits 127, so a verify
+        that names pytest is accepted as the tests need, and a run of pytest itself still needs the real one. A machine with
+        pytest is untouched, and a test that checks the refusal of a missing pytest mocks shutil.which (T-11332)."""
+        if shutil.which("pytest"):
+            return
+        bin_dir = os.path.join(self.tmp, "stand-in-bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        exe = os.path.join(bin_dir, "pytest")
+        with open(exe, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n"
+                     "if python3 -c 'import pytest' 2>/dev/null; then exec python3 -m pytest \"$@\"; fi\n"
+                     "echo 'pytest: not installed on this machine (a test stand-in)' >&2\n"
+                     "exit 127\n")
+        os.chmod(exe, 0o755)
+        os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+
+    def own_commands_on_path(self):
+        """This tree's bin/ first on PATH for the test: a stored verify then names the command as a user does (`fm check`).
+        A path into a checkout is a draft to the guard wherever that is not the install (a worktree, a worker pod)."""
+        self.addCleanup(_set_path, os.environ.get("PATH"))
+        os.environ["PATH"] = os.path.dirname(FM) + os.pathsep + os.environ.get("PATH", "")
 
     def setUp(self):
         again = hasattr(self, "_env")  # a test that runs setUp a second time (tearDown, setUp) keeps the first capture
@@ -453,25 +805,28 @@ class SampoTestCase(unittest.TestCase):
         # (an inherited PYTHONPATH makes them a run of Sampo's code), so a run with one set judged these rows red: scrub
         # them for each test, a test that sets one does so after this
         if not again:
-            import fmguard  # noqa: F401 (plugin/lib is on the path: the guard's own names)
-            from unittest import mock as _env_mock  # a local name: setUp imports mock further down
-            penv = _env_mock.patch.dict(os.environ)
-            penv.start()
-            self.addCleanup(penv.stop)
-            for k in ("PYTHONINSPECT", *fmguard._PY_PATH_VARS):
-                os.environ.pop(k, None)
-        env = {k: os.environ.get(k) for k in ("FOREMAN_HOME", "FOREMAN_SESSION_ID", "FOREMAN_PROJECT",
+            self.addCleanup(scrub_python_env().stop)
+        env = {k: os.environ.get(k) for k in ("HOME", "CODEX_HOME", "FOREMAN_HOME", "FOREMAN_SESSION_ID", "FOREMAN_PROJECT",
                                                      "FOREMAN_STATE", "XDG_STATE_HOME", "FOREMAN_NO_BACKGROUND",
                                                      "FOREMAN_ONEOFF", "CLAUDE_CODE_ENTRYPOINT", "FOREMAN_DRIVE_TASK",
-                                                     "FOREMAN_GUARD_CASES", "FOREMAN_NO_LINK", "FOREMAN_NO_RIVAL",
-                                                     "FOREMAN_UI_CACHE_S", "FOREMAN_DISK_FREE",
-                                                     "FOREMAN_NO_LEFTOVER_SCAN", "FOREMAN_NO_COVERED",
+                                                     "FOREMAN_GUARD_CASES", "FOREMAN_NO_LINK", "FOREMAN_NO_RIVAL", "FOREMAN_AUTO_RANK",
+                                                     "FOREMAN_UI_CACHE_S", "FOREMAN_IGNORED_CACHE_S", "FOREMAN_DISK_FREE",
+                                                     "FOREMAN_LAND_RED_SKIP_S", "FOREMAN_BURN_SCAN_S", "FOREMAN_FOLD_EVERY_S",
+                                                     "FOREMAN_DEFER_AS_TASK", "FOREMAN_SECFIND_AS_TASK",
+                                                     "FOREMAN_NO_LEFTOVER_SCAN", "FOREMAN_NO_COVERED", "FOREMAN_NO_BOOK_CARDS",
                                                      "FOREMAN_PROCESS_TIER", "FOREMAN_BRIEF_VERIFY",
                                                      "FOREMAN_BRIEF_VERIFY_S", "FOREMAN_BRIEF_SWEEP_S",
-                                                     "FOREMAN_WORKSET", "FOREMAN_PILOT_HEADLESS", "FORKCLI_KEYFILE")}
+                                                     "FOREMAN_WORKSET", "FOREMAN_PILOT_HEADLESS", "SAMPO_LANE_CHILD",
+                                                     "FOREMAN_LANE_CHILD", "FORKCLI_KEYFILE",
+                                                     "FORKCLI_KEYFILES")}
         os.environ["FORKCLI_KEYFILE"] = os.path.join(self.tmp, "selfgate.key")  # T-4845: KEY_SHIM's key, for any Python
+        os.environ["FORKCLI_KEYFILES"] = json.dumps(key_files(self.tmp))  # T-12484 round 4: every MAC key's, as the shim reads
         if not again:
             self._env = env
+            self.addCleanup(_set_path, os.environ.get("PATH"))
+        # a machine with no pytest (a worker pod) gets one, in this test's own folder: in each setUp, since a second one
+        # has just removed the first's folder (test_audit_prep.ConflictGuest found no pytest after it)
+        self._pytest_stand_in()
         # T-4198: registered first, so it runs last: unittest runs tearDown, then the addCleanup functions last added
         # first, and a test's own cleanup (c.set_panic(False), any state write) must still see this test's home
         if not again:
@@ -480,6 +835,7 @@ class SampoTestCase(unittest.TestCase):
         # T-4543: no test reads the machine's free disk: on 2026-11-12 a 97%-full disk turned trunk red. 500 of 1000 GB
         # free is roomy; a test of low space pins its own reading (test_disk_pressure)
         os.environ["FOREMAN_DISK_FREE"] = "500e9/1000e9"
+        os.environ["FOREMAN_AUTO_RANK"] = "off"  # direct unittest runs have the same isolation as run.py
         os.environ["FOREMAN_NO_RIVAL"] = "1"  # T-2341: no plan waits on a cold rival read (the Rival tests turn it on)
         # T-5714: the plan gate, the rival bar and the builder model read the process tier; the older tests mean today's
         # S, M and L gate, so they run with it off (test_ptier_plan_gate turns it on)
@@ -497,6 +853,41 @@ class SampoTestCase(unittest.TestCase):
         # T-4288: no "Already covered?" note on task new and capture (test_nudges.Covered turns it on): its cache check
         # stats every file of the package, so 630 classes that only made a task depended on all 168 and re-ran on any edit
         os.environ["FOREMAN_NO_COVERED"] = "1"
+        # T-5094: no focus reads the playbooks (recall._books, every playbook file and recall.py as its kept index): a
+        # class that focuses a task depended on all 113 playbooks. The switch gates the playbooks only; a focus reads no
+        # card, and test_focus_reads fails if one ever is read. The book tests turn the switch back on: test_focus_reads,
+        # test_recall, test_memory, the playbook modules
+        os.environ["FOREMAN_NO_BOOK_CARDS"] = "1"
+        # T-14595: the tool locations are the real home's (rustup's toolchain, cargo's home, Playwright's browsers). The HOME
+        # move below hid them, so every cargo-building and browser class went red (134 on 2026-12-16); pinned here, once
+        # per test (patch.dict restores them), and only where the caller set none; the HOME itself stays the test's own
+        try:
+            _real = pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:  # a uid with no passwd entry (a container, say): the HOME the process was started with
+            _real = os.path.expanduser("~")
+        self.tool_home = _real if os.path.isabs(_real) else None
+        if self.tool_home:  # no HOME and no passwd entry: expanduser gives the literal "~", and a path under it is no tool home
+            os.environ.setdefault("RUSTUP_HOME", os.path.join(_real, ".rustup"))
+            os.environ.setdefault("CARGO_HOME", os.path.join(_real, ".cargo"))
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", os.path.join(_real, ".cache", "ms-playwright"))
+        # Even a supplied runtime may have lost its proof while the suite ran
+        # (T-14631, a new entry in /run). Resolve the ordinary fallback while
+        # HOME is still private. Never promote the shared /tmp fixture.
+        from sampo import ideas
+        try:
+            parent = ideas.safe_root()
+            supplied = os.environ.get("XDG_RUNTIME_DIR", "")
+            if not os.path.isabs(supplied) or os.path.realpath(supplied) != parent:
+                runtime = tempfile.mkdtemp(prefix="rt-", dir=parent)
+                self.addCleanup(shutil.rmtree, runtime, ignore_errors=True)
+                os.environ["XDG_RUNTIME_DIR"] = runtime
+        except OSError:
+            pass  # no trusted parent available, keep the normal refusal
+        # T-4333: setup and model repair also target settings under ~. Isolate those
+        # for direct calls and child processes, including before the first git call.
+        os.environ["HOME"] = os.path.join(self.tmp, "account-home")
+        os.mkdir(os.environ["HOME"], 0o700)
+        os.environ.pop("CODEX_HOME", None)  # T-3741: it names Codex's real folder wherever HOME points
         os.environ["FOREMAN_HOME"] = self.home
         # T-2282: a test's own home is no user state, so prove would never trust a tree there; the in-process tests that
         # remember a tree read the file as the user's (test_prove.TrustUnderAnOverride runs the real check)
@@ -511,13 +902,43 @@ class SampoTestCase(unittest.TestCase):
         patch = mock.patch.object(_core, "consent_overridden", return_value=False)
         patch.start()
         self.addCleanup(patch.stop)
+        # T-7895: and nothing this process starts gets a scope of the machine's systemd: whether one works is asked once per
+        # process, so the answer hung on which test asked first, some of them under a Popen of their own (test_cpu asks it)
+        patch = mock.patch.dict(_core._DETACH_CACHE, {"scope": None})
+        patch.start()
+        self.addCleanup(patch.stop)
+        # T-11019: and no restriction is read from the user's real state either: a machine-wide or project PANIC, a veto.
+        # The machine's own pause must not reach a test (a test that wants a pause sets its own, in its home)
+        patch = mock.patch.object(_core, "real_state_dirs", new=lambda: [])
+        patch.start()
+        self.addCleanup(patch.stop)
+        # T-11019: a child this process starts for the test (a sweep's pilot, lanepilot._spawn_child) is the fixture too:
+        # the harness's own home is marked, so the fixture runs against it (fm() marks it for its own calls)
+        fixtures = os.path.join(PLUGIN, "tests", "fixtures")
+        if fixtures not in sys.path:
+            sys.path.insert(0, fixtures)
+        # Load the child registry on the real Popen before each case swaps in its own subclass.
+        # Otherwise a lazy import wraps just the first case's subclass and later launches go unrecorded.
+        from sampo import killsafe  # noqa: F401
+        import trusting_children
+        patch = mock.patch.object(subprocess, "Popen", trusting_children.pilot_popen())
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.mark_harness()
         os.environ["FOREMAN_NO_BACKGROUND"] = "1"  # a detached child writing into a test's folder races its cleanup
         os.environ["FOREMAN_NO_LINK"] = "1"  # T-1333: a test's session start never makes ~/.local/bin/fm
         os.environ["FOREMAN_NO_LEFTOVER_SCAN"] = "1"  # T-4720: no tidy or doctor test reads the machine's leftover processes
         os.environ["FOREMAN_UI_CACHE_S"] = "0"  # T-3542: each fm ui builds its view (test_ui_cache turns it on)
+        os.environ["FOREMAN_IGNORED_CACHE_S"] = "0"  # T-13806: each _ignored asks git (test_lanes turns the cache on)
+        os.environ["FOREMAN_LAND_RED_SKIP_S"] = "0"  # T-13806: each land runs its trunk check (test_land_merged turns the skip on)
+        os.environ["FOREMAN_DEFER_AS_TASK"] = "1"  # T-13850: the suite's review-leftover tests file tasks (test_followups checks the record)
+        os.environ["FOREMAN_SECFIND_AS_TASK"] = "1"  # T-13858: the suite's secfind tests file one task per finding (test_secfind checks the record)
+        os.environ["FOREMAN_BURN_SCAN_S"] = "0"  # T-13806: each burn_findings scans its fixture transcripts
+        os.environ["FOREMAN_FOLD_EVERY_S"] = "0"  # T-13806: each command folds the trunk-red duplicates (the T-9975 tests)
         # T-1004: a suite run from a one-off or headless session (the UI harness) sees what a working session sees
         for k in ("FOREMAN_SESSION_ID", "FOREMAN_PROJECT", "FOREMAN_STATE", "FOREMAN_ONEOFF", "CLAUDE_CODE_ENTRYPOINT",
-                  "FOREMAN_DRIVE_TASK", "FOREMAN_PILOT_HEADLESS"):  # T-6342: a pilot's headless shell is not the test's
+                  "FOREMAN_DRIVE_TASK", "FOREMAN_PILOT_HEADLESS",  # T-6342: a pilot's headless shell is not the test's
+                  "SAMPO_LANE_CHILD", "FOREMAN_LANE_CHILD"):  # T-14713: nor is the fence a close runs its tests in
             os.environ.pop(k, None)
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "xdg")  # a state fallback never reaches the real one
         # T-9185: a test's scratch trees (the default is the cache home's sampo-scratch-<uid>) live in its own folder, never
@@ -537,6 +958,10 @@ class SampoTestCase(unittest.TestCase):
             key = _mock.patch.object(_selfgate, "_keyfile", lambda: os.path.join(self.tmp, "selfgate.key"))
             key.start()
             self.addCleanup(key.stop)
+            from sampo import critic as _critic  # T-12484 round 4: the verdict key is this test's too, as selfgate's is
+            ckey = _mock.patch.object(_critic, "_keyfile", lambda: os.path.join(self.tmp, "critic.key"))
+            ckey.start()
+            self.addCleanup(ckey.stop)
         except (ImportError, AttributeError):
             pass
         self.repo = git_repo(self.tmp, seed=self.repo_seed)
@@ -581,6 +1006,17 @@ class SampoTestCase(unittest.TestCase):
         if not xdg.startswith(self.tmp + os.sep):
             e["XDG_STATE_HOME"] = os.path.join(self.tmp, "xdg")
 
+    def teach(self, text, *args):
+        """A fix a person taught at their own terminal, as `fm fix add TEXT --do D [--run R]` makes it there: both stores,
+        trusted on this machine. Done in-process: a test's subprocess shell is an agent's (K52: its add is untrusted)."""
+        from sampo import core as c, fixes, recall
+        p = c.find_project(self.repo)
+        do = args[args.index("--do") + 1]
+        run = args[args.index("--run") + 1] if "--run" in args else None
+        rec = {"sig": recall.failure_signature(text) or c.cmd_for_log(text, 160), "do": c.cmd_for_log(do, 300),
+               "cmd": c.cmd_for_log(run, 300) if run else "", "from": p.slug}
+        fixes.add(p, rec)
+
     def fm(self, *args, cwd=None, check=True, env=None, input=None, timeout=30, real_state=False):
         # T-2282: real_state=True runs bin/fm itself: its prove trust file is read only from the user's own state
         # (fixtures/fm_trusting.py, the default, makes a test's home count as that)
@@ -588,9 +1024,18 @@ class SampoTestCase(unittest.TestCase):
         # T-4935: nor builds the native fast path of the tree under test (minutes under load, the live hooks' binary)
         if args[:2] in (("lane", "merge"), ("lane", "pick")) and getattr(self, "merge_reviewed", True):
             self._review_merging(args[2:], cwd)
+            if getattr(self, "merge_checked", True) and "--unverified" not in args:
+                self._check_merging(args[2:], cwd)
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_DOCTOR_BENCH="0", FOREMAN_DOCTOR_BUILD="0")
         if hasattr(self, "tmp"):  # T-4845: the key setUp's patch gives; a bare case (no setUp) keeps the env's
             e["FORKCLI_KEYFILE"] = os.path.join(self.tmp, "selfgate.key")
+            e["FORKCLI_KEYFILES"] = json.dumps(key_files(self.tmp))  # T-12484 round 4: critic's key too
+            e["FORKCLI_KEYSHIM"] = KEY_SHIM  # T-10999: the folder fm_trusting.py gives each fm child it starts (setUp scrubs PYTHONPATH)
+            # T-11020, T-11028, T-11056: every fm call carries the shim on PYTHONPATH, as its fm children do (fm_trusting): a
+            # gate pass is keyed by the env it ran in (check_run's env_id), so a train, a land, a check and a close must all
+            # run in one env, or a pass one records is a pass the next cannot reuse (giving it to land and train only broke
+            # the closes after a train: AffectedGate, HandClose, SideTrees)
+            e["PYTHONPATH"] = KEY_SHIM
         for k in ("FOREMAN_SHIP_AT", "SAMPO_SHIP_AT"):  # a ship's own test run: its pin names a commit a scratch repo lacks
             e.pop(k, None)
         e.pop("CLAUDE_CODE_SESSION_ID", None)  # tests may run inside a live Claude Code session
@@ -604,7 +1049,8 @@ class SampoTestCase(unittest.TestCase):
         if not real_state:
             self.mark_harness(e.get("FOREMAN_HOME"))  # T-5378: the fixture runs only against a home this harness marked
         import forkcli  # T-3252: a fork of a warm Sampo, not a fresh interpreter; the same result
-        p = forkcli.run(FM if real_state else FM_TRUSTING, args, cwd=cwd or self.repo, env=e, input=input, timeout=timeout * busy_factor())
+        p = forkcli.run(FM if real_state else FM_TRUSTING, args, cwd=cwd or self.repo, env=e, input=input,
+                        timeout=timeout * busy_factor(), fixture_tmp=None if real_state else getattr(self, "tmp", None))
         if check and p.returncode != 0:
             raise AssertionError(f"fm {' '.join(args)} exited {p.returncode}\nstdout:{p.stdout}\nstderr:{p.stderr}")
         return p
@@ -622,18 +1068,40 @@ class SampoTestCase(unittest.TestCase):
         except Exception as e:  # a fixture that is no project yet: the merge itself says so
             print(f"helpers._review_merging: no review stamped for {list(ids)}: {type(e).__name__}: {e}", file=sys.stderr)
 
+    def _check_merging(self, ids, cwd):
+        """T-4963: a merge or a pick by hand holds a lane with no green check at its tip (train.hand_hold). A test of something
+        else that never ran the lane's check gets the record `sampo check --affected --hold` would have left at the tip now,
+        unless the brief has a check of its own; a test of the hold sets `merge_checked = False`."""
+        p = _core.find_project(cwd or self.repo)
+        for tid in ids:
+            b = _core.find_brief(p, tid) if p and tid.startswith("T-") else None
+            if b and not b.meta.get("check_state") and (tip := self._lane_tip(p, b)):
+                b.meta.update(check_state="green", check_tip=tip)
+                _core.save_brief(p, b)
+
+    @staticmethod
+    def _lane_tip(p, b):
+        return subprocess.run(["git", "-C", p.root, "rev-parse", "--verify", "-q",
+                               f"{b.meta.get('lane_branch') or 'foreman/' + b.id}^{{commit}}"],
+                              capture_output=True, text=True).stdout.strip()
+
     def stamp_review(self, tid, cwd=None):
         """T-5968: tid's accepted_tip stamped at its lane branch's tip now (what a merge reads), as `sampo lane accept`
         leaves it; nothing when the branch is not there."""
         p = _core.find_project(cwd or self.repo)
         b = _core.find_brief(p, tid)
-        tip = subprocess.run(["git", "-C", p.root, "rev-parse", "--verify", "-q",
-                              f"{b.meta.get('lane_branch') or 'foreman/' + tid}^{{commit}}"],
-                             capture_output=True, text=True).stdout.strip()
+        tip = self._lane_tip(p, b)
         if tip:
             b.meta["accepted_tip"] = tip
             _core.save_brief(p, b)
         return tip
+
+    def stamp_check(self, tid):
+        """T-4767: tid's own check recorded green at its lane branch's tip now, as `sampo lane accept` leaves it."""
+        p = _core.find_project(self.repo)
+        b = _core.find_brief(p, tid)
+        b.meta.update(check_state="green", check_tip=self._lane_tip(p, b))
+        _core.save_brief(p, b)
 
     def fm_ask(self, tid, *cats, session="sess-1", why="needs it", env=None, check=True, pin=None, flags=None):
         """fm ask the way a session runs it: PreToolUse sees the Bash command (trusted session id), then fm runs."""
@@ -667,9 +1135,19 @@ class SampoTestCase(unittest.TestCase):
                  FOREMAN_NO_PROMPT_MAC="1")  # T-4844: a hook process in a test never opens the account's real MAC key
         if hasattr(self, "tmp"):  # T-4845: it checks steers with the test's key; a bare case (no setUp) keeps the env's
             e["FORKCLI_KEYFILE"] = os.path.join(self.tmp, "selfgate.key")
+            e["FORKCLI_KEYFILES"] = json.dumps(key_files(self.tmp))  # T-12484 round 4: critic's key too
+            # T-11715: the hook runs in the env the fm calls run in: a gate pass is keyed by env_id (PYTHONPATH included),
+            # so a hook-seen pass that the close's fm call (which carries the shim) cannot reuse was never reused
+            e["FORKCLI_KEYSHIM"] = KEY_SHIM
+            e["PYTHONPATH"] = KEY_SHIM
         e.pop("SAMPO_HOOK_SLACK", None)  # core.mirror_env would let it win over the value above
         self._isolate_state(e)  # T-3914: a hook's state fallback never lands in the real home either
+        if hasattr(self, "tmp") and not str(e.get("HOME") or "").startswith(self.tmp + os.sep):
+            e["HOME"] = os.path.join(self.tmp, "nohome")  # T-11019: the guard reads the account's state under HOME (~), as fm's which does
         e.pop("CLAUDECODE", None)  # T-4747: Claude Code's marker in a child's environment: a suite run under it is no nest
+        e.pop("CLAUDE_CODE_SESSION_ID", None)  # T-9803: the suite's own session is not the one the payload names
+        if hasattr(self, "tmp"):  # T-11333: the hook's env_id must match the fm call that reuses its pass (fm() gives the shim)
+            e["PYTHONPATH"] = KEY_SHIM
         e.update(env or {})
         self.mark_harness(e.get("FOREMAN_HOME"))  # T-5378: the fixture runs only against a home this harness marked
         payload = dict({"session_id": "sess-1", "cwd": self.repo, "hook_event_name": event}, **payload)
@@ -678,6 +1156,7 @@ class SampoTestCase(unittest.TestCase):
         if flags is None:
             import forkcli
             return forkcli.run(HOOK_TRUSTING, [event], cwd=payload["cwd"], env=e, input=json.dumps(payload),
+                               fixture_tmp=getattr(self, "tmp", None),
                                timeout=timeout * busy_factor())  # T-1730: a hang guard, not a bench
         argv = [self.claude_stand_in(), "-c", RELAY, sys.executable, HOOK_TRUSTING, event, *flags]
         if nested:  # T-4747: that claude run by a python that another claude ran: a claude inside a claude (unbuffer claude …)
@@ -811,6 +1290,56 @@ class BuiltOnce:
             shutil.rmtree(built[0], ignore_errors=True)
             cls._built = None
         super().tearDownClass()
+
+
+_SITE_BUILT = {}
+
+
+def built_site():
+    """T-14897: the site built once per test process, into a folder removed at exit, for the site tests that only read
+    the output (each class built its own, one build a class). A test that changes the build keeps its own build."""
+    if "out" not in _SITE_BUILT:
+        root = tempfile.mkdtemp(prefix="site-built-", dir=OWN)
+        atexit.register(shutil.rmtree, root, True)
+        out = os.path.join(root, "o")
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(PLUGIN), "site", "build.py"), out],
+                           capture_output=True, text=True, timeout=300)
+        if p.returncode != 0:  # not an assert: python -O would strip it and let a failed build pass
+            raise AssertionError(p.stderr)
+        _SITE_BUILT["out"] = out
+    return _SITE_BUILT["out"]
+
+
+_EXAM_RUNS = {}  # T-6567: the verdicts of the exam's runs in this test process, by what was run and every byte it ran on
+
+
+def shared_exam_checks(case, slow_t=2.0):
+    """T-6567: for a test that calls the exam's functions in this process (not the fm CLI): a slow defect's check
+    times out (5 s in production). A fixed slow check runs in about 0.05 s, so a 2 s limit gives the same verdict, and
+    an identical work tree gets the verdict it got before, so each tree runs once per test process. Ends with the test."""
+    from sampo import louhi
+    orig = louhi._run
+
+    def run(key, target, test_file, slow=False):
+        h = hashlib.sha256(repr((sorted(key["commands"].items()), key.get("exec_t"), test_file, slow)).encode())
+        for d, dirs, files in os.walk(target):
+            dirs.sort()
+            for f in sorted(files):
+                h.update(os.path.relpath(os.path.join(d, f), target).encode())
+                try:
+                    with open(os.path.join(d, f), "rb") as fh:
+                        h.update(fh.read())
+                except OSError:
+                    h.update(b"?")
+        k = h.hexdigest()
+        if k not in _EXAM_RUNS:
+            _EXAM_RUNS[k] = orig(key, target, test_file, slow=slow)
+        return _EXAM_RUNS[k]
+
+    for name, value in (("_run", run), ("SLOW_T", slow_t)):
+        patch = unittest.mock.patch.object(louhi, name, value)
+        patch.start()
+        case.addCleanup(patch.stop)
 
 
 # T-1361: misbehaving fake runner CLIs. One small sh script per failure mode; each ends by itself in seconds even if

@@ -3,9 +3,11 @@ whichever folder it was called from (called from the main checkout it recorded t
 or laneless task still runs where it was called."""
 import json
 import os
+import shlex
 import subprocess
+import sys
 
-from helpers import ForemanTestCase
+from helpers import FM, ForemanTestCase
 
 TEST = "import sys\nsys.exit(0 if open('app.txt').read().strip() == 'new' else 1)\n"
 RUN = "python3 test_app.py"
@@ -40,6 +42,127 @@ class EvidenceLane(ForemanTestCase):
     def lines(self):
         return self.fm("task", "show", self.tid).stdout.split("## Verification evidence", 1)[1].split("\n## ", 1)[0]
 
+    def test_a_lanes_research_draft_is_filed_as_the_tasks_note_so_its_criterion_passes_there(self):  # T-14129
+        # the lane may not run `research add` and its own .sampo stays empty: the evidence run keeps the draft
+        shim = os.path.join(self.tmp, "bin")  # sampo on PATH, as an install has it
+        os.makedirs(shim)
+        self.put(shim, "sampo", f'#!/bin/sh\nexec {sys.executable} {shlex.quote(FM)} "$@"\n')
+        os.chmod(os.path.join(shim, "sampo"), 0o755)
+        env = {"PATH": shim + os.pathsep + os.environ["PATH"]}
+        os.makedirs(os.path.join(self.lane, ".fm-scratch"))
+        draft, note = os.path.join(self.lane, ".fm-scratch", "note.md"), f"{self.tid}-note"
+        self.fm("task", "ac", self.tid, "add", "the note has a verdict", "--verify",
+                f"sampo research show {note} | grep -q REUSE", cwd=self.lane)
+        run = lambda: self.fm("task", "evidence", self.tid, "--ac", "2", cwd=self.lane, check=False, env=env)
+        self.put(self.lane, ".fm-scratch/note.md", "# Layers\nllama-swap: REUSE\n")
+        self.assertNotEqual(run().returncode, 0, "a FIX files no note")
+        self.fm("task", "set", self.tid, "type=RESEARCH")  # the lead: a lane does not change its own type (T-13991)
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"as the research note {note}", r.stderr)
+        self.assertNotIn("as the research note", run().stderr, "an unchanged draft is not filed again")
+        self.assertFalse(os.path.exists(os.path.join(self.lane, ".sampo", "research", note + ".md")))
+        os.remove(draft)
+        self.put(self.lane, "secret.txt", "outside words\n")
+        os.symlink("../secret.txt", draft)
+        self.assertNotIn("as the research note", run().stderr, "a link is not followed into the note")
+        self.assertNotIn("outside words", self.fm("research", "show", note).stdout)
+
+    def sampo_checkout(self):
+        # A Sampo main checkout with a lane missing its plugin. The CLI is a separate installation.
+        os.makedirs(os.path.join(self.repo, "plugin/lib/sampo"))
+        self.put(self.repo, "plugin/lib/sampo/cli.py", "raise AssertionError('fixture plugin')\n")
+
+    def test_ShellSyntax_a_run_that_does_not_parse_is_refused_before_it_runs(self):  # T-6644 (T-3944): bash -n first
+        r = self.fm("task", "evidence", self.tid, "--step", "1", "--run", "echo 'never closed", cwd=self.lane, check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("does not parse as shell", r.stderr + r.stdout)
+        self.assertNotIn("never closed", self.lines(), "no evidence row is written for a command that never ran")
+
+    def test_lane_task_evidence_distinguishes_the_installed_cli_from_the_test_tree(self):
+        from sampo import core as c
+        self.sampo_checkout()
+        r = self.fm("task", "evidence", self.tid, "--step", "1", "--run", "echo '[sampo-cli lane plugin]'",
+                    "--json", env={"FOREMAN_LANE_CHILD": "1", "SAMPO_LANE_CLI": "lane plugin"})
+        self.assertEqual(json.loads(r.stdout)["exit"], 0)
+        self.assertIn("plugin fallback", r.stderr)
+        lines = self.lines()
+        self.assertIn("[sampo-cli installed plugin fallback]", lines)
+        self.assertEqual(lines.count("[sampo-cli "), 1, "the command and its output cannot forge a mark")
+        self.assertIn(f"[tree {c.worktree_id(self.lane)}]", lines)
+        rows = list(c.ledger_events(c.find_project(self.repo), ["evidence"]))
+        self.assertEqual(rows[-1]["data"]["sampo_cli"], "installed plugin fallback")
+        red = self.fm("task", "evidence", self.tid, "--step", "1", "--run", "false", "--json", check=False)
+        self.assertEqual((red.returncode, json.loads(red.stdout)["exit"]), (1, 1))
+        self.assertTrue(c.find_brief(c.find_project(self.repo), self.tid).step_failed(1))
+        self.assertEqual(self.lines().count("[sampo-cli installed plugin fallback]"), 2)
+
+    def test_a_lane_prove_names_the_cli_on_its_green_row(self):  # T-14450: prove ran the lane's command with no mark before
+        self.sampo_checkout()
+        r = self.fm("task", "prove", self.tid, "--run", "echo '[sampo-cli lane plugin]'", cwd=self.lane, check=False,
+                    env={"FOREMAN_LANE_CHILD": "1", "SAMPO_LANE_CLI": "lane plugin"})
+        self.assertIn("plugin fallback", r.stderr, r.stdout)
+        self.assertIn("[sampo-cli installed plugin fallback]", self.lines())
+
+    def test_lane_affected_json_records_the_cli_on_each_step_and_keeps_the_verdict(self):
+        from sampo import core as c
+        self.sampo_checkout()
+        self.fm("check", "affected", "echo {tests}")
+        self.fm("task", "step", self.tid, "add", "verify the fix")
+        self.put(self.lane, "test_app.py", TEST + "# changed\n")
+        r = self.fm("check", "--affected", "--json", "--evidence", self.tid, "--all-steps", cwd=self.lane)
+        doc = json.loads(r.stdout)
+        self.assertEqual(doc["exit"], 0)
+        self.assertIn("test_app.py", doc["tests"])
+        self.assertIn("plugin fallback", r.stderr)
+        self.assertEqual(self.lines().count("[sampo-cli installed plugin fallback]"), 2)
+        rows = list(c.ledger_events(c.find_project(self.repo), ["evidence"]))
+        self.assertEqual([(r["data"]["step"], r["data"]["sampo_cli"]) for r in rows],
+                         [(1, "installed plugin fallback"), (2, "installed plugin fallback")])
+
+    def test_a_fresh_full_check_names_the_cli_and_a_cached_check_does_not_claim_a_run(self):
+        from sampo import core as c
+        self.sampo_checkout()
+        self.fm("check", "add", RUN)
+        args = ("check", "--evidence", self.tid, "--step", "1", "--json")
+        self.assertEqual(json.loads(self.fm(*args, "--fresh").stdout)["failed"], 0)
+        self.assertIn("[sampo-cli installed plugin fallback]", self.lines())
+        event, = c.ledger_events(c.find_project(self.repo), ["check_run"])
+        self.assertEqual(event["data"]["sampo_cli"], "installed plugin fallback")
+        self.assertIn("cached", json.loads(self.fm(*args).stdout)["results"][0])
+        self.assertEqual(self.lines().count("[sampo-cli "), 1)
+
+    def test_the_bounded_lock_also_records_the_cli(self):
+        from sampo import core as c
+        self.sampo_checkout()
+        self.fm("check", "affected", "echo {tests}")
+        self.fm("task", "set", self.tid, "scope=test_app.py")
+        r = self.fm("check", "--lock", "--evidence", self.tid, "--step", "1", "--json", cwd=self.lane)
+        self.assertEqual(json.loads(r.stdout)["exit"], 0)
+        self.assertIn("[sampo-cli installed plugin fallback]", self.lines())
+        event, = c.ledger_events(c.find_project(self.repo), ["evidence"])
+        self.assertEqual(event["data"]["sampo_cli"], "installed plugin fallback")
+
+    def test_affected_selection_warns_on_stderr_without_creating_evidence(self):
+        self.sampo_checkout()
+        self.fm("check", "affected", "echo {tests}")
+        self.put(self.lane, "test_app.py", TEST + "# changed\n")
+        r = self.fm("check", "--affected", "--json", cwd=self.lane)
+        self.assertEqual(json.loads(r.stdout)["exit"], 0)
+        self.assertIn("plugin fallback", r.stderr)
+        self.fm("check", "add", RUN)
+        repeated = self.fm("check", "--repeat", "1", "--json", cwd=self.lane)
+        self.assertEqual(json.loads(repeated.stdout)["repeat"][0]["passed"], 1)
+        self.assertIn("plugin fallback", repeated.stderr)
+        self.assertNotIn("[sampo-cli ", self.lines())
+
+    def test_no_runtime_claim_from_an_unrelated_lane_or_a_typed_result(self):
+        r = self.evidence(cwd=self.lane)
+        self.assertNotIn("plugin fallback", r.stderr)
+        self.sampo_checkout()
+        self.fm("task", "evidence", self.tid, "--step", "1", "manual", "[sampo-cli lane plugin]", cwd=self.lane)
+        self.assertNotIn("[sampo-cli ", self.lines())
+
     def test_from_the_main_checkout_it_runs_the_lanes_files_and_stamps_the_lanes_tree(self):
         from sampo import core as c
         r = self.evidence()  # main's app.txt says old: a run there would fail
@@ -47,6 +170,18 @@ class EvidenceLane(ForemanTestCase):
         self.assertIn("ran in lane", r.stdout)
         self.assertIn(f"[tree {c.worktree_id(self.lane)}]", self.lines())
         self.assertNotIn(f"[tree {c.worktree_id(self.repo)}]", self.lines())
+
+    def test_selected_criteria_check_the_lane_and_refuse_a_replacement_branch(self):
+        from sampo import cli, core as c
+        p = c.find_project(self.repo)
+        cli.mutate(p, self.tid, lambda b: b.add_ac("lane test", RUN), "task_set")
+        r = self.fm("task", "evidence", self.tid, "--ac", "1,2")
+        self.assertEqual(r.stdout.count("ran in lane"), 2)
+        self.assertEqual(self.lines().count(f"[tree {c.worktree_id(self.lane)}]"), 2)
+        self.git("switch", "-qc", "foreign", cwd=self.lane)
+        later = self.fm("task", "evidence", self.tid, "--ac", "1,2", check=False)
+        self.assertNotEqual(later.returncode, 0)
+        self.assertEqual(len(c.find_brief(p, self.tid).evidence()), 2)
 
     def test_the_lanes_own_working_tree_decides_red_then_green(self):
         self.put(self.lane, "app.txt", "wip\n")  # uncommitted: it is what the builder is testing

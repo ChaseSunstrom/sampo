@@ -4,6 +4,7 @@ pane's palette (the C object in mods/sampo-ui/hooks/kit.ts)."""
 import json
 import os
 import re
+import tempfile
 import unittest
 
 from helpers import PLUGIN, ForemanTestCase, headless_chrome, read_text
@@ -60,6 +61,52 @@ class TokenCase(ForemanTestCase):
         self.assertEqual(unread, [], text)
         self.assertEqual([p for p in problems if p[0] == "app"], [], text)
         return colors
+
+
+class DarkFirst(unittest.TestCase):  # T-14162: a dark :root with a light override, the output's place, one stem set
+    CSS = (":root { color-scheme: dark; --surface: #101418; --accent: #6ea8ff; }\n"
+           "@media (prefers-color-scheme: light) { :root { --surface: #f2f5f9; --accent: #21539c; } }\n")
+
+    def rows(self, css, name="style.css"):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(css)
+            rows, _, _, _ = design.extract([path])
+        return {r["name"]: r for r in rows}
+
+    def test_a_dark_root_with_a_light_override_fills_both_columns(self):
+        got = self.rows(self.CSS)
+        self.assertEqual((got["--surface"]["light"], got["--surface"]["dark"]), ("#f2f5f9", "#101418"))
+        self.assertEqual((got["--accent"]["light"], got["--accent"]["dark"]), ("#21539c", "#6ea8ff"))
+
+    def test_a_light_first_file_keeps_its_columns(self):
+        got = self.rows(":root { --surface: #f2f5f9; }\n"
+                        "@media (prefers-color-scheme: dark) { :root { --surface: #101418; } }\n")
+        self.assertEqual((got["--surface"]["light"], got["--surface"]["dark"]), ("#f2f5f9", "#101418"))
+
+    def test_extract_writes_the_nearest_design_md_not_the_roots(self):
+        from sampo import design as d
+        with tempfile.TemporaryDirectory() as root:
+            app = os.path.join(root, "app")
+            os.makedirs(os.path.join(app, "src"))
+            for p in (os.path.join(root, "DESIGN.md"), os.path.join(app, "DESIGN.md")):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("# DESIGN\n")
+            self.assertEqual(d._default_out(os.path.join(app, "src", "x.css")), os.path.join(app, "DESIGN.md"))
+            os.remove(os.path.join(app, "DESIGN.md"))
+            self.assertEqual(d._default_out(os.path.join(app, "src", "x.css")), os.path.join(root, "DESIGN.md"))
+
+    def test_the_guard_and_the_classifier_agree_on_the_token_names(self):
+        from fmguard import DESIGN_TOKEN_STEM
+        from sampo import core
+        table = {"tokens": True, "design-tokens": True, "design_tokens": True, "design.tokens": True,
+                  "brand.tokens": True, "api.tokens": False, "refresh.tokens": False, "my-tokens": False,
+                  "tokens-old": False}
+        for stem, want in table.items():
+            with self.subTest(stem=stem):
+                self.assertEqual(bool(DESIGN_TOKEN_STEM.match(stem)), want)
+                self.assertEqual(core._design_token_file(f"ui/{stem}.json"), want)
 
 
 class Tokens(TokenCase):

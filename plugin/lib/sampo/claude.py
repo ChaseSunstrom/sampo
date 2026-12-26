@@ -75,6 +75,24 @@ def _text_of(content):
     return ""
 
 
+def prompt_texts(e):
+    """T-6717: the texts of a transcript record the user typed, [] for any other record. That is a user message that is
+    not meta (its string, or its text blocks), and a queued_command attachment: a prompt typed while Claude worked, which
+    _events reads as a user prompt too. Machine text and empty text come back as they are; each reader judges them."""
+    if not isinstance(e, dict):
+        return []
+    att = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
+    if e.get("type") == "attachment" and att.get("type") == "queued_command":
+        got = att.get("prompt") if isinstance(att.get("prompt"), str) else _text_of(att.get("prompt"))
+        return [got] if isinstance(got, str) else []
+    if e.get("type") != "user" or e.get("isMeta"):
+        return []
+    content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+    if isinstance(content, str):
+        return [content]
+    return [x.get("text") or "" for x in content or [] if isinstance(x, dict) and x.get("type") == "text"]
+
+
 def _prompt(e):
     """A user entry's typed text, or None for tool results, meta lines and command echoes."""
     if e.get("type") != "user" or e.get("isMeta"):
@@ -314,15 +332,12 @@ def read_file(path, rel, text_cap=2 * 1024 * 1024, bin_cap=20 * 1024 * 1024):
         raise ValueError(f"no file {rel}")
     ext = os.path.splitext(full)[1].lower()
     size = os.path.getsize(full)
-    try:  # swapped for a symlink, FIFO or device since the check: O_NOFOLLOW refuses the first, O_NONBLOCK keeps a FIFO from hanging the open, O_NOCTTY keeps a device from becoming this process's terminal
-        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
+    try:  # swapped for a symlink, FIFO or device since the check: refused, never waited on
+        f = c.open_regular(full)
     except OSError as e:
         raise ValueError(f"can't read {rel}: {e.strerror}")
-    with os.fdopen(fd, "rb") as f:
-        st = os.fstat(fd)  # T-6328: the size of the file opened, not of the path checked before the open
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"{rel} isn't a regular file")
-        size = st.st_size
+    with f:
+        size = os.fstat(f.fileno()).st_size  # T-6328: the size of the file opened, not of the path checked before the open
         if ext in IMAGE_EXT:
             if size > bin_cap:
                 raise ValueError(f"{rel} is too big to show ({size} bytes)")

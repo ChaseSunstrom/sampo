@@ -11,15 +11,10 @@ created: 2026-11-29T23:27:37Z
 updated: 2026-12-01T03:25:30Z
 asked: derived
 batch: [T-7261, T-7566, T-7663, T-7675]
-inferred_deps: [T-6846]
-inferred_why: T-6846: named in its request
+inferred_deps: []
 ---
 # Batch: git_exclude_add dedupes an unreadable e…; Sampo cost --per-lane reviewer tokens l…; FIX: Two lane pilots can rev…
 ## Raw request
-> T-7261: git_exclude_add dedupes an unreadable exclude: blind append repeats every call (pre-existing); also _git(fail="") 2 s timeout returns silently while smith counts the folder left out
-> T-7566: FIX: sampo cost --per-lane reviewer tokens leave out the pilot reviews (review_cost events): vs-native prices them now (T-7146), per-lane still shows only the subagent reviewers' tokens
-> T-7663: FIX: Two lane pilots can review one lane worktree at once; the tip moves under the other's reviewers, so the pilot refuses ('tip moved during review', 25 refusals since 2026-11-25). Needs a per-lane lock with a busy outcome, a path-safe lock file (hard links, a replaced .lock inode), and its own tests. Split out of T-6846.
-> T-7675: FIX: lane pilot: an empty tip read (_lane_tip returning '' on a transient git failure) counts as a tip move and stops the review; treat '' as unreadable and read it once more (T-6846 review, pre-existing)
 ## Interpretation
 Reading 1: do T-7261, T-7566, T-7663, T-7675 as one batch: one plan read, one gate run, one review and one commit; each keeps its own criteria and is closed done in T-8405. Write the failing tests for every member first, together. Per step, run only that step's own new tests (fast, -k); the full gates, replays and the review run once, at close (T-0670). Reading 2: each one alone; ruled out because one plan read and one gate run serve them all cheaper.
 ## Assumptions (confidence)

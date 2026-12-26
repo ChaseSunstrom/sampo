@@ -33,7 +33,6 @@ lane_stop: merged 2026-12-01T23:20:01Z
 ---
 # test_lanepilot_fix.AfterSession red on trunk: two andon-note tests get outcome…
 ## Raw request
-> test_lanepilot_fix.AfterSession red on trunk: two andon-note tests get outcome 'exception' where 'accepted' is expected; blocks T-6576 and T-7740 closes
 ## Interpretation
 Reading 1 (chosen): the two andon tests in AfterSession expect outcome 'accepted', but the close gate added by eec04aa307 (T-9061 review round 1, train.py _close_refusals ~7934) now refuses a lane that has an open ANDON.md, and the run's reason names that gate ('an open andon in the lane's ANDON.md: # ANDON: ...'). The tests predate the gate (0c637694b0, T-8849, and eec04aa307 reversed the comment 'An open andon is no close refusal'), so the tests are stale. Reading 2 (ruled out): the andon reader or the lane pilot is broken and the gate fires by mistake. Ruled out: the gate reads the same ANDON.md the fixer wrote, so the open question is real.
 ## Assumptions (confidence)

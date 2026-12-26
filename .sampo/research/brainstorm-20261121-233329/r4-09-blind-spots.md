@@ -12,9 +12,6 @@
   Why: T-5560 is an attacker URL in one sink, T-5553 a second eager compile, and T-5557 a status that ignores `joined`. Each close fixed one instance. A close should ask "what else is in this class?" and file or fix the siblings through a search card.
   Done when: closing a task tagged with a finding class lists at least the grep-able siblings, filed as tasks or marked "none found", before the close completes.
 
-- **Add `sampo why <thing>` to explain any wait, denial or red state** — FEATURE — value 4 — effort M — risk low — category: developer experience
-  Why: stale lanes sitting out a round on `_stale_affected` (T-5561), guard hard-denies (T-5379) and "waiting for the first snapshot" (T-5549) all needed the user or a lead to work out why. Assumption: the data to answer each exists in state.
-  Done when: for a lane, a task, a denied command and a blank Board panel, `sampo why` prints the one blocking cause and the next command, each covered by a test.
 
 - **Scan the state folder for secrets and untrusted text, then gate writes into it** — SECURITY — value 4 — effort M — risk low — category: privacy
   Why: `.sampo/research` (2836 files), `tasks` (2418) and `archive` (1206) hold model output and pasted text. T-5560 shows model text reaching a sink unescaped. Assumption: nothing scans these folders for keys, tokens or injected URLs.

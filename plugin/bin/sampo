@@ -3,8 +3,95 @@
 import os
 import sys
 
+sys.dont_write_bytecode = True  # T-7820, T-7847: the CLI writes no __pycache__ into the tree it runs from (a lane's too)
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib")
+
+
+def _hub_cache(argv):
+    """T-11325: a Factory hub that other machines can reach starts itself again, once, with a bytecode cache folder that is new,
+    empty and private, so no .pyc in the checkout is read in place of its source. This runs before anything of plugin/lib is
+    imported and uses only modules Python itself has loaded. The second start carries -X sampo_hub, and that alone proves
+    nothing: the folder is checked here, and again by security.pin_imports. --host and --allow-host decide, or a config.json
+    that names a proxy or a Host (security.exposed judges it; here the setting's name is enough, or a backslash that could
+    spell it). A start this does not know as exposed is refused there."""
+    words = argv[1:]
+    if not ("factory" in words and "serve" in words):
+        return
+
+    def given(option):
+        return [w.partition("=")[2] if "=" in w else "".join(words[i + 1:i + 2]) for i, w in enumerate(words) if w.startswith(option)]
+
+    def config(folder):
+        try:
+            with open(os.path.join(folder, "config.json"), "rb") as f:
+                return f.read()
+        except OSError:
+            return b""
+
+    hosts = given("--h") + given("--a")
+    if not set(hosts) - {"127.0.0.1", "::1", "localhost"}:
+        # os.environ.get is written out: the guard reads this file too, and takes env("NAME") of an alias for a set of that name
+        usual = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "sampo-factory")
+        data = os.environ.get("SAMPO_FACTORY_DATA") or os.environ.get("FOREMAN_FACTORY_DATA") or usual
+        said = b"".join(map(config, given("--d") or [data]))
+        if not any(name in said for name in (b"trusted_proxy", b"allowed_hosts", b"\\")):
+            return
+
+    def private(path):
+        st = os.lstat(path)
+        return st.st_mode & 0o170000 == 0o040000 and st.st_mode & 0o777 == 0o700 and st.st_uid == os.getuid()
+
+    folder, me = sys.pycache_prefix, os.getpid()
+    try:
+        if "sampo_hub" in sys._xoptions:
+            if not (folder and private(folder) and private(os.path.dirname(folder)) and not os.listdir(folder)):
+                raise OSError(f"the bytecode cache folder ({folder}) is not a new, empty and private one")
+            import atexit
+            atexit.register(lambda: os.getpid() == me and os.path.isdir(folder) and not os.listdir(folder) and os.rmdir(folder))
+            return
+        base = os.path.join(os.path.abspath(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")), "sampo-hub")
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        if not private(base):
+            raise OSError(f"{base} is not a folder only you can use (mode 0700)")
+        for name in os.listdir(base):  # what a killed hub, or this process before another restart, left behind: empty folders
+            pid = name.partition("-")[0]
+            if pid == str(me) or pid.isdigit() and not os.path.exists(f"/proc/{pid}") and os.path.isdir("/proc/self"):
+                try:
+                    os.rmdir(os.path.join(base, name))
+                except OSError:
+                    pass
+        folder = os.path.join(base, f"{me}-{os.urandom(16).hex()}")
+        os.mkdir(folder, 0o700)
+        kept = [flag for flag, name in (("-I", "isolated"), ("-E", "ignore_environment"), ("-s", "no_user_site"), ("-S", "no_site"),
+                                        ("-P", "safe_path")) if getattr(sys.flags, name, False)]  # safe_path: from Python 3.11
+        os.execv(sys.executable, [sys.executable, *kept, "-B", "-X", f"pycache_prefix={folder}", "-X", "sampo_hub", __file__, *words])
+    except OSError as e:
+        print(f"sampo: refused to start the hub on {', '.join(hosts) or 'this machine behind a proxy'}: {e}", file=sys.stderr)
+        sys.exit(2)
+
+
+_hub_cache(sys.argv)
 sys.path.insert(0, LIB)
+
+
+def _marked(kind, e, tb):
+    """T-13920: inside a lane this runs the lane's own plugin, so a file a merge left conflict markers in stops whichever
+    verb imports it first. Named in one line with what to do; any other error prints as it always did."""
+    name, at = getattr(e, "filename", None), 0
+    if issubclass(kind, SyntaxError) and isinstance(name, str):
+        try:
+            with open(name, encoding="utf-8", errors="replace") as f:
+                at = next((n for n, line in enumerate(f, 1) if line.startswith(("<<<<<<< ", ">>>>>>> "))), 0)
+        except OSError:
+            pass
+    if at:
+        print(f"sampo: {name}:{at} holds git conflict markers, so Sampo can't run from here: resolve that merge (git status "
+              "names the files), then run this again", file=sys.stderr)
+    else:
+        sys.__excepthook__(kind, e, tb)
+
+
+sys.excepthook = _marked
 try:  # T-0368: below Python 3.12.7, re-run under a supported one
     from sampo import py  # noqa: E402
     py.lane_reexec(__file__)  # T-2843: inside a lane, run the lane's own plugin

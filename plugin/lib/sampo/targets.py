@@ -29,13 +29,12 @@ import os
 import re
 import shutil
 import signal
-import statistics
 import sys
 import threading
 import time
 
 from sampo import core as c
-from sampo import cost, cpu
+from sampo import cost, cpu, setup
 
 CACHE_S = 300  # refresh() redoes the derived values at most this often
 WINDOW_S = 14 * 86400  # the derived values look back this far
@@ -56,7 +55,7 @@ HEAVY_BUDGET_S = 180  # one run starts no new reader after this long
 READER_BUDGET_S = 90  # one heavy reader's own deadline: a reader still going then is cut and its key is unmeasured
 STALE_X = 4  # a heavy value older than this many of its periods is "unmeasured", not a stale ok
 LIGHT_STALE_S = 6 * 3600  # a derived value (targets.json) older than this is "unmeasured": refresh() redoes them every CACHE_S
-SOURCES = {"accept_to_merge": "the ledger scan", "rework_rounds": "the ledger scan",
+SOURCES = {"accept_to_merge": "the ledger scan", "rework_rounds": "the ledger scan", "rework_per_lane": "the ledger scan", "landing_throughput": "the land_train events",
            "tokens_per_change": "the cost cache", "sampo_vs_bare": "the bench results",
            "cpu_per_lane": "the run records and the ledger"}  # what each derived value is read from
 PUSH_MAX = 5000  # git commits push_lag reads (the newest of the trunk's, the oldest of cherry's); more is "at least"
@@ -75,6 +74,16 @@ DISK_MIN_SPAN_S = 6 * 3600  # two samples nearer than this are no growth rate
 DISK_KEEP = 60
 TABLE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "targets.json")
 _RUN_OUT = re.compile(r"run out (\d+(?:\.\d+)?) h before")
+
+
+def target_of(row):
+    """A row's target. A row with target_share_of "lead_window" is derived (T-14634): its share of the configured lead
+    window (setup.LEAD_WINDOW, 750K since T-10931), so a longer or shorter window moves its target with it; otherwise the
+    row's own number."""
+    if row.get("target_share_of") == "lead_window":
+        share = row.get("target_share")  # _num only tells a number from a bool: the share itself is multiplied
+        return setup.LEAD_WINDOW * share if _num(share) else None
+    return row.get("target")
 
 
 def _num(v):
@@ -112,11 +121,10 @@ def _age_h(seconds):
     return int(seconds // 3600)
 
 
-def _light(p, key, now):
+def _light(d, key, now):
     """(actual or None, note or None) of one derived key from the project's targets.json: its values, only while the file's
     own time is recent (LIGHT_STALE_S, and not ahead of the clock by more than CACHE_S). An old or time-less file reads
     unmeasured, and the note names the source the value came from (SOURCES). No file: (None, None), as before it was derived."""
-    d = _read(os.path.join(p.dir, "targets.json"))
     if d is None:
         return None, None
     src = SOURCES.get(key, "the derived scan")
@@ -182,10 +190,6 @@ def cpu_pct(p, now):
     return total / cpu.ncores() * 100 if seen else None
 
 
-def _derived(key):
-    return lambda p, now: _light(p, key, now)[0]
-
-
 # ----- the heavy tier: read by refresh_heavy (detached), never by a reader -----
 
 _DAY = re.compile(r'"timestamp":\s*"(\d{4}-\d\d-\d\d)T')
@@ -227,7 +231,9 @@ def _deadline(run, budget):
     try:
         if threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer") \
                 and signal.getsignal(signal.SIGALRM) in (signal.SIG_DFL, None) and signal.getitimer(signal.ITIMER_REAL)[0] == 0:
-            def fire(*_):
+            def fire(_, frame):
+                if c.compiling(frame):
+                    return signal.setitimer(signal.ITIMER_REAL, 0.001)
                 raise _Deadline
             signal.signal(signal.SIGALRM, fire)
             armed = True
@@ -289,16 +295,18 @@ def _walk(p, now, run):
     """ONE walk of the project's transcripts (its folder and its lane worktrees', no subagent's), each file opened once and
     each line read once: the lead's replies since the per-lane window (cost.lead_reply), the compaction summaries (once each,
     by uuid across files: a resumed session's copy is the same summary) and the session-days of the last COMPACT_WINDOW_S.
-    A file that can't be read is skipped. -> {replies: [(ts, usage, model)], days: {(file, day)}, found: {uuid or (file, line)}}"""
+    A file that can't be read is skipped. -> {replies: [(ts, usage, model, names)], days: {(file, day)}, found: {uuid or (file, line)}}"""
     base = min(now, time.time())
     reach = (PER_LANE_DAYS + cost.PER_LANE_LOOKBACK_DAYS) * DAY_S
     wide = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(base - reach))
     first_day = time.strftime("%Y-%m-%d", time.gmtime(now - COMPACT_WINDOW_S))
     replies, days, found = {}, set(), set()
-    for folder in cost.project_folders(p):
+    turn_floor = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - LEAD_WINDOW_S))
+    turns = {}
+    for folder in sorted(cost.project_folders(p)):
         for d, dirs, names in os.walk(folder):
-            dirs[:] = [x for x in dirs if x != "subagents"]
-            for n in names:
+            dirs[:] = sorted(x for x in dirs if x != "subagents")
+            for n in sorted(names):
                 run.check()
                 path = os.path.join(d, n)
                 if not n.endswith(".jsonl") or cost.mtime(path) < base - reach:
@@ -326,11 +334,16 @@ def _walk(p, now, run):
                                 continue
                             if summary and e.get("isCompactSummary") is True:
                                 found.add(e["uuid"] if isinstance(e.get("uuid"), str) else (path, k))
-                            if usage and (got := cost.lead_reply(path, e, wide)):
-                                replies[got[0]] = got[1]
+                            if usage and (got := cost.lead_reply(path, e, wide, roots=(folder,))):
+                                # T-7353: context follows the final block in the turn window. Billing
+                                # keeps the largest observation across the wider attribution window.
+                                if got[1][0][:19] >= turn_floor:
+                                    cost.keep_reply(turns, got, final_block=True)
+                                cost.keep_reply(replies, got)  # T-8669: a reply's blocks share their names
                 except OSError:
                     continue
-    return {"replies": list(replies.values()), "days": days, "found": found}
+    reads = [u.get("cache_read_input_tokens") for _, u, *_ in turns.values()]
+    return {"replies": list(replies.values()), "days": days, "found": found, "turn_reads": reads}
 
 
 def _pass(p, now, run):
@@ -350,11 +363,10 @@ def _pass(p, now, run):
 
 def lead_context(p, now, h, run):
     """The median cache-read tokens of the lead's turns (the main thread's: a subagent's are left out) over LEAD_WINDOW_S."""
-    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - LEAD_WINDOW_S))
-    reads = [u["cache_read_input_tokens"] for ts, u, _m in _pass(p, now, run)["replies"]
-             if ts[:19] >= since and _finite(u.get("cache_read_input_tokens"))]
+    reads = [value for value in _pass(p, now, run)["turn_reads"] if _finite(value)]
     if len(reads) < LEAD_MIN_TURNS:
         return None, f"{len(reads)} lead turns in 3 days: too few for a median"
+    import statistics  # T-11060: lazy, off SessionStart's path
     return float(statistics.median(reads)), f"median of {len(reads)} lead turns in 3 days"
 
 
@@ -386,6 +398,18 @@ def steers(p, now, h, run):
     span = min(STEER_WINDOW_S, max(now - min(stamps), STEER_MIN_SPAN_S))
     n = sum(1 for r in got if r["avoidable"])
     return n * DAY_S / span, f"{n} avoidable steers of {len(got)} messages read in {round(span / DAY_S, 1):g} days"
+
+
+def foresight_replay(p, now, h, run):
+    """T-5568: the false alarms per day of the foresight prompt, re-run over the held-out saved turns (ahead.replay: the local
+    model only, cached by the prompt's and the snapshot's digests). The note gives the catch rate. None when no local model
+    is up or no turn is held out yet."""
+    from sampo import ahead
+    got = ahead.replay(p)
+    if got["skipped"] or not got["held"]:
+        return None, got["skipped"] or "no held-out turns yet"
+    catch = f"caught {got['caught']} of {got['paired']} steers" if got["paired"] else "no steer to catch yet"
+    return got["false_alarms"] / got["days"], f"{catch}; {got['held']} held-out turns over {got['days']:.1f} days"
 
 
 def disk_growth(p, now, h, run):
@@ -422,23 +446,70 @@ def tokens_per_change(p, now, h, run):
                                               if left > 0 else None)
 
 
+def turn_waste_causes(p):
+    """Group the day's ledger classes by cause before choosing a target or filing a FIX.
+    Keep the most frequent label first within each cause and preserve the original order on ties."""
+    groups = {}
+    for row in cost.turn_waste_classes(p, 1):
+        groups.setdefault(row["cause"], []).append(row)
+    ranked = [(cause, sum(x["count"] for x in rows), rows) for cause, rows in groups.items()]
+    return sorted(ranked, key=lambda x: -x[1])
+
+
+def turn_waste_title(cause, total, rows):
+    """Use the same attribution on the target and the discovered task. A guard row counts a blocked
+    call. Several calls can share a turn. A label names a tool, a Sampo verb or a known refusal category."""
+    top = c.plain(rows[0]["what"] or "unlabelled")  # T-13969: a label from a script's shape never carries a bidi override
+    if cause == "guard_refusal":
+        detail = top if len(rows) == 1 else f"{len(rows)} labels ({top} {rows[0]['count']} of {total})"
+        return f"{cause} · {total} event{'s' if total != 1 else ''} in a day · {detail}"
+    kind = "sampo verbs" if all(re.fullmatch(r"[a-z][a-z-]*", x["what"]) for x in rows) else "labels"
+    behind = top if len(rows) == 1 else f"{len(rows)} {kind} ({top} {rows[0]['count']} of {total})"
+    return f"Turns lost to {cause} behind {behind}: {total} in a day"
+
+
 def turn_waste(p, now, h, run):
-    """T-5731: the most turns one wasted-turn cause cost in the last day, across its verbs (the same count the FIX files
-    on, selfcheck.turn_waste_fix): the capture at 3 or more (the target is 2, regressed past it). The ledger rows alone:
-    no transcript walk, so `run` is not needed. The cause's name and its most-lost verb ride in the note, which the
-    capture carries. None when no lead turn was wasted in the day."""
-    rows = cost.turn_waste_classes(p, 1)  # per (cause, verb), most first: a cause's first row is its top verb
-    if not rows:
-        return None, "no wasted lead turn in the last day"
-    totals = {}
-    for x in rows:
-        totals[x["cause"]] = totals.get(x["cause"], 0) + x["count"]
-    cause = max(totals, key=lambda k: totals[k])  # ties: the cause the ledger lists first
-    verb = next(x["what"] for x in rows if x["cause"] == cause)
-    return totals[cause], f"{cause} behind {verb or 'no sampo verb'} ({totals[cause]} turns in a day)"
+    """T-5731. The daily total of the most frequent cause, across all its labels."""
+    ranked = turn_waste_causes(p)
+    if not ranked:
+        return None, "no lost-turn events in the last day"
+    cause, total, rows = ranked[0]
+    return total, turn_waste_title(cause, total, rows)
 
 
 TURN_WASTE_FIX_AT = 3  # T-5731: a wasted-turn class that costs this many lead turns in a day files one discovered FIX
+
+
+def allin_ratchet(p, now, h, run):
+    """T-9657: the daily ratchet on the all-in bill. Today's all-in USD per landed lane over the trailing 7-day median, as a
+    ratio (1.2 is the bar: a 20 percent rise files the FIX). The note names the bucket that grew most, so the FIX does too.
+    A transcript walk of 8 days (allin.daily_series); None when today has no figure or the median is too thin."""
+    from sampo import allin
+    r = allin.ratio(allin.daily_series(p))
+    if r is None:
+        return None, "no day with a landed lane and a priced reply in the last 8 days (or too few days for a median)"
+    return r["ratio"], (f"{r['bucket']} grew most: +${r['grew']:.4f} per landed lane on {r['day']} "
+                        f"(${r['today']:.4f} vs a 7-day median of ${r['median']:.4f})" if r["bucket"] else None)
+
+
+def conflicts_per_lane(p, now, h, run):
+    """T-10735 (K-9B44EB): the share of the lanes that landed in the last 7 days that hit a merge conflict on the way: a
+    lane_conflict event, or a lane_stop of kind conflict, for the task. Tasks, not events: a lane that conflicted three
+    times counts once, and a conflict on a lane that never landed is no landed lane's. 34 percent on 2026-12-04 (65 of
+    194); the target is under 5 percent. None when no lane landed in the window."""
+    landed, conflicted = set(), set()
+    for e in c.ledger_events(p, ["lane_landed", "lane_conflict", "lane_stop"], since=c.iso(now - LAND_WINDOW_S)):
+        t = e.get("task")
+        if not t:
+            continue
+        if e.get("event") == "lane_landed":
+            landed.add(t)
+        elif e.get("event") == "lane_conflict" or (e.get("data") or {}).get("kind") == "conflict":
+            conflicted.add(t)
+    if not landed:
+        return None, "no lane landed in the last 7 days"
+    hit = conflicted & landed
+    return len(hit) / len(landed), f"{len(hit)} of {len(landed)} landed lanes hit a merge conflict in the last 7 days"
 
 
 def turn_waste_key(row):
@@ -451,13 +522,15 @@ def turn_waste_key(row):
 HEAVY = {"push_lag": (push_lag, PUSH_PERIOD_S), "steers": (steers, SLOW_PERIOD_S),
          "compactions": (compactions, SLOW_PERIOD_S), "lead_context": (lead_context, SLOW_PERIOD_S),
          "disk_growth": (disk_growth, DISK_PERIOD_S), "tokens_per_change": (tokens_per_change, SLOW_PERIOD_S),
-         "turn_waste": (turn_waste, SLOW_PERIOD_S)}
+         "turn_waste": (turn_waste, SLOW_PERIOD_S),
+         "allin_per_lane": (allin_ratchet, DAY_S),  # T-9657: the daily ratchet on the all-in bill
+         "conflicts_per_lane": (conflicts_per_lane, DAY_S),  # T-10735: the K-9B44EB conflict share, daily
+         "foresight_replay": (foresight_replay, SLOW_PERIOD_S)}  # T-5568: the held-out replay's false alarms a day
 
 
-def _heavy_state(p, key, now):
-    """(actual or None, note or None) of a heavy key as refresh_heavy left it: one small read. A value never read, or not
+def _heavy_state(h, key, now):
+    """(actual or None, note or None) of a heavy key as refresh_heavy left it. A value never read, or not
     refreshed for STALE_X periods, is None with that said."""
-    h = _read(os.path.join(p.dir, HEAVY_FILE)) or {}
     at = _dict(h.get("at")).get(key)
     note = _dict(h.get("notes")).get(key)
     note = note if isinstance(note, str) else None
@@ -470,29 +543,175 @@ def _heavy_state(p, key, now):
     return (float(v) if _finite(v) else None), note
 
 
-def _heavy_reader(key):
-    return lambda p, now: _heavy_state(p, key, now)[0]
+def _cached_reading(p, key, now, snapshots):
+    """Read a value and its evidence together. Each refresh replaces a whole file, even during evaluate()."""
+    def read(name):
+        if name not in snapshots:
+            snapshots[name] = _read(os.path.join(p.dir, name))
+        return snapshots[name]
+
+    note = None
+    if key in HEAVY:
+        actual, note = _heavy_state(read(HEAVY_FILE) or {}, key, now)
+        if key != "tokens_per_change" or actual is not None:
+            return actual, note
+    # A missing per-lane token reading falls back to the cost cache and its coverage note.
+    actual, source = _light(read("targets.json"), key, now)
+    return actual, source or note
 
 
-def _tokens_reader(p, now):
-    """The per-lane reading when there is one, else the cost cache's (the light value)."""
-    v = _heavy_state(p, "tokens_per_change", now)[0]
-    return v if v is not None else _light(p, "tokens_per_change", now)[0]
+def _derived(key):
+    return lambda p, now: _cached_reading(p, key, now, {})[0]
 
 
 READERS = {"usage_run_out": usage_run_out, "cpu": cpu_pct,
-           **{k: _derived(k) for k in ("accept_to_merge", "rework_rounds", "sampo_vs_bare", "cpu_per_lane")},
-           **{k: _heavy_reader(k) for k in HEAVY}, "tokens_per_change": _tokens_reader}
+           **{k: _derived(k) for k in (*SOURCES, *HEAVY)}}
 
 
 def largest_cpu_share(p):
     """T-5736: (bucket, % of the recorded plus unattributed CPU per merged lane) from the last refresh, or None: where the
     pipeline's CPU goes, so a ranking of pipeline fixes can put the biggest share first. One small file, no scan."""
-    v = _values(p).get("cpu_largest")
+    return _largest_cpu_share(_values(p))
+
+
+def _largest_cpu_share(values):
+    v = values.get("cpu_largest")
     return (v[0], float(v[1])) if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and _num(v[1]) else None
 
 
 # ----- refresh: the scans, once per CACHE_S -----
+
+LAND_WINDOW_S = 7 * DAY_S  # T-10604: the landing throughput reads the trains of the last 7 days
+
+
+def _landing_epoch(stamp):
+    """Use the entire timestamp for the reporting cutoff and the order of landings and full passes."""
+    import datetime
+    if not isinstance(stamp, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+            r"(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])", stamp):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except (OverflowError, ValueError):
+        return None
+
+
+def _trunk_share(p, tips, now):
+    """Historical coverage of distinct landed tips. A receipt says nothing about the current HEAD or eligibility."""
+    if not tips:
+        return "trunk verification unmeasured"
+    from sampo import lanes, ledger
+    candidates, custom = {}, None
+    for r in lanes.pm_full_passes(p)[-lanes.FULL_KEEP:]:
+        sha = c.full_sha(r.get("sha"))
+        if (sha not in tips or r.get("complete") is not True or not lanes._whole_pass(r)
+                or r.get("covered_by") or r.get("reused_from") or not c.full_sha(r.get("tree"))
+                or not all(isinstance(r.get(k), str) and r[k].strip() for k in ("cmd", "env"))):
+            continue
+        # A selected or cache-enabled run.py command contradicts the whole-suite claim.
+        # For other runners we can only identify the project's configured full command.
+        cmd = lanes.pm_suite_key(r["cmd"])
+        if c._RUN_PY.search(cmd):
+            if not ledger._full_suite(cmd):
+                continue
+        else:
+            if custom is None:
+                custom = lanes.pm_cmd(p.root, uncached=True, p=p)
+            if cmd != custom:
+                continue
+        # Legacy receipts omit checks. When present, pm_full_pass records the suite first.
+        if "checks" in r:
+            checks = r["checks"]
+            if (not isinstance(checks, list) or checks[:1] != [r["cmd"]]
+                    or not all(isinstance(cmd, str) and cmd.strip() for cmd in checks)):
+                continue
+        at = _landing_epoch(r.get("at"))
+        if at is not None and tips[sha] <= at <= now:
+            candidates.setdefault(sha, set()).add(r["tree"])
+    trees = c.commit_trees(p.root, candidates)
+    confirmed = {sha for sha, tree in trees.items() if tree in candidates[sha]}
+    if not confirmed:
+        return f"trunk verification unmeasured for all {len(tips)} landed tips (7 d, no matching uncached full-suite receipt)"
+    return (f"historical trunk green confirmed for {len(confirmed)} of {len(tips)} landed tips "
+            f"(7 d, exact uncached full-suite receipts), {len(tips) - len(confirmed)} unmeasured")
+
+
+def landing_throughput(trains, now, *, verification="trunk verification unmeasured"):
+    """T-10604: the lanes landed per train-hour over seven days, including the time spent landing nothing.
+    A train that tried no lane is outside the landed share. No land_train row proves trunk verification."""
+    from sampo import measure
+    since = now - LAND_WINDOW_S
+    lanes = n = landed = tried = 0
+    secs = 0.0
+    for d, count, s in measure.train_volumes(trains, since, now):
+        n += 1
+        lanes += count
+        secs += s
+        if count:
+            landed += 1
+            tried += 1
+        elif d.get("left_out"):
+            tried += 1
+    hours = secs / 3600
+    if not hours:
+        # Single-lane landings can have exact verification even when no train ran.
+        return None, f"no train time measured in the last {LAND_WINDOW_S // DAY_S} days, {verification}"
+    duration = f"{hours:.2f} train-hours" if hours >= 1 else f"{secs:g} seconds"
+    share = f"landed one in {landed} of {tried} trains that tried a lane" if tried else "no train tried a lane"
+    return lanes / hours, (f"{lanes} lane{'s' if lanes != 1 else ''} in {duration} over {n} "
+                           f"train{'s' if n != 1 else ''}, {share}, {verification}")
+
+
+def _rework_note(landed, review):
+    """T-6286: the rework rounds the landed lanes took, and what those rounds were, in the shape a capture titles. Each
+    lane's total is outcomes.review_rounds' own count (a distinct prepped tree, plus each ask on a tree no prep covers or
+    names none); only the prep set is recomputed, so the preps-vs-delta split cannot diverge from the target's count.
+    (value, note): the value is the mean over the lanes that were reviewed — an unreviewed lane is left out of the
+    divisor, not read as zero rounds (T-5972) — and None when none was. The note is 'N of M landed lanes were reviewed:
+    P prep(s) + Q delta ask(s); worst <task> with R' (the worst: most rounds, ties by task id; the counts pluralized),
+    or, when landed lanes exist but none was reviewed, 'none of the M landed lanes had a review row'."""
+    from sampo import outcomes  # lazy, as everywhere else in this module
+    taken, preps = {}, 0
+    for t in landed:
+        rows = review.get(t, ())
+        n = outcomes.review_rounds(rows)
+        if n:
+            taken[t] = n
+            preps += len({outcomes.row_tree(e) for e in rows if e.get("event") == "audit_prepped"} - {""})
+    if not taken:
+        return None, f"none of the {len(landed)} landed lanes had a review row" if landed else None
+    worst = max(taken, key=lambda t: (taken[t], t))
+    total = sum(taken.values())
+    asks = total - preps
+    return (round(total / len(taken), 2),
+            f"{len(taken)} of {len(landed)} landed lanes were reviewed: {preps} prep{'' if preps == 1 else 's'} + "
+            f"{asks} delta ask{'' if asks == 1 else 's'}; worst {worst} with {taken[worst]}")
+
+
+REWORK_EVENTS = ("lane_recover", "changes_asked", "pilot_changes", "lane_train_red")
+
+
+def rework_per_lane(events):
+    """T-7043: the four recorded event types per distinct landed task in the window.
+    Include zero-rework landings. Ignore activity after the last landing and unlanded work."""
+    pending, counts = {}, {}
+    for e in events:
+        kind = e.get("event")
+        if kind not in REWORK_EVENTS and kind != "lane_landed":
+            continue
+        data = e.get("data") if isinstance(e.get("data"), dict) else {}
+        tasks = data.get("tasks") if kind == "lane_landed" else None
+        if not isinstance(tasks, list) or not tasks:
+            tasks = str(e.get("task") or "").split(",")
+        for task in tasks:
+            if isinstance(task, str) and (tid := task.strip()):
+                if kind == "lane_landed":
+                    counts[tid] = pending.get(tid, 0)
+                else:
+                    pending[tid] = pending.get(tid, 0) + 1
+    return round(sum(counts.values()) / len(counts), 2) if counts else None
+
 
 def _derive(p, now):
     """The values from the ledger (landings, changes asked, each landed task's first accept), the cost cache and the bench
@@ -500,32 +719,50 @@ def _derive(p, now):
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - WINDOW_S))
     landed, first = {}, {}  # task -> newest landing (epoch); task -> first accept (epoch)
     review = {}  # T-5972: task -> its audit_prepped and changes_asked rows, counted by outcomes.review_rounds
-    for e in c.ledger_events(p, ["lane_landed", "changes_asked", "accepted", "audit_prepped"], since=since):
+    tips = {}  # Distinct trunk tips in the same seven days, including single-lane landings outside trains.
+    trains = []  # T-10604: the land_train rows of the window, read by landing_throughput
+    bounced = set()  # T-10163. Each task once in this window, including those still waiting for a first review.
+    kinds = ["lane_landed", *REWORK_EVENTS, "accepted", "audit_prepped", "land_train", "precheck_bounced"]
+    events = c.ledger_events(p, kinds, since=since)
+    for e in events:
+        if e.get("event") == "land_train":
+            trains.append(e)
+            continue
         t = _epoch(e.get("ts"))
         if t is None:
             continue
         kind = e.get("event")
         data = e.get("data") if isinstance(e.get("data"), dict) else {}
         if kind == "lane_landed":
+            at = _landing_epoch(e.get("ts"))
+            if at is not None and now - LAND_WINDOW_S <= at <= now and (tip := c.full_sha(data.get("tip"))):
+                tips[tip] = max(at, tips.get(tip, at))
             for tid in data.get("tasks") or [e.get("task")]:
                 if isinstance(tid, str) and tid:
                     landed[tid] = max(t, landed.get(tid, 0.0))
+        elif kind == "precheck_bounced" and now - WINDOW_S <= t <= now and isinstance(e.get("task"), str) and e["task"]:
+            bounced.add(e["task"])
         elif kind in ("changes_asked", "audit_prepped") and isinstance(e.get("task"), str) and e.get("task"):
             review.setdefault(e["task"], []).append(e)
         elif kind == "accepted" and isinstance(e.get("task"), str) and e.get("task"):
             at = float(data["at"]) if _num(data.get("at")) else t  # the first stamp: a re-accept never moves it
             first[e["task"]] = min(at, first.get(e["task"], at))
     values, notes = {}, {}
+    if (rework := rework_per_lane(events)) is not None:
+        values["rework_per_lane"] = rework
     if landed:
         mins = [(landed[t] - first[t]) / 60 for t in landed if t in first and landed[t] >= first[t]]
         if mins:
+            import statistics  # T-11060: lazy, off SessionStart's path
             values["accept_to_merge"] = round(statistics.median(mins), 2)
-        # T-5972: the rounds each landed lane took (outcomes.review_rounds, the reader a reviewer's stop also uses); a lane
-        # with no prep and no ask was never reviewed and is left out of the divisor, not read as zero rounds
-        from sampo import outcomes
-        taken = [n for n in (outcomes.review_rounds(review.get(t, ())) for t in landed) if n]
-        if taken:
-            values["rework_rounds"] = round(sum(taken) / len(taken), 2)
+        # T-6286: the rounds each landed lane took and what they were (preps vs delta asks, the worst lane), so a
+        # regressed capture titles the breakdown, not the bare number; the rounds are outcomes.review_rounds' own count
+        # (the reader a reviewer's stop also uses) and an unreviewed lane stays out of the divisor, not read as zero
+        rr, rr_note = _rework_note(landed, review)
+        if rr is not None:
+            values["rework_rounds"] = rr
+        if rr_note:
+            notes["rework_rounds"] = rr_note
         costs, made = cost.cache_as_is(p)
         if made is None:
             notes["tokens_per_change"] = "no cost cache yet, so no tokens are counted"
@@ -536,6 +773,14 @@ def _derive(p, now):
             if len(priced) < len(landed):
                 notes["tokens_per_change"] = (f"{len(landed) - len(priced)} of {len(landed)} landed changes had no cost "
                                               "and are left out")
+    if bounced:
+        n = len(bounced)
+        note = f"{n} lane{'s' if n != 1 else ''} bounced before review"
+        notes["rework_rounds"] = ". ".join(filter(None, (notes.get("rework_rounds"), note)))
+    lt, lt_note = landing_throughput(trains, now, verification=_trunk_share(p, tips, now))
+    if lt is not None:
+        values["landing_throughput"] = lt  # Compare the measured rate to the bar before rounding for display.
+    notes["landing_throughput"] = lt_note
     try:  # T-5736: core-min per landed lane over 7 days, and the biggest part of it (the run records and the ledger, no transcript scan)
         from sampo import measure
         prev = _values(p)
@@ -546,9 +791,10 @@ def _derive(p, now):
         else:
             rep = measure.cpu_per_lane(p, 7, now, turns=False)
             values["cpu_at"] = now
+            if line := measure.status_text(rep):
+                values["cpu_line"] = line
             if rep["lanes"]:
                 values["cpu_per_lane"] = rep["core_min_per_lane"]
-                values["cpu_line"] = measure.status_text(rep)
                 if rep["largest"]:
                     values["cpu_largest"] = [rep["largest"]["name"], rep["largest"]["share_pct"]]
                     notes["cpu_per_lane"] = (f"largest share: {rep['largest']['name']} {rep['largest']['share_pct']:g}%"
@@ -729,7 +975,7 @@ def refresh(p, now=None, force=False):
             return old
         out = {"ts": now, "values": _derive(p, now)}
         try:
-            c.write_atomic(path, json.dumps(out))
+            c.write_atomic(path, json.dumps(out), durable=False)
         except OSError:
             pass
         _spawn_heavy(p, now)
@@ -744,26 +990,31 @@ def evaluate(p, now=None):
     """Every target's row: name, label, actual (None when unmeasured), target, unit, status (ok|regressed|unmeasured),
     provisional (a starting value: it tells, it neither files nor leads) and note (what the derivation left out)."""
     now = time.time() if now is None else now
-    out = []
+    out, snapshots = [], {}
     for r in load():
-        fn = READERS.get(r["reader"])
-        try:
-            actual = fn(p, now) if fn else None
-        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError, AttributeError):
-            actual = None
         key = r["reader"]
-        note = _light(p, key, now)[1] if key in SOURCES else None  # a derived value: where it came from, when it is old
-        if key in HEAVY:
-            hv, hn = _heavy_state(p, key, now)
-            note = note if key == "tokens_per_change" and hv is None and note else hn
-        target = r.get("target")
+        fn = READERS.get(key)
+        note = None
+        try:
+            if key in SOURCES or key in HEAVY:
+                actual, note = _cached_reading(p, key, now, snapshots)
+            else:
+                actual = fn(p, now) if fn else None
+        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError, AttributeError, OverflowError):
+            actual = None
+        target = target_of(r)
         worse = _num(target) and actual is not None and (
             actual > target if r.get("higher_is_worse", True) else actual < target)
         status = "unmeasured" if actual is None else ("regressed" if worse else "ok")
         # T-5736: the CPU target's largest share is the ranking's input (its title names it)
-        largest = largest_cpu_share(p) if key == "cpu_per_lane" else None
+        largest = None
+        if key == "cpu_per_lane":
+            largest = _largest_cpu_share(_dict((snapshots.get("targets.json") or {}).get("values")))
+        shown = None if actual is None else round(actual, 2)
+        if key == "landing_throughput" and worse and shown == target:
+            shown = actual
         out.append({"name": r["name"], "label": r.get("label", r["name"]),
-                    "actual": None if actual is None else round(actual, 2), "target": target,
+                    "actual": shown, "target": target,
                     "unit": r.get("unit", ""), "status": status, "why": r.get("why", ""),
                     "provisional": bool(r.get("provisional")), "note": note, "largest": largest})
     return out
@@ -776,7 +1027,7 @@ def regressed(p, now=None):
 def title(row):
     """The discovered task's title: the target, its numbers, what it should be (and that it is provisional, if it is)."""
     prov = " (provisional)" if row.get("provisional") else ""
-    cause = f" ({row['note']})" if row.get("name") == "turn_waste" and row.get("note") else ""  # T-5731: what to fix
+    cause = f" ({row['note']})" if row.get("name") in ("turn_waste", "allin_per_lane", "rework_rounds") and row.get("note") else ""  # T-5731, T-9657, T-6286: what to fix
     big = row.get("largest")  # T-5736: the largest share (name, %), from largest_cpu_share: which share to cut
     where = f"; largest share: {big[0]} {big[1]:g}%" if row["name"] == "cpu_per_lane" and isinstance(big, (list, tuple)) \
         and len(big) == 2 else ""
@@ -794,14 +1045,20 @@ def open_capture(briefs, name):
     A regression while one is open escalates it instead of filing another: the open task is the record of the target."""
     pre = f"{PREFIX}{name} "
     found = [b for b in briefs or [] if b.status in c.OPEN and str(b.title).startswith(pre)]
-    return min(found, key=lambda b: c.id_num(b.id)) if found else None
+    if found:
+        return min(found, key=lambda b: c.id_num(b.id))
+    # T-6366, T-6375: a capture closed into another task (same_as, or batched_in) is the target's record through that task
+    by_id = {b.id: b for b in briefs or []}
+    heirs = [by_id[h] for b in briefs or [] if b.status in c.CLOSED and str(b.title).startswith(pre)
+             for h in [b.meta.get("same_as") or b.meta.get("batched_in")] if h in by_id and by_id[h].status in c.OPEN]
+    return min(heirs, key=lambda b: c.id_num(b.id)) if heirs else None
 
 
 def claim_filing(p, name, now):
     """Records this target's filing now, unless it filed in the last FILE_GAP_S: the check and the record in one locked
     step, so two runs (the Stop hook, the hourly sweep) can't both file. True when it may file. Waits only for that step."""
     try:
-        with open(os.path.join(p.dir, FILED_LOCK), "a") as lk:
+        with open(os.path.join(p.dir, FILED_LOCK), "a", opener=c.lock_opener) as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             if filed_recently(p, name, now):
                 return False

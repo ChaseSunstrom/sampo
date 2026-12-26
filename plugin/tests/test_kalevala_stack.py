@@ -8,6 +8,8 @@ graded pair; dry_run returns per-level projection rows and writes nothing."""
 # map-links: plugin/lib/sampo/kalevala_stack.py
 import json
 import os
+import random
+from unittest import mock
 
 from helpers import CLEAN_READER, ForemanTestCase
 from sampo import core as c
@@ -200,7 +202,138 @@ class Stack(ForemanTestCase):
         self.assertEqual(row["chosen"], kl.NOT_ENOUGH_SIGNAL)
         self.assertTrue(row["pending"])
         self.assertIsNone(row["stopped"])
-        self.assertEqual(ks.live(self.p, 1)["parent"], None)
+        self.assertEqual(ks.home(self.p, 1)["parent"], None)
+        self.assertEqual(ks.live(self.p, 2)["parent"], None, "no process reads the setups of level 2: nothing is tried there")
+
+    def real(self, rnd, hour):
+        """Level 2's row of a tick over real rounds (no runner given), at an hour the test names."""
+        with mock.patch.object(c, "now", return_value=f"2026-12-02T{hour:02d}:00:00Z"):
+            return self.row(kst.tick(self.p, rnd, None, base=1000), 2)
+
+    def graded(self, name, hour, *closed):
+        """Three graded runs of the tower in the hour before a tick, each closing its own list of scenarios."""
+        for i, ids in enumerate(closed):
+            self.exam([f"s{n}" for n in ids], run=f"{name}{i}", at=f"2026-12-02T{hour:02d}:{10 + i}:00Z")
+
+    def test_T4339_a_candidate_is_adopted_when_it_beats_the_chosen_setup_in_the_span_beside_its_own(self):
+        base, first = ks.make({}), ks.variants(ks.live(self.p, 1))[0]
+        row = self.real(3, 1)
+        self.assertEqual((row["trial"], row["act"], row["chosen"]), (first["id"], None, kl.NOT_ENOUGH_SIGNAL))
+        self.assertIn(f"trying {first['id']} (k 3)", row["reason"])
+        self.assertEqual(kalevala._live(self.p)["k"], 3, "the towers run by the setup on trial")
+        self.assertEqual(ks.home(self.p, 1)["id"], base["id"], "and nothing is chosen yet")
+        self.assertEqual(kst.levels_block(self.p)[1]["below"], base["id"])
+        self.graded("a", 1, range(1, 10), range(1, 10), range(1, 9))
+        row = self.real(6, 2)
+        self.assertEqual((row["act"], row["trial"], row["rest"]), (None, None, {"id": first["id"], "round": 6, "rounds": 3}))
+        self.assertEqual(ks.live(self.p, 1)["id"], base["id"], "now the chosen setup runs as many rounds")
+        self.graded("b", 2, range(1, 4), range(1, 6), range(1, 4))
+        row = self.real(9, 3)
+        self.assertEqual((row["act"], row["chosen"], row["trial"]), (None, kl.NOT_ENOUGH_SIGNAL, first["id"]), "one win adopts nothing")
+        self.assertTrue(row["reason"].startswith("ahead once, to be confirmed: "), row["reason"])
+        self.assertEqual((ks.home(self.p, 1)["id"], ks.live(self.p, 1)["id"]), (base["id"], first["id"]))
+        self.graded("c", 3, range(1, 10), range(1, 10), range(1, 9))
+        self.assertEqual(self.real(12, 4)["rest"], {"id": first["id"], "round": 12, "rounds": 3})
+        self.graded("d", 4, range(1, 4), range(1, 6), range(1, 5))
+        row = self.real(15, 5)
+        self.assertEqual((row["chosen"], row["trial"], row["rest"], row["first_win"]), (first["id"], None, None, None))
+        self.assertTrue(row["act"], "a choice is an act with an undo")
+        for part in ("k 3 against 4", "two pairs of neighbouring spans", "rounds 4 to 9: 9 scenarios, 3 and 3 graded runs, 0.963 vs 0.407",
+                     "rounds 10 to 15: 9 scenarios, 3 and 3 graded runs, 0.963 vs 0.444, better on 6, worse on 0"):
+            self.assertIn(part, row["reason"])
+        self.assertEqual((ks.home(self.p, 1)["id"], ks.live(self.p, 1)["id"]), (first["id"], first["id"]))
+        said = self.fm("kalevala", "undo", "--level", "1").stdout
+        self.assertIn(f"undo of {first['id']}: adopted because {row['reason']}", said, "undo says what was compared")
+        self.assertEqual(ks.home(self.p, 1)["id"], base["id"])
+
+    def test_T4339_a_win_that_the_second_pair_does_not_repeat_ends_the_candidate(self):
+        base, first = ks.make({}), self.real(3, 1)["trial"]
+        self.graded("a", 1, *[range(1, 10)] * 3)
+        self.real(6, 2)
+        self.graded("b", 2, *[range(1, 4)] * 3)
+        self.assertEqual(self.real(9, 3)["trial"], first)
+        self.graded("c", 3, *[range(1, 7)] * 3)
+        self.assertEqual(self.real(12, 4)["rest"]["id"], first)
+        self.graded("d", 4, *[range(1, 6)] * 3)
+        row = self.real(15, 5)
+        self.assertEqual((row["act"], row["chosen"], row["first_win"]), (None, kl.NOT_ENOUGH_SIGNAL, None), row["reason"])
+        self.assertTrue(row["reason"].startswith("ahead once, not confirmed; "), row["reason"])
+        self.assertNotIn(row["trial"], (None, first), "the next candidate gets its turn")
+        self.assertEqual(ks.home(self.p, 1)["id"], base["id"])
+        self.graded("e", 5, *[range(1, 10)] * 3)
+        self.real(18, 6)
+        self.graded("f", 6, *[range(1, 4)] * 3)
+        self.assertIn("ahead once, to be confirmed", self.real(21, 7)["reason"], "an old win confirms nobody else")
+
+    def test_T4339_towers_that_only_improve_with_time_adopt_nothing(self):
+        base, top = ks.make({}), 6
+        for n in range(1, 13):  # each span closes more than every one before it, whichever setup is live
+            row = self.real(3 * n, n)
+            self.assertIsNone(row["act"], row["reason"])
+            top += 2
+            self.graded(f"n{n}-", n, range(1, top), range(1, top + 1), range(1, top + 2))
+        self.assertEqual(ks.home(self.p, 1)["id"], base["id"])
+        held = [r for r in kst.journal(self.p) if r["chosen"] == base["id"]]
+        self.assertGreaterEqual(len(held), 4, "the candidates were compared, and the chosen setup held each time")
+        self.assertEqual([a for a in kalevala.acts(self.p) if a.get("act") == "setup"], [])
+
+    def test_T4339_too_few_runs_a_small_lead_or_unequal_spans_choose_nothing(self):
+        seen, rnd, hour = [self.real(3, 1)["trial"]], 3, 1
+        for case, second, rounds in (("a lead of two scenarios", [range(1, 5)] * 3, 3), ("two graded runs", [[1]] * 2, 3),
+                                     ("twice the rounds", [[1]] * 3, 6),
+                                     ("ahead on five, behind on two: a lead of three that luck gives", [[6, 7, 8]] * 3, 3)):
+            with self.subTest(case=case):
+                self.graded(f"{case} a", hour, *[[1, 2, 3, 4, 5, 8] if "luck" in case else range(1, 7)] * 3)
+                self.assertEqual(self.real(rnd + 3, hour + 1)["rest"]["id"], seen[-1])
+                self.graded(f"{case} b", hour + 1, *second)
+                rnd, hour = rnd + 3 + rounds, hour + 2
+                row = self.real(rnd, hour)
+                self.assertEqual((row["act"], row["chosen"]), (None, kl.NOT_ENOUGH_SIGNAL), row["reason"])
+                self.assertNotIn(row["trial"], [None, *seen], "the next candidate gets its turn")
+                seen.append(row["trial"])
+
+    def test_T4339_equally_good_setups_are_rarely_adopted_by_luck_even_when_spans_vary_together(self):
+        rng, draws = random.Random(4339), 1500
+
+        def span(odds, by_run, by_span):  # three runs; a run and a span can each be good or bad as a whole
+            shift, closed = rng.gauss(0, by_span), dict.fromkeys(range(len(odds)), 0)
+            for _ in range(3):
+                run = shift + rng.gauss(0, by_run)
+                for i, x in enumerate(odds):
+                    closed[i] += rng.random() < x + run
+            return {"runs": 3, "scores": {i: x / 3 for i, x in closed.items()}}
+        for by_run, by_span, one_pair, two_pairs in ((0, 0, .07, .01), (.1, 0, .20, .04), (.2, 0, .33, .10), (.1, .1, .33, .10)):
+            for n in (10, 20, 40):
+                once = twice = 0
+                for _ in range(draws):
+                    odds = [rng.random() for _ in range(n)]  # both setups close scenario i with the same chance
+                    ahead = lambda: kst._verdict(span(odds, by_run, by_span), span(odds, by_run, by_span), kst.FLOOR)[0] == "ahead"  # noqa: B023, E731
+                    if ahead():
+                        once, twice = once + 1, twice + ahead()
+                with self.subTest(by_run=by_run, by_span=by_span, scenarios=n, once=once / draws, twice=twice / draws):
+                    self.assertLessEqual(once / draws, one_pair)
+                    self.assertLessEqual(twice / draws, two_pairs)
+                    self.assertLess(twice, once / 2)
+
+    def test_T4339_a_weaker_a_silent_and_an_undone_candidate_each_give_way_to_the_next(self):
+        base = ks.make({})
+        cands = ks.variants(base)[:3]
+        with mock.patch.object(ks, "variants", return_value=cands):
+            self.assertEqual(self.real(3, 1)["trial"], cands[0]["id"])
+            self.graded("weak", 1, [1], [1], [1])
+            self.assertEqual(self.real(6, 2)["rest"]["id"], cands[0]["id"])
+            self.graded("base", 2, range(1, 7), range(1, 7), range(1, 7))
+            row = self.real(9, 3)
+            self.assertEqual((row["chosen"], row["act"], row["trial"]), (base["id"], None, cands[1]["id"]))
+            ks.undo(self.p, 1)
+            self.assertEqual(ks.live(self.p, 1)["id"], base["id"], "the user ends a trial by undo")
+            silent = [self.real(12 + 3 * i, 4 + i)["trial"] for i in range(kst.TRIAL_TICKS)]
+            self.assertEqual(silent, [cands[2]["id"]] * kst.TRIAL_TICKS, "and it is not offered again")
+            row = self.real(12 + 3 * kst.TRIAL_TICKS, 9)
+        self.assertIsNone(row["trial"])
+        self.assertIn("the trials are over", row["reason"])
+        self.assertEqual(ks.live(self.p, 1)["id"], base["id"], "nothing left to try: the chosen setup runs again")
+        self.assertEqual([a for a in kalevala.acts(self.p) if a.get("act") == "setup"], [])
 
     # budget, cap, deadline, spend
 
@@ -345,6 +478,17 @@ class Stack(ForemanTestCase):
         got = {x["level"]: x for x in kst.levels_block(self.p)}
         self.assertEqual(got[3]["chosen"], kl.NOT_ENOUGH_SIGNAL)
 
+    def test_the_levels_block_carries_wall_hits_and_local(self):  # T-3318
+        kst.tick(self.p, 9, Fake(), base=1000)
+        tick = [r for r in kst.journal(self.p) if r.get("level") == 3][-1]
+        got = {x["level"]: x for x in kst.levels_block(self.p)}
+        self.assertEqual((got[3]["wall"], got[3]["hits"], got[3]["local"]), (tick["wall"], tick["hits"], tick["local"]))
+        with open(kst._path(self.p), "a", encoding="utf-8") as f:  # a row written before these fields existed
+            f.write(json.dumps({"level": 2, "round": 8, "chosen": "old"}) + "\n")
+        got = {x["level"]: x for x in kst.levels_block(self.p)}
+        self.assertEqual(got[2]["chosen"], "old")
+        self.assertFalse({"wall", "hits", "local"} & set(got[2]))
+
     def test_the_levels_block_is_empty_below_depth_two_and_rides_on_the_rune_export(self):
         self.assertEqual(len(rune._kalevala(self.p)["levels"]), 3)
         m = kalevala.load(self.p)
@@ -365,3 +509,11 @@ class Stack(ForemanTestCase):
         self.assertIsNone(got[3]["reason"])
         self.assertIsNone(got[3]["spend"])
         self.assertIsNone(got[3]["at"])
+
+    def test_the_levels_block_bounds_wall_and_hits(self):  # T-3318: a hand-edited number is a float or None, never a crash
+        with open(kst._path(self.p), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"level": 3, "round": 9, "wall": 10 ** 400, "hits": True, "local": "lots"}) + "\n")
+            f.write(json.dumps({"level": 2, "round": 9, "wall": 2.5, "hits": 3, "local": float("inf")}) + "\n")
+        got = {x["level"]: x for x in kst.levels_block(self.p)}
+        self.assertEqual((got[3]["wall"], got[3]["hits"], got[3]["local"]), (None, None, None))
+        self.assertEqual((got[2]["wall"], got[2]["hits"], got[2]["local"]), (2.5, 3.0, None))

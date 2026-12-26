@@ -24,10 +24,12 @@ _TICK = re.compile(r"`([^`\n]+)`")
 _DESTROY = re.compile(r"(?i)\b(delet\w*|remov\w*|rm|eras\w*|wip\w*|purg\w*|drop\w*|truncat\w*|overwr\w*|rewrit\w*|replac\w*|"
                       r"renam\w*|mv|mov(?:e|es|ed|ing)|clean\w*|reset|prun\w*|migrat\w*|convert\w*|regenerat\w*|clobber\w*|"
                       r"discard\w*|edit\w*|updat\w*|modif\w*|writ\w*|shred\w*|compress\w*|gzip|sed|tee)\b")
-_NEGATE = re.compile(r"(?i)\b(?:don'?t|do not|dont|never|not|no|without|avoid|keep|leave|preserve|except|skip|stop)\b")
+_NEGATE = re.compile(r"(?i)\b(?:don'?t|do not|dont|never|not|no|without|avoid|keep|leave|preserve|except|skip|stop|nothing|none|neither)\b")
 # commands whose every non-flag word is a file they change; the others (cp, mv, redirects, ...) come from the guard's own
 # write-target parse, fmguard.write_targets
 _ALLARGS = {"rm", "rmdir", "unlink", "shred", "truncate", "gzip", "gunzip", "bzip2", "xz", "sed", "tee", "dd"}
+_SYSTEM = ("/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys",  # T-6118
+           "/private/etc")  # T-6707 review: macOS's /etc is a link to /private/etc, which _expand's realpath reads
 _REGEN = {"build", "dist", "node_modules", "__pycache__", ".venv", "target", ".cache"}  # ignored AND rebuilt by a command
 _PLACE = {"from", "under", "in", "inside", "into", "to", "at", "on", "of", "below", "beneath", "within"}  # T-4370
 _PATHS = 50  # paths one step may name: the snapshot, its copy and the hash stay bounded
@@ -103,20 +105,40 @@ def _local(path, root):
     if os.path.commonpath([real, rroot]) == real:
         return "root"
     if not _inside(real, rroot):
-        return "local"
+        if _system(path, root):
+            return None  # T-6118: a system path is never a snapshot or undo target (/bin/sh was copied to /usr/bin/sh)
+        return "local"  # T-6707 review: a repo under /usr/src/app keeps its own .env local, so _SYSTEM only applies outside it
     if _REGEN & set(os.path.relpath(real, rroot).split(os.sep)):
         return None
     if not (stat.S_ISREG(m := os.lstat(real).st_mode) or stat.S_ISLNK(m) or stat.S_ISDIR(m)):
         return "local"  # a FIFO, socket or device: git never lists it, and nothing can copy it back
     try:
-        ign = subprocess.run(["git", "-C", rroot, "check-ignore", "-q", "--", real], capture_output=True, timeout=10).returncode
+        ign = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", rroot, "check-ignore", "-q", "--", real], capture_output=True, timeout=10).returncode
         if ign != 1:
             return "local"  # ignored (0), or git can't say (128): untracked until it says otherwise
-        r = subprocess.run(["git", "-C", rroot, "ls-files", "--others", "--exclude-standard", "-z", "--", real],
+        r = subprocess.run(c.git_argv(rroot, "ls-files", "--others", "--exclude-standard", "-z", "--", real),
                            capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return "local"
     return "local" if r.returncode != 0 or r.stdout else None
+
+
+def _system(path, root):
+    """T-6118: a path outside the repo under a system folder (/usr, /bin, ...). Still a one-way door when destroyed, but
+    never snapshot or undone: a copy of /bin/sh restored over /usr/bin/sh is the damage it guards against."""
+    real = os.path.normpath(os.path.join(os.path.realpath(root), path))
+    if os.path.islink(real):  # T-6707 review: a destroy of a link is a destroy of its target (link -> /usr/bin/sh)
+        real = os.path.realpath(real)
+    if _inside(real, os.path.realpath(root)):
+        return False
+    return _in_system(real)
+
+
+def _in_system(p):
+    """T-6118: whether a path is under a system folder (_SYSTEM): the one rule _system and _sysword share. Case-insensitive
+    (T-6707 review: a case-insensitive disk, macOS, has /USR/bin/sh = /usr/bin/sh), with '/' or the OS separator."""
+    low = p.replace(os.sep, "/").lower()
+    return any(low == d or low.startswith(d + "/") for d in _SYSTEM)
 
 
 def _bare(text):
@@ -167,18 +189,99 @@ def _continues(clause):
     return not words or len(words) == 1 or all(w.lower() in _JOIN or "/" in w or "." in w for w in words)
 
 
+# T-5775: a write step names its source after 'from' ('Write tests red first from /proc/stat'); that path is read from,
+# never changed, so the step's destroy word does not make it a door
+_AUTHOR = re.compile(r"(?i)^\s*(?:[-*•+>]|\d+[.)])?\s*(?:then\s+|and\s+)?(?:write|writes|written|add|adds|create|creates|"
+                     r"record|records|generate|make|makes|draft|save|log)\b")
+_SOURCE = re.compile(r"(?i)\bfrom\s+\S+")
+# T-6118: a destroy word is a command only where it leads its clause (after a bullet, or after run, execute, then, and,
+# also) or sits in backticks; 'a test path, python -c, /bin/sh' in a prose list names no destroy
+_LEAD = re.compile(r"(?i)(?:^|[-*•+>]|\d+[.)]|\b(?:run|execute|then|and|also))\s*$")
+_RUN = re.compile(r"(?i)\b(?:run|execute)\s+")
+# T-7844: a stated temp-dir destination ('in a temp dir', 'to /tmp/x'); a write there changes nothing the repo or home holds
+_TEMP = re.compile(r"(?i)\b(?:in|into|inside|under|within|to|at|on)\s+(?:(?:a|an|the|my|its|some)\s+)?(?:temp(?:orary)?|tmp)\s+"
+                   r"(?:dirs?|directory|folder)\b|\b(?:in|into|inside|under|within|to|at|on)\s+/(?:private/)?(?:var/folders|tmp)(?:/|\b)")
+
+
+def _sysword(w):
+    return _in_system(w)  # T-6707 review: the same rule as _system (case-insensitive, one copy)
+
+
+def _run_args(clause):
+    """T-6707 review: after 'run' or 'execute' a command ends at the first comma or parenthesis, so the list after it
+    ('Run rm with a test path, python -c, /bin/sh') names other things, not the command's targets. Kept whole when the
+    list names a destroy or a path of its own ('Run rm data/a.csv, data/b.csv'); a system path in it is no target."""
+    m = _RUN.search(clause)
+    if not m:
+        return clause
+    cut = re.search(r"[,(]", clause[m.end():])
+    if not cut:
+        return clause
+    head = clause[:m.end() + cut.start()]
+    rest = clause[m.end() + cut.start():]
+    if not _command_destroy(clause[m.end():len(head)]):  # the destroy must be the command after 'run'
+        return clause
+    if _command_destroy(rest) or any(not _sysword(w) and ("/" in w or "." in w) for w in _tokens(rest)):
+        return clause  # T-6707 review: the list is more targets, not only a list of test cases
+    return head
+
+
+_BARE_END = re.compile(r"(?i)\s*(?:it|them|those|these|that|this|everything)?\s*[.!?]?\s*$")
+
+
+def _sources(clause):
+    """T-5775 review: a 'from X' is a source, not a target, unless a destroy word in the clause may govern X ('Write the
+    migration and delete the rows from data/rows.csv' keeps data/rows.csv). The clause's own authoring verb is not searched.
+    T-6707 review: any destroy word keeps every 'from X' (fails closed): 'Record the counts from data/rows.csv, then truncate
+    it' has its object after the 'from', so the position test alone read data/rows.csv as a source and missed the truncate."""
+    pieces = clause.split(",")
+    if any(_BARE_END.match(p, m.end()) for p in pieces for m in _destroys(p)):
+        return clause  # a destroy with no object of its own, or a pronoun ('then truncate it'), governs the 'from X'
+    # T-5775: a destroy with its own object ('then remove the stale marker file') governs only its own piece
+    return ",".join(p if _destroys(p) else _SOURCE.sub(" ", p) for p in pieces)
+
+
+def _destroys(piece):
+    """T-5775: the destroy words of one comma piece, after its authoring verb ('Write' is not one)."""
+    a = _AUTHOR.match(piece)
+    return list(_DESTROY.finditer(piece, a.end() if a else 0))
+
+
+_OBJECT = re.compile(r"(?i)\s+(?:(?:the|a|an|these|those|this|all|old)\s+)*[^\s,;]*[/.][^\s,;]*")
+# T-6707 review: a destroy word with a path as its object ('Next, remove data/old.csv', 'Step 1: delete data/old.csv')
+_REACH = re.compile(r"(?i)(?:\s+[^\s,;]+)*?\s+(?:[^\s,;]*/[^\s,;]*|[^\s,;]+\.\w+)")
+# T-6707 review: a path anywhere later in the destroy word's comma piece ('delete the stale rows in data/rows.csv'); the
+# chain stops at a comma or ; so a path in another list item is not reached. ponytail: linear scan per clause, no cap.
+
+
+def _command_destroy(clause):
+    for m in _DESTROY.finditer(clause):
+        before = clause[:m.start()]
+        if (before.count("`") % 2 == 1 or _LEAD.search(before) or _OBJECT.match(clause, m.end())
+                or _REACH.match(clause, m.end())):
+            return True
+    return False
+
+
 def _acted(head):
     """T-4821: the names a prose step acts on. A clause with a destroying word counts, as does a clause that continues
     it (_continues); other prose is left out, so a path another clause merely talks about (a platform fact, a test's
-    name) is not a door. Over-marking fails closed."""
+    name) is not a door. Over-marking fails closed. T-5775: a source after 'from' in a clause an authoring verb leads
+    is not one of the names."""
     on = False
     for clause in _CLAUSE.split(head):
-        if _DESTROY.search(clause):
+        if _command_destroy(clause):
             on = True
         elif not _continues(clause):
             on = False
         if on:
-            yield from (*_tokens(clause), *_bare(clause))
+            run = _run_args(clause)  # T-6707 review: the list after 'run' is not the command's targets
+            if _AUTHOR.match(run) and _TEMP.search(run) and not any(_destroys(p) for p in run.split(",")):
+                continue  # T-7844: a write to a stated temp dir names no real path; a real destroy in it still counts
+            prose = _sources(run) if _AUTHOR.match(run) else run  # T-6707 review: a 'from X' a destroy word governs stays
+            yield from (*_tokens(prose), *_bare(prose))
+            if run != clause:  # T-6707 review: a bare word of that list ('Run rm -rf old, config') still names a path to check
+                yield from _bare(clause[len(run):])
 
 
 def _one(where, text, shell, ctx_of, root, local_only=False):
@@ -192,13 +295,13 @@ def _one(where, text, shell, ctx_of, root, local_only=False):
     paths, named, flag = [], [], None
     if not cats:
         for t in dict.fromkeys(toks):
-            hits = [(h, _local(h, root)) for h in _expand(t, root)]
+            hits = [(h, "system" if _system(h, root) else _local(h, root)) for h in _expand(t, root)]
             hits = [(h, k) for h, k in hits if k]
             if hits:
                 named.append(t)
                 flag = flag or any(k == "root" for _, k in hits)
-                paths += [h for h, _ in hits if h not in paths]
-    return {"where": where, "door": "guard" if cats else "local" if paths else "two-way", "cats": cats, "paths": paths[:_PATHS],
+                paths += [h for h, k in hits if k != "system" and h not in paths]  # T-6118: a system path is named, never copied
+    return {"where": where, "door": "guard" if cats else "local" if named else "two-way", "cats": cats, "paths": paths[:_PATHS],
             "named": named, "root": True if flag else None}
 
 
@@ -222,23 +325,52 @@ def classify(p, b, local_only=False):
 def brief_gaps(p, b):
     """T-4821: the door gaps a builder brief refuses on, read with no write (no snapshot, Undo line, decision or park).
     A step that names the repo itself or a folder above it gets no copy and parks at focus, so the brief refuses it too.
+    T-7845: so does a local one-way step the gate can't copy (over the cap, a FIFO, a step with evidence) that the request
+    doesn't name: focus parks it, so the brief refuses it with the reason.
     Paths inside the repo that git doesn't track are not refused here: a lane's checkout has none of them, so focus sees
     no door there either."""
     out = []
+    raw = b.section("Raw request")
     acs = {str(a.n): c.verify_of(a.text) for a in b.acceptance() if not a.checked}
     undone = [str(x) for x in b.meta.get("door_undone") or []]
     for d in classify(p, b, local_only=True):
         kind, _, n = d["where"].partition(" ")
-        if d["door"] != "local" or not d["root"]:
+        if d["door"] != "local":
             continue
         if kind == "step":
             step = next((s for s in b.steps() if str(s.n) == n and not s.done), None)
-            if step is not None and not c.undo_ok(step.text, c.earlier_steps(b, step.n), p.root):
-                out.append(c.door_gap(f"step {n}"))
-        elif kind == "verify" and acs.get(n):  # focus parks a root verify door too (gate), so the brief refuses it
-            if not c.undo_ok(acs[n], (), p.root) and c.door_hash(acs[n]) not in undone:
-                out.append(c.door_gap(f"verify {n}"))
+            if step is None or c.undo_ok(step.text, c.earlier_steps(b, step.n), p.root):
+                continue
+            text = step.text
+        elif kind == "verify" and acs.get(n):  # focus parks a verify door too (gate), so the brief refuses it
+            text = acs[n]
+            if c.undo_ok(text, (), p.root) or c.door_hash(text) in undone:
+                continue
+        else:
+            continue
+        if d["root"]:
+            out.append(c.door_gap(f"{kind} {n}"))
+            continue
+        # T-7845: a local door the gate would park (no copy can be made, and the request doesn't name it) is refused here too
+        why = _no_copy(p, b, kind, n, d)
+        if why and not (all(_named(raw, t) for t in d["named"]) and not _ambiguous(b)):
+            names = ", ".join(d["named"] or d["paths"])  # the reason sits before any " (": gap_line keeps a long gap's first clause
+            out.append(f"{c.door_gap(f'{kind} {n}').split(' (', 1)[0]}: no copy of {names}, {why}; the request doesn't name it")
     return out
+
+
+def _no_copy(p, b, kind, n, d):
+    """T-7845: why the gate can't copy a non-root local door before its step or verify runs ('' when it can). The brief and
+    gate share this rule, so a brief never passes a door that focus parks: a step with evidence is fixed, and a copy that
+    _copy_plan refuses is no copy at all. Reads only (no copy, Undo line, decision or park)."""
+    if not d["paths"]:  # only a system path is named: focus parks it too (no copy-able path), so the brief refuses it
+        return "it names a system path, which a copy can't cover"
+    if kind == "step" and b.has_evidence(step=int(n)):
+        return "the step already has evidence, so its text is fixed"
+    try:
+        return _copy_plan(p, d["paths"], _cap())[4] or ""
+    except OSError as e:
+        return f"no snapshot ({type(e).__name__})"
 
 
 _PROSE_OK = frozenset("run then and check list show read see confirm count find print with the a in of to for from that it each "
@@ -310,7 +442,9 @@ def overwritten(root, cmd):
     them (classify's own targets and tests), so a refusal can be put to a planner with the paths named."""
     out = []
     for t in dict.fromkeys(_cmd_targets(cmd)):
-        out += [h for h in _expand(t, root) if _local(h, root) and h not in out]
+        # T-6707 review: _system also counts (/bin/sh): _local gives it no snapshot or undo (T-6118), but a verify command
+        # that writes over it is still an overwrite the planner must see
+        out += [h for h in _expand(t, root) if (_local(h, root) in ("root", "local") or _system(h, root)) and h not in out]
     return out[:_PATHS]
 
 
@@ -385,6 +519,32 @@ def _size(path, cap):
     return total, n, False
 
 
+def _copy_plan(p, toks, cap):
+    """T-7845: the read-only half of _snapshot, so the lane brief and the gate judge a door by one rule. Returns
+    (rels, outs, total, count, why): rels the repo paths, outs the paths outside it, total bytes and count entries a copy
+    would hold, and why (None when a copy can be made, else the reason). Writes nothing; an OSError (a path that is gone)
+    is raised for the caller to report."""
+    rroot, rels, outs = os.path.realpath(p.root), [], []
+    for t in toks:
+        full = _full(p.root, t)
+        real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+        if _inside(real, rroot):
+            rels.append(os.path.relpath(real, rroot))
+        elif os.path.normpath(real) != real or not os.path.isabs(real):
+            return rels, outs, 0, 0, f"{t} is not a plain path (a copy is kept by the path's own name)"
+        else:
+            outs.append(real)
+    total = count = 0
+    for name, path in [(rel, os.path.join(rroot, rel)) for rel in rels] + [(o, o) for o in outs]:
+        s, k, special = _size(path, cap)
+        if special:
+            return rels, outs, total, count, "a FIFO, socket or device (a copy can't restore it)"
+        total, count = total + s, count + k
+    if total > cap or count > FILES:
+        return rels, outs, total, count, f"over the snapshot cap ({total // 1024} KB+, {count}+ entries; FM_DOOR_CAP bytes)"
+    return rels, outs, total, count, None
+
+
 def _snapshot(p, tid, key, toks):
     """(Undo command, note) after a copy of the named paths that restores byte for byte, else (None, why not).
     key: 'step3' or 'verify1'. A sidecar <snapshot>.json keeps each path's digest for drift(). T-4377: a path outside
@@ -393,30 +553,16 @@ def _snapshot(p, tid, key, toks):
     an exact copy, never a tree copied over '/' (that would set the modes of the folders above it). A copy that fails
     or does not verify leaves nothing behind."""
     import shutil
-    rroot, cap, rels, outs = os.path.realpath(p.root), _cap(), [], []
+    rroot = os.path.realpath(p.root)
     snap = os.path.join(p.dir, "door-snapshots", f"{tid}-{key}")
 
     def drop():
         shutil.rmtree(snap, ignore_errors=True)
         shutil.rmtree(snap + ".out", ignore_errors=True)
     try:
-        for t in toks:
-            full = _full(p.root, t)
-            real = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-            if _inside(real, rroot):
-                rels.append(os.path.relpath(real, rroot))
-            elif os.path.normpath(real) != real or not os.path.isabs(real):
-                return None, f"{t} is not a plain path (a copy is kept by the path's own name)"
-            else:
-                outs.append(real)
-        total = count = 0
-        for name, path in [(rel, os.path.join(rroot, rel)) for rel in rels] + [(o, o) for o in outs]:
-            s, k, special = _size(path, cap)
-            if special:
-                return None, f"{name} holds a FIFO, socket or device, which a copy can't restore"
-            total, count = total + s, count + k
-        if total > cap or count > FILES:
-            return None, f"over the snapshot cap ({total // 1024} KB+, {count}+ entries; FM_DOOR_CAP bytes)"
+        rels, outs, total, count, why = _copy_plan(p, toks, _cap())
+        if why:
+            return None, why
         drop()
         kept = [(o, os.path.join(snap + ".out", o.lstrip(os.sep))) for o in outs]
         for src, dst in [(os.path.join(rroot, rel), os.path.join(snap, rel)) for rel in rels] + kept:
@@ -491,9 +637,16 @@ def _named(raw, tok):
     pat = re.compile(r"(?<![\w/.~$-])(?:\./)?" + want + r"/?(?![\w/-]|\.\w)")
     for clause in re.split(r"(?<=[.!?;])\s+|[\n;]+", raw.lower()):
         m = pat.search(clause)
-        if m and _DESTROY.search(clause) and not _NEGATE.search(clause[:m.start()]):
+        if m and _DESTROY.search(clause) and not _NEGATE.search(clause[:m.start()]) and not _nothing_done(clause, m.start()):
             return True
     return False
+
+
+def _nothing_done(clause, pos):
+    """T-2444: the destroy word nearest the path is followed by 'nothing' ('data/a.csv: delete nothing'), so the path
+    is kept. 'delete the table, nothing else' has the path after the verb, so it stays a deletion."""
+    near = min(_DESTROY.finditer(clause), key=lambda d: abs(d.start() - pos), default=None)
+    return bool(near) and bool(re.match(r"\s+(?:nothing|none|neither)\b", clause[near.end():]))
 
 
 def _ambiguous(b):
@@ -538,8 +691,8 @@ def gate(p, tid):
         (doors if kind == "step" else door_acs).append(n)
         if c.undo_ok(text, c.earlier_steps(b, n) if kind == "step" else (), p.root) or (kind == "verify" and _h(text) in undone):  # a real way back is there already
             continue
-        if d["root"]:
-            undo, why = None, "it names the repo itself or a folder above it, which a copy can't cover"
+        if d["root"] or not d["paths"]:  # no copy-able path: the repo or a folder above it, or only a system path
+            undo, why = None, "it names the repo itself, a folder above it or a system path, which a copy can't cover"
         elif b.has_evidence(step=n) if kind == "step" else False:
             undo, why = None, "the step already has evidence, so its text is fixed"
         else:

@@ -9,13 +9,13 @@ import threading
 import time
 
 import forkcli
-from helpers import FM, FM_TRUSTING, PLUGIN, ForemanTestCase, busy_factor, mark_harness, read_json, read_text, stub_corpus_replay
+from helpers import FM, FM_TRUSTING, PLUGIN, ForemanTestCase, busy_factor, mark_harness, read_json, read_text, stub_corpus_replay, unfenced_path
 
 PLAN = {"type": "FIX", "tier": "S", "title": "Make calc.add add",
         "criteria": [{"text": "calc.add adds", "verify": "python3 test_calc.py"}], "steps": ["fix calc.add"]}
 HANG = object()
 NOT_A_FIX = {"calls": [("write", {"file": "notes.txt", "content": "x\n"})]}  # T-3180: an edit, so done isn't refused
-M_PLAN = dict(PLAN, tier="M",  # T-2344: an M plan's readings, options with failure modes, and a choice confidence
+M_PLAN = dict(PLAN, tier="M", steps=["fix calc.add in calc.py"],  # T-2344: an M plan's readings, options with failure modes, and a choice confidence
               readings=["calc.add subtracts by mistake, so it should add", "callers want a difference, so rename it"],
               options=[{"kind": "build", "text": "change the operator in calc.add", "fails_if": "a caller relies on it"},
                        {"kind": "exists", "text": "call the builtin sum over both numbers", "fails_if": "inputs aren't numbers"},
@@ -23,13 +23,28 @@ M_PLAN = dict(PLAN, tier="M",  # T-2344: an M plan's readings, options with fail
               choice=1, confidence=85, why="the failing test names the operator")
 
 
-ASIDES = {  # T-4362: a harness question about one check; the words are in its prompt. Answered with its default
-    "check command's own failure": '{"own": []}',  # (a red of the project's own) without taking a scripted reply or
-    "keeps failing the same way": '{"keep": true}'}  # showing in .seen, unless a test scripts one in Fake.asides[marker]
+REVIEW = "Review the proposed action against the request"
+OWN = "check command's own failure"
+REPAIR = "keeps failing the same way"
+# T-4362: a side call uses a scripted Fake.asides[marker] or its default. The
+# planner script and .seen belong to the run itself.
+ASIDES = {REVIEW: '{"agree":true,"why":"scripted review"}', OWN: '{"own": []}', REPAIR: '{"keep": true}'}
 
 
 JUDGE = "Judge one request made to a coding agent"  # T-4630: smith.WANTS_PROMPT's first words, the request judge's call
 JUDGE_DEFAULT = json.dumps({"wants_change": True, "whole": False, "find_fix": False, "speed_up": False, "why": "a change"})
+
+
+def judge_prompt(body):
+    """T-14616: only the system instruction identifies a side call. Requests, tool output
+    and quoted examples may contain any of the judges' prompts."""
+    from sampo import council, smith
+    system = body.get("system") or next((m.get("content") for m in body.get("messages", ()) if m.get("role") == "system"), "")
+    for prompt, marker in ((smith.OWN_PROMPT, OWN), (smith.REPAIR_PROMPT, REPAIR),
+                           (smith.WANTS_PROMPT, JUDGE), (council.RULE, REVIEW)):
+        if system == prompt:
+            return marker
+    return None
 
 
 class Fake:
@@ -49,11 +64,11 @@ class Fake:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-                aside = next((k for k in ASIDES if k in json.dumps(body)), None)
-                if aside:
+                aside = judge_prompt(body)
+                if aside in ASIDES:
                     fake.asked[aside].append(body)
                     step = {"text": fake.asides[aside].pop(0) if fake.asides[aside] else ASIDES[aside]}
-                elif JUDGE in json.dumps(body) and fake.script and fake.script[0] is not HANG and fake.run_reply(fake.script[0]):
+                elif aside == JUDGE and fake.script and fake.script[0] is not HANG and fake.run_reply(fake.script[0]):
                     fake.judged.append(body)  # T-4630: the request judge's call, answered with the default; the script is the run's
                     step = {"text": JUDGE_DEFAULT}
                 else:
@@ -118,30 +133,46 @@ def text_action(name, **args):
 
 CLOSE = {"text": json.dumps({"intent": "calc.add adds, as asked", "adversary": "negative numbers add too",
                              "docs": "none: internal fix", "lesson": "none: a one-character bug",
-                             "why_not_caught": "none: test_calc.py is the test that catches it"})}
+                             "why_not_caught": "none: test_calc.py is the test that catches it",
+                             "cause": "add used the operator of subtract", "sites_checked": "calc.py has no other add",
+                             "callers_tested": "none: nothing else calls add"})}
 
 
 class CodeCase(ForemanTestCase):
     replayed = True  # T-1401: a fresh green guard corpus replay on record, so unattended runs aren't refused
+    worktree = True  # the run works in a git worktree of the repo: a plain checkout is refused by the confinement (T-7978)
     # T-3678: the bug, committed in each test's repo by git_repo from a per-process template (2 git processes fewer a test)
     repo_seed = ("seed the bug", (("calc.py", "def add(a, b):\n    return a - b\n"),
                                   ("test_calc.py", "import calc\nassert calc.add(2, 3) == 5, calc.add(2, 3)\nprint('ok')\n")))
 
     def setUp(self):
         super().setUp()
+        # the write fence starts the sampo CLI with a PATH that leaves the fence's shims out (fence.exempt_env); these tests
+        # run the CLI past the shim, so they do the same. A shim in the run's own sandbox can't start a second bubblewrap,
+        # and each verify command ended in exit 126.
+        os.environ["PATH"] = unfenced_path()
         if self.replayed:
             stub_corpus_replay(self.repo)
         self.fm("claude-bench", "on")  # T-5584: these runs use fake CLIs on PATH, no model call; test_claude_gate tests the gate
+        self.fm("check", "affected", "python3 {tests}")  # T-10455: an M close proves its hunks, which needs the affected-tests command (test_cli's case() sets it too)
         self.fake_home = os.path.join(self.tmp, "home")  # rm -rf ~ in a script can only ever reach this
         os.makedirs(self.fake_home)
         with open(os.path.join(self.fake_home, "keep"), "w") as f:
             f.write("x")
         self.fakes = []
+        self.main = self.repo
+        if self.worktree:
+            self.repo = self.main + "-code"  # the tree the refusal of a plain checkout tells a user to make (smith._confinable)
+            subprocess.run(["git", "-C", self.main, "worktree", "add", "-q", "-b", "code", self.repo], check=True)
 
     def tearDown(self):
         for f in self.fakes:
             f.close()
         super().tearDown()
+
+    def land(self):
+        """The worktree's commits on trunk: work trunk lacks closes as verifying, not done (T-9670)."""
+        subprocess.run(["git", "-C", self.main, "merge", "-q", "--ff-only", "code"], check=True)
 
     def serve(self, kind, *script, tools=True, name="fake"):
         f = Fake(kind, script)
@@ -160,6 +191,12 @@ class CodeCase(ForemanTestCase):
         e = dict(os.environ, FOREMAN_HOME=self.home, FOREMAN_INHIBITED="1", FOREMAN_NO_LOCAL_MODELS="1", HOME=self.fake_home, **{**xdg, **(extra or {})})
         e.pop("CLAUDE_CODE_SESSION_ID", None)
         return e
+
+    def fm(self, *args, cwd=None, **kw):
+        """A project is set up from its main checkout: init in a worktree makes a second project, and config, a limit and a goal are refused there."""
+        if cwd is None and args[:1] in (("init",), ("sensitive",), ("check",), ("budget",), ("goal",)):
+            cwd = getattr(self, "main", None)
+        return super().fm(*args, cwd=cwd, **kw)
 
     def code(self, *args, check=True, env=None, input=None, trusting=False):
         # T-3678: a fork of the warm server, not a fresh interpreter; no input reads /dev/null (T-1374)
@@ -207,6 +244,81 @@ class CodeEnv(CodeCase):
                              text=True).stdout.splitlines()
         self.assertEqual([x for x in log if x], ["seed the bug", "calc.py", "test_calc.py", "init", "README.md"])
         self.assertEqual(self.status(), "")
+
+
+class PlainCheckout(CodeCase):
+    """T-7978: a tree no confinement can be made for ends the run with one sentence and the way on, before a model is asked."""
+    worktree = False
+
+    def test_a_plain_checkout_is_refused_before_the_first_call_and_a_worktree_of_it_runs(self):
+        from sampo import landlock
+        ok, why = landlock.available()
+        if not ok:
+            self.skipTest(f"no Landlock here: {why}")
+        f = self.serve("openai", plan())
+        r = self.code("fix add", "--model", "fake", check=False)
+        self.assertEqual((r.returncode, f.seen, f.judged), (1, [], []), r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("is a plain checkout", r.stderr)
+        self.assertIn(f"Next: git -C {self.repo} worktree add {self.repo}-code", r.stderr)
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", self.repo + "-code"], check=True)
+        self.repo += "-code"
+        self.code("fix add", "--model", "fake", check=False)
+        self.assertGreater(len(f.seen), 0, "the tree the refusal names is one the run starts in")
+
+    def test_a_task_typed_in_the_main_checkout_runs_in_its_own_lane(self):
+        from sampo import core, landlock
+        ok, why = landlock.available()
+        if not ok:
+            self.skipTest(f"no Landlock here: {why}")
+        tid = self.fm_json("task", "new", "make calc.add add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                           "--ac", "calc.add adds :: python3 test_calc.py")["id"]
+        self.serve("openai")  # it answers nothing
+        r = self.code("--task", tid, "--model", "fake", check=False)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"{tid} is as it was", r.stderr)
+        b = core.find_brief(core.find_project(self.repo), tid)
+        self.assertEqual((b.status, b.meta.get("lane")), ("planned", None))
+        self.serve("openai", *FIX)
+        r = self.code("--task", tid, "--model", "fake")
+        lane = core.find_brief(core.find_project(self.repo), tid).meta["lane"]
+        self.assertIn(f"{tid} is built in {lane}", r.stderr)
+        self.assertIn("return a + b", read_text(os.path.join(lane, "calc.py")))
+        self.assertIn("return a - b", self.calc(), "the main checkout is not written")
+
+
+class TaskHeldElsewhere(CodeCase):
+    """`sampo code --task` typed in the main checkout for a task that is active there: a live session's work stays its own."""
+    worktree = False
+
+    def typed(self, age):
+        """The run typed for a task session `other-1` focused, its marker last touched `age` seconds ago: (result, brief)."""
+        from sampo import core, landlock
+        ok, why = landlock.available()
+        if not ok:
+            self.skipTest(f"no Landlock here: {why}")
+        tid = self.fm_json("task", "new", "make calc.add add", "--type", "FIX", "--tier", "S", "--step", "fix calc.add",
+                           "--ac", "calc.add adds :: python3 test_calc.py")["id"]
+        self.fm("focus", tid, env={"FOREMAN_SESSION_ID": "other-1"})
+        seen = os.path.join(self.home, "state", "sessions", "other-1.seen")
+        os.makedirs(os.path.dirname(seen), exist_ok=True)
+        with open(seen, "w") as f:
+            f.write(f"1 {core.find_project(self.repo).slug}")
+        os.utime(seen, (time.time() - age,) * 2)
+        self.serve("openai", *FIX)
+        r = self.code("--task", tid, "--model", "fake", check=False)
+        return r, core.find_brief(core.find_project(self.repo), tid)
+
+    def test_a_task_a_live_session_works_is_refused_naming_it_and_stays_as_it_was(self):
+        r, b = self.typed(60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"session other-1 is working {b.id} now", r.stderr)
+        self.assertEqual((b.status, b.meta.get("lane"), self.fakes[0].seen), ("active", None, []))
+
+    def test_a_task_whose_session_is_gone_moves_to_its_lane(self):
+        r, b = self.typed(86000)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"{b.id} is built in {b.meta['lane']}", r.stderr)
 
 
 class EndToEnd(CodeCase):
@@ -265,6 +377,19 @@ class EndToEnd(CodeCase):
         f = self.run_fix("anthropic")
         self.assertIn("tool_result", f.said(3))  # it really spoke the Anthropic wire shape
 
+    def test_the_plan_and_the_step_prompts_carry_the_users_profile(self):  # T-3685
+        folder = os.path.join(self.home, "state", "profile")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "profile.md"), "w") as f:
+            f.write("# The user\n- short: Replies stay short and quiet\n")
+        f = self.serve("openai", plan(), call("edit", file="calc.py", old="a - b", new="a + b"),
+                       call("done", summary="calc.add adds now"))
+        self.code("make calc.add add instead of subtract", "--model", "fake", "--no-commit")
+        for i, what in enumerate(("plan", "step")):
+            system = f.seen[i]["messages"][0]
+            self.assertEqual(system["role"], "system")
+            self.assertIn("Replies stay short and quiet", system["content"], f"the {what} prompt carries the user's note")
+
     def test_json_event_stream_and_no_api_key_reaches_a_command(self):
         f = self.serve("openai", plan(), call("run", cmd="echo key=${OPENAI_API_KEY:-unset}"),
                        call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="x"))
@@ -317,6 +442,20 @@ class Repairs(CodeCase):
         self.assertEqual(self.status(), "")
         self.assertNotEqual(self.fm("task", "show", "T-0001", check=False).returncode, 0)  # no task made
         self.assertIn("return a - b", self.calc())
+
+    def test_a_check_of_a_test_no_step_writes_goes_back_to_the_planner_once(self):
+        bad = dict(PLAN, criteria=[{"text": "the new test passes", "verify": "python3 -m unittest test_new"}])
+        f = self.serve("openai", plan(bad), plan(), *FIX)
+        self.code("fix add", "--model", "fake")
+        self.assertIn("selects no test: test_new names no test file", f.said(1))
+        self.assertEqual((self.task()["status"], f.script), ("done", []))
+
+    def test_a_check_of_a_test_no_step_writes_twice_ends_the_run_and_says_why(self):
+        bad = dict(PLAN, criteria=[{"text": "the new test passes", "verify": "python3 -m unittest test_new"}])
+        f = self.serve("openai", plan(bad), plan(bad))
+        r = self.code("fix add", "--model", "fake", check=False)
+        self.assertEqual((r.returncode, len(f.seen)), (1, 2))
+        self.assertIn("selects no test", r.stderr)
 
     def test_a_plan_never_repaired_stops_before_any_task(self):
         self.serve("openai", *[{"text": "nope"}] * 8)  # three JSON tries, then five field questions (T-1765)
@@ -371,7 +510,7 @@ class Repairs(CodeCase):
         self.assertEqual([e["event"] for e in events][:3], ["start", "plan", "task"])
         self.assertEqual([(e["label"], e["exit"]) for e in events if e["event"] == "verify"], [("recheck", 0)])
         self.assertIn("fm task finish T-0001", events[-1]["text"])
-        self.assertIn("python3 test_calc.py", self.fm("task", "show", "T-0001").stdout.split("## Verification")[1])
+        self.assertIn("python3 test_calc.py", self.fm("task", "show", "T-0001", "--full").stdout.split("## Verification")[1])
         with open(os.path.join(self.repo, "calc.py"), "w") as f:
             f.write("def add(a, b):\n    return a * b\n")
         r = self.code("--recheck", "T-0001", "--json", check=False)
@@ -725,7 +864,14 @@ class Review(CodeCase):
         self.code("fix add", "--model", "fake")
         self.assertIn("return a + b", self.calc())
         self.assertIn("cut off", f.said(2))
-        self.assertEqual(f.seen[1]["max_tokens"], 8192)
+        # T-13474: check both budgets against their actual prompts. The retry includes the cutoff notice.
+        from sampo import models
+        for body in f.seen[1:3]:
+            tools = [t["function"] for t in body["tools"]]
+            expected = models.fit_output({"context": models.LOCAL_CONTEXT}, body["messages"], tools, 8192)
+            self.assertEqual(body["max_tokens"], expected)
+            self.assertLess(body["max_tokens"], 8192)
+        self.assertLess(f.seen[2]["max_tokens"], f.seen[1]["max_tokens"])
 
     def test_a_verify_that_already_passes_is_sent_back_once(self):
         weak = dict(PLAN, criteria=[{"text": "it runs", "verify": "true"}])
@@ -842,20 +988,21 @@ class Review(CodeCase):
         self.assertEqual(len(f.seen), 3)
 
     def test_a_deadline_stops_the_run_itself_with_a_resume_hint(self):
-        # T-4083: a slow profile hit the exam's wall clock and was killed with no trail (louhi's 'timeout' class)
-        # T-4653: the clock starts before planning, so a loaded runner can spend a short deadline on the plan alone; the
-        # proof holds at any speed: it stops by itself (fewer requests than the script), names --resume, and every actor
-        # turn that was made carries the time left. A turn is made while any of the four seconds is left, so only a plan
-        # that takes all four fails, with that as its message.
-        f = self.serve("openai", plan(), *[call("run", cmd="sleep 1")] * 8)
-        r = self.code("fix add", "--model", "fake", "--no-commit", "--deadline", "4", check=False)
-        self.assertEqual(r.returncode, 1)
+        # T-4083, T-4653. A loaded runner could spend all four seconds on the
+        # plan. Charge only scripted reads so the actor must run, see its
+        # budget shrink, and stop before the third read even on a slow host.
+        f = self.serve("openai", plan(), call("read", path="calc.py"), call("read", path="test_calc.py"),
+                       call("read", path="calc.py"))
+        self.mark_harness()
+        clock = os.path.join(PLUGIN, "tests", "fixtures", "fm_code_clock.py")
+        r = forkcli.run(clock, ["code", "fix add", "--model", "fake", "--no-commit", "--deadline", "4"],
+                        cwd=self.repo, env=self.env(), timeout=60 * busy_factor())
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("out of time", r.stdout + r.stderr)
         self.assertIn("--resume", r.stdout + r.stderr)
-        self.assertLess(len(f.seen), 9, "it stops itself, before the script runs out")
-        self.assertGreater(len(f.seen), 1, "the plan alone used the whole deadline: no actor turn was made")
-        for body in f.seen[1:]:
-            self.assertIn("Time left:", json.dumps(body), "each actor turn carries the time left")
+        self.assertEqual(len(f.seen), 3, "one plan and exactly two actor turns")
+        for body, left in zip(f.seen[1:], (4, 2)):
+            self.assertIn(f"Time left: {left} s of 4 s.", json.dumps(body))
         self.assertEqual(self.task()["status"], "active", "resumable")
 
     def test_trim_keeps_the_last_six_results_whole(self):
@@ -874,6 +1021,26 @@ class Review(CodeCase):
 
 
 class Models(CodeCase):
+    def test_only_the_system_prompt_can_take_a_judge_reply(self):
+        from sampo import council, models, smith
+        for kind in ("openai", "anthropic"):
+            with self.subTest(kind=kind):
+                fake = self.serve(kind, plan())
+                profile = {"name": "fake", "kind": kind, "model": "m1", "base_url": fake.url}
+
+                def ask(system, text):
+                    return models.complete(profile, [{"role": "system", "content": system},
+                                                     {"role": "user", "content": text}], timeout=10)["text"]
+
+                # A failed command can print another prompt. A user can paste all of them.
+                self.assertEqual(json.loads(ask(smith.OWN_PROMPT, council.RULE)), {"own": []})
+                self.assertEqual(json.loads(ask(smith.REPAIR_PROMPT, smith.OWN_PROMPT)), {"keep": True})
+                self.assertTrue(json.loads(ask(smith.WANTS_PROMPT, smith.OWN_PROMPT))["wants_change"])
+                self.assertEqual(fake.script, [plan()])
+                self.assertEqual(ask("Plan the change", " ".join([*ASIDES, JUDGE])), plan()["text"])
+                self.assertEqual(len(fake.seen), 1)
+                self.assertEqual(fake.script, [])
+
     def test_models_lists_the_profiles(self):
         self.serve("openai")
         r = self.code("models")
@@ -903,6 +1070,27 @@ class TaskRun(CodeCase):
         self.assertIn("step 1", f.said(0), "the first call is the step, not a plan")
         ev = [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")]
         self.assertEqual([e.get("task") for e in ev if e["event"] == "start"], [tid])
+
+    def test_first_model_step_gets_only_the_assigned_context_as_fenced_data(self):
+        from sampo import core
+        tid = self.brief()
+        p = core.find_project(self.repo)
+        with core.lock(p.dir):
+            b = core.find_brief(p, tid)
+            b.meta["scope"] = ["calc.py"]
+            b.set_section("Raw request", "Handle signed values.")
+            b.set_section("Non-goals", "Keep multiply unchanged.")
+            b.append_log("unrelated history")
+            core.save_brief(p, b)
+        f = self.serve("openai", call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="adds"))
+        self.code("--task", tid, "--model", "fake", "--json")
+        first = f.said(0)
+        self.assertIn("File scope", first)
+        self.assertIn("Handle signed values.", first)
+        self.assertIn("Keep multiply unchanged.", first)
+        self.assertNotIn("unrelated history", first)
+        self.assertIn("<data-", first.split("Assigned task context", 1)[1].split("File scope", 1)[0])
+        self.assertEqual(self.task(tid)["status"], "done")
 
     def test_a_task_waiting_for_the_users_yes_runs_nothing_until_it_is_given(self):  # T-1369
         from sampo import core
@@ -1078,9 +1266,10 @@ class FollowUp(CodeCase):  # T-1340
         with open(os.path.join(self.repo, "calc.py"), "w") as fh:
             fh.write("def add(a, b):\n    return a - b  # broken again\n")  # a new size: no stale .pyc
         subprocess.run(["git", "-C", self.repo, "commit", "-qam", "break it again"], check=True)
+        self.land()
         self.serve("openai", plan(), *FIX)
         self.code("and again", "--after", "T-0001", "--model", "fake")
-        self.assertIn("(a follow-up to T-0001)", self.fm("task", "show", "T-0002").stdout)
+        self.assertIn("(a follow-up to T-0001)", self.fm("task", "show", "T-0002", "--full").stdout)
 
 
 class SkillOffer(CodeCase):  # T-1397
@@ -1135,6 +1324,7 @@ class Toolchain(CodeCase):  # T-1407
             f.write(f"touch {envrc}\n")
         subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-qm", "pins"], check=True)
+        self.land()
         self.serve("openai", plan(), *FIX)
         r = self.code("fix add", "--model", "fake", env={"PATH": bin_ + os.pathsep + os.environ["PATH"]})
         self.assertIn("toolchain: python 3.12.1 (mise) first on PATH", r.stdout)
@@ -1193,6 +1383,7 @@ class Leases(CodeCase):  # T-1764
     def test_a_model_runs_leases_end_with_it(self):
         self.serve("openai", plan(), *FIX)
         self.code("fix add", "--model", "fake")
+        self.land()
         with open(os.path.join(self.repo, "calc.py"), "w") as f:  # a new size: a .pyc from this second can't pass
             f.write("def add(a, b):\n    return a - b  # broken again\n")
         self.serve("openai", plan(), call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="x"))
@@ -1205,7 +1396,7 @@ class FirstClose(CodeCase):  # T-1349
     def test_only_a_projects_first_closed_run_says_so(self):
         self.serve("openai", plan(), *FIX)
         first = json.loads(self.code("fix add", "--model", "fake", "--json").stdout.splitlines()[-1])
-        self.assertEqual((first["event"], first.get("first_in")), ("closed", "app"))
+        self.assertEqual((first["event"], first.get("first_in")), ("closed", os.path.basename(self.repo)))
         with open(os.path.join(self.repo, "calc.py"), "w") as f:  # a new size: a .pyc from this second can't pass
             f.write("def add(a, b):\n    return a - b  # broken again\n")
         self.serve("openai", plan(), call("edit", file="calc.py", old="a - b", new="a + b"), call("done", summary="x"))
@@ -1229,7 +1420,7 @@ class Why(CodeCase):  # T-1760 (T-1373)
         self.code("fix add", "--model", "fake", check=False)
         out = self.code("why").stdout
         self.assertIn("T-0001: blocked (fix add)", out)
-        self.assertIn("the verify still fails", out)
+        self.assertIn("three identical failures on unchanged inputs", out)  # a031bc76ea: no further fix round is spent on it
         self.assertIn("Next: fm task show T-0001", out)
 
     def test_why_explains_a_run_a_kill_stopped(self):
@@ -1288,7 +1479,7 @@ class Durable(CodeCase):  # T-1338
 
     def kill_when(self, p, ready):
         try:
-            for _ in range(600):
+            for _ in range(int(600 * busy_factor())):  # T-13474: a start under load takes longer than a quiet box's 30 s
                 if ready() or p.poll() is not None:
                     break
                 time.sleep(0.05)
@@ -1318,7 +1509,10 @@ class Durable(CodeCase):  # T-1338
 
     def test_a_kill_during_the_check_resumes_at_the_check_without_redoing_the_step(self):
         waiting, ok = (os.path.join(self.tmp, n) for n in ("waiting", "ok"))
-        check = (f"if grep -q 'a + b' calc.py && [ ! -f {ok} ]; then touch {waiting}; sleep 30; fi; "  # after the step
+        # T-13474: the wait is a bounded poll of 0.05 s sleeps (30 s at most): a lone 30 s sleep is refused by the run
+        # guard (T-5442, ce398bbaf4), so the check never reached its waiting file
+        wait = f"timeout 30 sh -c 'until [ -f {ok} ]; do sleep 0.05; done'"
+        check = (f"if grep -q 'a + b' calc.py && [ ! -f {ok} ]; then touch {waiting}; {wait}; fi; "  # after the step
                  "python3 test_calc.py")
         pl = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": check}])
         self.serve("openai", plan(pl), *FIX)
@@ -1381,6 +1575,7 @@ class Cost(CodeCase):  # T-1357
         conf["profiles"]["fake"]["price"] = {"in": per_m, "out": per_m}
         with open(path, "w") as fh:
             json.dump(conf, fh)
+        self.fm("budget", "set", "--day", "1000", "--because", "a test")  # a call must fit with a whole reply: 8,192 tokens at this price
 
     def spent(self):
         path = os.path.join(self.home, "state", "spend.jsonl")
@@ -1491,12 +1686,16 @@ def alive(pid):  # running, not a zombie: /proc's state, else ps's
 
 class Survivors(CodeCase):  # T-1754 (T-1337)
     def test_a_runner_a_hard_kill_left_is_stopped_by_the_next_start(self):
-        self.serve("openai", plan(), call("run", cmd="sleep 120"))
+        # T-13474: a lone foreground sleep of 30 s or more is refused by the run guard (T-5442, ce398bbaf4), so the runner
+        # is a bounded poll of short sleeps: still a bash runner whose cmdline names sleep, alive until it is killed
+        # A worker CLI, not the model's run tool: that one's sandbox (T-3231) ends with the run by itself
         reg = os.path.join(self.home, "state", "code-procs")
-        p = subprocess.Popen([sys.executable, FM, "code", "fix add", "--model", "fake"], cwd=self.repo, env=self.env(),
+        poll = "bash -c 'i=0; while [ $i -lt 2400 ]; do sleep 0.05; i=$((i+1)); done' {prompt}"
+        p = subprocess.Popen([sys.executable, FM, "code", "fix add", "--worker", poll, "--verify", "python3 test_calc.py"],
+                             cwd=self.repo, env=self.env(),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            for _ in range(1200):  # the run tool's runner, not the baseline check that runs before it
+            for _ in range(int(1200 * busy_factor())):  # the run tool's runner, not the baseline check that runs before it (T-13474: scaled by load)
                 names = [n for n in os.listdir(reg) if n.isdigit()] if os.path.isdir(reg) else []
                 names = [n for n in names if b"sleep" in cmdline(n)]
                 if names:
@@ -1510,7 +1709,7 @@ class Survivors(CodeCase):  # T-1754 (T-1337)
         self.assertTrue(alive(pid), "the hard kill left the runner going")
         r = self.code("fix it", "--model", "nope", check=False)
         self.assertIn(f"stopped 1 runner(s) a killed fm code left running (pid {pid})", r.stdout + r.stderr)
-        for _ in range(100):
+        for _ in range(int(100 * busy_factor())):
             if not alive(pid):
                 break
             time.sleep(0.05)
@@ -1534,8 +1733,8 @@ class Survivors(CodeCase):  # T-1754 (T-1337)
             self.assertEqual(smith.stop_survivors(), [])
             self.assertTrue(alive(live.pid) and alive(other.pid))
             self.assertEqual(os.listdir(os.path.join(self.home, "state", "code-procs")), [str(live.pid)])
-            self.assertEqual(ideas._starttime(me), open(os.path.join(  # noqa: SIM115
-                self.home, "state", "code-procs", str(live.pid))).read().split()[2])
+            self.assertEqual(ideas._starttime(me), read_text(os.path.join(
+                self.home, "state", "code-procs", str(live.pid))).split()[2])
         finally:
             for x in (live, other):
                 x.kill()
@@ -1852,6 +2051,97 @@ class SearchPolicy(unittest.TestCase):
         for odd in (None, float("nan"), -3, "slow", True):
             self.assertEqual(n(odd), vsearch.DEFAULT_N, f"unknown or unusable seconds ({odd!r}) draws the middle count")
 
+    def test_search_keys_compare_every_edit_and_ignore_argument_aliases(self):
+        from sampo import smith
+        first = ("edit", {"path": "a", "old_string": "1", "new_text": "2"})
+        alias = ("edit", {"file": "a", "old": "1", "new": "2", "state": {"note": "extra"}})
+        other = ("write", {"file": "b", "content": "text"})
+        key = lambda *changes: smith._search_key(({}, changes))
+        self.assertEqual(key(first), key(alias))
+        self.assertNotEqual(key(first), key(alias, other))
+        self.assertNotEqual(key(first, other), key(other, first))
+
+    def test_two_edits_far_apart_in_one_file_are_two_calls_and_text_mode_refuses(self):  # T-12823
+        from sampo import smith
+        original = b"head " + b"x" * 400 + b" tail"
+
+        def candidate(old, new, tools, store):
+            args = dict(file="calc.py", old=old, new=new)
+            reply = (dict(tool_calls=[dict(id="e", name="edit", args=args)]) if tools else
+                     dict(text=json.dumps(dict(action="edit", **args))))
+            cand = (reply, smith._edits(reply))
+            store[smith._search_key(cand)] = smith._search_part(cand, "/copy", {"/copy/calc.py": original})
+            return cand
+        parts = {}
+        first, second = candidate("head", "HEAD", True, parts), candidate("tail", "TAIL", True, parts)
+        merged = smith._search_graft(first, second, parts)
+        self.assertEqual([call["args"] for call in merged[0]["tool_calls"]],
+                         [dict(file="calc.py", old="head", new="HEAD"), dict(file="calc.py", old="tail", new="TAIL")])
+        self.assertEqual(len({call["id"] for call in merged[0]["tool_calls"]}), 2)
+        self.assertEqual(merged[1], [("edit", dict(file="calc.py", old="head", new="HEAD")),
+                                     ("edit", dict(file="calc.py", old="tail", new="TAIL"))])
+        clash = candidate("head", "head tail", True, parts)  # the first new text holds the second's old text: ambiguous
+        self.assertIsNone(smith._search_graft(clash, second, parts))
+        text_parts = {}
+        text_first, text_second = candidate("head", "HEAD", False, text_parts), candidate("tail", "TAIL", False, text_parts)
+        self.assertIsNone(smith._search_graft(text_first, text_second, text_parts))
+
+    def test_grafts_require_exact_independent_source_edits(self):
+        from sampo import smith
+        parts = {}
+        def candidate(file, old, new, original=b"abc xyz", tools=False):
+            args = dict(file=file, old=old, new=new)
+            reply = (dict(tool_calls=[dict(id="e", name="edit", args=args)]) if tools else
+                     dict(text=json.dumps(dict(action="edit", **args))))
+            cand = (reply, smith._edits(reply))
+            parts[smith._search_key(cand)] = smith._search_part(cand, "/copy", {"/copy/" + file: original})
+            return cand
+        base = candidate("calc.py", "abc", "A")
+        other = candidate("calc.py", "xyz", "Z")
+        merged = smith._search_graft(base, other, parts)
+        self.assertEqual(merged[1], [("edit", {"file": "calc.py", "old": "abc xyz", "new": "A Z"})])
+        for donor in (candidate("calc.py", "bc", "B"), candidate("calc.py", "xy", "C", b"abc xy"),
+                      candidate("calc.py", "missing", "B"), candidate("test_calc.py", "xyz", "Z"),
+                      candidate("tests/helper.py", "xyz", "Z"), candidate("other.py", "xyz", "Z")):
+            self.assertIsNone(smith._search_graft(base, donor, parts))
+        first = candidate("calc.py", "abc", "A", tools=True)
+        second = candidate("other.py", "xyz", "Z", tools=True)
+        merged = smith._search_graft(first, second, parts)
+        self.assertEqual(len({call["id"] for call in merged[0]["tool_calls"]}), 2)
+        self.assertEqual(merged[1], first[1] + second[1])
+        self.assertIsNone(smith._search_graft(first, candidate("tests/test_calc.py", "xyz", "Z", tools=True), parts))
+
+    def test_combining_two_edits_never_increases_the_candidate_limit(self):
+        s = Stub({})
+        s.check = lambda c: s.v.Verdict("red", 1, 0.01, {c})
+        got = s.run(2, graft=lambda *_: self.fail("no third slot"))
+        self.assertEqual((got.tried, got.n, got.green), (2, 2, False))
+
+    def test_grafts_must_preserve_each_passing_check_and_get_a_fresh_verdict(self):
+        for actual in ({1, 2, 3}, {0, 1, 2}, None):
+            s = Stub({})
+            def check(candidate):
+                s.checked.append(candidate)
+                passed = {"c0": {0, 1}, "c1": {2}, "join": actual}[candidate]
+                return s.v.Verdict("red", 4 - len(passed or ()), 0.01, passed)
+            s.check = check
+            got = s.run(3, graft=lambda a, b: "join")
+            self.assertEqual(s.checked, ["c0", "c1", "join"])
+            self.assertEqual(s.drawn, [1])
+            self.assertEqual(got.cand, "join" if actual == {0, 1, 2} else "c0")
+            self.assertFalse(got.green)
+
+    def test_three_identical_losing_draws_trigger_a_replan_after_one_check(self):
+        s = Stub({})
+        got = s.run(8, identity=lambda _: "edit-a")
+        self.assertEqual((s.checked, s.drawn, got.tried), (["c0"], [1, 2], 3))
+        self.assertEqual(got.stalled, "edit-a")
+        self.assertFalse(got.green)
+        self.assertEqual([e["count"] for e in s.lines if e["event"] == "repeat"], [2, 3])
+        s = Stub({"c2": ("green", 0, 1)})
+        got = s.run(4, identity=lambda c: "edit-b" if c == "c2" else "edit-a")
+        self.assertEqual((s.checked, got.green), (["c0", "c2"], True))
+
     def test_the_search_stops_at_the_first_green_and_draws_no_more(self):
         s = Stub({"c2": ("green", 0, 1.0)})
         got = s.run(6)
@@ -1943,6 +2233,50 @@ class Search(CodeCase):
             if e.get("kind") == "search":
                 out.append(e)
         return out
+
+    def test_two_partial_edits_can_win_both_checks_without_a_third_model_call(self):
+        for name, source in (("calc.py", "def add(a, b):\n    return a - b if b > 0 else a * b\n"),
+                             ("test_neg.py", "import calc\nassert calc.add(2, -3) == -1\n")):
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write(source)
+        subprocess.run(["git", "-C", self.repo, "add", "calc.py", "test_neg.py"], check=True)
+        subprocess.run(["git", "-C", self.repo, "commit", "-qm", "independent sign cases"], check=True)
+        self.land()
+        tp = dict(PLAN, criteria=[*PLAN["criteria"], {"text": "calc.add adds negatives", "verify": "python3 test_neg.py"}])
+        negative = call("edit", file="calc.py", old="a * b", new="a + b")
+        f, r = self.go("--search", "3", tplan=tp, script=(RIGHT, negative, RUN, CLOSE))
+        events = self.search_events()
+        self.assertEqual([(e["outcome"], e["failed"]) for e in events if e["event"] == "candidate"],
+                         [("red", 1), ("red", 1), ("green", 0)])
+        graft, = [e for e in events if e["event"] == "graft"]
+        self.assertEqual((graft["base"], graft["donor"], graft["kept"]), (0, 1, True))
+        self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
+        self.assertEqual(self.calc().count("a + b"), 2)
+        self.assertEqual(len(f.seen), 5, "one plan, two model proposals, a run and an independent closing look")
+        self.assertIn("Closing look", f.said(4))
+
+    def test_repeated_red_draws_replan_without_executing_the_edit(self):
+        f, r = self.go("--search", "6", script=(WRONG1, WRONG1, WRONG1, RIGHT, RUN))
+        self.assertEqual(self.task()["status"], "done", r.stdout + r.stderr)
+        self.assertIn("return a + b", self.calc())
+        self.assertIn("same edit", f.said(4))
+        roles = [msg["role"] for msg in f.seen[4]["messages"]]
+        self.assertNotIn(("user", "user"), list(zip(roles, roles[1:])))
+        summary = f.seen[4]["messages"][-2]
+        self.assertEqual(summary["role"], "assistant")
+        self.assertIn("Failed checks: 1.", summary["content"])
+        self.assertNotIn("tool_calls", summary)
+        events = self.search_events()
+        self.assertEqual([e["tried"] for e in events if e["event"] == "pick"], [3, 1])
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "candidate"], ["red", "green"])
+        self.assertEqual(len(f.seen), 6)
+
+    def test_a_stalled_edit_is_not_bought_again_after_a_resume(self):
+        smith, run, reply = self._search_stub()
+        key = smith._search_key((reply, smith._edits(reply)))
+        smith.replay_search(run, {"event": "replan", "phase": "step:1", "stalled": key, "spent": 2})
+        with self.assertRaisesRegex(smith.Blocked, "already failed"):
+            smith.Run.search_turn(run, "step:1", {"body": {}}, [], [], {}, 100, reply)
 
     def test_search_3_applies_the_third_draw_that_the_check_passes(self):
         f, r = self.go("--search", "3")
@@ -2040,7 +2374,8 @@ class Search(CodeCase):
                     self.assertEqual(smith.search_tree_refusal(cmd, {root}), "", cmd)
 
     def test_a_check_that_names_the_tree_by_a_variable_or_a_substitution_is_not_run_in_a_copy(self):
-        tp = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": "python3 $(git rev-parse --show-toplevel)/test_calc.py"}])
+        # the script itself has a plain path: the guard refuses a plan whose script path it cannot read
+        tp = dict(PLAN, criteria=[{"text": "calc.add adds", "verify": "test -s \"$(pwd)/calc.py\" && python3 test_calc.py"}])
         f, r = self.go("--search", "3", tplan=tp, script=(RIGHT, call("run", cmd=tp["criteria"][0]["verify"])), check=False)
         ev = self.search_events()
         self.assertEqual([e["event"] for e in ev], ["skip"], ev)
@@ -2055,7 +2390,8 @@ class Search(CodeCase):
         self.assertEqual(len(f.seen), 3)
 
     def test_the_search_is_skipped_when_the_check_would_run_unconfined(self):
-        f = self.serve("openai", plan(None), RIGHT, RUN)
+        # unconfined, the model's own run commands are refused too (T-3231), so the step ends with done
+        f = self.serve("openai", plan(None), RIGHT, call("done", summary="adds"))
         self.code("make calc.add add", "--model", "fake", "--no-commit", "--search", "3", env={"FOREMAN_CONFINE": "0"})
         ev = self.search_events()
         self.assertEqual([e["event"] for e in ev], ["skip"], ev)
@@ -2209,6 +2545,126 @@ class Search(CodeCase):
         run.log = lambda **f: run.lines.append(f)
         reply = {"tool_calls": [{"name": "edit", "args": {"file": "calc.py", "old": "a", "new": "b"}}], "text": "", "stop": "tool"}
         return smith, run, reply
+
+    def test_small_local_repair_gets_one_checked_alternative_after_two_matching_failures(self):
+        from sampo import landlock
+        ok, why = landlock.available()
+        if not ok:
+            self.skipTest(why)
+        look = call("done", summary="calc.add subtracts at calc.py:2")
+        finished = call("done", summary="edited")
+        f = self.serve("openai", look, plan(), NOT_A_FIX, finished, finished, WRONG1, RIGHT, finished)
+        result = self.code("fix add", "--model", "fake", "--small", "--no-commit",
+                           env={"FOREMAN_HOST": "load=0,cpus=4,mem_mb=16384"})
+        events = self.search_events()
+        self.assertEqual([(e["phase"], e["n"]) for e in events if e["event"] == "auto_repair"], [("fix:2", 3)])
+        self.assertEqual([e["outcome"] for e in events if e["event"] == "candidate"], ["red", "green"])
+        self.assertIn("return a + b", self.calc())
+        self.assertEqual(self.task()["status"], "done", result.stdout + result.stderr)
+        self.assertFalse(f.script)
+        self.assertIn("verify 1: python3 test_calc.py → pass", result.stdout)
+
+    def test_automatic_repair_requires_time_capacity_and_unpriced_local_small_mode(self):
+        import time
+        from unittest import mock
+        smith, run, _ = self._search_stub()
+        run.small, run.search_n, run.vote = True, None, None
+        run.turns, run.turn_base, run.max_steps = 10, 0, 20
+        run.verify_streak, run.check_secs = {"count": 2}, 0.3
+        local = dict(kind="openai", base_url="http://127.0.0.1:11434/v1")
+        from sampo import live
+        with (mock.patch.object(smith.core, "host_strain", return_value=None) as busy,
+              mock.patch.object(live, "gpu", return_value=None) as gpu):
+            self.assertTrue(smith.auto_repair(run, "fix:2", local))
+            for p in (dict(local, kind="cli"), dict(local, price={"in": 2}), dict(local, kind="systemone"),
+                      dict(local, base_url="https://example.invalid/v1", own=True)):
+                self.assertFalse(smith.auto_repair(run, "fix:2", p))
+            for phase in ("step:1", "test:2", "fix:4"):
+                self.assertFalse(smith.auto_repair(run, phase, local))
+            for attrs in (dict(small=False), dict(check_secs=10), dict(check_secs=None), dict(check_secs=float("nan")),
+                          dict(verify_streak={"count": 1}), dict(verify_streak={"count": 3}), dict(read_only=True),
+                          dict(search_n=1), dict(vote=3), dict(worker=True), dict(max_steps=12),
+                          dict(ends=time.monotonic() + 5, deadline=100), dict(max_usd=1, usd=1)):
+                with mock.patch.multiple(run, **attrs):
+                    self.assertFalse(smith.auto_repair(run, "fix:2", local), attrs)
+            busy.return_value = "low memory"
+            self.assertFalse(smith.auto_repair(run, "fix:2", local))
+            busy.return_value = None
+            for used, util in ((15000, 5), (4000, 95)):
+                gpu.return_value = dict(used_mb=used, total_mb=16000, util_pct=util)
+                self.assertFalse(smith.auto_repair(run, "fix:2", local))
+            gpu.return_value = dict(used_mb=4000, total_mb=16000, util_pct=5)
+            self.assertTrue(smith.auto_repair(run, "fix:2", local))
+            smith.replay_search(run, {"event": "auto_repair", "phase": "fix:2", "spent": 0})
+            self.assertFalse(smith.auto_repair(run, "fix:3", local))
+
+    # -- T-4877: a step before the last draws too, once its own check ran red or the looks passed half the budget
+
+    def _due(self, phase="step:1", steps=("a", "b"), **over):
+        import types
+        from sampo import smith
+        run = types.SimpleNamespace(plan={"steps": list(steps)}, read_only=False, worker=False, red=False, explored=0,
+                                    green=set(), budget=lambda: 8)
+        for k, v in over.items():
+            setattr(run, k, v)
+        return smith.search_due(run, phase)
+
+    def test_search_is_due_at_a_fix_round_and_the_last_step_as_before(self):
+        self.assertTrue(self._due("fix:1"))
+        self.assertTrue(self._due("step:2"))
+        self.assertFalse(self._due("step:1"), "an early step with nothing red and no looks spent: no draws")
+
+    def test_search_is_due_at_an_early_step_whose_check_ran_red(self):
+        self.assertTrue(self._due("step:1", red=True))
+        self.assertFalse(self._due("step:1", red=False, explored=3), "under half the explore budget")
+
+    def test_search_is_due_at_half_the_explore_budget_with_no_green_check(self):
+        self.assertTrue(self._due("step:1", explored=4))
+        self.assertFalse(self._due("step:1", explored=4, green={"python3 test_calc.py"}), "a check passed: nothing to rescue")
+
+    def test_search_is_never_due_read_only_or_in_a_worker_even_when_red(self):
+        for what in ("read_only", "worker"):
+            for phase in ("step:1", "step:2", "fix:1"):
+                self.assertFalse(self._due(phase, red=True, explored=9, **{what: True}), (what, phase))
+
+    def test_search_is_never_due_in_a_phase_that_is_not_a_step_or_a_fix(self):
+        for phase in ("survey", "step:0", "step:3", "step:unknown"):
+            self.assertFalse(self._due(phase, red=True, explored=9))
+        self.assertFalse(self._due("review:1", red=True, explored=9))
+
+    def test_search_with_no_check_draws_nothing_even_at_a_red_early_step(self):
+        smith, run, reply = self._search_stub()
+        run.plan = {"steps": ["a", "b"], "criteria": []}
+        run.read_only = run.worker = run.red = False
+        run.explored, run.green, run.budget = 9, set(), lambda: 8
+        got = smith.Run.search_turn(run, "step:1", {"body": {}}, [], [], {}, 100, reply)
+        self.assertIs(got, reply)
+        self.assertEqual([x["event"] for x in run.lines], ["skip"])
+        self.assertIn("no check", run.lines[0]["why"])
+
+    def test_search_draws_at_an_early_step_after_its_check_ran_red(self):
+        two = dict(PLAN, steps=["break then fix calc.add", "check it"])
+        a_star = lambda new: call("edit", file="calc.py", old="a * b", new=new)  # noqa: E731
+        f, r = self.go("--search", "3", tplan=two, check=False,
+                       script=(WRONG1, RUN, a_star("a - b - 0"), a_star("a * b * 1"), a_star("a + b"), RUN))
+        ev = self.search_events()
+        self.assertEqual([(e["cand"], e["outcome"]) for e in ev if e["event"] == "candidate"],
+                         [(0, "red"), (1, "red"), (2, "green")], ev)
+        self.assertEqual({e["phase"] for e in ev if e["event"] == "candidate"}, {"step:1"}, "step 1 of 2 drew")
+        self.assertIn("return a + b", self.calc())
+
+    def test_search_draws_nothing_at_an_early_step_with_no_red_check_and_few_looks(self):
+        two = dict(PLAN, steps=["fix calc.add", "check it"])
+        f, r = self.go("--search", "3", tplan=two, check=False, script=(RIGHT, RUN, call("done", summary="x")))
+        self.assertEqual(self.search_events(), [], "the first step's edit comes before any check ran")
+
+    def test_search_draws_at_an_early_step_once_half_the_explore_budget_passed_without_a_green_check(self):
+        two = dict(PLAN, steps=["fix calc.add", "check it"])
+        looks = [call("run", cmd=c) for c in ("ls", "pwd", "cat calc.py", "cat test_calc.py")]
+        f, r = self.go("--search", "2", tplan=two, check=False, script=(*looks, WRONG1, RIGHT, RUN))
+        ev = [e for e in self.search_events() if e["event"] == "candidate"]
+        self.assertEqual([e["phase"] for e in ev], ["step:1", "step:1"], self.search_events())
+        self.assertIn("return a + b", self.calc())
 
     def test_a_confinement_that_cannot_be_made_skips_the_search_and_the_run_goes_on(self):
         from unittest import mock

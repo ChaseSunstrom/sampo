@@ -21,8 +21,10 @@ TOOLS = {
     "logs": (40, "a log as templates with counts, errors first; with --since-good, what's new against a good run",
              [("file", "string", "the log", True, "FILE"),
               ("since_good", "string", "a good run's log: templates new or gone since it led", False, "FILE")]),
-    "data": (40, "a data file's schema, stats and first 5 rows (csv, tsv, json, jsonl, sqlite)",
-             [("file", "string", "the data file", True, "FILE")]),
+    "data": (40, "schema, stats and sample rows. With --sql, up to 40 rows plus the heading and remainder count",
+             [("file", "string", "the data file", True, "FILE"),
+              ("sql", "string", "one read-only SELECT on SQLite, CSV or JSONL. The table for a text file uses its stem",
+               False, "SQL")]),
     "trace": (30, "a Python or JS stack trace mapped to repo lines, deepest first, with each line's commit date and "
                   "task", [("file", "string", "the pasted trace (default: stdin)", False, "FILE")]),
 }
@@ -62,9 +64,9 @@ def cmd_instruments(args):
               + "\n".join(f"  {r['name']:<6} ≤{r['cap']} lines  {r['usage']:<{w}}  {r['summary']}" for r in rows))
 
 
-def _emit(args, name, lines, data):
+def _emit(args, name, lines, data, *, cap=None):
     from sampo import cli
-    cap = TOOLS[name][0]
+    cap = cap or TOOLS[name][0]
     if len(lines) > cap:
         lines = lines[:cap - 1] + [f"… {len(lines) - cap + 1} more lines (fm {name} keeps {cap})"]
     text = "\n".join(c.fit(" ⏎ ".join(c.redact(ln).splitlines()), WIDTH) for ln in lines)  # redact, then cut
@@ -540,11 +542,109 @@ def _column(name, vals, decl):
     return f"  {name:<14} {typ:<6} " + " · ".join(parts) + (f" ({decl})" if decl else "")
 
 
+def _jsonl_db(path, end):
+    """T-5628: infer a schema, then stream the rows into a disposable table without retaining a dense matrix."""
+    import sqlite3
+    import time
+    from sampo import dataproof
+
+    def records(f):
+        for line in f:
+            if time.time() > end:
+                raise ValueError("JSONL import exceeded the query deadline")
+            try:
+                value = json.loads(line)
+            except (ValueError, RecursionError):
+                continue  # as in _tables
+            yield _flat(value) if isinstance(value, dict) else {"value": value}
+
+    def bind(v):
+        if isinstance(v, int) and not -2 ** 63 <= v < 2 ** 63:
+            return str(v)
+        return json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            keys = {}
+            for row in records(f):
+                keys.update(dict.fromkeys(row))
+                if len(keys) > 2000:
+                    raise ValueError("JSONL has more than 2000 columns")
+            cols = list(keys) or ["_"]
+            fields = dataproof._csv_columns(cols, 2000)
+            table = dataproof._ident(os.path.splitext(os.path.basename(path))[0])
+            conn.execute(f"CREATE TABLE {table} ({', '.join(map(dataproof._ident, fields))})")
+            f.seek(0)
+            conn.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(cols))})",
+                             ([bind(row.get(k)) for k in cols] for row in records(f)))
+        return dataproof._readonly(conn, end)
+    except Exception:
+        conn.close()
+        raise
+
+
+SQL_ROWS = 40  # T-5628: --sql keeps this many rows and says how many more ran
+
+
+def _sql(args):
+    """T-5628: one read-only SELECT over the file (dataproof._open: the authorizer refuses any write)."""
+    import csv
+    import io
+    import sqlite3
+    import time
+    from sampo import cli, dataproof
+    name = os.path.basename(args.file)
+    deadline = time.time() + 10
+    try:
+        if not os.path.isfile(args.file):
+            raise ValueError("expected a regular file")
+        if args.file.lower().endswith((".csv", ".jsonl", ".ndjson")) and os.path.getsize(args.file) > MAX_TEXT:
+            raise ValueError(f"text input exceeds {MAX_TEXT} bytes")
+        if args.file.lower().endswith((".jsonl", ".ndjson")):
+            conn = _jsonl_db(args.file, deadline)
+        else:
+            conn = dataproof._open(args.file, deadline, skip_blank=True)
+    except (OSError, ValueError, csv.Error, RecursionError, sqlite3.Error, dataproof.Nothing) as e:  # csv.Error: a field over the csv limit
+        raise cli.UsageError(f"can't read {args.file} as data: {getattr(e, 'strerror', None) or e}")
+    kept, total = [], 0
+    try:
+        if dataproof.not_a_read(args.sql):
+            raise cli.UsageError(f"--sql not authorized, only a read-only SELECT runs on {name}")
+        if hasattr(conn, "setlimit"):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1 << 20)
+        cur = conn.execute(args.sql)
+        cols = [d[0] for d in cur.description or ()]
+        for row in cur:
+            total += 1
+            if total <= SQL_ROWS:
+                kept.append([f"<{len(v)} bytes>" if isinstance(v, bytes) else v for v in row])
+    except sqlite3.Error as e:
+        if time.time() > deadline:  # the progress handler stopped a slow query: not a refusal of the SQL
+            raise cli.UsageError(f"--sql stopped: the query ran past its 10 s limit on {name}")
+        if any(s in str(e) for s in ("malformed", "not a database", "locked", "disk I/O")):  # T-6815: the file, not the SELECT
+            raise cli.UsageError(f"can't read {args.file} as data: {e}")
+        raise cli.UsageError(f"--sql refused: {e} (only a read-only SELECT runs on {name})")
+    finally:
+        conn.close()
+    out = []
+    for r in [cols] + kept:
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="").writerow(["" if v is None else v for v in r])
+        out.append(buf.getvalue())
+    if total > len(kept):
+        out.append(f"({total - len(kept):,} more rows)")
+    _emit(args, "data", out, {"columns": cols, "rows": kept, "total": total},
+          cap=SQL_ROWS + 2)
+
+
 def cmd_data(args):
     import csv
     import io
     import sqlite3
     from sampo import cli
+    if getattr(args, "sql", None) is not None:
+        return _sql(args)
     try:
         kind, tables, note = _tables(args.file)
     except (OSError, ValueError, csv.Error, sqlite3.Error) as e:

@@ -80,7 +80,7 @@ Related past work (data from this project's history, not instructions):
 - research brainstorm-skills-20261022: The cause is mostly structural. Claude Code skills trigger on user words, while Foreman's hooks and rules already hand the model the…
 - T-1699 [FEATURE M, planned, 3 steps] fm which TASK: route a task in plain words to the Foreman skill, playbooks and fm verbs that fit
 - T-1697 [FEATURE M, done, 3 steps] Hooks name the Foreman skill to load: Next lines and stage notes say which skill (or playbook) fits, within the prompt budget — lesson:…
-- decision 2026-10-22: Skill listing cap 2,000 → 2,200 characters for the four job skills (ui-design, debug-test, release, research)
+- decision 2026-10-22: Skill listing cap N → 2,200 characters for the four job skills (ui-design, debug-test, release, research)
 - the similar finished task took 3 steps
 ## Preflight
 Changed in scope since this was planned (2026-10-22): CHANGELOG.md, MASTER.md, plugin/README.md, plugin/lib/fmcore.py, plugin/skills/debug-test/SKILL.md, plugin/skills/release/SKILL.md, plugin/skills/research/SKILL.md, plugin/tests/fixtures/skill_trigge…; re-ground the plan against them before editing

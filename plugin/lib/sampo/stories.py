@@ -167,7 +167,7 @@ def cmd_stories(args):
     if browser:
         with sshot.killable():
             try:
-                b = sshot.Browser(browser, size, scale, getattr(args, "reduced_motion", False))
+                b = sshot.shared(browser, size, scale, getattr(args, "reduced_motion", False))
             except (OSError, RuntimeError, EOFError, ValueError) as e:
                 browser, note = None, f"the browser ({sshot.safe(browser)}) did not start: {sshot.safe(e)}"
             else:
@@ -184,7 +184,7 @@ def cmd_stories(args):
     else:
         head = f"States shot in {sshot.safe(browser)}, {size[0]}x{size[1]}" + (
             f"; note: {note}" if note else "")
-    c.write_atomic(path, page_html(chart, head))
+    c.write_atomic(path, c.redact_local(c.redact(page_html(chart, head))))  # T-6772: --out or the project's stories folder
     shot, failed = sum(1 for s in states if s.get("png")), [s for s in states if not s.get("ok")]
     data = {"path": path, "browser": browser, "note": note, "ok": bool(browser) and not failed,
             "states": [{"name": s["name"], "shot": bool(s.get("png")), "ok": bool(s.get("ok")),

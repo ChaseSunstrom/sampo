@@ -23,6 +23,7 @@ The Stop hook fires while the pane still shows the turn's spinner, so it never t
 Models advise and proof decides: nothing here asks a model; the percentage is the statusline's own, or the last usage row
 of the session's transcript. The pane is read before anything is typed, and a failed read types nothing."""
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -33,6 +34,11 @@ from sampo import core as c
 from sampo import tmuxpane
 
 THRESHOLD = 60       # percent of the window: over it, at a boundary, the keeper acts
+CACHE_TTL_S = 300    # K40 (T-14457): the prompt cache's life after a turn: a compact typed while it is warm throws it away
+LONG_TTL_S = 3600    # K40: the 1 h cache, when the turn's usage row wrote one (cost.one_hour says so)
+HARD_PCT = 90        # K40: over this the context compacts whatever the cache holds
+COLD_WAIT_S = CACHE_TTL_S + 60  # K40: the detached keeper waits this long for a warm cache to lapse, then gives up
+WAIT_NAP_S = 60      # K40: while a warm cache is waited out, the detached keeper looks this often at most
 GAP_S = 30 * 60      # one compact per session in this long
 FRESH_S = 2 * 3600   # a snapshot older than this is a session that has gone quiet: left alone
 TAIL = 256 * 1024    # bytes of a transcript's end read for the last usage row
@@ -83,41 +89,75 @@ def decide(pct, at_boundary, last_at, state):
         return False, "same snapshot as the last one: its context isn't re-read yet"
     if not at_boundary:
         return False, "mid-task"
+    idle = state.get("idle")  # K40 (T-14457): seconds since the last turn; a warm cache is kept, not thrown away
+    ttl = state.get("ttl") or CACHE_TTL_S
+    if idle is not None and idle < ttl and pct < HARD_PCT:
+        return False, f"cache warm: the last turn ended {int(idle)} s ago; compacting once the {ttl} s cache lapses"
     return True, ""
 
 
 # ---------------------------------------------------------------- readers, one per harness
 
-def transcript_pct(sid, snap):
-    """The context percent from the last usage row in the session's transcript (its tail only): what the turn read, wrote
-    to the cache and sent fresh, over the window. None when there is no transcript or no usage row."""
+def _transcript_path(sid, snap):
     from sampo import cost
     cwd, path = str(snap.get("cwd") or ""), snap.get("transcript_path")
     if not (isinstance(path, str) and os.path.isfile(path)):
         path = os.path.join(cost.transcripts_dir(cwd), re.sub(r"[^\w.-]", "_", sid) + ".jsonl")
+    return path
+
+
+def _usage_row(sid, snap):
+    """Read at most one tail. A torn final record, non-object or malformed usage is not a turn."""
+    path = _transcript_path(sid, snap)
     try:
-        size = os.path.getsize(path)
         with open(path, "rb") as f:
-            f.seek(max(0, size - TAIL))
-            lines = f.read().splitlines()
+            start = max(0, f.seek(0, os.SEEK_END) - TAIL)
+            f.seek(start)
+            lines = f.read(TAIL).splitlines()
     except OSError:
         return None
-    if size > TAIL:
-        lines = lines[1:]  # the first line of a mid-file read is cut
-    for ln in reversed(lines):
+    for ln in reversed(lines[1:] if start else lines):
         try:
             e = json.loads(ln)
             u = e["message"]["usage"] if e.get("type") == "assistant" else None
-            used = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        except (ValueError, KeyError, TypeError, AttributeError):
+            counts = [int(u.get(k) or 0) for k in c.PROMPT_TOKENS]
+            if min(counts) >= 0 and sum(counts):
+                return e.get("timestamp"), u, sum(counts)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             continue
-        if used:
-            try:
-                window = int(snap.get("context_size") or 0) or WINDOW
-            except (TypeError, ValueError):
-                window = WINDOW
-            return min(100, int(used * 100 / window))
     return None
+
+
+def _cache_age(row, now):
+    """Accept timezone-aware transcript timestamps locally. Keeper snapshots retain Sampo's own format."""
+    if not row:
+        return None, None
+    stamp, usage, _ = row
+    try:
+        ts = datetime.datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00" if stamp.endswith("Z") else stamp)
+        if ts.tzinfo is None:
+            return None, None
+        age = max(0.0, now - ts.timestamp())
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return None, None
+    cc = usage.get("cache_creation")
+    long = cc.get("ephemeral_1h_input_tokens") if isinstance(cc, dict) else None
+    return age, LONG_TTL_S if type(long) is int and long > 0 else CACHE_TTL_S
+
+
+def _usage_pct(row, snap):
+    if not row:
+        return None
+    try:
+        window = int(snap.get("context_size") or 0)
+    except (TypeError, ValueError, OverflowError):
+        window = 0
+    return min(100, row[2] * 100 // (window if window > 0 else WINDOW))
+
+
+def transcript_pct(sid, snap):
+    """Context share from the most recent usable assistant turn."""
+    return _usage_pct(_usage_row(sid, snap), snap)
 
 
 def read_cc(sid, snap):
@@ -201,12 +241,13 @@ def headless_row(p, sid, pl, now=None):
 
 # ---------------------------------------------------------------- Claude Code: one pass over the snapshots
 
-def tick(p, now=None, dry=False, only_sid=None, print_ok=False, tmux_ok=True):
+def tick(p, now=None, dry=False, only_sid=None, print_ok=False, tmux_ok=True, cache_gate=True):
     """One pass over the lead sessions of project `p` (the statusline's snapshots in state/sessions): rows
     {session, pct, action, why[, line]}. action is "sent" (typed into the pane), "print" (print_ok: no pane the keeper
     may type into, the caller shows `line`), "would send" (dry) or "skipped" with the why. `only_sid` looks at that
     session alone (the Stop hook, the detached keeper); `tmux_ok` False treats every pane as unusable (the Stop hook
-    already found it so). A session of another project, a worktree's (a builder's) or one whose snapshot is stale gets no
+    already found it so); `cache_gate` False skips the warm-cache wait (the Stop hook cannot wait: it only shows the
+    line). A session of another project, a worktree's (a builder's) or one whose snapshot is stale gets no
     row. A state file another keeper holds for more than two seconds is one "locked" row, not an error."""
     now = now or time.time()
     sdir = os.path.join(c.state_dir(), "sessions")
@@ -217,13 +258,13 @@ def tick(p, now=None, dry=False, only_sid=None, print_ok=False, tmux_ok=True):
     rows = []
     try:
         with contextlib.nullcontext() if dry else c.lock(os.path.join(c.state_dir(), "keeper"), timeout=2):
-            _pass(p, now, dry, only_sid, print_ok, tmux_ok, sdir, names, rows)
+            _pass(p, now, dry, only_sid, print_ok, tmux_ok, sdir, names, rows, cache_gate)
     except c.LockTimeout:
         return [{"session": "-", "pct": None, "action": "skipped", "why": "locked"}]
     return rows
 
 
-def _pass(p, now, dry, only_sid, print_ok, tmux_ok, sdir, names, rows):
+def _pass(p, now, dry, only_sid, print_ok, tmux_ok, sdir, names, rows, cache_gate=True):
     st, changed = _load(), False
     for name in names:
         sid, path = name[:-5], os.path.join(sdir, name)
@@ -237,18 +278,22 @@ def _pass(p, now, dry, only_sid, print_ok, tmux_ok, sdir, names, rows):
         if not ts or not 0 <= now - ts.timestamp() <= FRESH_S:
             continue
         cwd = snap.get("cwd")
-        if only_sid:
-            q = p
-        else:
-            q = c.find_project(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else None
+        # A session filter selects a snapshot. Its checkout still has to belong to this project.
+        q = c.find_project(cwd) if isinstance(cwd, str) and os.path.isdir(cwd) else None
         if not q or q.slug != p.slug or q.lane:
             continue
-        pct = read_cc(sid, snap)
+        cached = isinstance(snap.get("context_pct"), (int, float)) and not isinstance(snap["context_pct"], bool)
+        usage = None if cached else _usage_row(sid, snap)
+        pct = read_cc(sid, snap) if cached else _usage_pct(usage, snap)
         row = {"session": sid, "pct": pct, "action": "skipped", "why": ""}
         rows.append(row)
         rec = st["panes"].get(sid) if isinstance(st["panes"].get(sid), dict) else None
-        act, row["why"] = decide(pct, not c.active_brief_fast(q, q.lane), rec.get("at") or 0 if rec else None,
-                                 {"now": now, "snap": mtime, "last_snap": (rec.get("snap") or 0) if rec else None})
+        dstate = {"now": now, "snap": mtime, "last_snap": (rec.get("snap") or 0) if rec else None}
+        if cache_gate and pct is not None and THRESHOLD < pct < HARD_PCT:
+            dstate["idle"], dstate["ttl"] = _cache_age(_usage_row(sid, snap) if cached else usage, now)
+            if dstate["idle"] is not None and dstate["idle"] < dstate["ttl"]:
+                row["wait_s"] = round(dstate["ttl"] - dstate["idle"])  # the cache's remaining life: watch naps by it
+        act, row["why"] = decide(pct, not c.active_brief_fast(q, q.lane), rec.get("at") or 0 if rec else None, dstate)
         if not act:
             continue
         pane = snap.get("tmux_pane")
@@ -289,14 +334,34 @@ def watch(p, sid, delay=DELAY_S, poll=POLL_S, tries=TRIES):
     apart, while the pane is busy; any other answer (typed, dialog, sent, skipped) is final. The last rows."""
     if delay > 0:
         time.sleep(delay)
-    rows = []
-    for i in range(max(1, tries)):
+    busy_n, cold_until = 0, None
+    while True:
         rows = tick(p, only_sid=sid)
-        if not (rows and rows[0]["action"] == "skipped" and rows[0]["why"] == "busy"):
-            break
-        if i + 1 < tries and poll > 0:
-            time.sleep(poll)
-    return rows
+        first = rows[0] if rows else {}
+        if first.get("action") != "skipped":
+            return rows
+        why = str(first.get("why") or "")
+        if why == "busy":
+            busy_n += 1
+            if busy_n >= max(1, tries):
+                return rows
+            nap = poll
+        elif why.startswith("cache warm"):
+            wait = first.get("wait_s")
+            wait = min(LONG_TTL_S, max(0, wait)) if type(wait) in (int, float) else 0
+            now = time.monotonic()
+            if cold_until is None:  # freeze the first deadline. A new turn cannot extend this process.
+                cold_until = now + (max(COLD_WAIT_S, wait + 60) if wait else COLD_WAIT_S)
+            if poll <= 0 or now >= cold_until:
+                return rows
+            nap = min(cold_until - now, WAIT_NAP_S, max(poll, wait))
+        else:
+            return rows
+        if poll > 0:
+            # The launch stamp also protects a live watcher after the initial 120 seconds.
+            with contextlib.suppress(OSError):
+                os.utime(_stamp(sid), follow_symlinks=False)
+            time.sleep(nap)
 
 
 def _stamp(sid):
@@ -357,10 +422,11 @@ def after_stop(pl):
     if tmuxpane.valid(pane) and tmuxpane.claude_here(pane, snap)[0]:
         spawn(p, sid)
         return None
-    for r in tick(p, only_sid=sid, print_ok=True, tmux_ok=False):
+    # cache_gate off: the turn that just ended is the cache's newest write, so the gate would hold every line back
+    for r in tick(p, only_sid=sid, print_ok=True, tmux_ok=False, cache_gate=False):
         if r["action"] == "print":
-            return (f"Sampo: this session's context is {r['pct']}% and no task is open: a good time to compact. "
-                    f"Run `{r['line']}`")
+            return (f"Sampo: this session's context is {r['pct']}% and no task is open. To compact when ready, "
+                    f"run `{r['line']}`")
     return None
 
 
@@ -372,13 +438,14 @@ def cmd_keeper(args):
     sid = getattr(args, "session", None)
     if sid:
         sid = re.sub(r"[^\w.-]", "_", str(sid))
+    if sid and not getattr(args, "dry", False):
         try:
             rows = watch(p, sid, getattr(args, "delay", 0) or 0, getattr(args, "poll", POLL_S), getattr(args, "tries", TRIES))
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(_stamp(sid))
     else:
-        rows = tick(p, dry=getattr(args, "dry", False))
+        rows = tick(p, dry=getattr(args, "dry", False), only_sid=sid or None)
     text = "\n".join(f"{r['session'][:12]} {r['pct'] if r['pct'] is not None else '?'}% {r['action']}"
                      + (f": {r['why']}" if r["why"] else "") for r in rows) or "No lead session of this project is live."
     return cli.out(args, {"sessions": rows}, text)

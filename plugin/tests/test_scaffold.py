@@ -15,7 +15,11 @@ from helpers import PLUGIN, ForemanTestCase, read_text
 
 class Born(ForemanTestCase):
     def env(self):
-        return {"PATH": os.path.join(PLUGIN, "bin") + os.pathsep + os.environ["PATH"]}  # this checkout's fm
+        # The scaffold creates a second repo, outside the fixture's configured
+        # repo. Its first commit must work without a host identity or gitconfig.
+        return {"PATH": os.path.join(PLUGIN, "bin") + os.pathsep + os.environ["PATH"],
+                "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
 
     def test_fm_new_web_in_a_new_folder_is_born_proven(self):
         demo = os.path.join(self.tmp, "demo")
@@ -23,8 +27,10 @@ class Born(ForemanTestCase):
         self.assertTrue(got["green"], got["born"])
         self.assertEqual([s["step"] for s in got["born"]], ["git init", "fm init", "its check as the gate",
                                                             "first commit", "fm check"])
-        self.assertIn("Born from fm new web", subprocess.run(["git", "-C", demo, "log", "--format=%s"],
-                                                             capture_output=True, text=True).stdout)
+        commit = subprocess.check_output(["git", "-C", demo, "log", "-1", "--format=%s%n%an <%ae>%n%cn <%ce>"],
+                                         text=True)
+        self.assertEqual(commit.splitlines(), ["Born from fm new web", "Fixture <fixture@example.invalid>",
+                                               "Fixture <fixture@example.invalid>"])
         p = self.fm("check", cwd=demo, env=self.env(), check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 

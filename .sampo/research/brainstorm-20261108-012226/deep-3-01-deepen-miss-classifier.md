@@ -44,9 +44,6 @@
   Why: the idea "replant fixed Sampo-internal renames as classifier scenarios" generalises: each miss that resolves is redacted into a scenario with its fix as the key, so the exam grows from real failures Sampo didn't author.
   Done when: closing a task with a `miss_resolved` event adds one redacted scenario, and the count appears in the next scorecard.
 
-- **Wild: Cross-machine miss library — a signed, opt-in table of "this stderr means install X" shared across Sampo users** — FEATURE — value 3 — effort L — risk high — category: tool-grant — wild
-  Why: assumption: many users hit the same misses. Local-only until the user turns it on; entries carry provenance and go through the grant guard, never auto-install, since T-2373 is unresolved and typosquats are the threat.
-  Done when: with the setting off nothing leaves the machine (a test asserts no network call), and with it on a lookup returns a pinned package plus its hash.
 
 - **Add a needs-hands class that names the one human line, with the fallback running** — FEATURE — value 3 — effort S — risk low — category: tool-grant
   Why: MCP login and physical gaps can't be solved by Sampo; the Seed wants one user-only line with the fallback in use, never a command handed over.

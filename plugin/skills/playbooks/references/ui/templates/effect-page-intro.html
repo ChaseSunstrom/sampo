@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- Sampo's own template (written for Sampo, not ported). Card: references/ui/motion.md "Page-load intro sequence".
+     One short sequence, driven by CSS delays so it needs no script to finish: two curtain halves part, the title rises
+     out of a mask, the line and the button fade in. The content is in the DOM the whole time, so the page is complete
+     with the animation off. Any key or click skips it; Replay runs it again. Reduced motion shows the end state. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page-load intro sequence</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f3efe6, #14161b);
+    --ink: light-dark(#1c1f25, #eeebe3);
+    --muted: light-dark(#585d67, #a4a9b2);
+    --curtain: light-dark(#23272f, #e9e4d8);
+    --accent: light-dark(#a3391c, #ff9468);
+    --ease: cubic-bezier(.7, 0, .2, 1);
+    --out: cubic-bezier(.2, .8, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 1rem/1.5 "Avenir Next", Avenir, "Nunito Sans", Seravek, system-ui, sans-serif; }
+  .stage { position: relative; min-height: 100svh; overflow: hidden; display: grid; place-content: center; padding: 1.5rem 1rem; text-align: center; }
+  .mask { display: block; overflow: hidden; padding-bottom: .12em; }
+  h1 { margin: 0; font-size: clamp(2rem, 10vw, 4.6rem); line-height: 1; letter-spacing: -.03em; }
+  h1 .line { display: block; animation: lift .9s var(--out) .9s both; }
+  .sub { margin: 1rem auto 1.25rem; max-width: 26rem; color: var(--muted); animation: fade .7s ease-out 1.5s both; }
+  .actions { display: flex; gap: .75rem; justify-content: center; animation: fade .7s ease-out 1.75s both; }
+  .btn { padding: .55rem 1.1rem; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--bg);
+         font: inherit; font-weight: 600; cursor: pointer; transition: background-color .2s ease-out, color .2s ease-out; }
+  .btn.ghost { background: transparent; color: var(--accent); border-radius: 6px 18px; }
+  .btn:hover { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .curtain { position: absolute; left: 0; right: 0; height: 50%; background: var(--curtain); z-index: 2; pointer-events: none; }
+  .curtain.top { top: 0; animation: up .8s var(--ease) .35s both; }
+  .curtain.bottom { bottom: 0; animation: down .8s var(--ease) .35s both; }
+  .tick { position: absolute; left: 50%; top: 50%; width: 2.5rem; height: 2px; margin-left: -1.25rem; background: var(--accent); z-index: 3;
+          transform-origin: 0 50%; animation: tick .5s var(--ease) both, gone .2s linear .35s both; }
+  @keyframes lift { from { transform: translateY(105%); } to { transform: none; } }
+  @keyframes fade { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes up { to { transform: translateY(-101%); } }
+  @keyframes down { to { transform: translateY(101%); } }
+  @keyframes tick { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @keyframes gone { to { opacity: 0; } }
+  /* Skip: every duration and delay collapses to the end state, nothing is removed. */
+  [data-skip] *, [data-skip] *::before { animation-duration: 1ms !important; animation-delay: 0s !important; }
+  [data-skip] .curtain, [data-skip] .tick { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .stage *, .stage *::before { animation: none; }
+    .curtain, .tick { display: none; }
+    .btn { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="stage" id="stage">
+  <div class="curtain top" aria-hidden="true"></div>
+  <div class="curtain bottom" aria-hidden="true"></div>
+  <span class="tick" aria-hidden="true"></span>
+  <h1><span class="mask"><span class="line">Make the first</span></span><span class="mask"><span class="line">second count</span></span></h1>
+  <p class="sub">An intro should last as long as a breath, never block the page, and end on the content itself.</p>
+  <div class="actions"><button class="btn" id="skip" type="button">Skip intro</button><button class="btn ghost" id="replay" type="button">Replay</button></div>
+</main>
+<script>
+const stage = document.getElementById("stage");
+const skip = () => stage.setAttribute("data-skip", "");
+// Replay: drop the skip flag, restart every animation by detaching and re-attaching the stage's children once.
+function replay() {
+  stage.removeAttribute("data-skip");
+  const kids = [...stage.children]; kids.forEach(k => k.remove());
+  stage.offsetWidth;  // one deliberate reflow, so the animations restart
+  stage.append(...kids);
+  document.getElementById("replay").focus({ preventScroll: true });  // the button was re-attached; keep the keyboard on it
+}
+stage.addEventListener("click", e => { if (!e.target.closest("#replay")) skip(); });
+document.getElementById("replay").addEventListener("click", replay);
+addEventListener("keydown", e => { if (e.key !== "Tab") skip(); });
+</script>
+</body>
+</html>

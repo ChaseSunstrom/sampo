@@ -37,7 +37,7 @@
   Done when: `fm hooks` lists every hook on each event with median milliseconds, and dispatching a two-plugin setup through the conductor gives the same hook outputs as running them separately.
 
 - **Wild: Replicate the benchmark across users' machines** — FEATURE — value 3 — effort L — risk med — category: benchmarks
-  Why: every site claim must be measured, and one machine's three runs invite doubt. An opt-in command runs the spec suite at a $2 Haiku cap and writes a numbers-only result file. The user chooses whether to share it, and the Benchmarks page can show replicated intervals.
+  Why: every site claim must be measured, and one machine's three runs invite doubt. An opt-in command runs the spec suite at a $N Haiku cap and writes a numbers-only result file. The user chooses whether to share it, and the Benchmarks page can show replicated intervals.
   Done when: `fm bench replicate` runs offline-capable and emits a JSON file with no paths or prompts. A validator rejects any file that contains them.
 
 - **Wild: Draw pane charts as real pixels with the kitty graphics protocol** — FEATURE — value 2 — effort M — risk low — category: UI

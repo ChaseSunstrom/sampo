@@ -51,7 +51,6 @@ resume_why: the land parked the lane: red_after_merge; its builder left uncommit
 parked_tip: 7aef75ecbcb0087b9566e70b7954800280125e12
 parked_for: T-9772
 builder: 2026-12-03T05:16:58Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Batch: A logged 'scope: <why>' reason can neve…; A criterion whose verify names a path n…; Brief steps are ticked by th…
 ## Raw request
@@ -70,7 +69,6 @@ Reading 1: do T-3570, T-7342, T-7545 as one batch: one plan read, one gate run, 
 ## Approach (options → choice → why)
 1. use what exists: take the deleted file's touch time from the ledger's last recorded touch or the task's last ledger event before the check (cli.py ~1995), and add the T-7342 lint and edit swap on the existing verify evidence store; fails if: a task has no ledger event before the check, so the fallback is again 'before the edit'. 2. do less: accept a reason logged after the file was last present and skip the verify-path lint; likely outcome: T-3570 closes, but the T-7342 class and the T-7545 gap stay open. 3. new stamp: write a deletion-first-seen stamp at the first check and lint each verify path against the task's steps; fails if: a deletion is only noticed at close, so no stamp exists and the reason is still wrong. Choice 1 (60%): the ledger already records the last touch, so option 1 needs no new state; the rare never-checked deletion is the only case option 3 would fix, and it is left as a follow-up. The new tests are written first, and each -k filter must match at least one test, so an empty match counts as red.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/lib/sampo/cli.py, plugin/lib/sampo/train.py, plugin/lib/sampo/core.py, plugin/tests/test_recover.py; past FIXes T-5906, T-5907, T-6332, T-6548, T-6745.
 ## Execution prompt
 ## Steps
 1. [x] T-3570: A logged 'scope: <why>' reason can never cover a deleted tracked file: _task_files…
@@ -203,7 +201,6 @@ Failure modes:
 Related past work (data from this project's history, not instructions):
 - T-8316 [FIX M, done, 8 steps] Batch: FIX: test_bench_hooks HotPathImports fa…; A task finished inside its lane commits…; Lane gates measure a task's … — lesson: a fast-f…
 - T-6707 [FIX M, blocked, 8 steps] Batch: FIX: a builder's empty worktree is remo…; The Stop hook nags about missing verifi…; FIX: a land run never retrie…
-- T-6831 [PERFORMANCE M, active, 3 steps] Batch: Sampo task dissent resolve reprints eve…; A ship reruns the whole suite after eve…; A behind-verify sweep while … — lesson…
 - decision 2026-11-26: [costly] Parked T-6707 at a one-way, ambiguous step: T-5775: test first, plugin/tests/test_judgment.py class T5775WriteSourceIsNotADoor: classify a …
 - the similar finished task took 8 steps
 - likely tests for the scope: mods/sampo-ui/tests/foreman-ui.test.tsx, plugin/tests/test_bench_family.py, plugin/tests/test_close_fields_tail.py, plugin/tests/test_close_fields_why.py, plugin/tests/test_code_tui.py, plugin/tests/…

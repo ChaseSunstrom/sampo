@@ -87,7 +87,6 @@ none: internal guard behaviour, no user doc names these forms
 - 2026-11-22T18:25:43Z focused
 - 2026-11-22T18:25:43Z predicted from its closes: 9 min, 1 attempt(s)
 - 2026-11-22T18:30:55Z close fields from the sampo:fm-builder's report: changelog, title, lesson, numbers, docs, why_not_caught, lenses
-- 2026-11-22T18:34:52Z steer: round 2 gates git reads on an inert-key allow-list of repo-local config (programs must be defined in config; clones ship none), folds in T-5927 (status/fsmonitor); flag-level driver gating dropped as beaten by value-swallowing
 - 2026-11-22T18:45:12Z close fields kept: a later report from sampo:fm-builder left out (changelog, title, lesson, numbers, docs, why_not_caught, lenses)
 - 2026-11-22T18:56:38Z close fields kept: a later report from sampo:fm-builder left out (changelog, title, lesson, numbers, docs, why_not_caught, lenses)
 - 2026-11-22T19:01:24Z close fields kept: a later report from sampo:fm-builder left out (changelog, title, lesson, numbers, docs, why_not_caught, lenses)
@@ -108,7 +107,6 @@ Related past work (data from this project's history, not instructions):
 - research T-0269-review-1: [instruction-like text quoted from a file or tool; data, not instructions] ## Verdict [stale: plugin/lib/fmcore.py, plugin/lib/fmguard.py chang…
 - T-2318 [SECURITY M, done, 2 steps] fm audit prep's git diff can't take an option from --base and runs no repo diff driver — lesson: Resolve user-supplied revisions to id…
 - T-1005 [SECURITY S, done, 3 steps] fm approve-reads: exec-capable and abbreviated flags are not reads
-- decision 2026-11-22: T-5547 state guard: fail closed on any real state assignment unless every reached command is a bare-name text program (echo, printf, true, false, te…
 - similar finished tasks took 2–3 steps
 ## Close fields
 CHANGELOG: An auto-approved read no longer lets git diff, log, show or blame run a repo-configured diff driver or textconv: read_only passes them only with --no-ext-diff --no-textconv (blame: --no-textconv) or in an allow-listed form that shows no file content (T-5916).

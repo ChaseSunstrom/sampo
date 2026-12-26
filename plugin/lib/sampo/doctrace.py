@@ -5,11 +5,12 @@ import os
 import re
 import subprocess
 
-from sampo import docs
+from sampo import core, docs
 
 BACKING_MAX = 5  # backing entries a row keeps; stale and the target are judged on all of them
 _WORD = re.compile(r"\w+")
-_TEST = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.[^/]*$")  # ponytail: by name
+_TEST = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.[^/]*$|"
+                   + core.RUST_TESTS)  # ponytail: by name
 _DEF = re.compile(r"\badd_(?:argument|option|parser)\(|\bdef\s|\bfn\s|\bfunction\s")  # ponytail: a definition by its line's call or keyword, not a parse
 _BUILD = {"makefile", "gnumakefile", "package.json", "justfile"}  # the files a make or npm target is defined in
 
@@ -20,14 +21,16 @@ def _changed(root, ref):
     if not ref or ref.startswith("-"):  # an option, not a ref: git would read it as one
         raise ValueError(f"--since {ref!r}: not a git ref")
     try:
-        d = subprocess.run(["git", "-C", root, *docs._SAFE, "diff", "--name-only", "-z", "--relative", ref, "--"],
+        d = subprocess.run(core.git_argv(root, *docs._SAFE, "diff", "--name-only", "-z", "--relative", ref, "--"),
                            capture_output=True, text=True, timeout=60)
-        u = subprocess.run(["git", "-C", root, *docs._SAFE, "ls-files", "-z", "--others", "--exclude-standard"],
+        u = subprocess.run(core.git_argv(root, *docs._SAFE, "ls-files", "-z", "--others", "--exclude-standard"),
                            capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         raise ValueError(f"--since {ref}: git can't diff here ({e})") from e
     if d.returncode != 0:
         raise ValueError(f"--since {ref}: not a git ref ({d.stderr.strip()[:200] or 'git diff failed'})")
+    if u.returncode:
+        raise ValueError(f"--since {ref}: git could not list the new files ({u.stderr.strip()[:200]})")
     return {os.path.normpath(f) for f in (d.stdout + u.stdout).split("\0") if f}
 
 

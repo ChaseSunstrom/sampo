@@ -29,7 +29,7 @@ TEXT = re.compile(r"^(skills/[\w./-]+\.md|skills/routing\.json|rules/[\w.-]+\.md
 # T-1517: the guard's own files (its code, the hooks that run it, the replay that scores it, this lock, the mutants and
 # the bench gate, its tests and corpora) are locked whatever TEXT or --plugin-dir later allow: a revision there is the
 # one change the bench can't judge safely
-GUARD = re.compile(r"(?:^|/)(?:lib/(?:fmguard|(?:fm|sampo/)(?:hooks|replay|evolve|mutate|bench))\.py$|hooks/|"
+GUARD = re.compile(r"(?:^|/)(?:lib/(?:fmguard|(?:fm|sampo/)(?:hooks|replay|evolve|mutate|bench|ward))\.py$|hooks/|"
                    r"tests/(?:test_guard\w*\.py$|fixtures/(?:guard_|gen_evasions\.py$)))", re.I)  # I: macOS folds case
 IMPROVED = 0.05  # cost per case down this much (or more passes) counts as better, not a tie
 

@@ -302,7 +302,8 @@ def run_shots(p, limit=8):
     pngs = sorted((_mtime(f), f) for f in glob.glob(os.path.join(base, "*", "*.png")) if os.path.isfile(f))
     out = []
     for _, png in reversed(pngs[-limit:]):
-        boxes = os.path.splitext(png)[0] + ".boxes.json"
+        # T-10052: STEM-below.png is the rest of a tall page, and STEM's boxes reach down the whole page
+        boxes = os.path.splitext(png)[0].removesuffix("-below") + ".boxes.json"
         try:
             with open(boxes, encoding="utf-8") as fh:
                 data = json.load(fh)
@@ -321,6 +322,34 @@ def _mtime(path):
         return 0
 
 
+class _SameOrigin:
+    """T-11582: a redirect that leaves the origin the request was made to is refused in a proof (flow.PROOF_ORIGIN set)."""
+
+    @staticmethod
+    def handler():
+        import urllib.error
+        import urllib.request
+
+        from sampo import flow
+
+        class Redirects(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if flow._origin(newurl) != flow._origin(req.full_url):
+                    raise urllib.error.HTTPError(req.full_url, code, "a redirect off the project's origin is refused",
+                                                 headers, fp)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+        return Redirects()
+
+
+def _proof_opener():
+    """The opener a smoke URL is read with: in a proof, one that refuses a redirect off the project's own origin."""
+    import urllib.request
+
+    from sampo import flow
+    return urllib.request.build_opener(_SameOrigin.handler()) if os.environ.get(flow.PROOF_ORIGIN) \
+        else urllib.request.build_opener()
+
+
 def _other_checks(p, smoke, args):
     """T-0460: the command and HTTP product checks: [{what, ok, detail}]. Only the URLs and commands the project set."""
     import urllib.request
@@ -335,9 +364,15 @@ def _other_checks(p, smoke, args):
                     + ("" if ok or code else f" (no match for {cmd['expect']!r})")})
     http = smoke.get("http")
     if isinstance(http, dict) and http.get("url"):
+        from sampo import flow
+        proof = os.environ.get(flow.PROOF_ORIGIN)
         try:
-            with urllib.request.urlopen(http["url"], timeout=30) as r:  # noqa: S310 — the project's own URL
+            if proof and flow._origin(http["url"]) != flow._origin(proof):  # T-11582: a proof reads its own origin only
+                raise PermissionError("not read: a proof reaches the project's own smoke origin only")
+            with _proof_opener().open(http["url"], timeout=30) as r:  # noqa: S310 — the project's own URL
                 status, body = r.status, r.read(1_000_000)
+        except PermissionError as e:
+            status, body = str(e), b""
         except Exception as e:  # urllib's HTTPError carries the status
             status, body = getattr(e, "code", None), b""
         why = []

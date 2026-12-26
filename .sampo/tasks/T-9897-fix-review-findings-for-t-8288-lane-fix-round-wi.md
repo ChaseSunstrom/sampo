@@ -160,7 +160,6 @@ returned_tip: 3483b55b38c987c87fe49ec6d0cf486f5ef681d0
 - 2026-12-02T04:49:04Z fm run: its session returned; the lane pilot reviews it
 - 2026-12-02T06:21:45Z left out of a merge train: its merge turns the repo-shape classes red (test_run.EnvClassified)
 - 2026-12-02T06:21:47Z land: parked: its merge turns the repo-shape classes red (test_run.EnvClassified)
-- 2026-12-02T07:09:49Z land: parked: its change lands in plugin/lib/sampo/pilotsig.py::* (task T-7740 (session e43fecc5)), which another lane's builder leases: wait for that lane to land or return, then the train takes it
 - 2026-12-02T11:59:40Z left out of a merge train: its merge turns the repo-shape classes red (test_run.EnvClassified)
 - 2026-12-02T12:04:13Z land: parked: its merge turns the repo-shape classes red (test_run.EnvClassified)
 - 2026-12-02T14:21:45Z lane pilot: tip moved during review (lane was at 10149a198a97, now 0a3f5e7498e3); nothing accepted, rerun the pilot
@@ -184,7 +183,6 @@ Related past work (data from this project's history, not instructions):
 - T-8288 [FIX M, done, 7 steps] Batch: T-3536 follow-up: FOREMAN_EVIDENCE_TREE…; Lane brief --why passes the land-backlo…; Sampo control promote|rollba… — lesson: a fail-c…
 - T-9379 [FIX S, blocked, 1 steps] FIX: stacked-hold review findings round 2 on T-8407 (cap block text, lane stop on person block, lock timeout, re-check under lock, throt…
 - research T-7045-review: T-7045 review (sampo:fm-reviewer, round 1), verified findings and disposition
-- decision 2026-11-30: T-8319: pin the FOREMAN_DRIVE_TASK skips to the run or pilot window via a session-id-keyed fix window, not an env RUN_LANE
 - similar past tasks were M: consider --tier M
 - the similar finished task took 7 steps
 ## Files touched

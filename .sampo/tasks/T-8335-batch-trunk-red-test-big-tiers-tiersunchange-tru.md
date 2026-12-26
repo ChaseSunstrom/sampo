@@ -159,7 +159,6 @@ none: test fixture only
 - 2026-12-01T05:53:16Z lane: ~/.claude/foreman.lanes/T-8335 on foreman/T-8335
 - 2026-12-01T05:53:25Z focused
 - 2026-12-01T05:53:25Z predicted from its closes: 36 min, 1 attempt(s)
-- 2026-12-01T06:16:04Z step 2: on dd48616 the eleven classes run uncached: all green except test_cli.NewSkipsScopeFold (T-8305's review round adf54dc58c added the T-6991 title-share rule to triggers._place; its test's capture shared no word with the host title, so the fold never ran). Fixed the test's capture text to share 'train report' with the host's title; test_cli green uncached (220 tests). Earlier trunk reds of the other classes are not in the run-cache; they are green now, so no culprit to revert.
 - 2026-12-01T06:16:24Z criterion 2: planted bare tier tuple in plugin/lib/sampo/_plant_t8335.py made TiersUnchanged fail (_plant_t8335.py:2), then removed
 - 2026-12-01T06:18:08Z scope: plugin/tests/test_cli.py is the one red's test (NewSkipsScopeFold, culprit adf54dc58c); its capture text now shares 'train report' with the host title, which the T-6991 rule needs
 - 2026-12-01T06:27:54Z done
@@ -185,7 +184,6 @@ Changed in scope since this was planned (2026-11-29): plugin/lib/sampo/big.py, p
 ## Regression test
 none: fixture-only change. Before the edit, test_cli.NewSkipsScopeFold failed on this code (the fixture's capture shared no title word with its host, so the T-6991 rule did not fold it); after the edit it passes uncached (test_cli 220 OK).
 ## Why not caught
-none: the T-8305 review round changed the fold rule and no gate ran test_cli before its merge
 ## Lessons
 - a fold rule that needs a shared title word breaks a fixture whose capture shares only a file name: name the shared word in the fixture
 ## Files touched

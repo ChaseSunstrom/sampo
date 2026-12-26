@@ -5,6 +5,7 @@ every filing time is exact: minute 0 is T0, a negative minute is before it."""
 import datetime
 import json
 import os
+import time
 from unittest import mock
 
 from helpers import ForemanTestCase
@@ -261,6 +262,9 @@ class Summary(Base):
         from sampo import selfaware
         self.file("dashboard chart for merge queue wait times", "self", -60)
         self.steer("s5", "u7", "add a dashboard chart of the merge queue wait times please", -5, root="R1")
+        for d in (os.path.join(self.p.dir, "tasks"), os.path.join(self.p.dir, "archive")):
+            if os.path.isdir(d):  # a folder saved within the last RACY_S seconds is never kept (T-5755): let the store settle
+                os.utime(d, (time.time() - 60, time.time() - 60))
         loads, real = [], c.load_briefs
         with mock.patch.object(c, "load_briefs", lambda *a, **k: loads.append(a) or real(*a, **k)):
             first = selfaware.status_line(self.p)

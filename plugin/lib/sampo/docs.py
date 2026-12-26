@@ -62,10 +62,10 @@ def _top_level(root):
     """Top-level names that hold repo content (tracked, or untracked and not ignored); every name outside git. A
     folder with only ignored files (Claude Code's .claude/scheduled_tasks.lock) doesn't make `.claude/…` a repo path."""
     try:
-        r = subprocess.run(["git", "-C", root, *_SAFE, "ls-files", "--cached", "--others", "--exclude-standard"],
+        r = subprocess.run(["git", "-C", root, *_SAFE, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                            capture_output=True, text=True, timeout=30)
-        if r.returncode == 0:
-            return {line.split("/", 1)[0] for line in r.stdout.splitlines() if line}
+        if r.returncode == 0:  # -z: names with tabs, quotes or newlines come through literally
+            return {rec.split("/", 1)[0] for rec in r.stdout.split("\0") if rec}
     except (OSError, subprocess.SubprocessError):
         pass
     try:
@@ -81,6 +81,23 @@ def _anchored(tok, root, here, tops):
         return True
     first = tok.split("/", 1)[0]
     return "/" in tok and bool(first) and (first in tops or (here != root and os.path.exists(os.path.join(here, first))))
+
+
+# T-14127: files the tool writes at run time, or an optional file the repo owner adds (T-14886: team-rules.md), which a
+# fresh checkout doesn't have, and a placeholder component (towers/NAME)
+_RUNTIME_FILES = (".sampo/automations.toml", ".sampo/sync-groups.json", ".sampo/team-rules.md", "plugins/installed_plugins.json",  # generated: the install writes it at run time
+                  "gen-0.md")
+_PLACEHOLDER = re.compile(r"(^|/)[A-Z][A-Z0-9_]{2,}(/|$)")  # T-14127 review: no extension, so DESIGN.md is a file
+
+
+def _unproven_path(p):
+    """Why a missing path is unproven rather than failed: a placeholder (an ALL-CAPS component) or a run-time file
+    (_RUNTIME_FILES, by its path's end). '' when neither: an ordinary missing path still fails."""
+    if _PLACEHOLDER.search(p):
+        return "a placeholder in the path (an ALL-CAPS part): no such file to prove"
+    if any(p == s or p.endswith("/" + s) for s in _RUNTIME_FILES):
+        return "a file the tool writes at run time, or an optional one: a fresh checkout doesn't have it"
+    return ""
 
 
 def scan(root):
@@ -376,7 +393,14 @@ def claims(root, files=None):
         ignored = _ignored(root, list(dict.fromkeys(path_part(t).rstrip("/") for t in toks if t not in ok)))
         for t in toks:
             if t in ok or path_part(t).rstrip("/") not in ignored:
-                add(rel, "path", t, "proven" if t in ok else "failed", "" if t in ok else "no such file")
+                # T-14127: a placeholder (towers/NAME) or a file the tool creates at run time names no file to prove
+                why = _unproven_path(path_part(t).rstrip("/"))
+                if t in ok:
+                    add(rel, "path", t, "proven", "")
+                elif why:
+                    add(rel, "path", t, "unproven", why)
+                else:
+                    add(rel, "path", t, "failed", "no such file")
         bad = set(stale_commands(text, root))
         for cmd in [m.group(0) for m in _NPM.finditer(text)] + [f"make {m.group(1)}" for m in _MAKE.finditer(text)]:
             add(rel, "target", cmd, "failed" if cmd in bad else "proven", "not defined here" if cmd in bad else "")
@@ -412,12 +436,15 @@ def _added_text(root, rel):
     not track it yet. A doc's drift is the task's only where it sits in that text (T-0035). Drift is measured against
     HEAD on purpose: drift a lane committed in a named doc stays a note (T-6026 keeps that); only 'touched' moves."""
     try:
-        tracked = subprocess.run(["git", "-C", root, "ls-files", "--error-unmatch", "--", rel],
+        tracked = subprocess.run(["git", "-C", root, *_SAFE, "ls-files", "--error-unmatch", "--", rel],
                                  capture_output=True, text=True, timeout=30).returncode == 0
         if tracked:
-            diff = subprocess.run(["git", "-C", root, "diff", "-U0", "HEAD", "--", rel],
-                                  capture_output=True, text=True, timeout=30).stdout
-            return "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
+            from sampo import core
+            diff = subprocess.run(core.git_argv(root, "diff", "-U0", "HEAD", "--", rel),
+                                  capture_output=True, text=True, errors="replace", timeout=30)
+            if diff.returncode:
+                return None  # T-8253: as a timeout below, never "the task added nothing"
+            return "\n".join(line[1:] for line in diff.stdout.splitlines() if line.startswith("+") and not line.startswith("+++"))
     except (OSError, subprocess.SubprocessError):
         return None  # can't tell: treat all of it as the task's, as before
     try:
@@ -431,17 +458,23 @@ def _touched_docs(root, base=None):
     """T-4155: the files the working tree changes against the task's start (base), and the untracked ones
     (root-relative); empty when git can't say, so a name is then never taken for a doc on a guess. T-6026: the start,
     not HEAD: a lane commits its work, and a doc it committed is still a doc the task updated (HEAD had none)."""
+    from sampo import core
     rev = base if base and re.fullmatch(r"[0-9a-f]{7,64}", base) else "HEAD"  # a hex id only: never an option to git
     try:
-        changed = subprocess.run(["git", "-C", root, "diff", "--name-only", "--relative", rev, "--"],
+        # T-14126: -z, so a non-ASCII name comes back raw (git quotes it in the plain listing) and is split on NUL
+        changed = subprocess.run(core.git_argv(root, "diff", "-z", "--name-only", "--relative", rev, "--"),
                                  capture_output=True, text=True, timeout=30)
-        fresh = subprocess.run(["git", "-C", root, "ls-files", "--others", "--exclude-standard"],
+        fresh = subprocess.run(core.git_argv(root, "ls-files", "-z", "--others", "--exclude-standard"),
                                capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return set()
     if changed.returncode or fresh.returncode:
         return set()
-    return set(changed.stdout.splitlines()) | set(fresh.stdout.splitlines())
+    return {n for out in (changed.stdout, fresh.stdout) for n in out.split("\0") if n}
+
+
+# T-14126: a doc name ends at .md with no name character after it (x.md-old names no x.md)
+DOC_NAME = re.compile(r"[\w./-]+\.md(?![\w-])")
 
 
 def task_docs(root, docs_impact, base=None):
@@ -456,11 +489,11 @@ def check_docs(root, docs_impact, base=None):
     """task_docs, and the Docs impact text the brief keeps: as given, but each bare file name or path suffix that
     resolved to its one touched doc written as that doc's path (T-6026). `base` is where the task's own changes start
     (its task_base); none reads HEAD."""
-    named = {os.path.normpath(n) for n in re.findall(r"[\w./-]+\.md\b", docs_impact or "")}
+    named = {os.path.normpath(n) for n in DOC_NAME.findall(docs_impact or "")}
     gone = [n for n in sorted(named) if not os.path.exists(os.path.join(root, n))]
     try:  # T-1995: name the one tracked doc it most likely meant ("rules/sampo.md" for plugin/rules/sampo.md)
-        tracked = subprocess.run(["git", "-C", root, "ls-files", "--", "*.md"], capture_output=True, text=True,
-                                 timeout=30).stdout.splitlines() if gone else []
+        tracked = subprocess.run(["git", "-C", root, *_SAFE, "ls-files", "-z", "--", "*.md"], capture_output=True, text=True,
+                                 timeout=30).stdout.split("\0") if gone else []
     except (OSError, subprocess.SubprocessError):
         tracked = []
     meant = {n: [t for t in tracked if t.endswith("/" + n)] for n in gone}
@@ -479,7 +512,7 @@ def check_docs(root, docs_impact, base=None):
     blockers = [f"docs impact names {n}, which doesn't exist" + (f" ({meant[n][0]}?)" if len(meant[n]) == 1 else
                 f" (one of {', '.join(meant[n][:3])}?)" if meant[n] else "") for n in gone]  # T-2000: up to three
     notes = [f"docs impact names {n}: taken as {t}, the one tracked doc of that name" for n, t in sorted(took.items())]
-    text = re.sub(r"[\w./-]+\.md\b", lambda m: took.get(os.path.normpath(m.group(0)), m.group(0)), docs_impact or "")
+    text = DOC_NAME.sub(lambda m: took.get(os.path.normpath(m.group(0)), m.group(0)), docs_impact or "")
     added = {}
     for f in scan(root):
         line = f"{f['file']}: {f['kind']} {f['detail']}"
@@ -511,11 +544,19 @@ def check_docs(root, docs_impact, base=None):
 def cmd_docs(args):
     from sampo import cli as scli
     from sampo import core as c
+    start = os.path.abspath(args.path or os.getcwd())
+    root = c.git_root(start) or start
+    if getattr(args, "sync", False):  # T-6483: the sync groups' disagreeing anchors, for any repo with a config
+        from sampo import syncgroups  # first: --sync wins over --trace/--since, so its --strict is never skipped
+        findings = syncgroups.check(root)
+        scli.out(args, {"root": root, "findings": findings},
+                 "\n".join([f"{f['file']}: {f['kind']} {f['detail']}" for f in findings]) or f"No sync drift in {root}.")
+        if args.strict and findings:
+            raise scli.UsageError(f"{len(findings)} sync finding(s)")
+        return
     if getattr(args, "trace", False) or getattr(args, "since", None) is not None:  # T-3287: sampo.doctrace
         from sampo import doctrace
         return doctrace.cmd_trace(args)
-    start = os.path.abspath(args.path or os.getcwd())
-    root = c.git_root(start) or start
     findings = scan(root)
     scli.out(args, {"root": root, "findings": findings},
               "\n".join([f"{f['file']}: {f['kind']} {f['detail']}" for f in findings]) or f"No doc drift in {root}.")

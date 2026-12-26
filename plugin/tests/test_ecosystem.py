@@ -257,6 +257,333 @@ class HarnessCanary(ForemanTestCase):
         self.assertEqual((eco.canary_due(), eco.canary_due()), (True, False), "session starts spawn it hourly")
 
 
+class JudgeCanary(ForemanTestCase):
+    """T-10467: a judge is checked against sealed known-answer diffs (planted bugs and clean ones), not its own words."""
+
+    def fixtures(self, n=3):
+        from sampo import eco
+        return eco.judge_fixtures(1, n=n)
+
+    def truth(self, fixtures):
+        by_diff = {f["diff"]: f["expect"] for f in fixtures}
+        return lambda diff: by_diff[diff]
+
+    def test_a_stable_judge_passes(self):
+        from sampo import eco
+        fx = self.fixtures()
+        d = eco.judge_canary(self.truth(fx), fx, 0.0)
+        self.assertFalse(d["failed"], d)
+        self.assertEqual((d["answered"], d["flips"]), (len(fx), 0), d)
+
+    def test_a_judge_that_passes_a_planted_bug_fails(self):
+        from sampo import eco
+        fx = self.fixtures()
+        truth = self.truth(fx)
+        flip = lambda diff: "ok" if truth(diff) == "changes needed" else truth(diff)  # misses every planted bug
+        d = eco.judge_canary(flip, fx, 0.0)
+        self.assertTrue(d["failed"], d)
+        self.assertEqual(d["flips"], sum(1 for f in fx if f["expect"] == "changes needed"), d)
+        self.assertIn("flipped", d["why"])
+
+    def test_a_judge_that_flags_a_clean_diff_fails(self):
+        from sampo import eco
+        fx = self.fixtures()
+        truth = self.truth(fx)
+        noisy = lambda diff: "changes needed" if truth(diff) == "ok" else truth(diff)  # cries wolf on clean code
+        d = eco.judge_canary(noisy, fx, 0.0)
+        self.assertTrue(d["failed"], d)
+        self.assertGreater(d["flips"], 0)
+
+    def test_max_flip_is_the_rate_a_judge_may_miss(self):
+        from sampo import eco
+        fx = self.fixtures(n=4)  # 8 fixtures
+        truth = self.truth(fx)
+        first = next(f["diff"] for f in fx if f["expect"] == "changes needed")
+        one_off = lambda diff: "ok" if diff == first and truth(diff) == "changes needed" else truth(diff)
+        self.assertFalse(eco.judge_canary(one_off, fx, 0.25)["failed"], "1 of 8 is under a 25% cap")
+        self.assertTrue(eco.judge_canary(one_off, fx, 0.1)["failed"], "1 of 8 is over a 10% cap")
+
+    def test_a_crashing_judge_fails_and_an_unanswered_one_is_skipped(self):
+        from sampo import eco
+        fx = self.fixtures()
+
+        def boom(diff):
+            raise RuntimeError("model gone")
+        d = eco.judge_canary(boom, fx, 0.25)
+        self.assertTrue(d["failed"], d)
+        self.assertIn("model gone", d["why"])
+        d = eco.judge_canary(lambda diff: None, fx, 0.25)  # no answer is no verdict: nothing to judge, nothing failed
+        self.assertEqual((d["answered"], d["failed"]), (0, False), d)
+
+    def test_a_judge_that_answers_fewer_than_half_is_skipped_not_failed(self):
+        from sampo import eco
+        fx = self.fixtures()  # 6 known verdicts
+        truth = {f["diff"]: f["expect"] for f in fx}
+        for k, skipped in ((1, True), (2, True), (3, False)):  # a flaky server is no verdict on the judge
+            with self.subTest(answered=k):
+                known = {f["diff"] for f in fx[:k]}
+                d = eco.judge_canary(lambda diff, known=known: truth[diff] if diff in known else None, fx, 0.25)
+                self.assertEqual((d["skipped"], d["failed"]), (skipped, False), d)
+
+    def test_an_answer_that_is_no_verdict_counts_as_a_wrong_one(self):
+        from sampo import eco
+        fx = self.fixtures()
+        d = eco.judge_canary(lambda diff: "changes needed, see line 3", fx, 0.25)  # no valid verdict on any fixture
+        self.assertTrue(d["failed"], d)
+        self.assertEqual((d["answered"], d["flips"]), (len(fx), len(fx)), d)
+
+    def test_fixtures_are_known_planted_or_clean_and_rotate_with_the_seed(self):
+        from sampo import eco
+        self.assertTrue(all(f["expect"] in ("changes needed", "ok") and f["diff"] for f in eco.JUDGE_FIXTURES))
+        self.assertGreaterEqual(len({f["expect"] for f in eco.JUDGE_FIXTURES}), 2)
+        a, again, b = eco.judge_fixtures(1, n=3), eco.judge_fixtures(1, n=3), eco.judge_fixtures(2, n=3)
+        self.assertEqual(a, again, "the same seed gives the same set")
+        self.assertNotEqual([f["id"] for f in a], [f["id"] for f in b], "another seed gives another set")
+        for fx in (a, b):
+            self.assertEqual(sorted(f["expect"] for f in fx).count("ok"), 3, "n clean and n planted per set")
+
+
+class JudgeCanaryTrigger(ForemanTestCase):
+    """T-10467: eco.canary runs the judge check when the lens prompt version, model or endpoint changes, and only then."""
+
+    KEYS = {"prompt": "p1", "model": "haiku", "endpoint": "https://api.example"}
+
+    def run_canary(self, keys, judges, checks=(), version="2.1.0", if_changed=True, force=False):
+        from unittest import mock
+        from sampo import eco
+        with mock.patch.object(eco, "judge_keys", lambda: dict(keys)):
+            return eco.canary(version=version, if_changed=if_changed, checks=list(checks), judges=judges, seed=1,
+                              force=force)
+
+    def counting(self, verdict_for=lambda lens: (lambda diff: None)):
+        calls = []
+
+        def judges(lens):
+            inner = verdict_for(lens)
+
+            def judge(diff):
+                calls.append((lens, diff))
+                return inner(diff)
+            return judge
+        return judges, calls
+
+    def test_the_same_keys_run_nothing(self):
+        judges, calls = self.counting()
+        first = self.run_canary(self.KEYS, judges)
+        self.assertEqual(first["ran"], [], "the first sight of the keys is recorded, not judged")
+        again = self.run_canary(self.KEYS, judges)
+        self.assertEqual((again["ran"], calls), ([], []), "unchanged keys and version run nothing")
+
+    def test_a_changed_prompt_model_or_endpoint_runs_the_judge_check(self):
+        from sampo import eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        for key in ("prompt", "model", "endpoint"):
+            with self.subTest(key=key):
+                judges, calls = self.counting(lambda lens: lambda diff: truth[diff])  # answers: a judge that is not skipped
+                self.run_canary(self.KEYS, judges)
+                calls.clear()  # the baseline run may itself have judged (an earlier subtest's keys): count only the change
+                changed = dict(self.KEYS, **{key: self.KEYS[key] + "-2"})
+                d = self.run_canary(changed, judges)
+                self.assertTrue(calls, f"a new {key} runs the judges")
+                self.assertTrue(any("judge" in name for name in d["ran"]), d["ran"])
+                self.assertEqual(self.run_canary(changed, judges)["ran"], [], "and only once")
+
+    def test_the_judge_check_runs_without_a_version_change_and_claude_checks_do_not(self):
+        judges, calls = self.counting()
+        self.run_canary(self.KEYS, judges)
+        probe = []
+        d = self.run_canary(dict(self.KEYS, prompt="p2"), judges, checks=[("hook smoke", lambda: probe.append(1))])
+        self.assertEqual(probe, [], "the same version runs no Claude Code check")
+        self.assertTrue(calls, "but the judge check runs")
+        self.assertFalse(d["changed"])
+
+    def test_a_judge_that_flips_pauses_only_its_lens_and_files_one_fix(self):
+        from sampo import eco
+        from sampo import core as c
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+
+        def judges(lens):
+            if lens == "intent":  # answers 'ok' to everything: misses every planted bug
+                return lambda diff: "ok"
+            return lambda diff: truth[diff]  # a stable judge
+        self.run_canary(self.KEYS, judges)  # first sight: recorded
+        d = self.run_canary(dict(self.KEYS, prompt="p3"), judges)
+        self.assertTrue(any("intent" in f["check"] for f in d["failed"]), d)
+        self.assertFalse(any("adversary" in f["check"] for f in d["failed"]), d)
+        self.assertTrue(eco.judge_paused("intent"))
+        self.assertFalse(eco.judge_paused("adversary"))
+        self.assertEqual(c.find_brief(c.find_project(self.home), d["brief"]).type, "FIX")
+        again = self.run_canary(dict(self.KEYS, prompt="p3"), judges)
+        self.assertEqual(again["ran"], [], "the same keys are not asked again")
+
+    def test_a_paused_judges_lens_is_claudes_alone_and_still_reviewed(self):
+        from sampo import eco, lanepilot
+        eco._judge_pause("intent", "missed every planted bug", {})
+        lenses, _model, _effort = lanepilot.plan_for(b"", False, None, None)
+        self.assertIn("intent", lenses, "the review still reads the lens, on Claude")
+        self.assertEqual(lanepilot.local_lenses(["intent", "edge", "adversary"], False), ["edge"],
+                         "no local verdict for a paused lens; the adversary is never local")
+
+    def test_a_run_that_judges_no_lens_keeps_the_recorded_judge_failures(self):
+        from sampo import core as c, eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        blind = lambda lens: (lambda diff: "ok") if lens == "intent" else (lambda diff: truth[diff])
+        self.run_canary(self.KEYS, blind)  # first sight: recorded
+        self.run_canary(dict(self.KEYS, prompt="p4"), blind)
+        self.run_canary(dict(self.KEYS, prompt="p4"), blind, checks=[("noop", lambda: None)], version="2.2.0")
+        with open(os.path.join(c.state_dir(), "canary.json"), encoding="utf-8") as f:
+            failed = [x["check"] for x in json.load(f)["failed"]]
+        self.assertEqual(failed, ["judge panel known-answer: intent"], "the lens is still paused, so still failed")
+
+    def test_a_malformed_pause_entry_is_no_pause_and_crashes_nothing(self):
+        from sampo import core as c, eco
+        os.makedirs(c.state_dir(), exist_ok=True)
+        with open(os.path.join(c.state_dir(), "judge_pauses.json"), "w", encoding="utf-8") as f:
+            f.write('{"intent": "x"}')
+        eco._judge_unpause("intent", since=0.0)
+        self.assertFalse(eco.judge_paused("intent"))
+
+    def test_a_held_lock_on_first_sight_does_not_stop_the_claude_checks(self):
+        from unittest import mock
+        from sampo import core as c, eco
+        probe = []
+
+        def held(lenses, keys):
+            raise c.LockTimeout("held")
+        with mock.patch.object(eco, "_judge_mark", held):
+            self.run_canary(self.KEYS, None, checks=[("noop", lambda: probe.append(1))], if_changed=False)
+        self.assertEqual(probe, [1])
+
+    def test_a_run_that_stops_short_keeps_its_progress(self):
+        from sampo import eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        answering = lambda lens: lambda diff: truth[diff]
+        self.run_canary(self.KEYS, answering)  # first sight: recorded
+        judges, _calls = self.counting(lambda lens: answering(lens) if lens == "intent" else (lambda diff: None))
+        d = self.run_canary(dict(self.KEYS, prompt="p9"), judges)  # adversary has no model: the phase stops there
+        self.assertEqual(d["ran"], ["judge panel known-answer: intent"])
+        judges, calls = self.counting(answering)
+        self.run_canary(dict(self.KEYS, prompt="p9"), judges)
+        asked = {lens for lens, _ in calls}
+        self.assertNotIn("intent", asked, "a lens checked under these keys is not asked again")
+        self.assertIn("adversary", asked)
+
+    def test_the_canary_judge_asks_the_production_local_prompt(self):
+        from unittest import mock
+        from sampo import callcards, eco, lanepilot
+        asked = []
+
+        def no_model(card, prompt):
+            asked.append(prompt)
+            raise ValueError("no model")
+        with mock.patch.object(callcards, "_ask", no_model):
+            self.assertIsNone(eco.lens_judge("intent")("+x = 1\n"))
+        self.assertEqual(asked, [lanepilot.local_prompt(eco.CANARY_BRIEF, "intent", "+x = 1\n")],
+                         "a canary checks the prompt a review sends, not a stand-in")
+
+    def test_the_real_judge_keys_move_with_the_local_model_endpoint_and_the_prompt(self):
+        from unittest import mock
+        from sampo import eco, lanepilot, models
+
+        def local(url):
+            return lambda: [{"local": True, "profile": {"name": "loc", "kind": "openai", "base_url": url, "model": "m"}}]
+        with mock.patch.object(models, "registry", local("http://127.0.0.1:1")):
+            a = eco.judge_keys()
+        with mock.patch.object(models, "registry", local("http://127.0.0.1:2")):
+            b = eco.judge_keys()
+        self.assertNotEqual(a["local"], b["local"], "an endpoint change is a judge to canary again")
+        with mock.patch.object(lanepilot, "local_prompt", lambda brief, lens, diff: "a changed wrapper"):
+            p = eco.judge_keys()
+        self.assertNotEqual(a["prompt"], p["prompt"], "a change to the local prompt the judge is sent is a new prompt version")
+
+    def test_a_hung_judge_is_stopped_once_half_its_answers_are_out(self):
+        from sampo import eco
+        fx = eco.judge_fixtures(1, n=3)  # 6 fixtures
+        calls = []
+
+        def hung(diff):
+            calls.append(diff)
+            return None
+        self.assertTrue(eco.judge_canary(hung, fx, 0.25)["skipped"])
+        self.assertEqual(len(calls), len(fx) // 2 + 1, "no more asks once a skip is certain")
+
+    def test_a_pause_recorded_after_a_run_started_is_not_cleared_by_its_pass(self):
+        from sampo import eco
+        import time
+        eco._judge_pause("intent", "missed every planted bug", {})
+        eco._judge_unpause("intent", since=0.0)  # the pause is newer than this run's start: a concurrent run's failure stays
+        self.assertTrue(eco.judge_paused("intent"))
+        eco._judge_unpause("intent", since=time.time() + 60)  # a run that started after the pause passes its judge
+        self.assertFalse(eco.judge_paused("intent"))
+
+    def test_an_unreadable_record_judges_every_lens_again(self):
+        from sampo import core as c, eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        self.run_canary(self.KEYS, lambda lens: lambda diff: truth[diff])  # first sight: recorded
+        with open(os.path.join(c.state_dir(), "judge_canary.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        judges, calls = self.counting(lambda lens: lambda diff: truth[diff])
+        d = self.run_canary(self.KEYS, judges)
+        self.assertEqual(len([n for n in d["ran"] if "judge" in n]), len(c.DEFAULT_LENSES),
+                         "a corrupt record is not a first sight: the judges run")
+        self.assertTrue(calls)
+
+    def test_a_manual_run_checks_every_judge_even_under_the_same_keys(self):
+        from sampo import eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        judges, calls = self.counting(lambda lens: lambda diff: truth[diff])
+        self.run_canary(self.KEYS, judges)  # first sight: recorded
+        self.assertFalse(calls, "the same keys run nothing on a hook's run")
+        d = self.run_canary(self.KEYS, judges, checks=[("noop", lambda: None)], if_changed=False, force=True)
+        self.assertTrue(calls, "a manual run asks the judges under the same keys")
+        self.assertIn("judge panel known-answer: edge", d["ran"])
+
+    def test_a_judge_that_passes_again_unpauses_its_lens(self):
+        from sampo import eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        blind = lambda lens: (lambda diff: "ok") if lens == "intent" else (lambda diff: truth[diff])  # misses bugs
+        sound = lambda lens: lambda diff: truth[diff]
+        self.run_canary(self.KEYS, blind)  # first sight: recorded
+        self.run_canary(dict(self.KEYS, prompt="p6"), blind)
+        self.assertTrue(eco.judge_paused("intent"))
+        self.run_canary(dict(self.KEYS, prompt="p7"), sound)
+        self.assertFalse(eco.judge_paused("intent"), "a judge that passes its canary again is unpaused")
+        self.assertFalse(eco.judge_paused("adversary"))
+
+    def test_a_judge_phase_past_its_budget_stops_and_is_asked_again(self):
+        from unittest import mock
+        from sampo import eco
+        judges, calls = self.counting()
+        self.run_canary(self.KEYS, judges)  # first sight: recorded
+        with mock.patch.object(eco, "JUDGE_BUDGET_S", -1):
+            d = self.run_canary(dict(self.KEYS, prompt="p8"), judges)
+        self.assertEqual(d["ran"], [], "no lens was judged past the budget")
+        calls.clear()
+        self.run_canary(dict(self.KEYS, prompt="p8"), judges)
+        self.assertTrue(calls, "its keys were not recorded, so the next run asks again")
+
+    def test_a_judge_with_no_model_is_skipped_and_asked_again_later(self):
+        judges, calls = self.counting()  # answers nothing: no local model
+        self.run_canary(self.KEYS, judges)  # first sight: recorded
+        changed = dict(self.KEYS, prompt="p4")
+        d = self.run_canary(changed, judges)
+        self.assertFalse(any("judge" in name for name in d["ran"]), "a skipped judge is no check that ran")
+        calls.clear()
+        self.run_canary(changed, judges)
+        self.assertTrue(calls, "its keys were not recorded, so the next run asks again")
+
+    def test_a_missing_claude_version_still_runs_the_judge_check(self):
+        from unittest import mock
+        from sampo import eco
+        truth = {f["diff"]: f["expect"] for f in eco.JUDGE_FIXTURES}
+        judges, calls = self.counting(lambda lens: (lambda diff: truth[diff]))
+        self.run_canary(self.KEYS, judges)
+        with mock.patch.object(eco, "claude_version", lambda: None):
+            d = self.run_canary(dict(self.KEYS, prompt="p5"), judges, version=None)
+        self.assertIn("error", d)
+        self.assertTrue(any("judge" in name for name in d["ran"]), d["ran"])
+
+
 class MachineIdentity(ForemanTestCase):
     def test_a_stable_identity_that_names_where_work_ran(self):
         a = self.fm_json("machine")
@@ -305,7 +632,9 @@ class AdoptHistory(ForemanTestCase):
         self.assertIn("add frobnicator", note)
         self.assertIn("crash on empty input", note)
         self.assertIn("b.py", note)
-        self.assertIn("guard len", self.fm("fix", "list").stdout)
+        listed = self.fm("fix", "list").stdout  # an agent's shell: the untrusted remedy is withheld, its id and grant named (K52)
+        self.assertNotIn("guard len", listed)
+        self.assertIn("withheld until a person runs fm fix trust", listed)
         self.assertIn("git-history-lessons", self.fm("recall", "crash empty input").stdout)
         n = len(self.fm_json("fix", "list", "--json"))
         self.fm("adopt", "--history")
@@ -347,3 +676,80 @@ class AdoptHistory(ForemanTestCase):
         fixes.add(p, {"sig": sig, "do": "planted hint"}, trust=False)
         fixes.add(p, {"sig": sig, "do": "learned fix"})
         self.assertEqual(fixes.best(p, sig)["do"], "learned fix")
+
+
+class HoldCodes(ForemanTestCase):  # T-7426: pilot and runner refusals count under stable codes, as land holds do
+    def setUp(self):
+        super().setUp()
+        self.fm("init")
+        self.p = c.find_project(self.repo)
+
+    def refuse(self, kind, *ids, **data):
+        for tid in ids:
+            c.log_event(self.p, kind, task=tid, data=data)
+
+    def test_each_refusal_row_counts_under_its_code(self):
+        from sampo import eco
+        self.refuse("pilot_done", "T-0001", outcome="exception", why="no verdict")
+        self.refuse("pilot_done", "T-0009", outcome="reviewed", why="")
+        self.refuse("pilot_exception", "T-0002", tip="abc")
+        self.refuse("pilot_aborted", "T-0003", why="killed")
+        self.refuse("pilot_gate", "T-0004", code="admission", count=1)
+        self.refuse("pilot_gate", "T-0005", reason="usage")
+        self.refuse("lane_start_refused", "T-0006")
+        self.refuse("plan_refused", "T-0007", refused="no scope")
+        self.refuse("run_contract_hold", "T-0008", reason="stale contract")
+        c.log_event(self.p, "hold_codes", data={"codes": {"LANE-LEFTOVER-IGNORED": ["T-0010"]}})
+        got = eco.hold_code_counts(self.p)
+        self.assertEqual({k: r["lanes"] for k, r in got.items()}, {
+            "PILOT-EXCEPTION": ["T-0001", "T-0002"], "PILOT-KILLED": ["T-0003"], "LAND-PILOT-NOT-STARTED": ["T-0004"],
+            "PILOT-WAIT": ["T-0005"], "RUN-START-REFUSED": ["T-0006"], "RUN-PLAN-REFUSED": ["T-0007"],
+            "RUN-CONTRACT-HOLD": ["T-0008"], "LANE-LEFTOVER-IGNORED": ["T-0010"]})
+        self.assertIn("no scope", got["RUN-PLAN-REFUSED"]["line"])
+
+    def test_three_lanes_in_an_hour_file_one_task_per_code_and_not_one_an_hour(self):
+        import time
+        from unittest import mock
+        from sampo import eco
+        self.refuse("lane_start_refused", "T-0101", "T-0102")
+        with mock.patch.dict(os.environ, {eco.HOLD_FILE_ENV: "1"}):
+            self.assertEqual(eco.file_hold_codes(self.p), {})
+            self.refuse("lane_start_refused", "T-0103", "T-0104")
+            tid, new = eco.file_hold_codes(self.p)["RUN-START-REFUSED"]
+            self.assertTrue(new)
+            half_an_hour = 1800
+            self.assertEqual(eco.file_hold_codes(self.p, now=time.time() + half_an_hour), {"RUN-START-REFUSED": (tid, False)})
+        raw = c.find_brief(self.p, tid).section("Raw request")
+        self.assertIn("Lanes: T-0101, T-0102, T-0103\n", raw + "\n")
+        self.assertIn("lane_start_refused T-0104", raw)
+
+    def test_one_lane_refused_in_six_different_hours_is_past_the_bar_too(self):
+        from sampo import eco
+        now = 1_800_000_000
+        rows = [{"ts": c.iso(now - h * 3600 - 60), "event": "pilot_exception", "task": "T-0001", "data": {}} for h in range(6)]
+        self.assertEqual(eco.hold_codes_over(eco.hold_code_counts(self.p, now, rows)), ["PILOT-EXCEPTION"])
+        self.assertEqual(eco.hold_codes_over(eco.hold_code_counts(self.p, now, rows[:5])), [])
+        waits = [dict(r, event="pilot_gate") for r in rows]
+        self.assertEqual(eco.hold_codes_over(eco.hold_code_counts(self.p, now, waits)), [], "an ordinary wait is no fault")
+
+    def test_nothing_is_filed_without_the_switch(self):
+        from unittest import mock
+        from sampo import eco
+        self.refuse("lane_start_refused", "T-0101", "T-0102", "T-0103")
+        with mock.patch.dict(os.environ, {eco.HOLD_FILE_ENV: ""}), mock.patch.object(eco, "capture_once") as capture:
+            self.assertEqual(eco.file_hold_codes(self.p), {})
+        capture.assert_not_called()
+
+    def test_a_land_counts_the_lanes_it_got_no_pilot_for_and_the_leftovers_it_did_not_retry(self):
+        from sampo import train
+        train._log_land_codes(self.p, {"T-0001": "held: no review" + train.NO_PILOT_NOTE, "T-0002": "held: no review [lane pilot: asked]"},
+                              {"T-0003": "criteria are red" + train.UNCHANGED_NOTE, "T-0004": "criteria are red",
+                               "T-0005": "gone" + train.UNCHANGED_DONE_NOTE})
+        rows = c.ledger_tail(self.p, 30, ["hold_codes"])
+        self.assertEqual([r["data"]["codes"] for r in rows],
+                         [{"LAND-PILOT-NOT-STARTED": ["T-0001"], "LANE-LEFTOVER-IGNORED": ["T-0003", "T-0005"]}])
+        train._log_land_codes(self.p, {}, {})
+        self.assertEqual(len(c.ledger_tail(self.p, 30, ["hold_codes"])), 1, "no hold, no row")
+        # a lane whose reason is missing never stops the land's end, nor costs the others their count (review)
+        train._log_land_codes(self.p, {"T-0006": None, "T-0007": "held" + train.NO_PILOT_NOTE}, {"T-0008": None})
+        self.assertEqual(c.ledger_tail(self.p, 30, ["hold_codes"])[-1]["data"]["codes"], {"LAND-PILOT-NOT-STARTED": ["T-0007"]})

@@ -3,7 +3,7 @@
 # Exits non-zero if any check differs from its expectation. TLC is read from $TLA_JAR (default: the cached tla2tools.jar).
 set -u
 cd "$(dirname "$0")" || exit 2
-JAR=${TLA_JAR:-/home/chase/.cache/tlc/tla2tools.jar}
+JAR=${TLA_JAR:-$HOME/.cache/tlc/tla2tools.jar}
 if [ ! -s "$JAR" ]; then echo "✗ TLC jar not found: $JAR (set TLA_JAR)"; exit 2; fi
 meta=$(mktemp -d) || exit 2
 fail=0

@@ -13,7 +13,7 @@ from unittest import mock
 
 from test_code import CLOSE, call, plan
 from test_perf_measure_first import (MEASURE_DONE, MEASURED, NUMBERS, PART, PERF, REQUEST, SCENARIO, PROFILE, TIME,
-                                     judged)
+                                     TimedRepo, judged)
 from test_smith_small import DONE, FIX_EDIT
 from test_smith_survey import READ_ALL, SUMMARY, SurveyCase
 
@@ -24,12 +24,13 @@ def says_speed_up(p, value=True):
     return dict(p, speed_up=value)
 
 
-class NoDocuments(SurveyCase):
+class NoDocuments(TimedRepo, SurveyCase):
     def setUp(self):
         super().setUp()
         for rel in ("README.md", "docs/rules.md", "docs/notes.md"):
             subprocess.run(["git", "-C", self.repo, "rm", "-q", "-f", rel], check=True)
         subprocess.run(["git", "-C", self.repo, "commit", "-q", "-m", "no docs"], check=True)
+        self.land()
 
     def measured(self, f):
         return [i for i, s in enumerate(f.seen) if "Before any plan, measure" in json.dumps(s["messages"])]
@@ -78,6 +79,7 @@ class NoDocuments(SurveyCase):
     def test_only_the_json_true_counts(self):
         for value in (False, "true", 1, "yes", None):
             with self.subTest(value=value):
+                self.unfix()  # T-4447: the timed close needs the bug back, the scripted edit mends it once per run
                 f, r, ev = self.go(plan(says_speed_up(PERF, value)), FIX_EDIT, DONE, CLOSE, NUMBERS, request=REQUEST)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(self.measured(f), [])
@@ -134,7 +136,7 @@ class ReplanFails(SurveyCase):
         self.assertEqual(run.plan, PERF)
 
 
-class JudgedRuns(SurveyCase):
+class JudgedRuns(TimedRepo, SurveyCase):
     """A run where the survey already asked the judge is not changed: its verdict stands, the plan's field is not read."""
 
     def test_the_judge_said_not_a_speed_up_so_the_plans_field_starts_no_measure(self):

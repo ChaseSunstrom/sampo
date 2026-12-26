@@ -102,6 +102,6 @@ class NavNudge(HookCase):
 
 class NavNudgeAgents(HookCase):
     def test_agent_files_carry_the_batching_line(self):
-        for name in ("fm-builder.md", "fm-reviewer.md"):
+        for name in ("builder.md", "reviewer.md"):
             lines = [x for x in read_text(os.path.join(AGENTS, name)).splitlines() if "batch independent reads" in x]
             self.assertEqual(len(lines), 1, f"{name}: one batching line")

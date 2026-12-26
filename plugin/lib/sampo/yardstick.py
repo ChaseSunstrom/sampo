@@ -6,13 +6,20 @@ Pure aggregation over what the three bench runners already stored, no run of its
   Terminal-Bench <state>/bench/tbench/<run>/results.json      (kind: the task's category)
 rows() reads them into one shape {suite, run, project, id, kind, arm, model, harness, passed, excluded, at}; a kind is
 the suite plus the kind inside it ("swe:django/django"), so two suites never share one.
+  replay   <state>/projects/<slug>/research/genesis/exam.jsonl (tier long): one row per graded goal of each
+           foreman, plain or smith line (oracle and empty lines are skipped); id is the goal's task id, kind is
+           replay:SIZE with the tier of that task's brief ("?" with no brief), so the same goals a local and a Claude
+           arm answered pair up. A session arm's model is the stamp it ran with.
   arm      from the model's profile: a local endpoint (loopback, a private LAN address, a .local or one-label host) is
-           local, an anthropic-kind profile or a Claude Code alias (sonnet, opus, haiku, claude-*, none given) is
-           claude, anything else is "other" and sits on neither side of the gap (it is counted, not dropped).
+           local, an anthropic-kind profile or a Claude Code alias (sonnet, opus, claude-*, none given) is claude, a
+           Haiku model is "smoke" (rune.smoke: a smoke signal, never a decision), anything else is "other"; smoke and
+           other sit on neither side of the gap (they are counted, not dropped). A replay line's arm: smith is local on
+           a local profile; foreman and plain are claude when stamped "default" or a Claude name.
   harness  what ran the model: sampo, bare, or the stored setup when it isn't plain (ablate:X, extra:<rival plugin>,
            head:<sha> of a version duel, marathon:N, compact:N), so a duel's run never replaces plain Sampo's row.
   excluded "infra" when the run died of the harness, not the model (a SWE pull/docker failure or "harness error", a
-           tbench build_failed/grade_failed): no verdict on the model, so it is counted apart and never a failure.
+           tbench build_failed/grade_failed, a replay goal the grader could not run): no verdict on the model, so it is
+           counted apart and never a failure.
 A task run again counts once per (task, arm, harness), by its newest run (the stored `at`, else the file's time), so a
 case rerun ten times, or run on two local models, does not outweigh the rest. gap() compares only the tasks both arms
 ran (same suite, project, id and harness): the claude pass rate minus the local one over those, with the tasks only
@@ -20,6 +27,7 @@ one arm ran, the excluded and the "other" ones as counts beside it. A pooled "al
 gap reads the plain harnesses (sampo, bare); a harness named by the caller reads that one. table() prints it, a kind
 under MIN_PAIRED paired tasks marked "low n" and sorted after the ones over it.
 Models advise, proof decides: a gap is a reading, nothing here gates a close or a merge."""
+import collections
 import ipaddress
 import json
 import os
@@ -34,10 +42,12 @@ MAX_JSONL = 1024 * 1024 * 1024  # SWE's results.jsonl keeps each patch, so it ma
 KIND_WIDTH = 80
 MIN_PAIRED = 3  # paired tasks under which a kind's gap is one or two lucky tasks: table() marks it "low n"
 PLAIN_HARNESSES = ("sampo", "bare")  # what an unfiltered gap reads; a duel, an ablation or a snippet arm is named
-CLAUDE_NAMES = ("claude", "sonnet", "opus", "haiku", "anthropic")  # Claude Code's aliases and the anthropic profile
+CLAUDE_NAMES = ("claude", "sonnet", "opus", "anthropic")  # Claude Code's aliases and the anthropic profile
 LOCAL_NAMES = tuple(n for n, _ in models.LOCAL)  # the built-in local servers' profile names
 INFRA_SWE = ("pull", "docker")  # bench_swe's failure classes that say nothing about the model
 INFRA_TBENCH = ("build_failed", "grade_failed")  # benchtb's `ended` values of a task the harness couldn't run or grade
+REPLAY_HARNESS = {"foreman": "sampo", "smith": "sampo", "plain": "bare"}  # the harness each long-exam arm ran under
+REPLAY_AGENTS = tuple(REPLAY_HARNESS)  # oracle and empty lines are zero-token arms, not a model: never read
 _LAN4 = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"))
 _LAN6 = ipaddress.ip_network("fc00::/7")
 
@@ -62,6 +72,8 @@ def arm_of(name, profiles=None):
         return "claude"  # bench cases run Claude Code's own default model when no --model is given
     if not isinstance(name, str):
         return "other"
+    if "haiku" in name.lower():  # rune.smoke's rule: a Haiku line is a smoke signal, on neither side
+        return "smoke"
     prof = (profiles or {}).get(name)
     if isinstance(prof, dict):
         if prof.get("kind") == "anthropic":
@@ -102,10 +114,12 @@ def _read_json(path, cap=MAX_JSON):
         return None
 
 
-def _row(suite, run, project, id_, kind, model, harness, passed, at, profiles, excluded=""):
+def _row(suite, run, project, id_, kind, model, harness, passed, at, profiles, excluded="", arm=None):
+    if type(passed) is not bool:
+        excluded = excluded or "infra"  # a missing verdict or a string like "false" is no score
     return {"suite": suite, "run": run, "project": project, "id": id_, "kind": _kind(suite, kind),
-            "arm": arm_of(model, profiles), "model": model, "harness": harness, "passed": bool(passed) and not excluded,
-            "excluded": excluded, "at": at}
+            "arm": arm or arm_of(model, profiles), "model": model, "harness": harness,
+            "passed": bool(passed) and not excluded, "excluded": excluded, "at": at}
 
 
 def _mtime(path):
@@ -144,10 +158,10 @@ def _case_harness(res):
     return "+".join(parts) or "sampo"
 
 
-def _case_rows(state, profiles):
+def _case_rows(state, profiles, project=None):
     base = os.path.join(state, "projects")
     files = []
-    for slug in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+    for slug in ([project] if project else sorted(os.listdir(base)) if os.path.isdir(base) else []):
         results = os.path.join(base, slug, "bench", "results")
         if os.path.isdir(results):
             files += [(os.path.join(results, fn), slug, fn) for fn in sorted(os.listdir(results)) if fn.endswith(".json")]
@@ -215,7 +229,80 @@ def _tbench_rows(state, profiles):
                            "infra" if x.get("ended") in INFRA_TBENCH else "")
 
 
-def rows(state_dir=None, profiles=None):
+def _replay_arm(agent, model, profiles):
+    """A long-exam line's arm: a Haiku stamp is smoke; smith is local on a local profile (anything else neither side);
+    foreman and plain are claude when stamped "default" or a Claude name. An unstamped line is "other" (on neither side)."""
+    a = arm_of(model, profiles) if isinstance(model, str) and model else "other"
+    if a == "smoke":
+        return a
+    if agent == "smith":
+        return "local" if a == "local" else "other"
+    return "claude" if model == "default" or a == "claude" else "other"
+
+
+def _replay_tier(state, slug, task, tiers):
+    """The size (S, M, L) of a task's brief in this project, "?" with none (as long._tier reads it, archive aside)."""
+    if (slug, task) not in tiers:
+        try:  # the briefs live in the project's state folder, so the repo root is not needed to find them
+            b = core.find_brief(core.Project(slug, "", os.path.join(state, "projects", slug)), task)
+            tiers[slug, task] = core.canonical_tier(b.meta.get("tier")) if b is not None else ""
+        except (OSError, ValueError, KeyError, TypeError):
+            tiers[slug, task] = ""
+    return tiers[slug, task] or "?"
+
+
+def _replay_files(state, project=None):
+    """[(path, slug, tower)] of every long-exam file: each project's root tower's (research/genesis/exam.jsonl, tower
+    "") and each named tower's (research/genesis/towers/<name>/exam.jsonl, rune.py's home for a tower)."""
+    base = os.path.join(state, "projects")
+    files = []
+    for slug in ([project] if project else sorted(os.listdir(base)) if os.path.isdir(base) else []):
+        genesis = os.path.join(base, slug, "research", "genesis")
+        files.append((os.path.join(genesis, "exam.jsonl"), slug, ""))
+        try:
+            names = sorted(os.listdir(os.path.join(genesis, "towers")))
+        except OSError:
+            names = []  # no tower yet
+        files.extend((os.path.join(genesis, "towers", n, "exam.jsonl"), slug, n) for n in names)
+    return files
+
+
+def _replay_rows(state, profiles, project=None):
+    """Each project's graded long-exam goals (the root tower's and each named tower's exam.jsonl, tier long) as replay
+    rows: one per goal. Newest file first, and each file's newest lines first, so rows() cutting at MAX_ROWS drops the
+    oldest."""
+    tiers = {}
+    for mtime, (path, slug, tower) in _newest_first(_replay_files(state, project)):
+        try:  # a file gone between the checks and the open is one the yardstick lacks, not the rest of the replay rows
+            if not os.path.isfile(path) or os.path.getsize(path) > MAX_JSONL:
+                continue
+            f = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for raw in reversed(collections.deque(f, maxlen=MAX_ROWS)):  # the tail only: a file is appended to
+                try:
+                    x = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue  # a torn last line of a killed run, or a line nested past the parser
+                if not (isinstance(x, dict) and x.get("tier") == "long" and x.get("agent") in REPLAY_AGENTS
+                        and isinstance(x.get("goals"), list)):
+                    continue
+                stamp = core.parse_ts(x.get("at"))
+                at = stamp.timestamp() if stamp else mtime
+                model = x.get("model")
+                arm = _replay_arm(x["agent"], model, profiles)
+                run = x.get("run") if isinstance(x.get("run"), str) else ""
+                run = f"{tower}/{run}" if tower else run  # T-6456: a tower's exam names its tower
+                for g in x["goals"]:
+                    if isinstance(g, dict) and isinstance(g.get("id"), str):  # error: the grader ran no verdict
+                        infra = "infra" if g.get("error") else ""
+                        yield _row("replay", run, slug, g["id"],
+                                   _replay_tier(state, slug, g["id"], tiers), model, REPLAY_HARNESS[x["agent"]],
+                                   g.get("true_done"), at, profiles, excluded=infra, arm=arm)
+
+
+def rows(state_dir=None, profiles=None, *, project=None):
     """Every stored bench row, newest run per (suite, project, id, arm, harness), as one list of dicts. A model on
     neither side ("other") keeps its own row per model. An excluded run never replaces a real result. `profiles` is
     {name: profile}; None reads models.json (unreadable counts as none)."""
@@ -226,12 +313,14 @@ def rows(state_dir=None, profiles=None):
         except (models.ModelError, OSError):
             profiles = {}
     newest = {}
-    for source in (_case_rows, _swe_rows, _tbench_rows):
+    for source in (_case_rows, _swe_rows, _tbench_rows, _replay_rows):
         try:
-            for n, r in enumerate(source(state, profiles)):
+            selected = {"project": project} if project and source in (_case_rows, _replay_rows) else {}
+            for n, r in enumerate(source(state, profiles, **selected)):
                 if n >= MAX_ROWS:
                     break
-                key = (r["suite"], r["project"], r["id"], r["arm"], r["harness"], str(r["model"]) if r["arm"] == "other" else "")
+                kept = str(r["model"]) if r["arm"] in ("other", "smoke") else ""  # each other or Haiku model its own row
+                key = (r["suite"], r["project"], r["id"], r["arm"], r["harness"], kept)
                 old = newest.get(key)
                 if old is None or (not r["excluded"] if bool(r["excluded"]) != bool(old["excluded"])
                                    else (r["at"], r["run"]) >= (old["at"], old["run"])):
@@ -241,7 +330,7 @@ def rows(state_dir=None, profiles=None):
     return sorted(newest.values(), key=lambda r: (r["suite"], r["kind"], r["id"], r["harness"], str(r["model"])))
 
 
-COUNTS = ("claude_only", "local_only", "other", "excluded_claude", "excluded_local")
+COUNTS = ("claude_only", "local_only", "other", "smoke", "excluded_claude", "excluded_local")
 
 
 def _rates(paired, counts):
@@ -269,8 +358,8 @@ def gap(rs, harness=None):
     for kind, group in sorted(by.items()):
         tasks, counts = {}, dict.fromkeys(COUNTS, 0)
         for r in group:
-            if r["arm"] == "other":
-                counts["other"] += 1
+            if r["arm"] in ("other", "smoke"):
+                counts[r["arm"]] += 1
             else:
                 tasks.setdefault((r["suite"], r["project"], r["id"], r["harness"]), {})[r["arm"]] = r
         paired = []
@@ -299,7 +388,8 @@ def _note(g, min_paired):
     """What the cells leave out: a thin sample, the tasks one arm ran, the other models' rows, the infra failures."""
     unpaired, infra = g["claude_only"] + g["local_only"], g["excluded_claude"] + g["excluded_local"]
     parts = ["low n"] if g["paired"] and g["paired"] < min_paired else []
-    parts += [f"{n} {word}" for n, word in ((unpaired, "unpaired"), (g["other"], "other-model"), (infra, "infra")) if n]
+    parts += [f"{n} {word}" for n, word in ((unpaired, "unpaired"), (g["other"], "other-model"), (g["smoke"], "smoke"),
+                                            (infra, "infra")) if n]
     return ", ".join(parts)
 
 
@@ -313,9 +403,25 @@ def table(g, min_paired=MIN_PAIRED):
                    key=lambda k: (g[k]["gap"] is None, g[k]["paired"] < min_paired, -(g[k]["gap"] or 0), k))
     order = kinds + (["all"] if "all" in g else [])
     width = max(len("kind"), *(len(k) for k in order))
-    lines = [f"{'kind':<{width}}  {'claude':>8}  {'local':>8}  {'gap':>9}  note"]
+    lines = [f"{'kind':<{width}}  {'claude':>8}  {'local':>8}  {'gap':>9}  {'paired':>6}  note"]
     for k in order:
         x = g[k]
         pts = "n/a" if x["gap"] is None else f"{x['gap'] * 100:+.0f} pts"
-        lines.append(f"{k:<{width}}  {_cell(x, 'claude'):>8}  {_cell(x, 'local'):>8}  {pts:>9}  {_note(x, min_paired)}".rstrip())
+        lines.append(f"{k:<{width}}  {_cell(x, 'claude'):>8}  {_cell(x, 'local'):>8}  {pts:>9}  {x['paired']:>6}  "
+                     f"{_note(x, min_paired)}".rstrip())
     return "\n".join(lines)
+
+
+def ledger_path():
+    return os.path.join(core.state_dir(), "bench", "yardstick.jsonl")
+
+
+def record(p, scores, harness=None, *, pin=None, arms=None):
+    """T-5009: store only aggregate counts and rates. Only a pinned comparison qualifies for measures."""
+    row = dict(at=core.now(), project=p.slug, harness=harness, paired=pin is not None, gap=scores)
+    if pin is not None:
+        row.update(set=pin, models=arms)
+    path = ledger_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    core.append_line(path, json.dumps(row, allow_nan=False), nofollow=True)
+    return row

@@ -10,7 +10,7 @@ are quoted in the seed and apply here unchanged.
 Work that starts without the user, and a trigger layer that is known to be alive. Grounded before filing (Mission 3's
 lesson), most of #11 is already built: standing orders that capture on a schedule or when a file changes (fm orders,
 T-0452), the hourly model-free tick and the nightly run (fm night, T-2356), a CI fetch and issue watching only where
-meta `watch` records the user's yes (with a cap of 20 issues per repo a day), timers staged under state and installed
+meta `watch` records the user's yes (with a cap of N issues per repo a day), timers staged under state and installed
 on one yes (fm night --stage / --install, T-2357), trigger routes, budgets and precision (fm triggers, T-2276, T-2355),
 and heartbeats that catch a run that wedged or was killed (fmserve.beat). Units run with Persistent=true, so a machine
 that was asleep at the hour runs the job when it wakes. Measured now: the installed tick last fired at 23:00 with

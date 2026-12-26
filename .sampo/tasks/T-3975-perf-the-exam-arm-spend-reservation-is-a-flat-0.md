@@ -13,7 +13,7 @@ batched_in: T-6672
 ---
 # PERF: the exam-arm spend reservation is a flat $0.50 per scenario whatever the model or…
 ## Raw request
-> PERF: the exam-arm spend reservation is a flat $0.50 per scenario whatever the model or --budget (louhi run_agent / the spend guard), so a Haiku arm is over-reserved about 5x and a cheap arm is refused near the day cap (T-3952 was refused with $4.5 left for a $0.5-budget run): reserve by the model's price and --budget
+> PERF: the exam-arm spend reservation is a flat $N per scenario whatever the model or --budget (louhi run_agent / the spend guard), so a Haiku arm is over-reserved about 5x and a cheap arm is refused near the day cap (T-3952 was refused with $N left for a $N-budget run): reserve by the model's price and --budget
 ## Interpretation
 ## Assumptions (confidence)
 ## Acceptance criteria

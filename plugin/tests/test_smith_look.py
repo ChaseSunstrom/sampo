@@ -7,6 +7,10 @@ reply of {"gaps": [...]}, and a task's steps are its calls, so no real model is 
 import json
 import os
 import re
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from helpers import read_text
 from test_code import PLAN, CodeCase, call, plan
@@ -40,7 +44,8 @@ def reply(*gaps):
 
 
 def gap(n):
-    return {"gap": f"a flag file is missing ({n})", "file": "calc.py", "check": f"test -f flag{n}.txt"}
+    return {"gap": f"a flag file is missing ({n})", "file": "calc.py", "output": f"flag{n}.txt",
+            "check": f"grep -qx x flag{n}.txt"}
 
 
 def flag(n):
@@ -55,6 +60,51 @@ def looks(f):
 
 def closed(r):
     return [e for e in events(r) if e["event"] == "closed"]
+
+
+class GapRestore(unittest.TestCase):
+    def test_a_new_gap_cannot_inherit_a_pending_forced_action(self):
+        from sampo import smith
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("sampo.bus.drop_session"):
+            run = smith.Run(SimpleNamespace(), tmp, tmp)
+            run.tid = "T-1"
+            run.explored, run.held_looks, run.forced_turns = 8, 4, 3
+            smith._lookback_swap(run, run.tid)
+            self.assertEqual((run.explored, run.held_looks, run.forced_turns), (0, 0, 0))
+
+    def test_only_the_failed_gaps_own_empty_directories_are_pruned(self):
+        from sampo import smith
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("sampo.bus.drop_session"):
+            root = os.path.realpath(tmp)
+            run = smith.Run(SimpleNamespace(), root, root)
+            run.tid = "T-1"
+            smith._lookback_swap(run, run.tid)
+            run.tid = "T-2"
+            os.mkdir(os.path.join(root, "existing"))
+            with mock.patch.object(run, "guard", return_value=None), mock.patch.object(run, "after"):
+                for rel in ("existing/new/deep/bad.py", "shared/new/bad.py", "linked/bad.py", "replaced/bad.py"):
+                    before = run.touch(rel)
+                    self.assertIn("wrote", run.write(rel, "x = (\n"))
+                    self.assertIn("parse", run.parse_after(before))
+            with open(os.path.join(root, "shared", "other.txt"), "w", encoding="utf-8") as f:
+                f.write("preserve")
+            for name in ("linked", "replaced"):
+                path = os.path.join(root, name)
+                os.rename(path, path + ".saved")
+                if name == "linked":
+                    os.symlink(path + ".saved", path)
+                else:
+                    os.mkdir(path)
+                    with open(os.path.join(path, "bad.py"), "w", encoding="utf-8") as f:
+                        f.write("user = (\n")
+            result = run.unwind()
+            self.assertEqual(result["restored"], ["existing/new/deep/bad.py", "shared/new/bad.py"])
+            self.assertEqual(os.listdir(os.path.join(root, "existing")), [])
+            self.assertEqual(os.listdir(os.path.join(root, "shared")), ["other.txt"])
+            self.assertTrue(os.path.islink(os.path.join(root, "linked")))
+            self.assertEqual(read_text(os.path.join(root, "linked.saved", "bad.py")), "x = (\n")
+            self.assertEqual(read_text(os.path.join(root, "replaced", "bad.py")), "user = (\n")
+            self.assertIn("existing/new/deep/bad.py", read_text(result["patch"]))
 
 
 class Goal(CodeCase):
@@ -75,7 +125,8 @@ class Calc(Goal):
         self.assertEqual(len(looks(f)), 2, "one look found the gap, the next was dry")
         self.assertIn("assert calc.mul(2, 3) == 6", read_text(os.path.join(self.repo, "test_calc.py")))
         self.assertEqual(self.task("T-0001")["status"], "done")
-        self.assertEqual(self.task("T-0002")["status"], "done", "the gap is the next task of the same run")
+        # built, not landed: trunk has not got the first task's commit (T-9670)
+        self.assertEqual(self.task("T-0002")["status"], "verifying", "the gap is the next task of the same run")
         ended = closed(r)
         self.assertEqual([e["task"] for e in ended], ["T-0001", "T-0002"], "each task closes; the last says the looks")
         self.assertNotIn("looks", ended[0])
@@ -107,11 +158,21 @@ class Calc(Goal):
         self.assertNotIn("Some prose that is not a promise", user, "only headings and bullet lines")
         self.assertRegex(user, r"calc\.py: mul\b", "the function no test names")
         self.assertNotRegex(user, r"calc\.py: add\b", "test_calc.py names add")
+        self.assertNotIn("no criterion names", user, "T-14193: every changed function is named, so nothing is added")
         self.assertIn("Make calc.add add", user, "what this run already did")
         self.assertRegex(user, r"<data-[0-9a-f]{12}>\n[^<]*mul\(a, b\) returns the product")
         body = f.seen[i]
         self.assertIsNot(body.get("chat_template_kwargs", {}).get("enable_thinking"), True, "a look never thinks")
         self.assertFalse(body.get("tools"), "a look is read-only: it is given no tool")
+
+    def test_next_task_the_look_is_told_of_a_changed_function_no_criterion_names(self):  # T-14193 (T-11564)
+        both = [FIRST[0], FIRST[1], call("edit", file="calc.py", old="a * b", new="a * b + 1"), FIRST[2]]
+        f, r = self.run_goal(plan(TWO), *both, reply())
+        user = sent(f, looks(f)[0])
+        said = user.split("Functions this run changed that no criterion names", 1)
+        self.assertEqual(len(said), 2, r.stdout + r.stderr)
+        self.assertRegex(said[1], r"calc\.py: review: mul changes behaviour \(mul\(.*no criterion names it")
+        self.assertNotIn("review: add ", said[1], "a criterion names calc.add")
 
 
 class Bound(Goal):
@@ -119,7 +180,7 @@ class Bound(Goal):
         f, r = self.run_goal(plan(TWO), *FIRST, reply(gap(1)), *flag(1), reply(gap(2)), *flag(2),
                              reply(gap(3)), *flag(3))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(f.script, [], "the fourth look is never asked")
+        self.assertEqual(f.script, [], r.stdout[-1500:])
         self.assertEqual(len(looks(f)), 3, "the bound: three rounds")
         ended = closed(r)
         self.assertEqual(len(ended), 4, "the first task and three gap tasks")
@@ -128,7 +189,7 @@ class Bound(Goal):
 
     def test_bound_a_gap_named_again_is_tried_twice_then_the_loop_ends(self):
         def same(n):
-            return {"gap": "a flag file is missing", "file": "calc.py", "check": f"test -f flag{n}.txt"}
+            return dict(gap(n), gap="a flag file is missing")
 
         f, r = self.run_goal(plan(TWO), *FIRST, reply(same(1)), *flag(1), reply(same(2)), *flag(2), reply(same(3)))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -209,6 +270,20 @@ class Planted(CodeCase):
         self.assertEqual(len(final["looks"][0]["dropped"]), 5)
         self.assertIn("the last look found nothing", final["text"])
         self.assertFalse(os.path.exists(os.path.join(self.repo, "flag1.txt")))
+
+    def test_missing_inputs_and_misdeclared_outputs_do_not_displace_a_valid_gap(self):
+        bad = [{"gap": "run a missing script", "file": "calc.py", "check": "python3 absent.py"},
+               dict(gap(1), output="something-else.txt"), dict(gap(2), output="../flag2.txt"),
+               dict(gap(3), output="calc.py"), dict(gap(4), output=["flag4.txt"])]
+        f, r = self.run_goal(plan(TWO), *FIRST, reply(*bad, gap(5)), *flag(5), reply())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(f.script, [], r.stdout[-1500:])
+        review = closed(r)[-1]["looks"][0]
+        self.assertEqual(review["found"], [gap(5)["gap"]])
+        self.assertEqual(len(review["dropped"]), len(bad))
+        self.assertEqual(read_text(os.path.join(self.repo, "flag5.txt")), "x\n")
+        self.assertIn("flag5.txt", str(self.task("T-0002")["steps"]))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "absent.py")))
 
     def test_planted_at_most_three_gaps_become_the_task(self):
         four = [gap(n) for n in range(1, 5)]

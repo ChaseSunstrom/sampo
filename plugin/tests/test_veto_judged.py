@@ -147,12 +147,54 @@ class Calls(Base):
         hooks._veto_turn(self.p, "go on", False)
         self.assertEqual(len(calls), 2)
 
-    def test_a_down_model_is_not_probed_again_within_minutes(self):
-        from sampo import moonscale
-        with mock.patch.object(moonscale, "_local", return_value=None) as probe:
-            self.assertIsNone(hooks.veto_ask(self.p))
-            self.assertIsNone(hooks.veto_ask(self.p))
-        self.assertEqual(probe.call_count, 1)
+    def test_a_failed_call_skips_its_profile_for_the_next_veto_ask(self):
+        from sampo import models, moonscale
+        prof = dict(name="labels", kind="openai", purposes=["structured"], model="labeler", base_url="http://127.0.0.1:9")
+        sent = []
+
+        def fail(*args, **kwargs):
+            sent.append(1)
+            raise models.ModelError("no answer", transient=True)
+        self.enterContext(mock.patch.object(moonscale, "_generative", return_value=[prof]))
+        self.enterContext(mock.patch.object(moonscale, "_up", return_value=True))
+        self.enterContext(mock.patch.object(moonscale.c, "read_meta", return_value={}))
+        self.enterContext(mock.patch.object(models, "complete", side_effect=fail))
+        def forget_marks():  # the down marks are process-wide: a later test must not inherit this profile's
+            moonscale._down.clear()
+            moonscale._shared[:] = [0.0, {}]
+        self.addCleanup(forget_marks)
+        ask = hooks.veto_ask(self.p)
+        self.assertIsNotNone(ask)
+        self.assertIsNone(ask("classify", "message"))
+        self.assertIsNone(hooks.veto_ask(self.p), "the profile the failed call marked down is skipped")
+        self.assertEqual(len(sent), 1, "the down profile is not called again")
+        self.assertFalse(os.path.exists(os.path.join(self.p.dir, "veto_judge_down")))
+        self.assertIs(moonscale.local_for(False, "structured"), prof, "a judge slower than 1.5 s is still up for every other caller")
+        moonscale._down.clear()  # as the next hook process starts: only the shared file is left
+        moonscale._shared[:] = [0.0, {}]
+        self.assertIsNone(hooks.veto_ask(self.p), "the next process skips it too")
+        self.assertIs(moonscale.local_for(False, "structured"), prof)
+
+    def test_a_judge_that_failed_leaves_the_question_to_the_next_profile(self):  # T-14212
+        from sampo import models, moonscale
+        profs = [dict(name=n, kind="openai", purposes=["structured"], model=n, base_url="http://127.0.0.1:9") for n in ("a", "b")]
+        asked = []
+
+        def answer(prof, *args, **kwargs):
+            asked.append(prof["name"])
+            if len(asked) == 1:
+                raise models.ModelError("HTTP 500", status=500)  # no timeout: shared with the next process as well
+            return {"text": "ok"}
+        self.enterContext(mock.patch.object(moonscale, "_generative", return_value=profs))
+        self.enterContext(mock.patch.object(moonscale, "_up", return_value=True))
+        self.enterContext(mock.patch.object(moonscale.c, "read_meta", return_value={}))
+        self.enterContext(mock.patch.object(models, "complete", side_effect=answer))
+        self.addCleanup(lambda: (moonscale._down.clear(), moonscale._shared.__setitem__(slice(None), [0.0, {}])))
+        self.assertIsNone(hooks.veto_ask(self.p)("s", "u"))
+        moonscale._down.clear()
+        moonscale._shared[:] = [0.0, {}]
+        self.assertEqual(hooks.veto_ask(self.p)("s", "u"), "ok")
+        self.assertEqual(len(set(asked)), 2, asked)
 
 
 class Recoverable(Base):
@@ -224,6 +266,14 @@ class Recoverable(Base):
         import fmguard  # restoring a rule tightens; only the word rm is the user's (and "restore" is not it)
         self.assertEqual(fmguard.USER_ONLY_FM["vetoes"][0], "rm")
         self.assertFalse(fmguard._user_only_hit("rm", "restore"))
+
+    def test_the_guard_keeps_local_first_on_and_account_registration_the_users(self):  # T-6823 review: an agent cannot forge its evidence or add an account
+        import fmguard
+        self.assertTrue(fmguard._user_only_hit(fmguard.USER_ONLY_FM["localruns"][0], "--on"))
+        self.assertTrue(fmguard._user_only_hit(fmguard.USER_ONLY_FM["localruns"][0], "--o"))  # argparse's abbreviation
+        self.assertFalse(fmguard._user_only_hit(fmguard.USER_ONLY_FM["localruns"][0], "--agreement"))
+        self.assertTrue(fmguard._user_only_hit(fmguard.USER_ONLY_FM["accounts"][0], "add"))
+        self.assertFalse(fmguard._user_only_hit(fmguard.USER_ONLY_FM["accounts"][0], "list"))
 
 
 class OneWord(Base):

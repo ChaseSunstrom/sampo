@@ -92,7 +92,7 @@ class StoredAtTheStop(LandCase):
         self.assertIn(f"CHANGELOG: Does a thing ({tid}).", fields)
 
     def test_a_fixer_or_resolver_report_is_stored_for_its_lane(self):  # T-5681, T-5854; T-5984 (T-5774 had narrowed it)
-        for n, agent in enumerate((a for a in c.CLOSE_FIELD_AGENTS if a in ("fm-fixer", "fm-resolver")), start=1):
+        for n, agent in enumerate((a for a in c.CLOSE_FIELD_AGENTS if a in ("fixer", "resolver")), start=1):
             tid = self.lane(n, f"f{n}.txt")
             block = BLOCK.replace("T-0007", tid)
             self.hook("SubagentStop", {"agent_type": f"sampo:{agent}", "agent_id": f"a1b2c3d{n}",
@@ -102,10 +102,19 @@ class StoredAtTheStop(LandCase):
     def test_an_agent_outside_the_close_field_list_stores_nothing(self):  # T-5984
         tid = self.lane(1, "a.txt")
         block = BLOCK.replace("T-0007", tid)
-        for agent in ("sampo:fm-scout", "sampo:fm-reviewer", "Explore"):
+        for agent in ("sampo:scout", "sampo:reviewer", "Explore"):
             self.hook("SubagentStop", {"agent_type": agent, "agent_id": "a1b2c3d9",
                                        "last_assistant_message": f"Done.\n\n{block}\nNoticed: none\n"})
             self.assertEqual(self.brief(tid).section("Close fields").strip(), "", agent)
+
+    def test_a_report_whose_close_lines_name_no_task_says_what_it_dropped(self):  # T-8611
+        tid = self.lane(1, "a.txt")
+        no_id = BLOCK.replace(" (T-0007)", "")
+        fields, _ = self.stop(tid, f"Done.\n\n{no_id}\nNoticed: none\n")
+        self.assertEqual(fields, "", "a block with no (T-NNNN) stores nothing")
+        rows = c.ledger_events(c.find_project(self.repo), ["close_fields_dropped"])  # no bound task: the ledger says it
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["data"]["keys"], "changelog, title, lesson, numbers, docs")
 
     def test_a_report_whose_lines_are_not_its_end_leaves_a_log_line_naming_why(self):
         tid = self.lane(1, "a.txt")
@@ -128,7 +137,7 @@ class FromTheTipCommit(LandCase):
         subprocess.run(["git", "-C", lane, "commit", "-qm", msg], check=True, capture_output=True)
         return lane
 
-    def stop(self, tid, msg, cwd=None, agent="sampo:fm-builder"):
+    def stop(self, tid, msg, cwd=None, agent="sampo:builder"):
         self.hook("SubagentStop", {"agent_type": agent, "agent_id": "a1b2c3d4", "last_assistant_message": msg,
                                    "cwd": cwd or os.path.join(self.tmp, "lane1")})
         return self.brief(tid).section("Close fields").strip()
@@ -156,7 +165,7 @@ class FromTheTipCommit(LandCase):
         self.assertEqual(self.stop(tid, "Done.\n"), "", "prose after the block is not a trailer block")
         self.commit(tid, self.trailers(tid))
         self.assertEqual(self.stop(tid, "Done.\n", cwd=self.repo), "", "the main checkout is no lane")
-        self.assertEqual(self.stop(tid, "Done.\n", agent="sampo:fm-scout"), "", "a scout stores none")
+        self.assertEqual(self.stop(tid, "Done.\n", agent="sampo:scout"), "", "a scout stores none")
 
     def test_only_a_builder_stop_stores_tip_trailers(self):
         # a general-purpose or claude stop could store a stale intermediate tip first, and the first stored wins
@@ -164,7 +173,7 @@ class FromTheTipCommit(LandCase):
         self.commit(tid, self.trailers(tid))
         for agent in ("general-purpose", "claude"):
             self.assertEqual(self.stop(tid, "Done.\n", agent=agent), "", agent)
-        self.assertIn("CHANGELOG", self.stop(tid, "Done.\n", agent="fm-builder"))
+        self.assertIn("CHANGELOG", self.stop(tid, "Done.\n", agent="fm-" + "builder"))
 
     def test_a_tip_that_names_another_task_stores_nothing(self):
         tid = self.lane(1, "a.txt")
@@ -180,7 +189,7 @@ class FromTheTipCommit(LandCase):
         other = os.path.join(self.tmp, "elsewhere")
         os.makedirs(other)
         self.assertEqual(self.stop(tid, "Done.\n", cwd=other), "")
-        pl = {"agent_type": "sampo:fm-builder", "agent_id": "a1b2c3d4", "last_assistant_message": "Done.\n",
+        pl = {"agent_type": "sampo:builder", "agent_id": "a1b2c3d4", "last_assistant_message": "Done.\n",
               "cwd": os.path.join(self.tmp, "lane1")}
         for what in ("find_project", "find_brief"):
             with mock.patch.object(shooks.c, what, side_effect=RuntimeError("boom")):
@@ -199,23 +208,57 @@ class LandSaysWhy(LandCase):
 
     def test_a_brief_with_no_close_fields_and_no_report_says_none_came(self):
         tid = self.lane(1, "a.txt", when=OLD, bare=True)  # T-6524: a qualifying commit subject derives the close line unless bare
+        self.untitle(tid)  # T-12816: nor does its title
         msg = self.message(tid)
         self.assertIn("no close fields on its brief", msg)
         self.assertNotIn("had no CHANGELOG line", msg)
         self.assertNotIn("not at its end", msg)
 
+    def test_repeated_missing_fields_stop_before_the_fourth_draft_and_new_fields_unblock(self):
+        from sampo import train
+        from unittest import mock
+        tid = self.lane(1, "a.txt", when=OLD, bare=True)
+        self.untitle(tid)
+        self.audited(tid)
+        self.git("merge", "--no-ff", "-q", "-m", "merge lane 1", "foreman/lane1")
+        p = c.find_project(self.repo)
+        with mock.patch.object(train._Drafter, "__call__", return_value="") as write:
+            for draft in (True, False):
+                results = [train._close(c.find_project(self.repo), self.repo, tid, draft=draft) for _ in range(6)]
+                self.assertTrue(all(why and not done for why, done in results), results)
+                self.assertEqual(write.call_count, 3)
+                self.assertIn("waiting on the brief", results[-1][0])
+        self.assertEqual(len(c.ledger_events(p, ["close_fields_held"])), 2)
+        self.assertEqual(len(c.ledger_events(p, ["gate_refused"])), 6)
+        self.assertNotEqual(self.brief(tid).status, "done")
+        b = self.brief(tid)
+        self.assertEqual(train._field_attempt(p, b, "new-revision", True), 1)
+        b.append_log("still waiting for fields")
+        c.save_brief(p, b)
+        self.assertIn("waiting on the brief", train._close(p, self.repo, tid)[0])
+        b.set_section("Close fields", f"CHANGELOG: Fix the row counter ({tid}).")
+        c.save_brief(p, b)
+        with mock.patch.object(train, "_close_record", wraps=train._close_record) as read:
+            why, _ = train._close(p, self.repo, tid, draft=False)
+            self.assertTrue(read.called)
+            self.assertNotIn("no close fields", why)
+
     def test_a_land_that_leaves_a_close_for_its_fields_logs_the_gate_it_refused_at(self):
         # T-6049: the close's refusal carries an explicit gate id the evidence report joins, whatever its text says
         tid = self.lane(1, "a.txt", when=OLD, bare=True)  # T-6524: a derived close line would close it, no refusal to log
+        self.untitle(tid)  # T-12816
         self.message(tid)
         ev = [e for e in c.ledger_events(c.find_project(self.repo), ("gate_refused",)) if e.get("task") == tid]
         self.assertEqual([(e["data"]["gate"], e["data"]["where"]) for e in ev], [("close:fields", "land")], ev)
 
     def test_a_brief_whose_report_had_lines_the_rule_refused_says_so(self):
-        tid = self.lane(1, "a.txt", when=OLD)
+        tid = self.lane(1, "a.txt", when=OLD, bare=True)  # T-13514: a commit subject that qualifies gives the line
+        self.untitle(tid)  # T-12816: and so does the title
         self.hook("SubagentStop", {"agent_type": "general-purpose", "agent_id": "a1b2c3d4",
                                    "last_assistant_message": f"It said:\nCHANGELOG: Quoted ({tid}).\nDone.\n"})
         msg = self.message(tid)
+        self.assertIn("CHANGELOG is the one field missing", msg[:400])
+        self.assertIn(f"sampo task set {tid} --section 'Close fields'", msg)
         self.assertIn("no close fields on its brief", msg)
         self.assertIn("not at its end", msg)
         self.assertTrue(os.path.isdir(os.path.join(self.tmp, "lane1")), "left alone")

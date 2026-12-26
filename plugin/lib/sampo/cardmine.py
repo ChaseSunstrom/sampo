@@ -7,7 +7,7 @@ repeats --sequences` ranks (3+ calls, 2+ sessions), the plan gate's refusals by 
 events) and the guard refusals Sampo forgave (guard_forgiven), so cards cover planning and ops, not only file utilities.
 One writer appends the requests to that same requests.jsonl, each {at, source, title, why, count, examples}.
 
-A request holds aggregates only: counts, verbs and file kinds drawn from the fixed lists below, tool names that look
+A mined request holds aggregates only: counts, verbs and file kinds drawn from the fixed lists below, tool names that look
 like names, failure classes and tiers. No word of a prompt, a brief, a file, a path or a secret is copied: a word
 outside VERBS and KINDS is counted and dropped, so the raw text never leaves its record (a test plants a secret and a
 prompt in every source and reads each request back for them).
@@ -26,7 +26,10 @@ import re
 from sampo import callcards
 from sampo import core as c
 from sampo import lib
+from sampo import repeats
+from sampo import trials
 
+MINED_TOP = 3  # T-10440: the most repeated requests one pass files as pre-registered trials (write on)
 MIN_MISSES = 2  # pick misses of one verb and file kind before it is a request
 MIN_FIXES = 3  # closed FIX tasks with alike titles
 TOP = 10  # candidates a source offers per run
@@ -49,11 +52,20 @@ KINDS = {"py": "python", "python": "python", "js": "javascript", "javascript": "
          "css": "css", "svg": "svg", "sql": "sql", "txt": "text", "csv": "csv", "xml": "xml", "swift": "swift"}
 COUNTED = ("verb", "verbs", "kinds", "kind", "class", "misses", "nearest_score_max", "scenarios", "tasks", "tiers",
            "tools", "sessions", "saved")  # the keys an example may carry
-SOURCES = ("pick_miss", "bench_fail", "fix_repeat", "routine", "plan_refusal", "guard_false", "stack_rule")
+SOURCES = ("pick_miss", "bench_fail", "fix_repeat", "routine", "plan_refusal", "guard_false", "stack_rule", "transcript")
 # T-5887: the sessions' own chores (routines, plan-gate refusals, forgiven guard refusals): fewer per run, so a first run
 # over a long history asks for the dozen that repeat most, not forty
 NEW_TOP = 5
-NEW_SOURCES = ("routine", "plan_refusal", "guard_false")
+NEW_SOURCES = ("routine", "plan_refusal", "guard_false", "transcript")
+# T-14518: a Bash habit's title keeps these words only (the command heads and the sampo words a habit is made of); any
+# other word (a path, a name, a secret) is a placeholder, so no transcript text reaches a request
+SHAPE_WORDS = frozenset(("sampo", "git", "python", "python3", "pytest", "cat", "sed", "grep", "rg", "tail", "head", "ls",
+                         "find", "cd", "pgrep", "timeout", "nice", "df", "free", "uptime", "ps", "jq", "curl", "gh",
+                         "make", "npm", "cargo", "go", "wc", "sort", "uniq", "awk", "date", "stat", "echo", "task", "lane",
+                         "focus", "show", "list", "status", "digest", "evidence", "log", "check", "gates", "queue",
+                         "next", "which", "repeats", "cost", "recall", "ideas", "audit", "prep", "lib", "card", "call",
+                         "outline", "state", "doctor", "land", "train", "verify", "brief", "diff", "plan", "prove",
+                         "memory", "logs", "trace", "why", "traces", "budget", "lanes", "sync", "dismiss"))
 # T-5639: every Avoid rule of the project's stack cards is a request (no cap), and a stack card covers nothing of its own
 UNCAPPED = ("stack_rule",)
 # review (intent lens): a stack card's rules are requested only under a licence the card names as open (frontmatter)
@@ -122,6 +134,90 @@ def _requests(path):
     return [x for x in c.tail_jsonl(path, MAX_ROWS) if isinstance(x, dict)]
 
 
+def _file_once(path, key, **row):
+    """Serialize the duplicate check with the append across simultaneous closes. Look back beyond the mining window
+    for this exact key, decoding matching lines only. A torn last line must not suppress a retry."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    held = c.lock_wait(path + ".lock", timeout=0.5)
+    if held is None:
+        raise OSError("card request lock busy or unwritable")
+    with held:
+        token = key.encode("ascii")
+        try:
+            with c.open_regular(path) as f:
+                for line in f:
+                    if token in line:
+                        try:
+                            prior = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        if isinstance(prior, dict) and prior.get("key") == key:
+                            return False
+        except FileNotFoundError:
+            pass
+        c.append_line(path, json.dumps(dict(row, at=c.now(), key=key, count=1)), nofollow=True)
+        return True
+
+
+def teach_ready(p, task):
+    """A successful finish may still be verifying, waiting for the land commit or deferring linked tests.
+    The writer queue learns only from a settled close with substantive machine evidence."""
+    from sampo import cli, lanes, ledger, train
+    b = c.find_brief(p, task)
+    if not b or b.status != "done" or b.meta.get("verified") not in ("ok", "strong"):
+        return False
+    if any(b.meta.get(k) for k in ("unproven", "lead_claim", "changes_asked")) or b.waived_acs():
+        return False
+    passed, tagged = cli._recorded_checks(b)
+    criteria = b.acceptance()
+    if not criteria or not passed:
+        return False
+    for ac in criteria:
+        cmd = c.verify_of(ac.text)
+        if not ac.checked or (cmd not in passed if cmd else ac.n not in tagged):
+            return False
+    return not (train._commit_pending(b) or lanes.landing_wait(p, b) or ledger.pending_line(p, b.id))
+
+
+def teach_back(task, text, *, project=""):
+    """T-5638: opt in to a writer request with one short chore. Never copy the task, repo path or close fields."""
+    task = task.upper()
+    if not re.fullmatch(r"T-[0-9]+", task) or not text or len(text.splitlines()) != 1 or re.search(r"[/\\]", text):
+        return False
+    title = " ".join(c.plain(c.redact_local(c.redact(text))).split())[:300]
+    if not title:
+        return False
+    key = "teach_back:" + hashlib.sha256(f"{project}\0{task}".encode()).hexdigest()
+    return _file_once(callcards.requests_path(), key, source="teach_back", title=title, why=task)
+
+
+def plan_gap(p, task, title, raw=""):
+    """T-5637: offer at most three calls, or file a project-local request for review. Only an explicit --card
+    sends a task's chore to the global writer queue. Neither title nor raw request is copied to the gap record."""
+    if not callcards.enabled():
+        return ""
+    result = callcards.pick((title + " " + (raw or ""))[:2000], root=p.root, file_miss=False)
+    calls = []
+    for cd in result["cards"][:3]:
+        required = cd["inputs"].get("required", [])
+        if not isinstance(required, list) or len(required) > 12 or not all(
+                isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,39}", k) for k in required):
+            continue  # an untrusted schema cannot inject instructions into a suggested command
+        args = "".join(f" {k}=..." for k in required)
+        calls.append(f"{cd['name']} (sampo card call {cd['name']}{args})")
+    if calls:
+        return "cards: " + "; ".join(calls)
+    if not result.get("miss"):
+        return "cards: held back"
+    from sampo import capclass
+    if not capclass._sensitive(p):
+        key = "plan_gap:" + hashlib.sha256(" ".join(title.casefold().split()).encode()).hexdigest()
+        path = os.path.join(p.dir, "callcards", "requests.jsonl")
+        if _file_once(path, key, source="plan_gap", why=task, verbs=_verbs(title), kinds=_kinds(title)):
+            return "cards: none fit (filed)"
+    return "cards: none fit"
+
+
 def _score(x):
     return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
@@ -130,12 +226,25 @@ def _score(x):
 # each returns [candidate]: {source, title, subject, why, count, examples}; subject is what a card would be asked about
 # (the card check ranks it; it is not written)
 
+def _pick_miss(row):
+    return isinstance(row.get("text"), str) and not any(k in row for k in ("source", "scenario", "split", "failure_class"))
+
+
+def miss_scan(since):
+    """T-5620: (ordinary unanswered asks in the mining window, including those with no recognizable verb; whether the
+    file held more than MAX_ROWS rows, so only its newest were read: T-14176)."""
+    raw = c.tail_jsonl(callcards.requests_path(), MAX_ROWS, raw=True)  # an unreadable line counts toward the cap
+    n = sum(1 for row in raw if isinstance(row, dict) and _pick_miss(row)
+            and isinstance(row.get("at"), str) and row["at"] >= since)
+    return n, len(raw) >= MAX_ROWS
+
+
 def _pick_misses(rows):
     """Misses pick() filed (a row with the task's text and no source, scenario or failure class), grouped by the verb
     and file kinds the text names. The text itself is read for those and for nothing else."""
     groups = collections.defaultdict(lambda: {"n": 0, "best": None})
     for r in rows:
-        if "source" in r or "scenario" in r or "failure_class" in r or not isinstance(r.get("text"), str):
+        if not _pick_miss(r):
             continue
         verbs, kinds = _verbs(r["text"]), _kinds(r["text"])
         if not verbs and not kinds:
@@ -171,10 +280,10 @@ def _bench_fails(bench_rows, request_rows):
     classes, kinds = set(louhi.FAILURE_CLASSES) | {"other"}, set(louhi.KINDS)
     seen = {}
     for r in bench_rows:
-        if r.get("passed") is False and r.get("arm") == "on":
+        if r.get("passed") is False and r.get("arm") == "on" and callcards._training_miss(r):
             seen[(str(r.get("run")), str(r.get("scenario")))] = (r.get("failure_class"), r.get("kind"))
     for r in request_rows:
-        if "source" not in r and r.get("scenario") is not None and r.get("failure_class") and r.get("arm") == "on":
+        if "source" not in r and r.get("failure_class") and r.get("arm") == "on" and callcards._training_miss(r):
             seen.setdefault((str(r.get("run")), str(r["scenario"])), (r.get("failure_class"), r.get("kind")))
     groups = collections.Counter()
     for cls, kind in seen.values():
@@ -281,6 +390,39 @@ def _routines(report):
     return out
 
 
+def _shape_title(shape):
+    """A Bash habit's words that are in SHAPE_WORDS, every other word a single placeholder."""
+    out = []
+    for w in str(shape).split():
+        w = w if w in SHAPE_WORDS else "…"
+        if not (w == "…" and out and out[-1] == "…"):
+            out.append(w)
+    return " ".join(out)
+
+
+def _habits(report):
+    """T-14518: the Bash habits the transcripts show (repeats' shapes: a shape run SHAPE_MIN_CALLS+ times in
+    SHAPE_MIN_SESSIONS+ sessions, never a state change), one candidate each by its command heads. A habit with no
+    command word we know (every word a placeholder) is no request."""
+    out = []
+    for x in (report.get("shapes") or []) if isinstance(report, dict) else []:
+        if not isinstance(x, dict) or not isinstance(x.get("shape"), str):
+            continue
+        n, ses = x.get("count"), x.get("sessions")
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (n, ses)):
+            continue
+        title = _shape_title(x["shape"])
+        words = title.split()
+        if ses < repeats.SHAPE_MIN_SESSIONS or n < repeats.SHAPE_MIN_CALLS or not words or words[0] == "…":
+            continue
+        weeks = x.get("weeks") if isinstance(x.get("weeks"), dict) else {}
+        out.append({"source": "transcript", "title": "habit: " + title, "subject": title.replace("…", " ").lower(),
+                    "key": "transcript:" + title, "count": n, "saved": n, "weeks": weeks,
+                    "why": f"the transcripts: {n} Bash calls of '{title}' in {ses} sessions, run by hand each time",
+                    "examples": [{"tools": ["Bash"], "sessions": ses, "saved": n}]})
+    return out
+
+
 def _plan_refusals(rows, since):
     """Plan-gate refusals (plan_gate_refused ledger events: the kinds of gap a focus or a lane brief refused for) by kind:
     a kind refused MIN_REFUSALS times across at least two tasks is a request (one task asked again is that task's gap)."""
@@ -360,6 +502,8 @@ def _stack_rules(p):
     the project's, so it is copied whole; the key is the name and a digest of the bullet, so an edited bullet is new."""
     out = []
     for name in _stack_names(p):
+        if c.sensitive_output(name):  # also used as an identifier in the request, never rewrite it
+            continue
         paths = sorted(glob.glob(os.path.join(lib.CARDS, "*", name + ".md")))
         if len(paths) != 1:  # review: two folders hold one name, so neither card is read (glob order is no choice)
             continue
@@ -378,7 +522,7 @@ def _stack_rules(p):
             if not rule.startswith("- ") or len(rule) <= 2:
                 continue
             rule = rule[2:]
-            shown = c.fit(rule, 200)  # T-6814 review: T-5639 copies at most one rule line; the key still hashes all of it
+            shown = c.cmd_for_log(rule, 200)  # redact before either cut, still hash the entire rule
             out.append({"source": "stack_rule", "title": f"stack card {name}: {shown}"[:200],
                         "subject": f"{name} {shown}", "key": f"stack:{name}:{hashlib.sha1(rule.encode()).hexdigest()[:12]}",
                         "count": 1, "why": f"stack card {name}, Avoid section (licence {lic}): {shown}",
@@ -424,15 +568,18 @@ def mine(p, write=True, bench=None, since=None):
         briefs = c.load_briefs(p, include_archive=True)
     except (OSError, ValueError, c.CorruptState):
         briefs = []
-    try:  # T-5887: the routines the sessions repeat, ranked by sampo repeats --sequences
+    try:  # T-5887: the routines the sessions repeat, ranked by sampo repeats --sequences; T-14518: and their Bash habits
         from sampo import repeats
-        routines = _routines(repeats.sequences(p))
+        report = repeats.sequences(p)
     except Exception:  # an unreadable transcript folder or a changed report is no routine, never a failed run
-        routines = []
+        report = {}
+    routines, habits = _routines(report), _habits(report)
     ledger = c.ledger_tail(p, LEDGER_ROWS, kinds=["plan_gate_refused", "guard_forgiven"])
     cands = _offer(_pick_misses(requests) + _bench_fails(_read(bench), requests) + _fix_repeats(briefs)
-                   + routines + _plan_refusals(ledger, since) + _guard_forgiven(ledger, since)
+                   + routines + habits + _plan_refusals(ledger, since) + _guard_forgiven(ledger, since)
                    + _stack_rules(p))
+    # T-14518: the habits' calls by ISO week of their transcript file, the count of candidates each week
+    by_week = collections.Counter(w for x in habits for w in x.get("weeks", {}))
     # the card check is the slow part and needs no lock: it runs before the write holds one
     fresh = [x for x in cands if x["source"] in UNCAPPED or not _covered(x, p.root)]
     covered = len(cands) - len(fresh)
@@ -449,16 +596,23 @@ def mine(p, write=True, bench=None, since=None):
 
     if not write:
         opened = _opened(requests)
-        return {"added": attempt(list(opened)), "found": len(cands), "covered": covered, "open": len(opened)}
+        return {"added": attempt(list(opened)), "found": len(cands), "covered": covered, "open": len(opened),
+                "transcript_by_week": dict(by_week)}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         with c.lock(os.path.dirname(path)):  # two runs at once file one request, not two
             opened = _opened(_requests(path))
             n_open = len(opened)
             added = attempt(opened)
+            # T-10440: the top three requests of this run are trials, filed before their requests under the same hold: a
+            # busy or unreadable trials file files nothing, so the next run finds the same candidates (none is lost)
+            for row in sorted(added, key=lambda r: (-r["count"], r["title"]))[:MINED_TOP]:
+                trials.add_mined(p, row)
             for row in added:
                 c.append_line(path, json.dumps(row))
-    except c.LockTimeout as e:  # a busy lock files nothing: the next run finds the same candidates
+    except (c.LockTimeout, OSError, ValueError) as e:  # a busy lock or a torn trials file files nothing: rerun finds it
         return {"added": [], "found": len(cands), "covered": covered, "open": len(_opened(requests)),
                 "reason": str(e)}
-    return {"added": added, "found": len(cands), "covered": covered, "open": n_open}
+    for row in added:  # T-10440: the metric the mined trials grade
+        c.log_event(p, "card_request", data={"source": row["source"]})
+    return {"added": added, "found": len(cands), "covered": covered, "open": n_open, "transcript_by_week": dict(by_week)}

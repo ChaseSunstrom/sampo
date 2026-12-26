@@ -25,7 +25,6 @@ run_kept: ~/.claude/foreman.lanes/T-9056
 parked_tip: faf1db2b2f04b1f40b475cf6d6c6be1147e2943d
 parked_for: T-9789
 builder: 2026-12-03T06:29:41Z
-builder_proc: archbox-hardened|pid:[4026531836]|70132|36316
 ---
 # Trunk turns red past green lanes: live-gate scan list, unrun extras, base-red forgiveness, conflicting behind-verify reverts
 ## Raw request
@@ -42,7 +41,6 @@ Reading 1: four separate gate defects in train.py and test_lane_land, each needi
 ## Approach (options → choice → why)
 1. use what exists: patch the current LIVE_SCANS literal at train.py:7915 to a glob-derived list and reuse the existing forgiveness and behind-verify code paths; fails if: the glob also matches modules that are not repo-shape guards, or test_train no longer imports cleanly. 2. derive the scan list from a glob of test modules named for killguard, context_tax, left_out and docs, and write unrun extras to a persisted queue that the next land drains before any merge; fails if: the queue file is lost or the land path skips it, which turns extras into silent drops again. 3. key forgiveness on a normalized failure-text signature with digits stripped, so that growth from 1200 to 1506 bytes stays red; likely outcome: forgiveness still matches when the message is unchanged and stops matching when it grows. 4. do less: fix only the scan list and the forgiveness key, and leave the unrun-extras queue and the scoped revert stop as follow-up tickets; likely outcome: two of the four criteria stay red and the trunk stays exposed. 5. for the conflicting revert, scope merge stops to the red classes and name each turning commit; fails if: the checkout has no git history (this one reports it is not a git repository), so turning commits cannot be found and the fixer must report that rather than guess. Choice 1 with 2, 3 and 5 (62%): the code already holds the scan literal, the forgiveness logic and the revert path, so patching them is the smallest change that covers all four criteria. The 62% reflects that train.py has not been read yet, that the criteria reference test_train and test_lane_land runners which this plan has not confirmed exist, and that the missing git history may force option 4 for the revert item.
 ## Risks and rollback
-Blast radius (sampo graph blast): co-changes plugin/tests/test_lanes.py, plugin/tests/test_train.py, plugin/lib/sampo/cli.py, plugin/tests/test_lane_train.py, plugin/lib/sampo/core.py; past FIXes T-5906, T-5907, T-6332, T-6548, T-6745.
 ## Execution prompt
 ## Steps
 1. [x] Red tests first for all four

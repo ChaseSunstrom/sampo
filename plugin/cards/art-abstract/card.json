@@ -1,8 +1,10 @@
 {
   "name": "art-abstract",
   "kind": "py",
+  "needs": ["chromium"],
   "deterministic": true,
   "picture": true,
+  "post": "works",
   "purpose": "Draw an abstract picture as dark and light SVG in the design tokens' colours (board, blueprint or paper): orbits, drifting ribbons, a tile grid or a burst, still or looping.",
   "examples": [
     "draw an abstract picture",
@@ -68,7 +70,7 @@
         "minimum": 0,
         "maximum": 9999,
         "default": 1,
-        "description": "another seed draws another picture from the same slots"
+        "description": "another seed draws another picture from the same slots; the first accent colour is number seed mod 6"
       },
       "motion": {
         "type": "string",
