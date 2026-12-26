@@ -90,7 +90,7 @@ jobs:
       - name: Install the Playwright API for the runner's Chrome
         run: npm install --prefix "$RUNNER_TEMP/sampo-browser" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
       - name: Check Factory views, browser geometry, panel contrast and rendered work in Chrome
-        run: python3 plugin/tests/run.py test_factory_design test_factory_ui test_factory_ui_views test_lanes.DomSvgBoxExtraction test_panels.TreatmentContrast test_panels.Project test_design_works.Rendered --deadline 1200 --timeout 600
+        run: python3 plugin/tests/run.py test_factory_design test_factory_ui test_factory_ui_views test_factory_web.ServedShot test_factory_hostile.InTheBrowser test_lanes.DomSvgBoxExtraction test_panels.TreatmentContrast test_panels.Project test_design_works.Rendered --deadline 1200 --timeout 600
         env:
           FOREMAN_PLAYWRIGHT: ${{ runner.temp }}/sampo-browser/node_modules/playwright-core
           FOREMAN_CHROME: /usr/bin/google-chrome  # the runner image's Chrome, not its snap chromium (T-1799); none that starts fails the class, it does not skip

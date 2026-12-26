@@ -2383,6 +2383,8 @@ class EndToEnd(ForemanTestCase):
             stop(proc)
 
 
+@unittest.skipIf(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("FOREMAN_CHROME") == "none",
+                 "ServedShot runs in the required Chrome job")
 class ServedShot(ForemanTestCase):
     """The overview after a real sign-in, shot to a temporary file (it needs a headless Chromium). A normal run never
     writes into the repo: a rewritten picture left every lane that ran it unclean, and an unclean lane is refused at

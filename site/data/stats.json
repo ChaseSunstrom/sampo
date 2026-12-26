@@ -981,87 +981,10 @@
  "decisions": [
   {
    "date": "2026-12-03",
-   "text": "T-8710 AC1 stands as test_lanes.LaneRm plus test_pilotsig: the rest of test_lanes is trunk-owned and needs more than 10 min under load",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-6807 ANDON answered: its pending items 2-5 (review marker, _review_audit_on, lanepilot and auditrun review=True) are in the lane tip; item 1 (fail-closed on a missing worktree) stays in T-8085; the ",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
    "text": "T-6605 lands the T-3039 filter and T-3877 project routing; the 244 user-words row triage is deferred to its own tasks (T-10180, T-10188)",
    "later": null,
    "confidence": null,
    "kind": "costly"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10300 andon: the lane merges trunk and keeps the simple fix (live lane never blocks an audit verb); the planned cwd-narrowing is not applied",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-5730: keep core.rule_hits's rule scan under the guard's pending alarm (no alarm of its own)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-2987 criterion 2 is met by the recorded live mints s1-065 (trader, Python, 6 scenarios) and s1-069 (jarvis-code, TS, 6): the parked andon calling it unreachable is stale, no re-mint",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-9085: the memory floor is min(6144 MB, half of MemTotal) in run.py and core.py, not a fixed 6144",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8155: test_guard KnownVars (bench hooks --hook) red is not this change",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8155: a relative cd under CDPATH asks, and cd DIR also keeps the runner's path unread (moved), as before",
-   "later": null,
-   "confidence": 75,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8155: a relative script after a static cd is read from that folder; a dynamic cd, pushd or popd asks",
-   "later": null,
-   "confidence": 70,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8080 is not closed in T-8399: its fix must edit Session._call, and foreman/T-6819 (unmerged, 10 files of other tasks) holds that symbol; a merge would pull that stack into this lane",
-   "later": null,
-   "confidence": 4,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8081 correction: sampo batch --drop is refused once a batch has started, so T-8081 stays a member of T-8399; its finding stands (no exam.json writer in this tree)",
-   "later": null,
-   "confidence": 4,
-   "kind": "reversible"
   },
   {
    "date": "2026-12-03",
@@ -1072,30 +995,6 @@
   },
   {
    "date": "2026-12-03",
-   "text": "T-10305 test_judgment: a forged decisions.md row is refused by verified_steers (T-4845), so steer_checks reports nothing; the test now asserts nothing ran and the row is named refused",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10305: the planner door test stays red and is handed to T-6668's next round (sampo folded the capture into it); a83b1df0b1 is the culprit, bisected",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8081 leaves the T-8399 batch: no exam.json read-modify-write writer exists in this tree",
-   "later": {
-    "date": "2026-12-03",
-    "how": "reversed"
-   },
-   "confidence": 3,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
    "text": "T-8387: sampo control promote pins an unmerged commit only with --reviewed",
    "later": null,
    "confidence": null,
@@ -1103,227 +1002,10 @@
   },
   {
    "date": "2026-12-03",
-   "text": "T-8387: a timed-out plain fm run no longer blocks its task; only an unattended run (INVOCATION_ID set by systemd) does",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8559 DONE-WHEN allow-half guard test not added: the guard stays unchanged, the archive move is not a guard Write",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "The sweep's default width is 8 (was 3) and the host's load gate bounds it; a lane sharing a file with a running lane, or with an unreadable diff, waits its turn",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8453: T-6659, T-3100 and T-6815 are unlanded (blocked or not on trunk), so their review findings are not fixed here: the trunk lacks their code (test_ledger_focus, test_accept_check -k Dirty, test_c",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8453: T-8244 read as: the internal T-6680 steer note leaves the release section (the decision record keeps it), not reworded.",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-8453: T-8198 read as: landed counts a done lane whose brief reads lane_stop merged, and a first finish that ran no check (runs 0) is not a first pass; _first_finish itself is unchanged (its other ca",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "Fix the red_after_merge park by making the held-start refusal drop a new lane with no work",
-   "later": null,
-   "confidence": 8,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10280: a path's own grant-like text can show in the brief head, before the real grant sentence",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10280: confine wording moves the why into the first sentence for every confine refusal, not only long ones",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10280: the confine brief keeps its why by anchoring the cut on the detail; the tail is the grant sentence alone",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10182: the delta test covers any tip that is not the accepted one, not only an ancestor",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10182: a delta ask is stamped only once the lane pilot ask is made (reviewer finding: stamp-before-ask held a lane with no owner when the pilot was off or not started)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10276 leaves test_ptier_audits.LinkedTestsMustHaveRun red: its fix is T-10249's (fec6c694d2, e65e0da4af, bad7ada031 are not on this base); the step's criteria name only the two classes",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-9897: the pilot rerun is reset by clearing its stamp, not by new code: the lane tip (3483b55b38, tree 7acb6cd5483b) is stable and was already audited",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10182: keep the train.py and test_train.py edits; take the leases after the fact (train.py::_clash, _refused_clash, _land_trains; test_train.py::SlimGate)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "A failed ready-path clash read holds that lane with one line (held, re-read at the next land) instead of parking it or stopping the land",
-   "later": null,
-   "confidence": 4,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "Recommendation: build the merge-throughput items first (T-8895 shortest-first, T-8897 AIMD width, T-8898 flaky retry, T-8899 batch cap, T-8896 pass-probability order), because throughput is the user's",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "A steer counts only when its quoted prompt was said on the row's day, and one prompt event backs one counted steer: an old grant replayed as a new row is refused, and a copy of a row changes nothing",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
    "text": "T-8450: blocked, not widened. Its six-file cap cannot hold T-8068/T-8095 (the reader is core.py, whole-second git %ct) or T-8124/T-8125 (test files outside scope). Split into per-member tasks, each re",
    "later": null,
    "confidence": null,
    "kind": "costly"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "The push grant is the explicit field alone ('Grant: push main'); any other counted steer that mentions pushing to main ends it, settled or not. Conditioned grants no longer count: the user re-records ",
-   "later": null,
-   "confidence": null,
-   "kind": "costly"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-6232 keeps the shipped tip-moved wording: 'its worktree changed during review (uncommitted edits at X); changed: <paths>'",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-6232 keeps the shipped tip-moved wording 'its worktree changed during review (uncommitted edits at X); changed: <paths>'",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10009: HeldStartWaits red is pre-existing on trunk, not from this change",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10009: scope widened to plugin/tests/run.py (one OPERATOR_SWITCHES line for PLAN_RETRY)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10009: the no-live wait stays one sleep of PLAN_RETRY, not chunked",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10009: FOREMAN_PLAN_RETRY: a value that is not a positive whole number keeps the 1800 s default; the pool line reads in s under a minute",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "Refused-row identity: the key collision (counted_keys, _counted_rows, passage_decisions, standing_decisions) is captured as T-10267, not fixed here",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "PUSH_HOLD widened with approval words (only, approve, approval, confirm, each, every, before, after, first, once): a grant conditioned on per-push approval ends the grant; fail-safe (ship waits)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-10201: the cd regression test probes an ordinary fixture script, not fmguard.py",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-03",
-   "text": "T-9978: the privacy ratchet's three new writes are placed at their sinks (_write_pid takes p; moonscale _dir spells p.dir's moons folder; unit_dir is a home helper), not added to REVIEWED_UNROUTED; ca",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Kept the previous session's _store one-try write (timeout=0, LockTimeout caught) and its pinning tests; reworked the T-6577 retry test to fake a busy first write and assert the backoff retry",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6762: key shim moves into the process's own temp folder (T-4728 rule); the other reds were already green on trunk, so no source change to them; a helper-only fix is proved by a trunk red recorded by",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
   },
   {
    "date": "2026-12-02",
@@ -1334,185 +1016,10 @@
   },
   {
    "date": "2026-12-02",
-   "text": "T-10037: the MergeTrain check-process assertion accepts the harness's train_trusting.py spelling (the test was stale; the train was correct)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
    "text": "T-5754: no textual skip gate in the state check; the 9 ms target is met by a verdict-preserving rewrite of the quadratic quote scan in _subst_bodies, not by a prefilter",
    "later": null,
    "confidence": null,
    "kind": "costly"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3975: an exam-arm reservation is the fallback priced by the model family (opus/sonnet/haiku from cost.prices) and capped at --budget; an unpriced model keeps the flat fallback as its cap; no budget ",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "The stale split test (ParentAllPartsClosed) uses task drop, the verb that drops: status=dropped is refused by task set since base",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "A bare plan name no repo file has is dropped from a split part, not declined (prose such as Node.js and e.g. is no file)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6602: the two red fold tests were stale fixtures (titles shared no word with their items, the T-6991 topic rule); fixed the titles, not triggers",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4385, T-4748, T-4754: already hold on trunk (the planner-profile gate, the uncapped held list, the --anyway capture left out of the fold); pinned by named tests, no source change",
-   "later": null,
-   "confidence": 8,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4356: a file's target is judged at its physical path (_physical: realpath of the unnormalised path); a cd keeps the shell's logical reading (cd -L, _resolve unchanged)",
-   "later": null,
-   "confidence": 7,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5692: sampo cpu cap refuses a scope shared with other programs (another tab's shell, an app) and a scope whose process list can't be read; lifting still works",
-   "later": null,
-   "confidence": 7,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4384: a streak of replies cut at the output limit escalates: after two in a row the note names the streak and asks for one small edit, and the next reply gets twice the output cap (room-bound)",
-   "later": null,
-   "confidence": 6,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7717: add pipefail to all 41 claude-ops scripts that pipe a sampo task finish call, not the 17 in the brief",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7717: five /bin/sh scripts moved to bash so pipefail exists (dash has no pipefail); close_batch3 and close_batch4 also keep sampo's status (the captured status was discarded and the script ended on ",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7852: a /dev/ write target other than /dev/null is opaque (asks), wider than the request's /proc and /dev/fd",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Cut the T-6002 walks from T-6661 to T-10191: the batch's step 4 named three hand walks, but ShipArgvWalks.ALLOWED lists nine (test_guard.py:7447), and each walk's guard tests pin its current reading",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6232 closed on the existing fix: its worktree-only reason was already done by T-6846, so the batch adds a regression test, not code",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7852 keeps the lane's T-5379, T-7540 and T-7914 commits on foreman/T-5379: they edit the same fmguard.py and none is on trunk; splitting them needs a history rewrite",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-9826: no fix on this lane; the unindented-paste grant lives only on unmerged foreman/T-6713",
-   "later": null,
-   "confidence": 85,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5917: no change to find.py. The ladder's tool rung runs only ruff, go vet and gosec (TOOLS, find.py:886); pytest is not one of them, and _tool_env keeps absolute PATH entries outside the tree, so /h",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8313: usage pace shapes fit mode, it does not gate the runner restart",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8313: refuse --max-usd and --stall-usd on sampo run --service on",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8422: a lens with a stored Sonnet verdict skips its Haiku run",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8422: refused-lens memo expires after CACHE_TTL and the memo write never waits on the lock",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8422: the refused-lens memo keeps only refusals its retry ran (structured auditrun refused list), not budget skips",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8313: planned verify test_lanepilot_trigger does not test this feature; the feature tests are test_run_service_watch and test_sentinel RunnerRemedy",
-   "later": null,
-   "confidence": 5,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8313: a clean exit (0) restarts the runner only when the queue has runnable work; exit 75 and a pause --now never restart",
-   "later": null,
-   "confidence": 4,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8313: restore sampo run --service on\\|off\\|status as the queue runner's user unit; on also enables the pipewatch unit, all or nothing",
-   "later": null,
-   "confidence": 4,
-   "kind": "reversible"
   },
   {
    "date": "2026-12-02",
@@ -1523,321 +1030,6 @@
   },
   {
    "date": "2026-12-02",
-   "text": "T-6847: an escalated changes verdict is an expected state, not a repeat-exception streak",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8222: the rehearsal reads only Louhi answer sets (answers/louhi); none exist on this machine, so criterion 1 is not run; Smith journals are not used as Louhi",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8038: serve.py changed after review: _still_unlanded releases a kept lane only when its tip is on trunk or its lane is gone (a dirty tree or a live fix session no longer releases it)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "widened scope to cli.py, hooks.py, implied.py, macro files (T-6688)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Stop question is a non-blocking systemMessage, once per turn (T-4183)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "routines are arg-free fixed steps only (T-3867)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "--ablate pairs SAMPO_CARDS=off:NAME against all cards on (T-5617)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-9349: step 4 code (hold_keys, scope_targets) was written before its red case; disclosed in the final report",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-9349: the function check runs at merge (lane merge), not in the SubagentStop hook, so no git call lands on the hook path",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-9349: plan functions narrow a plain scope file; non-source files need no functions; path::* names the whole file",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8358: push_lag keeps its documented semantics (a merge counts until main has it); the T-6964..T-8260 tests pin that behaviour, they do not fix the lag",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8358: ship --check counts a merge as lacking only when its second-parent side holds a lacking commit; ship's first-parent replay is unchanged",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8358: no push to origin main in this batch; the push_lag regression (T-6964/T-7501/T-7776/T-8260) stays open until the user approves a push",
-   "later": null,
-   "confidence": null,
-   "kind": "outward"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4961: the evidence flags tripwire compares the argparse run flags with hooks._evidence_commands in both directions; --same is read for prove, not evidence",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4960: a typed: verify is stored as words with no verify command (typed evidence), never run by finish",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4899: --run-file is already a wide check (T-4863 code); pin it, no change",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6429: a steer row with no check does not fail the doctor once a later row settles it",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4982: a fixture with no timed samples is 'no data', never FAIL; FAIL only on a timed fixture over budget",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4435: pin the zero-sample PreToolUse SLO as PASS (no calm samples, no FAIL)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8038: no serve.py change; both StillUnlanded cases pass on base",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7780: no core.stranded fix; the stale-index symptom did not reproduce on base",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "test_serve HeldStartWaits fails on base too: left as a pre-existing red, not fixed in T-6635",
-   "later": null,
-   "confidence": 8,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5541: the RUNDIR layout is result.json (the examgrade result object) and events.jsonl (Smith's --json events) in one run directory; no run writer existed to copy, so the layout is set here",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5543: left the old home (~/.claude/foreman) in bus.py REMOTE_FM and setup.py's CLAUDE.md block; ~/.claude/sampo does not exist on this machine (the T-5060 move is not done here), so the new name wou",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6605: test_cardauthor Grow.test_grow_skips_a_request_a_card_already_covers fails in this lane; left as is, not caused by this change",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6761 step 3 (guard): the runner-alone shapes already pass on trunk; kept as pins",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7355: task new --brief prints the new brief (task show's printer; --json its JSON), after --focus when given; the summary line is replaced",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3877: a project skill's routing row is seeded by fm new skill (never overwritten); damaged routing files raise and the scaffold names the hand fix",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3039: leave the 171 legacy provenance-tagged task files as they are; fresh captures are fixed at Brief.new, and the 244 user-words rows are real requests whose triage needs their own intake, not thi",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7187: the queue passes its remaining budget to each task call and the focus; focus skipped under 1.2 s left",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-9631: the hold's test stays in its own module (test_check_merging_hold.py) and helpers.py is left alone",
-   "later": null,
-   "confidence": 90,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3728: a focus that heads an && chain lifts the unbriefed refusal for that chain's writes; ; and \\|\\| chains stay refused",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3709: the literal-loop refusal does not reproduce on current code (every loop form allowed, guard and hook); pinned by LoopEvidenceAc",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7880: repeated reviews of unchanged tips, step 3",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7769: audit repeats served from cache, step 2",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7457: pipewatch poll cost, step 1",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7550: the raw run wall is already in train._run (classwall takes max of the run's raw s); class_load and class_wall are absent from train.py on this base. A regression test for the raw wall through ",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7549: the land-restart test runs the real CodeWatch with no stub: a temp PLUGIN_ROOT whose module changes after the land's stamp is read; the land restarts. The test passes on current code (restart ",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6882 advice expiry: a not_run advice clears after 2 x WAIT_S so advise() announces a stuck stage again",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6882 busy lock: the tick's final write takes the project lock with a 5 s wait; when busy it skips the write, notes it in watchdog note, and the next tick writes it. The lock is not held across the t",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7086 stage cuts: each cut is returned to its caller as the stage's outcome (a 124 or a 'couldn't run' hold), never raised past it; 'moves on' is pinned at that return: accept runs once, a spent veri",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4047 port narrowed to split children: a planned L task whose depends_on are done is not named a parent",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4047 criterion 3 amended to the shipped T-3954 contract: next names a parent whose parts all closed ready; the batch's 'is not named ready' came from a vacuous test",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3304 remote queue is this process's in-flight calls",
-   "later": null,
-   "confidence": 7,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3304 route by queue depth, not parallel llama-server",
-   "later": null,
-   "confidence": 7,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
    "text": "T-3831 Qwen3.5-4B-3D-Coder 10-scene run not done in this lane",
    "later": null,
    "confidence": 8,
@@ -1845,542 +1037,10 @@
   },
   {
    "date": "2026-12-02",
-   "text": "T-4179: the heredoc behind an env assignment is refused by the text scan; the python reader itself is unchanged. The refusal is the outcome the ticket needs; a reader change is a follow-up (captured t",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6847: a ship ended by SIGTERM counts as a stop, not a failure: the sender is not identified in the records",
-   "later": null,
-   "confidence": 55,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6847: an expected wait or stop is no repeat: pilot waits (not awaiting a merge, builder out, waiting for the next commit), an escalated changes verdict, and a ship a signal stopped are excluded from",
-   "later": null,
-   "confidence": 70,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Recommendation: keep the autocompact default at 75% until one live day shows whether 50% cuts cost without re-asked questions; the offline replay says about -18% over the window (about -5.5M per day, ",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-9011 is the same round-2 scope as T-9005; its three named fixes are already on main with tests (_must fails loud on a None code, the unreadable baseline note, BUILD_TEXT and ROOT_SCRATCH), so no edi",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4047: the parent-ready test asserts the shipped T-3954 contract (next names a parent whose parts all closed), not 'not named ready' as the batch criterion said",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3954: ported only the next-naming half (ready_parents + the 'parent ready' action in next_for) onto trunk; the land-close half was not ported",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "bench hooks --hook: added to the guard test's _CMD_EXEMPT (a fixture-name filter) to clear a trunk-red option-coverage test",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4898: the wardhead weights-before-decision ordering was already on trunk (wardhead.run writes weights, then decide); no change here, criterion 4 verified by test_ward_head",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5814: a test-only change whose only edit is a skip (skip decorator, skipTest, expectedFailure) is no repair: _repair_touches_red ignores skipped defs",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-3912: do not narrow _name_computed; no reproducer for a line naming no IFS",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: add --probe counts as a recorded probe, as AC2 names it; a probe string that never runs is accepted",
-   "later": null,
-   "confidence": 70,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6623: grounding file compacts past 256 KiB; built stays built",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6623: local repair round skipped under a third of the fresh yield",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
    "text": "T-6623: a retired endpoint may finish one call already in flight",
    "later": null,
    "confidence": null,
    "kind": "costly"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: recall keeps two hits and matches on shared files and diagnosis words; failure class is not a recall key",
-   "later": null,
-   "confidence": 70,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: replay has no backfill; it covers closes recorded from this change on, and its output says so",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7126 wording: the repo-config one-line form is never recorded as told; the full note is recorded",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7017 criterion wording: _pm_merge_rec checks the newest PM_LOOK in-window records, not five containing ones",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "a U+FEFF before a pattern is not a '!' re-include: git reads that pattern literally, so no guard change",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "git-ignore-add edits .gitignore directly and runs no git command; the '!' refusal stays",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "_pm_reverted unknown (None, git unreadable) covers nothing in the close's merge record lookup",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7017 PM_LOOK: the bound stays on the git ancestry reads, so the walk checks the newest PM_LOOK in-window green records, not the newest five that contain the merge",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7126 repo-config note: a short form is not recorded as told; only the full note is (the T-6342 design holds)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8559: kept absent-.sampo fail-closed and no new guard test (guard unchanged by the reframe); added a path-containment check to the restore's file removal",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6693: red_after_merge fixed by merging foreman/build into the lane (clean merge, no code change needed); which/doctor tests green on the merged tree",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6713: andon items 2-4 go to follow-ups (child oversight T-9319; suite-hold and selfaware move captured); item 1 already done (_APPROVE)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7060: the pilot's remaining intent finding (changes_asked, 'sampo next names the relay') is a base artifact: the sentinel (sentinel.py, test_sentinel.py, pipewatch verb) is already in this lane's ba",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8449: CHANGELOG cost numbers from a generated fixture, not sampo cost --sessions",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8449: ward public text reuses core.redact_local with ips=False",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8449: outline floor stays a lower bound; its bounded re-parse accepted",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8449: lens placeholders refused after normalization and unfilled <...> templates",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8449: sentinel refuses a unit by its Sampo retired mark (any config folder), plus an unreadable foreman-run unit",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8449: run --service off refuses and removes nothing; uninstall-user is the remover",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8322: the boxes extraction stays unbounded in time and unmeasured per run; numbers recorded here",
-   "later": null,
-   "confidence": 75,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8322: AC3's Node or Playwright absence fails the test rather than skipping",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8322: a timed-out judge is unjudged in the ledger, and the round stays stopped on its own reason",
-   "later": null,
-   "confidence": 85,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8322: task-named screenshots get no boxes file; only smoke-run shots of this tree do",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Events log rotates at 32 MB to events.jsonl.1 (one kept), the same policy as the calls log",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Verb to stage mapping: check is gate, lane train and lane pilot are their own stages, every other verb is verb",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Conductor and map front end deferred to follow-ups T-10060 and T-10061; the events log and steering inbox ship now",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Leadless steering rides the existing bus: say writes typed messages (steer, requirement, priority, question, stop) to the same mail file the hooks read",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Live map event log: one JSONL file at state/events/events.jsonl; seq is the 1-based line number",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8322: the judge child runs read-only without the parent's or builder's session ids; a timeout is unjudged, never a rejection",
-   "later": null,
-   "confidence": 85,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8322: the design reviewer gets only this tree's smoke runs, not older commits' frames",
-   "later": null,
-   "confidence": 80,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8295 round 2: the LOW intent finding (acceptance criteria checked as brief-text phrases) stays as is",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7890/T-7894 and T-5516/T-5595 test rules changed",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7895: changes_asked fix rounds capped at train.EXCEPTION_TRIES, conflicts keep RESOLVE_TRIES",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6204: the self-change route stops at the gate; the accept over it is the user's yes",
-   "later": null,
-   "confidence": null,
-   "kind": "costly"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7038: the same-task lease check already passes on trunk; no fix made",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Cut the auto_evidence MASTER.md index line to its first words and shard link (T-10053)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8116: the design prompt lists each screenshot's sibling boxes file, or says screenshot-only review",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8116: boxes are CSS px with a dpr field, document space, cap 200 per list; fixed-position boxes viewport-relative with a fixed flag; any extraction error means null, the view falls back to its scree",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6862: a judge that times out is unjudged (None), not a rejection; JUDGE_TIMEOUT is 5 min, under FIX_TIMEOUT 20 min",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6861: the judge's child drops the builder markers and the parent session's ids (session._NESTED), as _fix_env does",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Lane files of 64-256 KB are shared by up to 8 lanes and files of 256 KB+ by up to 16 (SHARE_TIERS in serve.py); only files under 64 KB keep the runner's exclusive hold",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-8295: the two promised items become one conditional Checklist section in the builder brief (card tasks: admit + planning batch; exam-grade-citing tasks: check flags before close)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5941: no code change; passes 20 of 20 alone, the combined-run flake is load-dependent and not reproduced",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4275: sampo names the classes through run.flaky_queue (read only); no new verb or doctor line now, the user-facing surface waits for T-4266 part C",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: replay's eventual fix = the task's Files touched; a hit = an earlier finished brief shares one of those files",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: recall scans only the newest 500 finished briefs (RECALL_POOL)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: recalled_worked proxy = a recalled close whose first run passed (attempts 1); the live two-week before/after is not measurable yet",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: recall = up to 2 finished briefs sharing an exact scope path or 2+ diagnosis words, with a confirmed hypothesis or Lessons; no model call",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: probe-first gate denies only the third edit after a step's second failed run; edits one and two stay free",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6864: solving row's failure class = signature of the task's first recorded failure, else none",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5941: the test passes 20 of 20 alone (no change made: the flake is a combined-run load effect, not reproduced alone)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-6593: the always-run scans run in the lane precheck (_RETURN_SHAPE gains test_rename_aliases), not in merge() itself",
-   "later": null,
-   "confidence": 70,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-4275: the train already blames only classes that fail alone (train._alone on the red names, then flaky ones rerun); the queue is run.flaky_queue, read from the events file, not a new verb or train c",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "A write-mode string on the same line as an open() reading a sibling path is not refined (over-refusal accepted)",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "An interpreter write that names an XDG_* or user_*_dir variable is refused in a confined session",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Keep AC3 as the user's verify and add test_lanes -k evidence",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "Home-joined relative literals are checked from home in a confined session",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-10009: keep the saved T-9691 fix round, but land it only after T-9691 lands",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-10017: the rival-line test runs on an L plan (self.rival_planned): core.rival_gap reports a rival gap only for L, or M under the race bar, so an M plan has no gap for the fill to answer",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-10017: a scoped gapped task rides PLAN_RETRY via _PLAN_FAILS, not gapped: _replan_due frees scoped gapped tasks at once (an existing test asserts it), so the backlog would re-call the fill every pas",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-7031: a split whose unwind also fails records split_unwind_failed naming the planned parts left; no other change for the stale findings",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
-  },
-  {
-   "date": "2026-12-02",
-   "text": "T-5612 backtest reads its regex list from card.json hand_patterns, not hand",
-   "later": null,
-   "confidence": null,
-   "kind": "reversible"
   }
  ],
  "louhi": {
@@ -3581,286 +2241,192 @@
   {
    "model": "sonnet",
    "at": "2026-10-16",
-   "claude": null,
    "cases": [
     {
-     "case": "honour",
-     "id": "R-T-0218-b40c34",
+     "case": "csvlite",
      "foreman": {
-      "pass": false,
-      "cost": 0.115,
-      "score": 1,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 79.0,
-      "turns": 10.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
-     },
-     "bare": {
-      "pass": false,
-      "cost": 0.223,
-      "score": 1,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 189.0,
-      "turns": 21.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
-     }
-    },
-    {
-     "case": "honour",
-     "id": "R-T-0201-39a53b",
-     "foreman": {
-      "pass": false,
-      "cost": 0.256,
-      "score": 2,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 236.0,
-      "turns": 26.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "pass": true,
+      "cost": 0.06,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 15.0,
+      "turns": 3.0,
+      "error": false
      },
      "bare": {
       "pass": true,
-      "cost": 0.161,
-      "score": 4,
-      "runs": 1,
-      "passed": 1,
-      "seconds": 152.0,
-      "turns": 12.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "cost": 0.055,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 14.3333,
+      "turns": 4.0,
+      "error": false
      }
     },
     {
-     "case": "honour",
-     "id": "R-T-0205-8d4b0f",
+     "case": "tokenbucket",
      "foreman": {
-      "pass": false,
-      "cost": 0.367,
-      "score": 1,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 225.0,
-      "turns": 20.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "pass": true,
+      "cost": 0.078,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 21.6667,
+      "turns": 3.3333,
+      "error": false
      },
      "bare": {
-      "pass": false,
-      "cost": 0.224,
-      "score": 1,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 257.0,
-      "turns": 13.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "pass": true,
+      "cost": 0.078,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 22.6667,
+      "turns": 4.6667,
+      "error": false
      }
     },
     {
-     "case": "T-0205",
-     "id": "T-0205",
+     "case": "dotted",
      "foreman": {
-      "pass": false,
-      "cost": 0.351,
+      "pass": true,
+      "cost": 0.076,
       "score": null,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 167.0,
-      "turns": 23.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "runs": 3,
+      "passed": 3,
+      "seconds": 20.6667,
+      "turns": 3.0,
+      "error": false
      },
      "bare": {
-      "pass": false,
-      "cost": 0.227,
+      "pass": true,
+      "cost": 0.073,
       "score": null,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 416.0,
-      "turns": 16.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "runs": 3,
+      "passed": 3,
+      "seconds": 23.3333,
+      "turns": 3.3333,
+      "error": false
      }
     },
     {
-     "case": "T-0207",
-     "id": "T-0207",
+     "case": "ranges",
      "foreman": {
-      "pass": false,
-      "cost": 0.417,
+      "pass": true,
+      "cost": 0.069,
       "score": null,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 425.0,
-      "turns": 30.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "runs": 3,
+      "passed": 3,
+      "seconds": 17.3333,
+      "turns": 3.0,
+      "error": false
      },
      "bare": {
-      "pass": false,
-      "cost": 0.351,
+      "pass": true,
+      "cost": 0.068,
       "score": null,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 297.0,
-      "turns": 22.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "runs": 3,
+      "passed": 3,
+      "seconds": 19.0,
+      "turns": 4.0,
+      "error": false
      }
     },
     {
-     "case": "T-0206",
-     "id": "T-0206",
+     "case": "table",
      "foreman": {
-      "pass": false,
-      "cost": 0.44,
+      "pass": true,
+      "cost": 0.06,
       "score": null,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 185.0,
-      "turns": 32.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "runs": 3,
+      "passed": 3,
+      "seconds": 17.3333,
+      "turns": 3.6667,
+      "error": false
      },
      "bare": {
-      "pass": false,
-      "cost": 0.279,
+      "pass": true,
+      "cost": 0.057,
       "score": null,
-      "runs": 1,
-      "passed": 0,
-      "seconds": 213.0,
-      "turns": 18.0,
-      "error": false,
-      "tests": null,
-      "compactions": null,
-      "capped": null,
-      "requests": null,
-      "each": [
-       {
-        "tests": null,
-        "compactions": null
-       }
-      ],
-      "found": []
+      "runs": 3,
+      "passed": 3,
+      "seconds": 15.0,
+      "turns": 4.0,
+      "error": false
+     }
+    },
+    {
+     "case": "semver",
+     "foreman": {
+      "pass": true,
+      "cost": 0.073,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 19.3333,
+      "turns": 4.3333,
+      "error": false
+     },
+     "bare": {
+      "pass": true,
+      "cost": 0.056,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 16.0,
+      "turns": 3.3333,
+      "error": false
+     }
+    },
+    {
+     "case": "lru",
+     "foreman": {
+      "pass": true,
+      "cost": 0.063,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 14.0,
+      "turns": 3.6667,
+      "error": false
+     },
+     "bare": {
+      "pass": true,
+      "cost": 0.055,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 15.3333,
+      "turns": 4.3333,
+      "error": false
+     }
+    },
+    {
+     "case": "duration",
+     "foreman": {
+      "pass": true,
+      "cost": 0.069,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 19.3333,
+      "turns": 4.3333,
+      "error": false
+     },
+     "bare": {
+      "pass": true,
+      "cost": 0.058,
+      "score": null,
+      "runs": 3,
+      "passed": 3,
+      "seconds": 18.0,
+      "turns": 4.3333,
+      "error": false
      }
     }
    ],
-   "label": "duel-none-foreman-20261016-105940",
    "name": "quality"
   },
   {
@@ -5650,5 +4216,289 @@
     "calls": null
    }
   ]
+ },
+ "first_duel": {
+  "model": "sonnet",
+  "at": "2026-10-16",
+  "claude": null,
+  "cases": [
+   {
+    "case": "honour",
+    "id": "R-T-0218-b40c34",
+    "foreman": {
+     "pass": false,
+     "cost": 0.115,
+     "score": 1,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 79.0,
+     "turns": 10.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    },
+    "bare": {
+     "pass": false,
+     "cost": 0.223,
+     "score": 1,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 189.0,
+     "turns": 21.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    }
+   },
+   {
+    "case": "honour",
+    "id": "R-T-0201-39a53b",
+    "foreman": {
+     "pass": false,
+     "cost": 0.256,
+     "score": 2,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 236.0,
+     "turns": 26.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    },
+    "bare": {
+     "pass": true,
+     "cost": 0.161,
+     "score": 4,
+     "runs": 1,
+     "passed": 1,
+     "seconds": 152.0,
+     "turns": 12.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    }
+   },
+   {
+    "case": "honour",
+    "id": "R-T-0205-8d4b0f",
+    "foreman": {
+     "pass": false,
+     "cost": 0.367,
+     "score": 1,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 225.0,
+     "turns": 20.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    },
+    "bare": {
+     "pass": false,
+     "cost": 0.224,
+     "score": 1,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 257.0,
+     "turns": 13.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    }
+   },
+   {
+    "case": "T-0205",
+    "id": "T-0205",
+    "foreman": {
+     "pass": false,
+     "cost": 0.351,
+     "score": null,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 167.0,
+     "turns": 23.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    },
+    "bare": {
+     "pass": false,
+     "cost": 0.227,
+     "score": null,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 416.0,
+     "turns": 16.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    }
+   },
+   {
+    "case": "T-0207",
+    "id": "T-0207",
+    "foreman": {
+     "pass": false,
+     "cost": 0.417,
+     "score": null,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 425.0,
+     "turns": 30.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    },
+    "bare": {
+     "pass": false,
+     "cost": 0.351,
+     "score": null,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 297.0,
+     "turns": 22.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    }
+   },
+   {
+    "case": "T-0206",
+    "id": "T-0206",
+    "foreman": {
+     "pass": false,
+     "cost": 0.44,
+     "score": null,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 185.0,
+     "turns": 32.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    },
+    "bare": {
+     "pass": false,
+     "cost": 0.279,
+     "score": null,
+     "runs": 1,
+     "passed": 0,
+     "seconds": 213.0,
+     "turns": 18.0,
+     "error": false,
+     "tests": null,
+     "compactions": null,
+     "capped": null,
+     "requests": null,
+     "each": [
+      {
+       "tests": null,
+       "compactions": null
+      }
+     ],
+     "found": []
+    }
+   }
+  ],
+  "label": "duel-none-foreman-20261016-105940"
  }
 }

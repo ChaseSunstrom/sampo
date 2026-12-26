@@ -6,8 +6,10 @@ filter straight into the page. The hub's answers, the live map and every page st
 import copy
 import datetime
 import json
+import os
 import re
 import time
+import unittest
 from unittest import mock
 
 from helpers import after
@@ -325,6 +327,8 @@ class ThroughTheHub(HubCase):
                 self.assertEqual(self.post(self.bad, GOOD), 200, "and the next good report goes in over it")
 
 
+@unittest.skipIf(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("FOREMAN_CHROME") == "none",
+                 "InTheBrowser runs in the required Chrome job")
 class InTheBrowser(ThroughTheHub):
     """Every view, every look and the live map, drawn in a real browser from a hub that holds hostile reports."""
     VIEWS = ("organization", "members", "projects", "machines", "pipeline", "sessions", "tasks", "queue", "lanes", "trains", "costs", "tree", "changes", "deployments", "providers")

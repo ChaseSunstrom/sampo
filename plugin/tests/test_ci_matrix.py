@@ -74,6 +74,7 @@ class CiMatrix(unittest.TestCase):
         self.assertIn("FOREMAN_PLAYWRIGHT:", job)
         command = next(line for line in job.splitlines() if "plugin/tests/run.py" in line)
         for suite in ("test_factory_design", "test_factory_ui", "test_factory_ui_views", "test_lanes.DomSvgBoxExtraction",
+                      "test_factory_web.ServedShot", "test_factory_hostile.InTheBrowser",
                       "test_panels.TreatmentContrast", "test_panels.Project", "test_design_works.Rendered"):
             self.assertIn(suite, command.split())
         self.assertNotRegex(job, r"(?m)^\s+if:", "the browser job has no event filter, so it runs on pull_request")
